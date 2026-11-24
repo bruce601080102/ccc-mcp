@@ -183,14 +183,17 @@ class WorkspaceHub:
                     "implementation roles may use write_task_file. Finish with submit_agent_report. "
                     "Do not launch another agent. Usage and model are not independently observable for ChatGPT web.",
                 }
+                phase = self._assisted_phase_of_task(project_id, row["task_id"])
                 if row["role_ref"]:
-                    self._record_chatgpt_offer(row, package, offered)
+                    self._record_chatgpt_offer(row, package, offered, goal_managed=bool(phase))
+                if phase:
+                    self._wait_for_phase_chatgpt(phase, row)
                 return offered
         except BridgeError as exc:
             self.finish_execution(execution_id, error=str(exc), state="FAILED")
             raise
 
-    def _record_chatgpt_offer(self, row, package, offered):
+    def _record_chatgpt_offer(self, row, package, offered, *, goal_managed=False):
         """Keep what ccc-mcp offered the ChatGPT conversation for a custom role: the handoff
         text and the prepared execution (its instruction and context package). ccc-mcp cannot
         see the conversation itself, so this is the record of what was handed over, not proof
@@ -203,7 +206,7 @@ class WorkspaceHub:
             row["project_id"],
             {"id": row["id"], "role": row["role"], "task_id": row["task_id"],
              "options": json.loads(row["options"]), "package": package},
-            language,
+            language, goal_managed=goal_managed,
         )
         text, segments = describe_offer(handoff, offered)
         with self.store.transaction() as conn:
@@ -364,6 +367,9 @@ class WorkspaceHub:
             self.finish_execution(
                 execution_id, report=parsed, state=state, extras=extras, locked=True
             )
+            phase = self._assisted_phase_of_task(project_id, row["task_id"])
+            if phase:
+                self._continue_phase_chatgpt_handoff(phase, execution_id)
         result = {
             "execution_id": execution_id,
             "task_id": row["task_id"],
@@ -371,6 +377,8 @@ class WorkspaceHub:
             "auto_advanced": False,
             "next_action": "PM collects context updates and refines ContextPatch before the next handoff",
         }
+        if phase:
+            return {**result, **self._goal_chaining_notice()}
         # The report is already durable, so a hand-over problem must not undo it: a failed
         # dispatch stays recorded and wait_for_task asks for resume_pending_dispatch.
         try:
@@ -398,7 +406,7 @@ class WorkspaceHub:
         parsed = REPORT_MODELS[schema].model_validate(report).model_dump()
         reject_secrets(parsed)
         with self.lock(project_id):
-            self._interactive_execution(project_id, execution_id)
+            row = self._interactive_execution(project_id, execution_id)
             self.finish_execution(
                 execution_id,
                 report=parsed,
@@ -414,6 +422,12 @@ class WorkspaceHub:
                 },
                 locked=True,
             )
+            phase = self._assisted_phase_of_task(project_id, row["task_id"])
+            if phase:
+                self._continue_phase_chatgpt_handoff(phase, execution_id)
+        if phase:
+            return {"execution_id": execution_id, "status": "RECORDED", "report_schema": schema,
+                    **self._goal_chaining_notice()}
         # Outside the lock, like the worker: a no-op unless a follow-up dispatch is due.
         next_execution = self.advance_meeting_clarification(execution_id)
         return {
@@ -422,4 +436,12 @@ class WorkspaceHub:
             "report_schema": schema,
             "next_execution": next_execution,
             "next_action": "Meeting Mode continues automatically; follow the task handoff.",
+        }
+
+    @staticmethod
+    def _goal_chaining_notice():
+        return {
+            "goal_managed": True,
+            "next_action": "The result was saved. The goal run handles the next step. Tell the user "
+                           "to return to Execution progress in the console for any further handoffs.",
         }

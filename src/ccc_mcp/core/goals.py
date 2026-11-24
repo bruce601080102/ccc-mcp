@@ -23,6 +23,7 @@ executor, a test process can need manual care, Windows and network file systems 
 and an older ccc-mcp sharing the same home is not covered by the host-test lease.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -49,8 +50,9 @@ from ..infra.errors import (
 )
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
+from .configuration import EFFORTS
 from .context import identifier
-from .flows import goal_blocker
+from .flows import goal_blocker, validated_steps
 from .goal_plan import (
     MAX_PHASES,
     DeliveryPMReport,
@@ -61,6 +63,7 @@ from .goal_plan import (
 )
 from .goal_repair import coverage
 from .host_test_run import child_identity, stop_process
+from .roles import AGENT_ROLES, ROLE_CATALOG
 
 REQUIREMENT_MAX = 20_000
 TITLE_MAX = 120
@@ -234,6 +237,148 @@ class GoalHub:
             ).fetchall()
             return [self._summary(conn, dict(row)) for row in rows]
 
+    def goal_role_settings(self, project_id, goal):
+        """Tools for this goal and the actual roles in its saved plan, for the console."""
+        row = self.store.one(
+            "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"])
+        )
+        saved = json.loads(row["role_settings"] or "{}")
+        project = self.get_project_settings(project_id)
+        plan = goal["plan"]
+        workflows, phase_teams, orders = {}, {}, {}
+        if plan:
+            version = self.store.one(
+                "SELECT team_snapshots,phase_team_snapshots FROM goal_plan_versions WHERE project_id=? AND goal_id=? "
+                "AND version=?", (project_id, goal["id"], plan["version"]),
+            )
+            snapshots = json.loads(version["team_snapshots"] or "{}")
+            catalog = None
+            edited = json.loads(version["phase_team_snapshots"] or "{}")
+            for phase in plan["plan"]["phases"]:
+                flow_id, phase_id = phase["workflow"], phase["id"]
+                group = f"{flow_id}/{phase_id}" if phase_id in edited else flow_id
+                if group in orders:
+                    phase_teams[phase_id] = orders[group]
+                    continue
+                flow = edited.get(phase_id) or snapshots.get(flow_id)
+                if flow is None:
+                    if catalog is None:
+                        catalog = {
+                            entry["id"]: entry for entry in self.workflow_catalog(project_id)["workflows"]
+                        }
+                    flow = catalog.get(flow_id)
+                    if flow is None:
+                        continue
+                roles, order = {}, []
+                for step in flow["steps"]:
+                    key = step.get("role_ref") or step["role"]
+                    if key not in roles:
+                        name, runtime = self.goal_step_runtime(project_id, step)
+                        roles[key] = {"id": key, "name": name or ROLE_CATALOG[step["role"]][1],
+                                      "custom": name is not None,
+                                      **{field: runtime[field] for field in ("provider", "model", "effort")}}
+                    order.append(roles[key])
+                workflows[group] = {"id": flow_id, "group": group, "name": flow["name"],
+                                    "builtin": flow["builtin"],
+                                    "phase": phase["title"] if phase_id in edited else None,
+                                    "roles": list(roles.values())}
+                phase_teams[phase_id] = order
+                orders[group] = order
+        return {
+            "planner": saved.get("planner"), "roles": saved.get("roles", {}),
+            "planner_default": project["roles"]["SA"]["provider"],
+            "planner_runtime": {
+                field: project["roles"]["SA"][field] for field in ("provider", "model", "effort")
+            },
+            "available_providers": {provider: sorted(levels) for provider, levels in EFFORTS.items()},
+            "workflows": list(workflows.values()), "phase_teams": phase_teams,
+            "test_command_configured": bool(project["test_command"]),
+            "project_writable": self.get_project_access(project_id)["mode"] == "read-write",
+            "git_baseline": self.goal_has_git_baseline(project_id) if plan and not goal["goal_run"] else None,
+        }
+
+    def goal_has_git_baseline(self, project_id):
+        """Implementation workers use HEAD to compare files before and after a phase."""
+        root = self.project(project_id)["root"]
+        try:
+            return self.git_revision(root) != "UNBORN"
+        except FileNotFoundError:
+            return False
+
+    def save_goal_role_settings(self, project_id, goal_id, changes):
+        self.project(project_id)
+        planner = self._validated_goal_tool(
+            changes.get("planner"), ("codex", "claude"),
+            "The planning tool must be Codex or Claude Code",
+        )
+        roles = changes.get("roles", {})
+        if not isinstance(roles, dict) or len(roles) > 144:
+            raise BridgeError("Invalid goal role settings")
+        overrides = {}
+        for key, value in roles.items():
+            overrides[key] = self._validated_goal_tool(
+                value, ("codex", "claude", "chatgpt"),
+                "A goal role's tool must be Codex, Claude Code or ChatGPT",
+            )
+            if key not in AGENT_ROLES:
+                self.get_custom_role(project_id, identifier(key))
+        with self.store.transaction() as conn:
+            goal = self._goal(conn, project_id, goal_id)
+            if goal["cancelled"] or conn.execute(
+                "SELECT 1 FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id),
+            ).fetchone():
+                raise BridgeError("Goal role settings are locked once the goal starts or is cancelled")
+            settings = json.loads(goal["role_settings"] or "{}")
+            if "planner" in changes:
+                settings["planner"] = planner
+            current = settings.setdefault("roles", {})
+            for key, value in overrides.items():
+                if value is None:
+                    current.pop(key, None)
+                else:
+                    current[key] = value
+            conn.execute(
+                "UPDATE goals SET role_settings=? WHERE project_id=? AND id=?",
+                (canonical(settings), project_id, goal_id),
+            )
+        return self.goal_role_settings(project_id, self.get_goal(project_id, goal_id))
+
+    @staticmethod
+    def goal_tool_provider(override):
+        return override.get("provider") if isinstance(override, dict) else override
+
+    def _validated_goal_tool(self, value, providers, provider_error):
+        if value is None:
+            return None
+        provider = self.goal_tool_provider(value)
+        if provider not in providers:
+            raise BridgeError(provider_error)
+        if isinstance(value, str):
+            return value
+        if value.keys() - {"provider", "model", "effort"}:
+            raise BridgeError("Unsupported goal model settings")
+        validated = self._validated_role("SA", provider, value.get("model"), value.get("effort"))
+        return {field: validated[field] for field in ("provider", "model", "effort")}
+
+    def goal_tool_runtime(self, configured, override):
+        """A tool-only selection keeps matching workflow defaults. An advanced edit sets both fields."""
+        runtime = self._resolve_settings(configured, self.goal_tool_provider(override) or "auto", None, None)
+        if isinstance(override, dict):
+            runtime.update(override)
+        return runtime
+
+    def goal_step_runtime(self, project_id, step):
+        """The frozen role's display name and runtime, or its current defaults for old plans."""
+        if step.get("snapshot_id"):
+            snapshot = self.role_snapshot(project_id, step["snapshot_id"])
+            return snapshot["content"]["definition"]["name"], self.snapshot_agent_settings(snapshot)
+        if step.get("role_ref"):
+            role = self.get_custom_role(project_id, step["role_ref"])
+            return role["definition"]["name"], self._resolved_runtime(
+                project_id, step["role"], role["definition"]
+            )
+        return None, step.get("runtime") or self.resolve_agent_settings(project_id, step["role"])
+
     def get_goal(self, project_id, goal_id):
         """Everything about one goal, read as one consistent snapshot."""
         self.project(project_id)
@@ -292,9 +437,17 @@ class GoalHub:
                 "SELECT COUNT(*) FROM goal_plan_runs WHERE project_id=? AND goal_id=?",
                 (project_id, goal["id"]),
             ).fetchone()[0]
+            restarts = {
+                row["kind"]: json.loads(row["detail"]) for row in conn.execute(
+                    "SELECT kind,detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
+                    "('goal_restarted_from','goal_restart_prepared')", (project_id, goal["id"]),
+                )
+            }
         return {
             **summary,
             "requirement": goal["requirement"], "creator": goal["creator"],
+            "restarted_from": restarts.get("goal_restarted_from"),
+            "restart_draft_id": restarts.get("goal_restart_prepared", {}).get("goal_id"),
             "cancel_reason": goal["cancel_reason"],
             "plan": plan, "approval": approval, "versions": versions,
             "live_run": next((run for run in runs if run["status"] in LIVE), None),
@@ -316,6 +469,14 @@ class GoalHub:
         }
 
     # ---- creating and cancelling ------------------------------------------------------------
+
+    @staticmethod
+    def _next_goal_id(conn, project_id):
+        number = conn.execute(
+            "SELECT COALESCE(MAX(CAST(SUBSTR(id,6) AS INTEGER)),0)+1 FROM goals "
+            "WHERE project_id=? AND id LIKE 'GOAL-%'", (project_id,),
+        ).fetchone()[0]
+        return f"GOAL-{number:04d}"
 
     def create_goal(self, project_id, requirement, title=None, request_key=None):
         """Create a goal, once. Sending the same `request_key` and requirement again returns the
@@ -344,11 +505,7 @@ class GoalHub:
                     raise BridgeError("request_key was already used for a different requirement")
                 goal_id, created = existing["id"], False
             else:
-                number = conn.execute(
-                    "SELECT COALESCE(MAX(CAST(SUBSTR(id,6) AS INTEGER)),0)+1 FROM goals "
-                    "WHERE project_id=? AND id LIKE 'GOAL-%'", (project_id,),
-                ).fetchone()[0]
-                goal_id = f"GOAL-{number:04d}"
+                goal_id = self._next_goal_id(conn, project_id)
                 stamp = now()
                 conn.execute(
                     "INSERT INTO goals(project_id,id,title,requirement,request_key,creator,"
@@ -451,7 +608,11 @@ class GoalHub:
         return {**plan, "phases": phases}
 
     @staticmethod
-    def goal_plan_workflow(version, workflow):
+    def goal_plan_workflow(version, workflow, phase_id=None):
+        if phase_id and version.get("phase_team_snapshots"):
+            override = json.loads(version["phase_team_snapshots"]).get(phase_id)
+            if override and override["id"] == workflow:
+                return override
         snapshots = version.get("team_snapshots")
         return json.loads(snapshots).get(workflow) if snapshots else None
 
@@ -480,7 +641,7 @@ class GoalHub:
 
     def _commit_plan_version(
         self, conn, project_id, goal_id, model, *, source, author, based_on, expect_current,
-        change_request=None, message=None, run_id=None,
+        change_request=None, message=None, run_id=None, snapshots=None, phase_snapshots=None,
     ):
         """Store one validated plan as the next version. Raises VersionConflict, writing nothing, if
         the goal's current version is not the one the plan was made from."""
@@ -496,18 +657,25 @@ class GoalHub:
         text, digest = plan_content(model)
         version = goal["current_version"] + 1
         stamp = now()
-        snapshots = {
-            workflow: self.freeze_workflow(
-                conn, project_id, (workflow, "goal_plan", "Selected in the goal plan")
-            )
-            for workflow in dict.fromkeys(phase.workflow for phase in model.phases)
-        }
+        if snapshots is None:
+            snapshots = {
+                workflow: self.freeze_workflow(conn, project_id, (workflow, "goal_plan", "Selected in the goal plan"))
+                for workflow in dict.fromkeys(phase.workflow for phase in model.phases)
+            }
+        if phase_snapshots is None:
+            previous = conn.execute("SELECT phase_team_snapshots FROM goal_plan_versions WHERE project_id=? "
+                                    "AND goal_id=? AND version=?", (project_id, goal_id, based_on)).fetchone()
+            saved = json.loads(previous["phase_team_snapshots"] or "{}") if previous else {}
+            phase_snapshots = {phase.id: saved[phase.id] for phase in model.phases
+                               if phase.id in saved and saved[phase.id]["id"] == phase.workflow}
+        if phase_snapshots:
+            digest = hashlib.sha256(canonical({"plan": json.loads(text), "phase_teams": phase_snapshots}).encode()).hexdigest()
         conn.execute(
             "INSERT INTO goal_plan_versions(project_id,goal_id,version,content,sha256,source,"
-            "author,based_on,change_request,message,run_id,created,team_snapshots) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "author,based_on,change_request,message,run_id,created,team_snapshots,phase_team_snapshots) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (project_id, goal["id"], version, text, digest, source, canonical(author), based_on,
-             change_request, message, run_id, stamp, canonical(snapshots)),
+             change_request, message, run_id, stamp, canonical(snapshots), canonical(phase_snapshots)),
         )
         for ordinal, phase_id, title, depends_on, content in phase_rows(model):
             conn.execute(
@@ -528,6 +696,69 @@ class GoalHub:
              "run_id": run_id},
         )
         return version, digest
+
+    def save_goal_phase_team(self, project_id, goal_id, phase_id, base_version, steps):
+        """Save this phase's ordered roster in a new, unapproved plan version."""
+        self.project(project_id)
+        if type(base_version) is not int or base_version < 1:
+            raise BridgeError("base_version must be the current plan version")
+        identity = self._goal_actor()
+        with self.lock(project_id):
+            directory = {role["id"]: role["base_role"] for role in self.custom_role_directory(project_id)
+                         if role["status"] == "active"}
+            settings = self.get_project_settings(project_id)
+            with self.store.transaction() as conn:
+                goal = self._goal(conn, project_id, goal_id)
+                if goal["current_version"] != base_version:
+                    raise VersionConflict("The plan changed. Reopen the phase team editor.")
+                if goal["cancelled"] or conn.execute(
+                    "SELECT 1 FROM goal_phase_runs WHERE project_id=? AND goal_id=? UNION ALL "
+                    "SELECT 1 FROM goal_runs WHERE project_id=? AND goal_id=? LIMIT 1",
+                    (project_id, goal_id, project_id, goal_id),
+                ).fetchone():
+                    raise BridgeError("Start a new run draft to change the order of roles after execution starts.")
+                if conn.execute("SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? "
+                                "AND status IN ('QUEUED','RUNNING')", (project_id, goal_id)).fetchone():
+                    raise BridgeError("Wait for planning to finish before changing the phase team.")
+                version = dict(conn.execute("SELECT * FROM goal_plan_versions WHERE project_id=? AND goal_id=? "
+                                            "AND version=?", (project_id, goal_id, base_version)).fetchone())
+                plan = json.loads(version["content"])
+                phase = next((item for item in plan["phases"] if item["id"] == phase_id), None)
+                if not phase:
+                    raise BridgeError("Phase not found in this plan")
+                snapshots = json.loads(version["team_snapshots"] or "{}")
+                edited = json.loads(version["phase_team_snapshots"] or "{}")
+                key = phase["workflow"]
+                if not snapshots.get(key):
+                    snapshots[key] = self.freeze_workflow(conn, project_id, (key, "goal_plan", "Selected in the goal plan"))
+                current = edited.get(phase_id) or snapshots[key]
+                directory.update({step["role_ref"]: step["role"] for step in current["steps"] if step.get("role_ref")})
+                steps = validated_steps(steps, directory)
+                flow = {**current, "steps": steps}
+                if blocker := goal_blocker(flow):
+                    raise BridgeError(blocker)
+                if [(s["role"], s.get("role_ref")) for s in current["steps"]] == [
+                    (s["role"], s.get("role_ref")) for s in steps
+                ]:
+                    return {"version": base_version, "changed": False}
+                # Reordered roles keep the runtimes and trusted versions the user already reviewed.
+                pinned = {(s["role"], s.get("role_ref")): s for s in current["steps"]}
+                for index, step in enumerate(steps):
+                    original = pinned.get((step["role"], step.get("role_ref")))
+                    if original:
+                        steps[index] = original
+                    elif step.get("role_ref"):
+                        step["snapshot_id"] = self._snapshot_in(conn, project_id, step["role_ref"])
+                    else:
+                        step["runtime"] = settings["roles"][step["role"]]
+                edited[phase_id] = flow
+                model = validate_plan(plan, known_workflows={item["workflow"] for item in plan["phases"]})
+                next_version, _ = self._commit_plan_version(
+                    conn, project_id, goal_id, model, source="manual", author={"kind": "manual", "identity": identity},
+                    based_on=base_version, expect_current=base_version, message="Updated the phase role order.",
+                    snapshots=snapshots, phase_snapshots=edited,
+                )
+        return {"version": next_version, "changed": True}
 
     def import_goal_plan(self, project_id, goal_id, plan, base_version, note=""):
         """Store a plan written elsewhere (for example drafted in a ChatGPT conversation) as a new
@@ -567,14 +798,16 @@ class GoalHub:
         return {
             "goal_id": goal["id"], "version": plan["version"], "sha256": plan["sha256"],
             "challenge": approval_challenge(goal["id"], plan["version"]),
-            "description": self._approval_description(goal, self._configured_test_command(project_id)),
+            "description": self._approval_description(
+                goal, self._configured_test_command(project_id), self.goal_role_settings(project_id, goal)["phase_teams"],
+            ),
         }
 
     def _configured_test_command(self, project_id):
         return self.get_project_settings(project_id).get("test_command")
 
     @staticmethod
-    def _approval_description(goal, test_command=None):
+    def _approval_description(goal, test_command=None, phase_teams=None):
         plan = goal["plan"]
         lines = [f"Approve the plan for {goal['id']}: {goal['title']}",
                  f"Version {plan['version']}  sha256 {plan['sha256']}", "",
@@ -582,6 +815,8 @@ class GoalHub:
         for index, phase in enumerate(plan["plan"]["phases"], 1):
             after = f" (after {', '.join(phase['depends_on'])})" if phase["depends_on"] else ""
             lines.append(f"  {index}. [{phase['id']}] {phase['title']}{after}")
+            if roles := (phase_teams or {}).get(phase["id"]):
+                lines.append("     Roles: " + " → ".join(role["name"] for role in roles))
         # Who will decide each criterion, said before the person approves: the host's configured test
         # command decides only the criteria whose command is exactly that command; every other
         # criterion is left to the person, whatever the plan says about it.
@@ -668,16 +903,19 @@ class GoalHub:
 
     # ---- the Delivery PM ----------------------------------------------------------------------
 
-    def _planning_settings(self, project_id, provider, adapter):
+    def _planning_settings(self, project_id, provider, adapter, *, override=None):
+        if provider and provider != self.goal_tool_provider(override):
+            override = provider
         if adapter == "fake":
-            return {"provider": provider or "codex", "model": None, "effort": None,
-                    "quota_fallback": None}
-        settings = self.resolve_agent_settings(project_id, "SA", provider or "auto")
+            defaults = {"provider": "codex", "model": None, "effort": None, "quota_fallback": None}
+            return self.goal_tool_runtime(defaults, override)
+        defaults = self.get_project_settings(project_id)["roles"]["SA"]
+        settings = self.goal_tool_runtime(defaults, override)
         if settings["provider"] == "chatgpt":
             raise BridgeError(
                 "The Delivery PM runs on the Codex or Claude Code CLI. This project's analyst is "
                 "ChatGPT in a browser, which this program cannot start. Choose Codex or Claude "
-                "Code, or import a plan written elsewhere."
+                "Code under Goal planning on the Tasks page, or import a plan written elsewhere."
             )
         if settings["provider"] not in ADAPTERS:
             raise BridgeError(f"No adapter for provider {settings['provider']!r}")
@@ -714,13 +952,18 @@ class GoalHub:
         if change_request is not None and str(change_request).strip():
             request = _clean(change_request, "Change request", REQUEST_MAX)
             reject_secrets(request)
-        settings = self._planning_settings(project_id, provider, adapter)
+        with self.store.connect() as conn:
+            goal = self._goal(conn, project_id, goal_id)
+        planner = json.loads(goal["role_settings"] or "{}").get("planner")
+        settings = self._planning_settings(project_id, provider, adapter, override=planner)
         self.recover_planning_runs(project_id)
         actor = self._goal_actor()
         with self.store.transaction() as conn:
             goal = self._goal(conn, project_id, goal_id)
             if goal["cancelled"]:
                 raise BridgeError("The goal was cancelled")
+            if json.loads(goal["role_settings"] or "{}").get("planner") != planner:
+                raise BridgeError("The plan or goal role settings changed. Review them and try again.")
             self._refuse_while_phase_open(conn, project_id, goal["id"])
             if base_version is None:
                 base_version = goal["current_version"]

@@ -397,7 +397,7 @@ CREATE TRIGGER IF NOT EXISTS goals_version_forward_only
 CREATE TRIGGER IF NOT EXISTS goals_cancel_is_final
  BEFORE UPDATE OF cancelled, cancel_reason ON goals WHEN OLD.cancelled IS NOT NULL
  BEGIN SELECT RAISE(ABORT, 'A cancelled goal stays cancelled'); END;
--- One immutable row per plan version. The hash is over the canonical plan, and it is what an approval binds to.
+-- One immutable row per plan version. An approval binds to its hash, which covers the plan and any edited phase teams.
 CREATE TABLE IF NOT EXISTS goal_plan_versions (
  project_id TEXT NOT NULL, goal_id TEXT NOT NULL, version INTEGER NOT NULL,
  content TEXT NOT NULL, sha256 TEXT NOT NULL,
@@ -651,11 +651,12 @@ ADDED_COLUMNS = {
     ),
     # Stage C: how a phase run came about (a plan phase or an integration fix), the context it was
     # handed, and the goal run that started it. NULL for runs started by hand in Stage B.
-    "goal_phase_runs": ("kind", "synthetic", "handoff", "goal_run_id"),
+    "goal_phase_runs": ("kind", "synthetic", "handoff", "goal_run_id", "team_snapshot"),
     # The name a person gave a goal in the console or in chat. `title` (the name it was created
     # with) never changes; the page shows display_title when there is one.
-    "goals": ("display_title",),
-    "goal_plan_versions": ("team_snapshots",),
+    "goals": ("display_title", "role_settings"),
+    "goal_runs": ("role_overrides", "allow_chatgpt"),
+    "goal_plan_versions": ("team_snapshots", "phase_team_snapshots"),
 }
 
 # Objects that refer to the added columns, so they can only be created once the columns exist.
@@ -682,6 +683,9 @@ AGENT_EXECUTION_IDENTITY_TRIGGER = (
     f"agent_executions BEGIN {_IDENTITY_CHECKS} END"
 )
 COLUMN_SCHEMA = f"""
+CREATE TRIGGER IF NOT EXISTS goal_run_tools_fixed
+ BEFORE UPDATE OF role_overrides, allow_chatgpt ON goal_runs
+ BEGIN SELECT RAISE(ABORT, 'A goal run''s role settings cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS goal_phase_runs_binding_fixed
  BEFORE UPDATE OF kind, synthetic, handoff, goal_run_id ON goal_phase_runs
  BEGIN SELECT RAISE(ABORT, 'What a phase run was started with cannot change'); END;

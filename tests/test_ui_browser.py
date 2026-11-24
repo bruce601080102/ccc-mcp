@@ -18,8 +18,10 @@ import uvicorn
 
 pytest.importorskip("aiohttp", reason="the browser driver needs aiohttp (pip install -e '.[dev]')")
 from browser_driver import Browser, find_chrome, free_port  # noqa: E402
+from phase_support import drive_goal, plan_dict, scripted_test
 from test_goal_planner import good_plan
 
+from ccc_mcp.infra.errors import BridgeError
 from ccc_mcp.interfaces.web import create_app
 from ccc_mcp.service import CCCMCP
 
@@ -136,6 +138,206 @@ def test_a_goal_page_keeps_typed_text_focus_selection_and_open_sections(env):
     assert page.eval("return document.querySelector('details.goal-versions').open;") is True
     assert "(2)" in page.eval("return document.querySelector('details.goal-versions summary').textContent;")
     page.close()
+
+
+def test_approval_guides_the_user_through_setup_and_into_execution(env, monkeypatch):
+    bg = env["bg"]
+    project = "goal-setup"
+    root = env["repos"] / project
+    root.mkdir()
+    bg.register_project(root, project)
+    bg.authorize_project_web(project, project)
+    bg.configure_role(project, "SA", "codex")
+    bg.configure_role(project, "SD", "chatgpt")
+    goal = bg.create_goal(project, "Add a testable change to the project")
+    gid = goal["id"]
+    bg.import_goal_plan(project, gid, good_plan(1), 0)
+    monkeypatch.setattr("ccc_mcp.core.goals.native_executable", lambda provider: provider)
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", lambda refresh=False: {
+        "codex": {"source": "cli", "models": [
+            {"id": "test-model", "label": "Test model", "efforts": ["low", "high"]},
+        ], "efforts": ["low", "medium", "high"], "defaults": {}},
+    })
+
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.send("Emulation.setDeviceMetricsOverride", width=375, height=812,
+                  deviceScaleFactor=1, mobile=False)
+        page.wait_for("document.getElementById('goal-approve')")
+        page.eval("document.getElementById('goal-review-plan').click();")
+        assert page.eval("return document.activeElement.id === 'goal-plan-heading';")
+        page.eval("document.getElementById('goal-return-to-review').click();")
+        assert page.eval("return document.activeElement.id === 'goal-approve';")
+        page.eval(f"""
+          document.getElementById('goal-approve').click();
+          document.getElementById('mf-0').value = 'APPROVE {gid} v1';
+          document.getElementById('modal-confirm').click();
+        """)
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.activeElement.id === 'goal-execution-heading'")
+        assert page.eval("return document.getElementById('goalrun-start').disabled;")
+        assert page.eval("return document.getElementById('goal-test-setup') !== null;")
+        assert page.eval("return document.querySelector('.goal-launch').compareDocumentPosition("
+                         "document.getElementById('goal-plan-details')) & Node.DOCUMENT_POSITION_FOLLOWING;")
+
+        page.eval("window.startButton = document.getElementById('goalrun-start');")
+        assert page.eval("return document.querySelectorAll('.goal-setup-checks .is-done').length === 2;")
+        assert bg.get_project_settings(project)["roles"]["SD"]["provider"] == "chatgpt"
+        page.eval("document.getElementById('goal-phase-tools').open = true;"
+                  "const tool = document.querySelector('[data-goal-role=SD]');"
+                  "tool.value = 'codex'; tool.dispatchEvent(new Event('change'));")
+        page.wait_for("document.querySelector('[data-goal-model-role=SD]')")
+        page.eval("document.getElementById('goal-phase-tools').open = true;"
+                  "document.querySelector('[data-goal-model-role=SD]').click();")
+        page.wait_for("document.getElementById('goal-edit-model')")
+        page.eval("const model = document.getElementById('goal-edit-model');"
+                  "model.value = 'test-model'; model.dispatchEvent(new Event('change'));")
+        assert page.eval("return Array.from(document.getElementById('goal-edit-effort').options, o => o.value);"
+                         ) == ["", "low", "high"]
+        page.eval("document.getElementById('goal-edit-effort').value = 'high';"
+                  "document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.querySelector('[data-key=goal-tool-role-SD]').textContent.includes('test-model')")
+        saved = bg.goal_role_settings(project, bg.get_goal(project, gid))["roles"]["SD"]
+        assert saved == {"provider": "codex", "model": "test-model", "effort": "high"}
+        page.eval(
+                  "document.getElementById('goal-return-to-setup').click();")
+        assert page.eval("return document.activeElement.id === 'goal-execution-heading';")
+        page.eval("document.getElementById('goal-fill-test').click();")
+        assert page.eval("return document.getElementById('goal-test-command').value;") == "python -m pytest -q"
+        page.eval("document.getElementById('goal-test-setup').requestSubmit();")
+        page.wait_for("document.activeElement.id === 'goal-current-step' && "
+                      "document.getElementById('goal-check-git')")
+        assert page.eval("return window.startButton.disabled;")
+        page.eval("document.getElementById('goal-check-git').click();")
+        page.wait_for("document.getElementById('goal-launch-feedback').textContent.includes('還沒有 Git 提交')")
+        with pytest.raises(BridgeError, match="initial Git commit"):
+            bg.start_goal_run(project, gid, adapter="real", spawn=False)
+        assert bg.get_goal(project, gid)["goal_run"] is None
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                        "commit", "--allow-empty", "-q", "-m", "initial baseline"], check=True)
+        page.eval("document.getElementById('goal-check-git')?.click();")
+        page.wait_for("!document.getElementById('goalrun-start').disabled")
+        assert page.eval("return window.startButton === document.getElementById('goalrun-start');")
+        assert page.eval("return document.querySelectorAll('.goal-current-step').length === 1 && "
+                         "!document.getElementById('goal-check-git');")
+        page.eval("const tool = document.querySelector('[data-goal-role=SD]');"
+                  "tool.value = 'chatgpt'; tool.dispatchEvent(new Event('change'));")
+        page.wait_for("document.querySelector('.goal-current-step').textContent.includes('使用 ChatGPT 協作執行') && "
+                      "!document.getElementById('goalrun-start').disabled")
+        assert bg.goal_role_settings(project, bg.get_goal(project, gid))["roles"]["SD"] == "chatgpt"
+        page.eval("const tool = document.querySelector('[data-goal-role=SA]');"
+                  "tool.value = 'chatgpt'; tool.dispatchEvent(new Event('change'));")
+        page.wait_for("document.querySelector('.goal-current-step').textContent.includes('系統分析師') && "
+                      "!document.getElementById('goalrun-start').disabled")
+        assert bg.get_goal(project, gid)["goal_run"] is None
+        page.eval("document.getElementById('goalrun-start').click();")
+        page.wait_for("document.getElementById('modal-confirm')")
+        assert page.eval("return document.getElementById('modal-overlay').textContent.includes('ChatGPT');")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.activeElement.id === 'goal-run-heading'")
+        run = bg.get_goal(project, gid)["goal_run"]
+        assert run["status"] == "RUNNING"
+        bg.run_goal_worker(run["id"])
+        page.wait_for("document.getElementById('goalrun-copy-handoff')")
+        assert page.eval("return document.querySelector('.goalrun-handoff').textContent.includes('系統分析師');")
+        page.eval("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (text) => {window.copied = text;}}});"
+                  "document.getElementById('goalrun-copy-handoff').click();")
+        handoff = bg.get_goal_run(project, run["id"])["chatgpt_handoff"]
+        page.wait_for(f"window.copied?.includes({handoff['execution_id']!r})")
+    finally:
+        page.close()
+
+
+def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_phase(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=1)
+    plan["phases"][0]["workflow"] = "full"
+    goal = bg.create_goal(project, "Exercise the review gate status")
+    gid = goal["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="AR:revision", spawn=False)
+    bg.pause_goal_run(project, run["id"])
+
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('[data-grun-act=resume]')")
+        page.eval("""
+          const fetch = window.fetch;
+          window.fetch = async (url, options) => {
+            if (String(url).endsWith('/resume')) await new Promise((resolve) => { window.continueResume = resolve; });
+            return fetch(url, options);
+          };
+          document.querySelector('[data-grun-act=resume]').click();
+          document.getElementById('modal-confirm').click();
+        """)
+        page.wait_for("document.getElementById('modal-confirm').textContent.includes('正在重新檢查') && "
+                      "document.getElementById('modal-confirm').disabled")
+        page.eval("window.continueResume();")
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.querySelector('.goal-run .run-status-message').textContent.includes('已收到恢復請求')")
+        bg.step_goal_run(run["id"])
+        page.wait_for("document.querySelector('.goal-run .run-status-message').textContent.includes('已排入階段')")
+        assert drive_goal(bg, run["id"])["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+        page.wait_for("document.querySelector('.goal-run .run-review-finding')")
+        text = page.eval("return document.querySelector('.goal-run .run-status-summary').textContent;")
+        assert "Scripted blocking problem" in text and "專案測試尚未執行" in text
+        assert page.eval("return !document.querySelector('[data-grun-act=resume], [data-phase-act=resume]');")
+        assert page.eval("return !document.querySelector('.phase-run .phase-history').open && "
+                         "!document.querySelector('.phase-run .chat-post');")
+        page.eval("document.querySelector('[data-phase-act=revise-plan]').click();")
+        page.wait_for("document.getElementById('modal-overlay')")
+        assert page.eval("return document.querySelector('.modal h2').textContent.includes('修訂');")
+        page.eval("document.getElementById('modal-cancel').click();"
+                  "document.querySelector('[data-phase-act=cancel]').click();")
+        assert page.eval("return document.getElementById('modal-overlay').textContent.includes('結束整個目標執行');")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')")
+        bg.step_goal_run(run["id"])
+        page.wait_for("document.querySelector('.goal-run .run-status-message')?.textContent.includes('P1 已停止')")
+        for index, target in enumerate(("goal-plan-heading", "goal-approval-record-heading", "goal-setup-record-heading", "goal-run-heading")):
+            page.eval(f"""document.querySelector('[data-goal-step="{index}"]').click();""")
+            assert page.eval(f"return document.activeElement.id === '{target}';")
+        page.eval("document.getElementById('goal-restart-to-edit').click();")
+        assert page.eval("return document.querySelector('.modal h2').textContent === '重新開始';")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("document.getElementById('goal-review-heading')?.textContent.includes('檢查重跑計畫')")
+        assert page.eval("return document.querySelector('.goal-review .run-review-finding').textContent.includes('Scripted blocking problem');")
+        page.eval("document.getElementById('goal-open-revision').click();")
+        assert page.eval("return document.getElementById('goal-change').value.includes('Scripted blocking problem');")
+        new_id = bg.get_goal(project, gid)["restart_draft_id"]
+        assert bg.get_goal(project, new_id)["approval"] is None
+        page.eval("document.querySelector('[data-goal-edit-phase=P1]').click();")
+        page.wait_for("document.getElementById('wf-steps')")
+        page.eval("""
+          document.querySelector('#wf-steps li[data-i="2"] [data-down]').click();
+          const role = document.querySelector('#wf-steps li[data-i="2"] [data-pick]');
+          role.value = 'SW';
+          role.dispatchEvent(new Event('change', {bubbles: true}));
+          document.getElementById('modal-confirm').click();
+        """)
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.getElementById('goal-plan-heading').textContent.includes('2')")
+        ordered = bg.goal_role_settings(project, bg.get_goal(project, new_id))["phase_teams"]["P1"]
+        assert [item["id"] for item in ordered][:4] == ["SA", "SD", "SW", "AR"]
+        page.eval(f"document.getElementById('goal-approve').click();"
+                  f"document.getElementById('mf-0').value = 'APPROVE {new_id} v2';"
+                  "document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay') && document.getElementById('goalrun-start')")
+    finally:
+        page.close()
 
 
 def test_chat_does_not_snatch_the_scroll_position_and_a_lost_connection_repeats_nothing(env):
@@ -413,7 +615,7 @@ def test_traditional_chinese_main_pages_and_imported_role_confirmation(env):
     page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('核准')")
     assert "計畫" in page.eval("return document.querySelector('.modal .body').textContent;")
     page.eval("const phrase = document.querySelector('#mf-0'); phrase.value = phrase.placeholder;"
-              "document.querySelector('#mf-1').checked = false; document.querySelector('#modal-confirm').click();")
+              "document.querySelector('#modal-confirm').click();")
     page.wait_for("document.querySelector('#toast')?.textContent === '計畫已核准。'")
     page.wait_for("!document.querySelector('#modal-overlay')")
     task = bg.create_task(project, "檢查工作紀錄")["id"]

@@ -173,7 +173,7 @@ def validated_steps(steps, custom_roles=None):
             if role not in (None, custom_roles[role_ref]):
                 raise BridgeError(f"{role_ref} is based on {custom_roles[role_ref]}, not {role}")
             role = custom_roles[role_ref]
-        if role not in AGENT_ROLES:
+        if not isinstance(role, str) or role not in AGENT_ROLES:
             raise BridgeError(f"Unknown role in workflow: {role!r}")
         validated.append(
             {"role": role, "role_ref": role_ref} if role_ref is not None else {"role": role}

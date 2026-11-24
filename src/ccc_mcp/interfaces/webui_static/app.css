@@ -1052,16 +1052,114 @@ tr:last-child td { border-bottom: none; }
 .goal-verify { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; font-size: 12px; }
 .goal-budget { margin-top: 14px; font-size: 12px; }
 .goal-actions { display: grid; gap: 10px; max-width: 850px; margin: 0 auto 20px; }
+.goal-tools { padding: 16px 0; border-block: 1px solid var(--border); }
+.goal-tools h2, .goal-tools p { margin: 0; }
+.goal-tool-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.goal-tool-field > span { flex: 0 1 180px; overflow-wrap: anywhere; }
+.goal-tool-field > select { min-width: 0; max-width: 100%; }
+.goal-role-group { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.goal-role-group legend { margin: 0 0 8px; padding: 0; font-weight: 650; }
+.goal-role-group + .goal-role-group { margin-top: 8px; }
+.goal-role-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 8px 0; border-block-start: 1px solid var(--rule); }
+.goal-role-row > .goal-tool-field { flex: 1 1 310px; min-width: 0; }
+.goal-model-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.goal-model-settings small { overflow-wrap: anywhere; }
+.goal-model-settings .btn { min-height: 36px; }
+.goal-journey {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 850px;
+  gap: 4px; margin: 0 auto 16px; padding: 0; list-style: none;
+}
+.goal-journey li {
+  min-width: 0;
+  border-bottom: 2px solid var(--border); color: var(--muted); font-weight: 600;
+}
+.goal-journey-link { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 6px 8px;
+  border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.goal-journey-link:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.goal-journey-link:disabled { opacity: .65; cursor: default; }
+.goal-phase-order { display: flex; flex-wrap: wrap; gap: 6px 28px; padding-inline-start: 24px; margin-block: 8px 12px; }
+.goal-phase-order li { padding-inline-start: 2px; }
+.goal-journey li.is-current { border-color: var(--accent); color: var(--text); }
+.goal-journey-number {
+  display: inline-grid; place-items: center; flex: 0 0 24px; height: 24px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 50%;
+}
+.goal-journey .is-done .goal-journey-number { background: var(--pill-positive-bg); color: var(--pill-positive-ink); }
+.goal-journey .is-current .goal-journey-number { background: var(--accent-bg); border-color: var(--accent); color: var(--text); }
+.goal-launch {
+  gap: 0; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-card); overflow-wrap: anywhere;
+}
+.goal-launch-header, .goal-review { padding: clamp(16px, 3vw, 24px); }
+.goal-launch-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.goal-launch-header h2, .goal-review h2, .goal-current-step h3 { margin: 0; }
+.goal-launch-header h2 { font-size: clamp(20px, 3vw, 24px); }
+.goal-launch-header p, .goal-review p { margin: 6px 0 0; color: var(--muted); }
+.goal-launch-header .btn { min-height: 44px; justify-content: center; font-weight: 650; }
+.goal-launch-header .btn:disabled { background: var(--raised); border-color: var(--control); color: var(--muted); opacity: 1; }
+.goal-review .goal-buttons { margin-top: 16px; }
+.goal-launch-feedback { margin: 0; padding: 10px 24px; background: var(--accent-bg); color: var(--text); }
+.goal-launch-feedback:empty { display: none; }
+.goal-launch-body { display: grid; grid-template-columns: minmax(0, 214px) minmax(0, 1fr); border-top: 1px solid var(--border); }
+.goal-setup-checks { margin: 0; padding: 16px 12px; list-style: none; background: var(--raised); }
+.goal-setup-checks li {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+  gap: 2px 8px; margin: 0 0 3px; padding: 7px 9px; border-radius: var(--radius-control);
+}
+.goal-setup-checks li.is-next { background: var(--accent-bg); color: var(--text); font-weight: 650; }
+.goal-check-status { color: var(--muted); font-size: 12px; font-weight: 600; }
+.goal-setup-checks .is-done .goal-check-status { color: var(--pill-positive-ink); }
+.goal-setup-checks .is-next .goal-check-status { color: var(--accent); }
+.goal-current-step { display: grid; align-content: start; gap: 10px; min-width: 0; padding: clamp(16px, 3vw, 24px); }
+.goal-current-step p { margin: 0; max-width: 62ch; }
+.goal-current-step h3 { font-size: 17px; }
+.goal-current-step .btn, .goal-step-form input { min-height: 44px; }
+.goalrun-handoff { border: 1px solid var(--border); border-radius: 12px; margin-block: 14px; }
+.goalrun-handoff textarea { width: 100%; }
+.goal-step-form { display: grid; gap: 8px; }
+.goal-git-steps { display: grid; gap: 5px; margin: 0; padding-inline-start: 22px; }
+.goal-launch > .goal-role-details { padding: 12px clamp(16px, 3vw, 24px); border-top: 1px solid var(--border); }
+.goal-page-details { max-width: 850px; margin: 0 auto 12px; border-block-start: 1px solid var(--border); }
+.goal-page-details > summary, .goal-role-details > summary { min-height: 44px; padding-block: 12px; font-weight: 600; cursor: pointer; }
+.goal-page-details > .goal-tools { border-top: 0; }
+.goal-inline-error { color: var(--pill-negative-ink); }
+.goal-setup-form, .goal-suggested-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.goal-setup-form input { flex: 1 1 180px; min-width: 0; }
+.goal-suggested-test code { overflow-wrap: anywhere; }
+.goal-role-details[open] > :not(summary) { margin-top: 12px; }
+.goal-revision { display: grid; gap: 8px; }
+#goal-revision[open] > .goal-revision { margin-top: 10px; }
+#goal-execution-heading, #goal-current-step, #goalrun-start, #goal-planner-provider,
+#goal-plan-heading, #goal-run-heading, #goal-change { scroll-margin-top: 88px; }
+@media (max-width: 680px) {
+  .goal-journey-link { gap: 4px; padding-inline: 3px; font-size: 13px; }
+  .goal-journey-number { flex-basis: 21px; height: 21px; }
+  .goal-launch-header .btn { width: 100%; }
+  .goal-launch-body { grid-template-columns: minmax(0, 1fr); }
+  .goal-setup-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 8px; }
+  .goal-setup-checks li { align-content: start; flex-direction: column; align-items: start; }
+}
+@media (max-width: 420px) {
+  .goal-step-form input { flex-basis: 100%; }
+}
 .goal-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
 .goal-buttons.end { justify-content: flex-end; }
 .goal-working { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--accent-bg); }
-.goal-ready { margin: 0; padding: 10px 14px; border: 1px solid var(--pill-positive-bg); border-radius: 10px; background: var(--pill-positive-bg); color: var(--pill-positive-ink); }
 .goal-versions, .goal-advanced { max-width: 850px; margin: 0 auto 12px; font-size: 12px; color: var(--muted); }
 .goal-advanced dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; }
 .goal-advanced dd { margin: 0; overflow-wrap: anywhere; }
 /* Phase runs (Stage B): one phase told as a conversation, with the limits and the evidence under it. */
 .phase-run { margin-top: 18px; }
-.phase-run h2 small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.run-status-summary { display: grid; gap: 10px; margin-block: 12px; padding: 14px 16px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); background: var(--raised); overflow-wrap: anywhere; scroll-margin-top: 28px; }
+.run-status-summary p { margin: 0; }
+.run-status-summary p + p { margin-top: 6px; }
+.run-status-message { font-size: 15px; font-weight: 650; }
+.run-review-finding { padding-block-start: 10px; border-top: 1px solid var(--border); }
+.run-review-finding ul { margin: 6px 0; padding-inline-start: 1.35em; }
+.phase-history { margin-block: 14px; }
+.phase-history > summary { cursor: pointer; }
+.modal-error { margin-top: 8px; color: var(--negative); }
 .phase-thread { margin: 10px 0 14px; }
 .phase-code { margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); font-size: 12px; }
 .phase-quote { margin: 4px 0 0; padding: 4px 8px; border-left: 3px solid var(--border); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -1073,9 +1171,7 @@ tr:last-child td { border-bottom: none; }
 .goal-phase-run { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .phase-evidence h4 { margin: 12px 0 4px; font-size: 12px; }
 @media (max-width: 640px) { .phase-run { padding: 14px; } .phase-meter { grid-template-columns: 1fr; } }
-.goalrun-headline { margin: 6px 0 12px; font-size: 15px; }
 .goalrun-verification { margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
-.goalrun-start { margin-top: 18px; }
 .goalrun-phases .goal-phase { gap: 6px; }
 
 /* ---- Tasks: work groups and single tasks ------------------------------------------------------ */

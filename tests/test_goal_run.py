@@ -247,6 +247,39 @@ def test_cancelling_the_goal_ends_the_phase_and_dispatches_nothing_more(env, tmp
     assert env.cancel_goal_run("demo", run["id"])["status"] == "CANCELLED"   # again: nothing happens
 
 
+def test_review_before_development_explains_the_block_and_stopping_it_ends_the_goal(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    plan["phases"][0]["workflow"] = "full"
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="AR:revision")
+    waiting = drive_goal(env, run["id"])
+    assert waiting["reason"] == "PRE_IMPLEMENTATION_REVIEW", waiting
+    assert waiting["actions"] == ["revise", "cancel"]
+    phase_id = waiting["phases"][0]["phase_run_id"]
+    phase = env.get_phase_run("demo", phase_id)
+    assert phase["review_blocker"] == {"role": "AR", "findings": ["Scripted blocking problem"]}
+    assert phase["host_test"] is None and phase["budget"]["attempts"]["used"] == 0
+    assert [execution["role"] for execution in phase["executions"]] == ["SA", "SD", "AR"]
+    with pytest.raises(BridgeError, match="Review requested changes"):
+        env.resume_goal_run("demo", run["id"], spawn=False)
+
+    # Runs saved by an earlier build used the missing test as the stop reason.
+    env.store.execute("UPDATE goal_phase_runs SET reason='ENVIRONMENT_BLOCKED',detail=? WHERE id=?",
+                      (json.dumps({"failure": "host_test_not_run"}), phase_id))
+    env.store.execute("UPDATE goal_runs SET reason='PHASE_NEEDS_PERSON' WHERE id=?", (run["id"],))
+    assert "resume" not in env.get_goal_run("demo", run["id"])["actions"]
+    with pytest.raises(BridgeError, match="Review requested changes"):
+        env.resume_phase_run("demo", phase_id, spawn=False)
+
+    env.cancel_phase_run("demo", phase_id)
+    env.step_goal_run(run["id"])
+    stopped = env.get_goal_run("demo", run["id"])
+    assert stopped["status"] == "FAILED" and stopped["reason"] == "PHASE_CANCELLED"
+    assert stopped["detail"]["phase_id"] == "P1" and stopped["actions"] == []
+    assert stopped["budget"]["dispatches"]["used"] == 3
+    assert not any(event["kind"] == "goal_run_resumed" for event in stopped["events"])
+
+
 def test_cancelling_between_phases_means_the_next_phase_never_gets_a_task(env, tmp_path, monkeypatch):
     command, plan = two_phases(tmp_path)
     goal = make_ready_goal(env, command, plan=plan)

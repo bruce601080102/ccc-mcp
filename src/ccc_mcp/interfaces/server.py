@@ -783,6 +783,8 @@ def create_server(
             )
 
         async def finish_meeting_mode_submission(project_id, result, wait_seconds):
+            if result.get("goal_managed"):
+                return result
             task_id = await call(bridge.project_workstream_task, project_id)
             result["workflow"] = await call(bridge.wait_for_task, project_id, task_id, wait_seconds)
             result["meeting_mode_notice"] = result["workflow"]["meeting_mode_notice"]

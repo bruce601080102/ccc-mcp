@@ -2,9 +2,9 @@
 
 Goal 的計畫核准後，你可以一次啟動來**執行整個 Goal**。Goal 執行會依相依關係允許的順序，一次一個替你啟動各個 Phase。每個 Phase 的執行方式如[第 16 章](16-phase-runner.md)所述（既有 Workflow 引擎裡的一個普通 Task、計畫保存的角色與服務設定快照、Review Gate、Host Test、Delivery PM 的修正迴圈）。某個 Phase 通過後，Goal 執行會把經過記錄下來、把下一個 Phase 需要的脈絡交給它、再啟動它。所有 Phase 都通過後，**會對整個專案重新測試**，才算 Goal 完成。
 
-你不必再複製 Prompt、貼回結果，也不必手動建立下一階段的 Task。
+在目標頁面按 **開始執行**。階段角色可以混用 Codex、Claude Code 和 ChatGPT。輪到 ChatGPT 時，「執行進度」會顯示角色和接手指令。將指令貼到已選取 ccc-mcp 連線的 ChatGPT 對話。ChatGPT 回傳結果後，目標會接著執行。等待接手的時間不計入執行分鐘數。
 
-使用方式：在 Goal 頁面按 **執行整個 Goal**，或執行 `ccc-mcp goal run GOAL-0001 [--wait]`。English：[docs/en/17-goal-run.md](../en/17-goal-run.md)。
+若每個階段角色都用本機 CLI，也能用 `ccc-mcp goal run GOAL-0001 [--wait]` 啟動。 [English](../en/17-goal-run.md)
 
 ## 誰讓它持續前進（說「自主」之前先讀這段）
 
@@ -18,7 +18,7 @@ Goal 的計畫核准後，你可以一次啟動來**執行整個 Goal**。Goal �
 
 ## 事前必須成立的條件
 
-第 16 章對計畫中**每一個** Phase 的要求，並且在**任何東西開始前**就全部檢查，免得中途為了本來就能預知的原因停下：計畫版本由人核准（針對那個確切版本與雜湊）、專案已授權寫入、已明確設定測試指令、每個 Phase 的 Workflow 是有開發步驟的 Step Workflow、沒有角色需要 ChatGPT 瀏覽器分頁。一個專案同一時間只能跑一個 Goal（它們共用檔案）；Goal 執行擁有這個 Goal 時，也不能手動啟動 Phase。
+啟動前會確認計畫的確切版本與雜湊都已核准、專案已授權寫入、有 Git 起始版本及明確的測試指令，而且每個階段的工作流都有開發者步驟。若有 ChatGPT 角色，請從目標頁面啟用協作執行。規劃和修正由使用本機 CLI 的交付協調者負責。一個專案同一時間只能跑一個 Goal（它們共用檔案）；Goal 執行擁有這個 Goal 時，也不能手動啟動 Phase。
 
 ## 發生什麼事
 
@@ -84,8 +84,7 @@ Commit、Push、Reset、Rebase、Release、Deploy 或 Publish。放寬 Provider 
 * **沒有使用過任何真實模型。** 以上都是用腳本化的 CLI 取代 Codex 與 Claude 示範的（真實的 adapter、真實的 worker、真實的 git 專案與真實的 Host Test，但沒有 Provider）。
 * Windows、網路檔案系統、多台機器共用同一個 home 都未驗證；同一個 home 上的舊版 ccc-mcp 不受 Host Test 租約保護。
 * 沒有控制台也沒有 `goal run-recover` 時，所有行程都中止的執行會一直等待。
-* 一個 Goal 最多只有一次執行。已結束（通過、用盡上限、失敗或被停止）的執行不能再啟動；等待你處理的執行可以恢復。已結束的 Phase 不能在同一個 Goal 再跑，整合修正每個計畫版本最多一次。
+* 一個 Goal 保留一次執行紀錄。執行結束後，可以在原頁按「重新開始」，帶入原需求、計畫和角色設定。核准草稿後，重跑會使用專案目前的檔案。執行暫停時，可用「恢復」繼續。整合修正每個計畫版本最多一次。
 * 時間是牆上時鐘：最終驗證進行中監督者被殺掉的話，那段時間在執行被重新接手前仍會持續計算。
-* 由瀏覽器中的 ChatGPT 擔任的角色需要互動式任務。自動執行階段或目標時，每個角色皆須使用本機 CLI。
 * 受保護路徑清單與最終檢查是防護，不是沙箱：請看 diff。
 * 有 Goal 執行的專案，`clear_project_history` 與專案打包匯出會被拒絕。

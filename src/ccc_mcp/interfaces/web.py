@@ -1333,8 +1333,19 @@ async def goal_rename(request: Request):
 @endpoint
 async def goal_get(request: Request):
     bridge = bridge_of(request)
+    project_id = request.path_params["project_id"]
+    goal = await run(bridge.get_goal, project_id, request.path_params["goal_id"])
+    goal["role_settings"] = await run(bridge.goal_role_settings, project_id, goal)
+    return JSONResponse(goal)
+
+
+@endpoint
+async def goal_save_role_settings(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "planner", "roles")
     return JSONResponse(await run(
-        bridge.get_goal, request.path_params["project_id"], request.path_params["goal_id"]
+        bridge.save_goal_role_settings, request.path_params["project_id"],
+        request.path_params["goal_id"], body,
     ))
 
 
@@ -1381,6 +1392,25 @@ async def goal_approve(request: Request):
     return JSONResponse(await run(
         bridge.approve_goal_web, request.path_params["project_id"],
         request.path_params["goal_id"], version, body.get("sha256", ""), body.get("confirm", ""),
+    ))
+
+
+@endpoint(conflict_status=409)
+async def goal_phase_team(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "base_version", "steps")
+    return JSONResponse(await run(
+        bridge.save_goal_phase_team, request.path_params["project_id"], request.path_params["goal_id"],
+        request.path_params["phase_id"], body.get("base_version"), body.get("steps"),
+    ))
+
+
+@endpoint
+async def goal_restart(request: Request):
+    bridge = bridge_of(request)
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge.prepare_goal_restart, request.path_params["project_id"], request.path_params["goal_id"],
     ))
 
 
@@ -1469,12 +1499,15 @@ async def phase_runs_recover(request: Request):
 @endpoint
 async def goal_run_start(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "pm_provider")
+    body = _only(await _body(request), "pm_provider", "allow_chatgpt")
     if body.get("pm_provider") not in (None, "codex", "claude"):
         raise BridgeError("pm_provider must be codex or claude")
+    allow_chatgpt = body.get("allow_chatgpt", False)
+    if not isinstance(allow_chatgpt, bool):
+        raise BridgeError("allow_chatgpt must be a boolean")
     return JSONResponse(await run(
         bridge.start_goal_run, request.path_params["project_id"], request.path_params["goal_id"],
-        adapter="real", pm_provider=body.get("pm_provider"),
+        adapter="real", pm_provider=body.get("pm_provider"), allow_chatgpt=allow_chatgpt,
     ))
 
 
@@ -1652,12 +1685,16 @@ ROUTES = [
     Route("/api/projects/{project_id}/work/goals", work_start, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/rename", goal_rename, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
+          methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/plan", goal_plan, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/plan/cancel", goal_plan_cancel,
           methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/import", goal_import, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/approve", goal_approve, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/cancel", goal_cancel, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/restart", goal_restart, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/phases/{phase_id}/team", goal_phase_team, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/run", goal_run_start, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/recover", goal_runs_recover, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}", goal_run_get, methods=["GET"]),

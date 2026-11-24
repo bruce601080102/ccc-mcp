@@ -73,9 +73,20 @@ window.cccTeam = function (ctx) {
   // ---- models and effort levels, read from the installed CLIs ------------------------------------------
   // null: not asked yet; false: the console could not ask; otherwise {codex: {...}, claude: {...}}.
   let catalog = null;
-  let catalogLoading = false;
+  let catalogRequest = null;
   const CUSTOM = "__custom__";
   const providerInfo = (provider) => (catalog && catalog[provider]) || null;
+
+  function loadModelCatalog() {
+    if (catalog !== null) return Promise.resolve();
+    if (!catalogRequest) {
+      catalogRequest = api("/provider-models")
+        .then((answer) => { catalog = answer.providers; })
+        .catch(() => { catalog = false; })
+        .finally(() => { catalogRequest = null; });
+    }
+    return catalogRequest;
+  }
 
   // Effort levels this provider (and, when the CLI says so, this model) accepts.
   function effortsFor(overview, provider, model) {
@@ -122,7 +133,7 @@ window.cccTeam = function (ctx) {
     const info = providerInfo(provider);
     const models = (info && info.models) || [];
     if (!models.length) {
-      return `<input type="text" data-field="model" value="${esc(value)}" placeholder="${defaultModel(provider) || T("Provider default")}" />`
+      return `<input type="text" data-field="model" value="${esc(value)}" placeholder="${esc(defaultModel(provider) || UI.translate("Provider default"))}" />`
         + `<small class="team-model-note">${T(catalog === null ? "Reading the model list…" : "No model list available. Type a model name, or leave it on the default.")}</small>`;
     }
     const known = models.some((m) => m.id === value);
@@ -374,12 +385,8 @@ window.cccTeam = function (ctx) {
       readFields();
       repaint(overview, working);
     };
-    if (catalog === null && !catalogLoading) {
-      catalogLoading = true;
-      api("/provider-models")
-        .then((answer) => { catalog = answer.providers; })
-        .catch(() => { catalog = false; })
-        .finally(() => { catalogLoading = false; document.getElementById("team-card")?.refreshCatalog?.(); });
+    if (catalog === null) {
+      loadModelCatalog().then(() => { if (card.isConnected) card.refreshCatalog(); });
     }
     card.oninput = (event) => {
       if (event.target.matches("#team-workflow, [data-field=provider]")) return;
@@ -543,6 +550,60 @@ window.cccTeam = function (ctx) {
     return overlay;
   }
 
+  function editModelSettings(name, availableProviders, runtime, onSave) {
+    const { provider, model, effort } = runtime;
+    const overview = { available_providers: availableProviders };
+    const overlay = dialog("Model and thinking level", `
+      <p data-no-i18n>${esc(name)} · ${esc(PROVIDER_LABEL[provider])}</p>
+      <p class="hint">${T("These settings are optional. Choose Default to use the AI tool’s own settings.")}</p>
+      <div id="goal-model-fields"><p role="status">${T("Reading the model list…")}</p></div>`,
+    async (modal) => onSave({
+      provider,
+      model: modelValue(modal) || null,
+      effort: modal.querySelector("#goal-edit-effort").value || null,
+    }));
+
+    const confirm = overlay.querySelector("#modal-confirm");
+    confirm.disabled = true;
+    loadModelCatalog().then(() => {
+      if (!overlay.isConnected) return;
+      const fields = overlay.querySelector("#goal-model-fields");
+      fields.innerHTML = `<div class="field">
+        <label for="goal-edit-model">${T("Model")}</label>
+        <div class="team-model-field">${modelField(overview, provider, model || "")}</div>
+      </div>
+      <label class="field" for="goal-edit-effort">${T("Thinking level")}
+        <select id="goal-edit-effort"></select>
+      </label>`;
+      const modelInput = fields.querySelector("[data-field=model]");
+      const custom = fields.querySelector("[data-field=model_custom]");
+      const effortInput = fields.querySelector("#goal-edit-effort");
+      modelInput.id = "goal-edit-model";
+      custom?.setAttribute("aria-label", UI.translate("Model name"));
+      const renderEffort = (selected) => {
+        effortInput.innerHTML = effortOptions(overview, provider, modelValue(fields), selected);
+        UI.localize(effortInput);
+      };
+      const modelChanged = () => {
+        const selected = effortInput.value;
+        const levels = effortsFor(overview, provider, modelValue(fields));
+        renderEffort(levels.includes(selected) ? selected : "");
+      };
+      modelInput.onchange = () => {
+        if (custom) {
+          custom.hidden = modelInput.value !== CUSTOM;
+          if (!custom.hidden) custom.focus();
+        }
+        modelChanged();
+      };
+      if (custom) custom.onchange = modelChanged;
+      renderEffort(effort);
+      UI.localize(fields);
+      confirm.disabled = false;
+      if (document.activeElement === overlay.querySelector("[role=dialog]")) modelInput.focus({ preventScroll: true });
+    });
+  }
+
   function roleOptions(overview, selected) {
     const builtin = Object.keys(ROLE_LABEL).filter((r) => (overview.editable.roles || {})[r]);
     const own = (overview.custom_roles || []).filter((r) => r.status === "active");
@@ -551,20 +612,30 @@ window.cccTeam = function (ctx) {
   }
 
   function workflowDialog(base, overview, existing, current, refresh, onConflict) {
-    const own = (overview.custom_roles || []).filter((r) => r.status === "active");
-    let steps = ((existing || current || { steps: [{ role: "SA" }, { role: "RD" }, { role: "REVIEW" }] }).steps).map((s) => s.role_ref || s.role);
+    const steps = (existing || current || { steps: [{ role: "SA" }, { role: "RD" }, { role: "REVIEW" }] }).steps;
     const name = existing ? existing.name : "";
-    const overlay = dialog(existing ? "Edit workflow" : "New workflow", `
-      <label class="field">${T("Name")}<input type="text" id="wf-name" maxlength="40" value="${esc(name)}" placeholder="${esc(UI.translate("For example: Careful release"))}" /></label>
-      <p class="hint">${T("Steps run from top to bottom. The first step must make something (analyst, designer or developer); reviewers check what came before.")}</p>
+    editWorkflowSteps(existing ? "Edit workflow" : "New workflow", overview, steps, {
+      intro: `<label class="field">${T("Name")}<input type="text" id="wf-name" maxlength="40" value="${esc(name)}" placeholder="${esc(UI.translate("For example: Careful release"))}" /></label>`,
+      onConflict,
+      save: async (payload, overlay) => {
+        const typed = overlay.querySelector("#wf-name").value.trim();
+        await api(`${base}/workflows`, { method: "POST", body: { steps: payload, name: typed || undefined,
+          id: existing?.id, revision: overview.team_revision, select: true } });
+        await refresh("#team-workflow", "Workflow saved.");
+      },
+    });
+  }
+
+  function editWorkflowSteps(title, overview, ordered, { intro, guidance, save, saveLabel, onConflict } = {}) {
+    const own = (overview.custom_roles || []).filter((r) => r.status === "active");
+    const steps = ordered.map((s) => s.role_ref || s.role);
+    const overlay = dialog(title, `${intro || ""}
+      <p class="hint">${T(guidance || "Steps run from top to bottom. The first step must make something (analyst, designer or developer); reviewers check what came before.")}</p>
       <ol class="team-wf-steps" id="wf-steps"></ol>
       <button type="button" class="btn small" id="wf-add">${T("Add a step")}</button>`, async () => {
-      const typed = document.getElementById("wf-name").value.trim();
       const payload = steps.map((v) => (own.some((r) => r.id === v) ? { role_ref: v } : { role: v }));
-      await api(`${base}/workflows`, { method: "POST", body: { steps: payload, name: typed || undefined,
-        id: existing?.id, revision: overview.team_revision, select: true } });
-      await refresh("#team-workflow", "Workflow saved.");
-    }, undefined, onConflict);
+      await save(payload, overlay);
+    }, saveLabel, onConflict);
     const list = overlay.querySelector("#wf-steps");
     const add = overlay.querySelector("#wf-add");
     const paint = () => {
@@ -700,5 +771,5 @@ window.cccTeam = function (ctx) {
     }
   }
 
-  return { html, bind, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
+  return { html, bind, editModelSettings, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
 };

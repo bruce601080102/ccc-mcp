@@ -130,7 +130,7 @@
     }
   });
 
-  function showModal({ title, body, fields, confirmLabel, cancelLabel, danger, onSubmit }) {
+  function showModal({ title, body, fields, confirmLabel, cancelLabel, pendingLabel, danger, onSubmit, onSuccess }) {
     closeModal();
     const overlay = document.createElement("div");
     overlay.id = "modal-overlay";
@@ -152,6 +152,7 @@
         <h2>${esc(title)}</h2>
         <div class="body">${esc(body)}</div>
         <div class="fields">${fieldsHtml}</div>
+        ${pendingLabel ? '<div class="modal-error" role="alert" hidden></div>' : ""}
         <div class="actions">
           <button class="btn" id="modal-cancel" type="button">${esc(cancelLabel || "Cancel")}</button>
           <button class="btn ${danger ? "danger" : "primary"}" id="modal-confirm" type="button">${esc(confirmLabel || "Confirm")}</button>
@@ -160,22 +161,35 @@
     `;
     mountModal(overlay);
     UI.localize(overlay);
-    overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
-    document.getElementById("modal-cancel").addEventListener("click", closeModal);
+    const cancel = overlay.querySelector("#modal-cancel");
+    overlay.addEventListener("click", (e) => { if (e.target === overlay && !cancel.disabled) closeModal(); });
+    cancel.addEventListener("click", closeModal);
     document.getElementById("modal-confirm").addEventListener("click", async () => {
       const confirm = document.getElementById("modal-confirm");
       if (confirm.disabled) return;
       const values = (fields || []).map((f, i) => f.type === "checkbox" ? document.getElementById("mf-" + i).checked : document.getElementById("mf-" + i).value);
       confirm.disabled = true;
       confirm.setAttribute("aria-busy", "true");
+      const error = overlay.querySelector(".modal-error");
+      if (error) error.hidden = true;
+      if (pendingLabel) {
+        cancel.disabled = true;
+        confirm.textContent = UI.translate(pendingLabel);
+      }
       try {
-        await onSubmit(values);
+        const result = await onSubmit(values);
         closeModal();
+        onSuccess?.(result);
       } catch (err) {
-        toast(err.message, true);
+        if (error) { error.hidden = false; error.textContent = err.message; }
+        else toast(err.message, true);
       } finally {
         confirm.disabled = false;
         confirm.removeAttribute("aria-busy");
+        if (pendingLabel) {
+          cancel.disabled = false;
+          confirm.textContent = UI.translate(confirmLabel || "Confirm");
+        }
       }
     });
     const first = overlay.querySelector("input");
@@ -2490,7 +2504,8 @@
   });
   const goalsView = window.cccGoals({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
-    morphContent, whenHtml, loadingView, errorView,
+    morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings,
+    editWorkflowSteps: teamUi.editWorkflowSteps,
   });
 
   function route() {

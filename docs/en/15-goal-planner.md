@@ -37,7 +37,9 @@ A person must do the parts only a person can: **approve** a plan (at this machin
 
 **Tasks** lists work groups and single tasks. Each group shows its plain-language headline, who is working, progress and a **Needs you** mark; open it to see the steps, each linked to the task that holds the conversation, host test and diff. The page updates in place: nothing reloads, what you are typing, where you scrolled and which groups are open are kept, and a lost connection keeps the last state on screen and retries.
 
-You can also describe work in the box at the top of the page. That calls the same function as `start_goal`, and also asks the configured planner (Codex or Claude Code) for a plan, so the only thing left for you is to read it and approve it. In the approval dialog, **Start working right after approving** is ticked by default: one typed phrase approves exactly that plan version and starts it. Untick it to approve without starting.
+You can describe work in the box at the top of the page. If the project already has a local planning tool, the console asks it to draft a plan. Open the goal and use **Goal planning** to choose a Delivery PM for that goal.
+
+After approval, the top of the goal page shows the run checklist and your next step. You can assign a tool to the remaining roles all at once or choose tools, models and thinking levels individually under **Tools for this goal's phases**. The model and thinking level are optional for both phase roles and the Delivery PM. The choices are saved with the run when it starts. When every check is complete, select **Start execution** in the same panel. Run progress appears on this page.
 
 ## Imported roles
 
@@ -61,7 +63,7 @@ Everything a model returns is **data**. It must pass strict validation (unique p
 
 ## The Delivery PM
 
-The Delivery PM is one read-only run of the **Codex or Claude Code CLI**, started only when you ask. One request is one model run: there is no retry loop, only one run may be live per goal, and a goal may use at most 10 planning runs. ChatGPT in a browser cannot be started from here; if that is the project's analyst you are told so, and you can import a plan written elsewhere (`ccc-mcp goal import`), which is labelled manual. Real agents follow the same rule as elsewhere: the project must be authorized, or `CCC_MCP_ENABLE_REAL_AGENTS=1` must be set.
+The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 10 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
 
 ## States
 

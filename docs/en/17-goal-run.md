@@ -2,9 +2,9 @@
 
 Once a goal's plan is approved you can run **the whole goal** with one start. The goal run starts the phases for you, one at a time, in the order their dependencies allow. Each phase is run the way [chapter 16](16-phase-runner.md) describes (an ordinary Task in the existing workflow engine, the role and provider snapshots saved with the plan, the Review Gate, the host test, the Delivery PM's repair loop). When a phase passes, the goal run writes down what happened, hands the next phase what it needs, and starts it. When every phase has passed, the **whole project is tested again** before the goal is called done.
 
-You no longer copy prompts, paste results back, or create the next Task by hand.
+Select **Start execution** on the goal page. Phase roles can use any combination of Codex, Claude Code and ChatGPT. When a ChatGPT role is ready, **Execution progress** shows its handoff prompt. Paste the prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal continues when ChatGPT submits its result. Time spent waiting for a handoff is excluded from the run’s time limit.
 
-Use it from the goal's page (**Run the whole goal**) or with `ccc-mcp goal run GOAL-0001 [--wait]`. Chinese: [docs/ch/17-goal-run.md](../ch/17-goal-run.md).
+If all phase roles use local CLI tools, you can also start with `ccc-mcp goal run GOAL-0001 [--wait]`. [繁體中文](../ch/17-goal-run.md)
 
 ## Who keeps it moving (read this before calling it "autonomous")
 
@@ -18,7 +18,7 @@ It is **event driven, not a resident daemon**. Every change wakes a short `ccc_m
 
 ## What has to be true first
 
-Everything from chapter 16 for *every* phase of the plan, checked **before anything starts** so the run does not stop half way for a reason that was knowable: the plan version is approved by a person (for exactly that version and hash), the project is authorized for writes, an explicit test command is configured, every phase's workflow is a step workflow with a developer step, and no role needs a ChatGPT browser tab. Only one goal runs in a project at a time (they share the files), and a phase cannot be started by hand while a goal run owns the goal.
+Before starting, the console checks approval for the exact plan version and hash, project write access, a Git baseline and an explicit test command. Each phase must use a step workflow with a developer step. Use the goal page to start with ChatGPT roles. The Delivery PM runs on a local CLI for planning and repairs. Only one goal runs in a project at a time (they share the files), and a phase cannot be started by hand while a goal run owns the goal.
 
 ## What happens
 
@@ -84,8 +84,7 @@ Commit, push, reset, rebase, release, deploy or publish. Widen a provider's perm
 * **No real model has been exercised.** Everything above was shown with a scripted CLI standing in for Codex and Claude (the real adapters, the real worker, a real git project and a real host test, but no provider).
 * Windows, network file systems and several machines sharing one home are unverified; an older ccc-mcp on the same home is not covered by the host-test lease.
 * Without a console or `goal run-recover`, a run whose every process died waits.
-* A goal has at most one run. A run that ended (passed, exhausted, failed or stopped) cannot be started again; a run that is waiting for you can be resumed. A finished phase cannot be run again in the same goal, and the integration fix is limited to one per plan version.
+* Each goal keeps one run record. After a run ends, select **Start again** on its page to prepare a linked draft with the same request, plan and role settings. Approve the draft to start again with the project’s current files. Use **Resume** to continue a paused run. Each plan version allows one integration fix.
 * Time is wall-clock: if the supervisor is killed while the final verification runs, that time keeps counting until the run is picked up again.
-* Roles assigned to ChatGPT in the browser require an interactive task. Automated phase and goal runs need local CLI providers.
 * The protected-path list and the final checks are guards, not a sandbox: read the diff.
 * `clear_project_history` and project-bundle export are refused for projects with goal runs.

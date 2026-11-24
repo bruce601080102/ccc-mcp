@@ -25,6 +25,9 @@ window.cccPhases = function (ctx) {
   const GATE = { PASS: "positive", NEEDS_REVISION: "negative", REJECT: "negative" };
 
   const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "claude" ? "Claude Code" : agent || "");
+  const roleName = (role) => UI.translate({ SA: "System Analyst", SD: "System Designer", RD: "Developer",
+    "SD/RD": "Developer", AR: "Adversarial Reviewer", SR: "Specification Reviewer",
+    SEC: "Security Reviewer", REVIEW: "Code Reviewer", QA: "Quality Assurance" }[role] || role);
   const pill = (tone, label) => `<span class="pill ${tone}">${T(label)}</span>`;
   const runPill = (status) => { const [tone, label] = RUN_STATE[status] || ["neutral", status]; return pill(tone, label); };
 
@@ -65,13 +68,14 @@ window.cccPhases = function (ctx) {
 
   function storyHtml(run) {
     const max = run.budget.attempts.max;
-    const builders = run.executions.filter((e) => (e.role === "RD" || e.role === "SD/RD") && !e.fallback_from);
+    const builders = run.executions.filter((e) => e.implementation && !e.fallback_from);
     const parts = [notice(`${T("Phase")} <span class="mono">${esc(run.phase_id)}</span> ${run.goal_run_id ? T("was started by the goal run.") : T("was started by you.")}`, run.created)];
     run.attempts.forEach((att) => {
       const dev = builders[att.number - 1];
+      if (!dev) return;
       const evidence = att.evidence || {};
       const files = evidence.changed_files || [];
-      const who = dev ? agentName(dev.agent) + " · " + dev.role : UI.translate("Developer");
+      const who = agentName(dev.agent) + " · " + roleName(dev.role);
       parts.push(post(who, "DEV",
         `<p>${T("Attempt")} ${esc(att.number)} / ${esc(max)}${att.kind === "REPAIR" ? ` · ${T("a repair")}` : ""}</p>${files.length
           ? `<p>${T("Changed files")}: <code class="mono">${files.map(esc).join(", ")}</code></p>`
@@ -88,10 +92,7 @@ window.cccPhases = function (ctx) {
       run.repairs.filter((r) => r.after_attempt === att.number).forEach((repair) => parts.push(pmPost(repair, run)));
     });
     if (run.gates && run.gates.length) {
-      parts.push(notice(run.gates.map((g) => `${esc(g.role)}: ${pill(GATE[g.verdict] || "neutral", g.verdict === "PASS" ? "Passed" : "Sent back")}`).join(" · "), null));
-    }
-    if (run.active_execution) {
-      parts.push(notice(`${esc(agentName(run.active_execution.agent))} · ${esc(run.active_execution.role)} ${T("is working now.")}`, run.active_execution.created));
+      parts.push(notice(run.gates.map((g) => `${esc(roleName(g.role))} ${pill(GATE[g.verdict] || "neutral", g.verdict === "PASS" ? "Passed" : "Sent back")}`).join(" · "), null));
     }
     const closing = {
       PASSED: "The phase passed: the host test passed, the review passed and nothing protected was touched.",
@@ -99,7 +100,6 @@ window.cccPhases = function (ctx) {
     }[run.status];
     if (closing) parts.push(notice(T(closing), run.finished || run.updated));
     else if (run.status === "EXHAUSTED") parts.push(notice(`${T("Stopped.")} ${T(run.reason_text || "A limit was reached.")}`, run.finished, true));
-    else if (run.status === "NEEDS_HUMAN") parts.push(notice(`${T(run.reason_text || "A person is needed.")}`, run.updated, true));
     else if (run.status === "PAUSED") parts.push(notice(T("Paused."), run.updated));
     else if (run.status === "CANCELLED") parts.push(notice(T("You stopped this phase."), run.finished));
     return `<section class="chat-thread phase-thread">${parts.join("")}</section>`;
@@ -116,7 +116,7 @@ window.cccPhases = function (ctx) {
   function budgetHtml(run) {
     const b = run.budget;
     return `<div class="phase-budget">
-      ${meter("Attempts", b.attempts.used, b.attempts.max)}
+      ${meter("Development attempts used", b.attempts.used, b.attempts.max)}
       ${meter("Agent runs", b.dispatches.used, b.dispatches.max)}
       ${meter("Minutes", b.minutes.used, b.minutes.max)}
       <p class="muted">${T("These limits are enforced by the program. Resuming never adds to them.")}</p></div>`;
@@ -146,22 +146,52 @@ window.cccPhases = function (ctx) {
       buttons.push(`<button class="btn primary" data-phase-act="resume" type="button">${T("Resume")}</button>`);
     }
     if (run.status === "AWAITING_ACCEPTANCE") buttons.push(`<button class="btn primary" data-phase-act="accept" type="button">${T("Review and accept")}</button>`);
+    if (run.reason === "PRE_IMPLEMENTATION_REVIEW") buttons.push(`<button class="btn primary" data-phase-act="revise-plan" type="button">${T("Go to plan revision")}</button>`);
     if (run.stalled) buttons.push(`<button class="btn" data-phase-act="recover" type="button">${T("Pick this up again")}</button>`);
-    buttons.push(`<button class="btn danger small" data-phase-act="cancel" type="button">${T("Stop this phase")}</button>`);
+    buttons.push(`<button class="btn danger small" data-phase-act="cancel" type="button">${T(run.goal_run_id ? "Stop phase and end goal run" : "Stop this phase")}</button>`);
     return `<div class="goal-buttons">${buttons.join("")}</div>
       ${run.stalled ? `<p class="muted">${T("Nothing has moved for a while and no process is working on it.")}</p>` : ""}`;
   }
 
+  function statusHtml(run) {
+    const active = run.active_execution;
+    const review = run.review_blocker;
+    const lastResume = [...run.events].reverse().find((event) => event.kind === "phase_run_resumed");
+    const resumedWork = lastResume && run.executions.some((execution) => execution.created >= lastResume.created);
+    let current = run.reason_text;
+    if (run.status === "CANCELLED" && !current) current = "This phase has ended. No further steps will run.";
+    if (run.status === "PASSED") current = "The phase passed: the host test passed, the review passed and nothing protected was touched.";
+    if (run.status === "AWAITING_ACCEPTANCE") current = "The tests passed. The remaining criteria can only be judged by you.";
+    if (ACTIVE.includes(run.status)) {
+      current = run.stalled ? "No worker is currently active. Pick this up again to check for unfinished work."
+        : run.host_test_running ? "The project test is running."
+        : active ? (active.status === "QUEUED" ? "Waiting for the assigned role to start." : "The assigned role is running.")
+        : run.repairs.some((repair) => repair.status === "RUNNING") ? "The Delivery PM is reviewing the evidence."
+        : lastResume && !resumedWork ? "Resume requested. Checking where work can continue."
+        : "Preparing the next step.";
+    }
+    const previous = run.executions.filter((execution) => ["SUCCEEDED", "FAILED", "CANCELLED"].includes(execution.status)).at(-1);
+    return `<div class="run-status-summary" id="phase-status-${esc(run.id)}" tabindex="-1">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        ${current ? `<p class="run-status-message">${T(current)}</p>` : ""}
+        ${active ? `<p>${esc(roleName(active.role))} · ${esc(agentName(active.agent))}</p>` : ""}
+        ${!ACTIVE.includes(run.status) && lastResume && !resumedWork ? `<p class="muted">${T("The last resume did not start a new agent run.")}</p>` : ""}
+      </div>
+      ${review ? `<div class="run-review-finding">
+        <strong>${T("Changes requested by {role}").replace("{role}", esc(roleName(review.role)))}</strong>
+        ${review.findings?.length ? `<ul>${review.findings.map((finding) => `<li data-no-i18n>${esc(finding)}</li>`).join("")}</ul>` : ""}
+        <p>${T("Development did not start. The project test did not run.")}</p>
+      </div>` : previous && !active ? `<p class="muted">${T("Last agent result: {role} · {status}")
+        .replace("{role}", esc(roleName(previous.role))).replace("{status}", T(previous.status === "SUCCEEDED" ? "Finished" : previous.status))}</p>` : ""}
+    </div>`;
+  }
+
   function panelHtml(run) {
     return `<section class="goal-plan phase-run" data-run="${esc(run.id)}">
-      <h2>${T("Phase")} <span class="mono">${esc(run.phase_id)}</span> ${runPill(run.status)}
-        <small>${T("Attempt")} ${esc(Math.max(run.attempts.length, 1))} / ${esc(run.budget.attempts.max)}</small></h2>
-      ${storyHtml(run)}
+      <h2>${T("Phase")} <span class="mono">${esc(run.phase_id)}</span> ${runPill(run.status)}</h2>
+      ${statusHtml(run)}
       ${controlsHtml(run)}
-      ${budgetHtml(run)}
-      <p class="muted">${run.goal_run_id
-        ? T("This phase belongs to a goal run. The next phase starts by itself when this one passes.")
-        : T("Only this phase runs. The next phase is never started automatically.")}</p>
+      <details class="phase-history"><summary>${T("Execution history")}</summary>${storyHtml(run)}${budgetHtml(run)}</details>
       ${evidenceHtml(run)}</section>`;
   }
 
@@ -178,7 +208,7 @@ window.cccPhases = function (ctx) {
   function signature(runs) {
     return JSON.stringify(runs.map((r) => [r.id, r.status, r.reason, r.attempts.length,
       r.repairs.map((x) => x.status + (x.restart_execution_id || "")).join(), r.executions.map((e) => e.status).join(),
-      r.budget.dispatches.used, r.stalled, r.events.length]));
+      r.budget.dispatches.used, r.stalled, r.host_test_running, r.events.length]));
   }
 
   function anyActive(runs) { return runs.some((r) => ACTIVE.includes(r.status)); }
@@ -186,7 +216,7 @@ window.cccPhases = function (ctx) {
   // ---- buttons ------------------------------------------------------------------------------------
 
   function bind(root, env) {
-    const { goal, project, reload } = env;
+    const { project, reload, focusSection } = env;
     const base = `/projects/${encodeURIComponent(project)}`;
     const send = async (url, body) => {
       try { await api(url, { method: "POST", body: body || {} }); }
@@ -196,7 +226,7 @@ window.cccPhases = function (ctx) {
     root.querySelectorAll("[data-phase-show]").forEach((button) => {
       click(button, () => {
         const panel = root.querySelector(`[data-run="${CSS.escape(button.dataset.phaseShow)}"]`);
-        if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (panel) focusSection(`phase-status-${panel.dataset.run}`);
       });
     });
     root.querySelectorAll("[data-run]").forEach((panel) => {
@@ -207,24 +237,33 @@ window.cccPhases = function (ctx) {
         click(button, () => {
           const act = button.dataset.phaseAct;
           if (act === "pause") send(url("pause"));
+          else if (act === "revise-plan") {
+            const revise = root.querySelector('[data-grun-act="revise"]');
+            if (revise) revise.click();
+            else if (run.goal_run_id) focusSection("goal-run-heading");
+            else focusSection("goal-change", "goal-revision");
+          }
           else if (act === "recover") send(`${base}/phase-runs/recover`);
           else if (act === "resume") {
             const protectedPaths = run.reason === "PROTECTED_PATH";
             showModal({
               title: "Resume this phase",
-              body: "It carries on from where it stopped. Nothing that already ran is run again, and no limit is raised.",
+              body: "The console will recheck the phase and show whether work can continue.",
               fields: [{ label: UI.translate("A note for the Delivery PM (optional)"), placeholder: "" },
                 ...(protectedPaths ? [{ label: UI.translate("Protected files were changed. Type protected-paths to continue anyway"), placeholder: "protected-paths" }] : [])],
-              confirmLabel: "Resume",
+              confirmLabel: "Resume", pendingLabel: "Rechecking execution…",
               onSubmit: async ([note, ack]) => {
                 await api(url("resume"), { method: "POST", body: { note: note || "", acknowledge: protectedPaths ? ack : undefined } });
-                await reload();
+                return await reload();
               },
+              onSuccess: (loaded) => { if (loaded) focusSection(`phase-status-${id}`); },
             });
           } else if (act === "cancel") {
+            const label = run.goal_run_id ? "Stop phase and end goal run" : "Stop this phase";
             showModal({
-              title: "Stop this phase", body: "The phase ends and its task is stopped. What was already written to the files stays.",
-              fields: [{ label: UI.translate("Reason (optional)"), placeholder: "" }], confirmLabel: "Stop this phase", danger: true,
+              title: label, body: run.goal_run_id ? "Stopping this phase ends the entire goal run. Files already written are kept."
+                : "The phase ends and its task is stopped. What was already written to the files stays.",
+              fields: [{ label: UI.translate("Reason (optional)"), placeholder: "" }], confirmLabel: label, danger: true,
               onSubmit: async ([reason]) => { await api(url("cancel"), { method: "POST", body: { reason } }); await reload(); },
             });
           } else if (act === "accept") {

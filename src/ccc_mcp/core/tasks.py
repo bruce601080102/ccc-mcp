@@ -331,6 +331,20 @@ def verification_summary(report, test_result, reverted, language):
     }
 
 
+def _read_chatgpt_handoff(project_id, language):
+    if language in {"zh-TW", "ch"}:
+        return (
+            f'先呼叫 bootstrap_project(project_id="{project_id}")，'
+            "在 pending_chatgpt_handoffs 找到 id 等於本次 execution_id 的項目，讀取它的 instruction 與 package。"
+            "再使用 list_workspace／read_workspace 讀取相關檔案，指定 root_id=worktree 與本次 execution_id。"
+        )
+    return (
+        f'Call bootstrap_project(project_id="{project_id}"). In pending_chatgpt_handoffs, '
+        "read the instruction and package for the entry whose id matches this execution_id. "
+        "Use list_workspace/read_workspace with root_id=worktree and this execution_id for files."
+    )
+
+
 def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
     """Prompt for the interactive ChatGPT side of Meeting Mode's SD/RD<->SA exchange."""
     role, execution_id, task_id = pending["role"], pending["id"], pending["task_id"]
@@ -353,7 +367,7 @@ def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
         return (
             f"請在這個 ChatGPT 對話接手 ccc-mcp 專案「{project_id}」任務 {task_id} 的 {role} 角色"
             f"（execution_id={execution_id}）：{what}。\n"
-            "1. 先呼叫 read_workspace／list_workspace 讀取這次派工的 context_package 與相關檔案。\n"
+            f"1. {_read_chatgpt_handoff(project_id, language)}\n"
             f"2. {rule}\n"
             f"3. 完成後呼叫 {tool}(project_id=\"{project_id}\", execution_id=\"{execution_id}\", "
             f"report={{{fields}}})。不要使用 submit_agent_report。\n"
@@ -375,8 +389,7 @@ def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
     return (
         f"In this ChatGPT conversation, take over the {role} role for ccc-mcp project "
         f"\"{project_id}\" task {task_id} (execution_id={execution_id}): {what}.\n"
-        "1. First call read_workspace/list_workspace to read this execution's context_package "
-        "and the relevant files.\n"
+        f"1. {_read_chatgpt_handoff(project_id, language)}\n"
         f"2. {rule}\n"
         f"3. Finish with {tool}(project_id=\"{project_id}\", execution_id=\"{execution_id}\", "
         f"report={{{fields}}}). Do not use submit_agent_report.\n"
@@ -385,8 +398,8 @@ def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
     )
 
 
-def chatgpt_handoff_prompt(project_id, pending, language):
-    text = _chatgpt_handoff_prompt_base(project_id, pending, language)
+def chatgpt_handoff_prompt(project_id, pending, language, *, goal_managed=False):
+    text = _chatgpt_handoff_prompt_base(project_id, pending, language, goal_managed=goal_managed)
     servers = sorted((pending.get("package") or {}).get("mcp_servers") or {})
     if not servers:
         return text
@@ -403,7 +416,7 @@ def chatgpt_handoff_prompt(project_id, pending, language):
     )
 
 
-def _chatgpt_handoff_prompt_base(project_id, pending, language):
+def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=False):
     """Paste-ready text for a human operator to hand this exact ChatGPT conversation
     (or a fresh one with the ccc-mcp connection selected) the pending interactive role.
 
@@ -418,6 +431,8 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language):
         return _meeting_mode_handoff_prompt(project_id, pending, language, schema)
     readonly = not writes_files(role, pending.get("options") or {}, schema)
     if language in {"zh-TW", "ch"}:
+        next_step = ("回傳報告後請讓使用者回到控制台查看執行進度，由目標安排下一步。" if goal_managed else
+                     "PM 整理並提交 ContextPatch 後，後端會自動接續。")
         write_step = (
             ""
             if readonly
@@ -427,13 +442,16 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language):
         return (
             f"請在這個 ChatGPT 對話接手 ccc-mcp 專案「{project_id}」任務 {task_id} 的 {role} 角色"
             f"（execution_id={execution_id}）。這是{'唯讀分析／審查' if readonly else '讀寫實作'}角色：\n"
-            f"1. 先呼叫 read_workspace／list_workspace 讀取這次派工的 context_package 與相關檔案。"
+            f"1. {_read_chatgpt_handoff(project_id, language)}"
             f"{write_step}\n"
             f"{'3' if write_step else '2'}. 完成後呼叫 submit_agent_report(project_id=\"{project_id}\", "
             f"execution_id=\"{execution_id}\", report={{summary, findings, risks, next_action, tests, "
-            "needs_revision})。不要宣稱已執行測試——主機會另外實際執行並記錄測試證據。\n"
-            "不要自行派出下一個角色；PM 整理並提交 ContextPatch 後，後端會自動接續。"
+            "needs_revision, context_updates, document})。主機會另外實際執行並記錄測試證據。\n"
+            f"不要自行派出下一個角色。{next_step}"
         )
+    next_step = ("After submitting the report, direct the user back to Execution progress in the console. "
+                 "The goal run handles the next step." if goal_managed else
+                 "The backend continues automatically once the PM refines and commits a ContextPatch.")
     write_step = (
         ""
         if readonly
@@ -444,14 +462,11 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language):
         f"In this ChatGPT conversation, take over the {role} role for ccc-mcp project "
         f"\"{project_id}\" task {task_id} (execution_id={execution_id}). This is a "
         f"{'read-only analysis/review' if readonly else 'read-write implementation'} role:\n"
-        "1. First call read_workspace/list_workspace to read this execution's "
-        f"context_package and the relevant files.{write_step}\n"
+        f"1. {_read_chatgpt_handoff(project_id, language)}{write_step}\n"
         f"{3 if write_step else 2}. Finish with submit_agent_report(project_id=\"{project_id}\", "
         f"execution_id=\"{execution_id}\", report={{summary, findings, risks, next_action, tests, "
-        "needs_revision}). Never claim tests were run yourself — the host runs and records them "
-        "separately.\n"
-        "Do not dispatch the next role yourself; the backend continues automatically once the PM "
-        "refines and commits a ContextPatch."
+        "needs_revision, context_updates, document}). The host runs and records tests separately.\n"
+        f"Do not dispatch the next role yourself. {next_step}"
     )
 
 
@@ -825,10 +840,10 @@ class TaskHub:
             return None
         return pointer
 
-    def _clear_pending_dispatch(self, project_id, task_id):
+    def _clear_pending_dispatch(self, project_id, task_id, source_execution_id):
         self.store.execute(
-            "DELETE FROM pending_dispatch WHERE project_id=? AND task_id=?",
-            (project_id, task_id),
+            "DELETE FROM pending_dispatch WHERE project_id=? AND task_id=? AND source_execution_id=?",
+            (project_id, task_id, source_execution_id),
         )
 
     def _dispatch_or_adopt(
@@ -914,7 +929,11 @@ class TaskHub:
                     for role in roles]
         pairs = []
         for step in flow["steps"]:
-            if step.get("snapshot_id"):
+            if step.get("runtime_override"):
+                provider = step["runtime_override"]["provider"]
+            elif step.get("provider_override"):
+                provider = step["provider_override"]
+            elif step.get("snapshot_id"):
                 provider = self.role_snapshot(project_id, step["snapshot_id"])["content"][
                     "runtime"]["provider"]
             else:
@@ -1048,7 +1067,7 @@ class TaskHub:
             result["next_execution"] = self._start_implementation_or_clarification(
                 project_id, task_id, adapter, fake_scenario
             )
-            self._clear_pending_dispatch(project_id, task_id)
+            self._clear_pending_dispatch(project_id, task_id, pointer["source_execution_id"])
             return result
         role = pointer["role"]
         if role == "SA":
@@ -1082,7 +1101,7 @@ class TaskHub:
                     project_id, task_id, "SD/RD", instruction, adapter, fake_scenario
                 )
         # Only reached once every step above has actually succeeded.
-        self._clear_pending_dispatch(project_id, task_id)
+        self._clear_pending_dispatch(project_id, task_id, pointer["source_execution_id"])
         return result
 
     def advance_project(
@@ -1198,7 +1217,8 @@ class TaskHub:
         interactive_step = (
             row["adapter"] == "interactive"
             and in_flow
-            and row["role"] in INTERACTIVE_AUTO_ADVANCE_ROLES
+            and (row["role"] in INTERACTIVE_AUTO_ADVANCE_ROLES or
+                 self._assisted_phase_of_task(row["project_id"], row["task_id"]))
         )
         if row["adapter"] != "real" and not allow_fake and not interactive_step:
             return {"advanced": False, "reason": "Only real Agent executions auto-advance"}
@@ -1747,8 +1767,16 @@ class TaskHub:
             self.require_role_snapshot_trusted(project_id, role_snapshot)
             if snapshot["role_ref"] != role_ref or snapshot["base_role"] != role:
                 raise BridgeError("The role snapshot does not belong to this role")
-            settings = self.snapshot_agent_settings(snapshot, agent, model, effort)
             contract = self.check_snapshot_contract(project_id, task_id, snapshot, step_id)
+            flow = self._task_flow(project_id, task_id)
+            step = next((item for item in (flow or {}).get("steps", [])
+                         if item.get("step_id") == step_id), {})
+            if step.get("runtime_override"):
+                settings = self._resolve_settings(step["runtime_override"], agent, model, effort)
+            else:
+                if agent == "auto":
+                    agent = step.get("provider_override", agent)
+                settings = self.snapshot_agent_settings(snapshot, agent, model, effort)
             identity = {"role_ref": role_ref, "role_snapshot": role_snapshot, "step_id": step_id}
         else:
             settings = self._task_agent_settings(project_id, task_id, role, agent, model, effort)
@@ -1799,6 +1827,10 @@ class TaskHub:
         with self.lock(project_id):
             self.task(project_id, task_id)
             self._require_task_runnable(project_id, task_id)
+            if adapter == "real" and agent == "chatgpt":
+                phase = self._phase_run_of_task(project_id, task_id)
+                if phase and not (phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]):
+                    raise BridgeError("This phase was started without ChatGPT handoffs")
             # A Task a goal's phase run supervises obeys the goal's declared budget (a no-op for
             # every other Task).
             self._phase_dispatch_gate(
@@ -2337,7 +2369,9 @@ class TaskHub:
             result["expected_report_fields"] = _EXPECTED_FIELDS_BY_SCHEMA[
                 (pending.get("options") or {}).get("report_schema", "agent_report")
             ]
-            result["chatgpt_prompt"] = chatgpt_handoff_prompt(project_id, pending, language)
+            result["chatgpt_prompt"] = chatgpt_handoff_prompt(
+                project_id, pending, language, goal_managed=bool(self._assisted_phase_of_task(project_id, task_id)),
+            )
             result["next_action"] = (
                 "把 chatgpt_prompt 貼給任一個已選取 ccc-mcp 連線的 ChatGPT 對話。"
                 if zh

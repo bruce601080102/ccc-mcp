@@ -68,6 +68,7 @@ NOTE_MAX = 2000
 
 # reason code -> (what a person reads, can a person resume it)
 REASONS = {
+    "CHATGPT_HANDOFF": ("A role is waiting for a ChatGPT handoff.", False),
     "MANUAL_CRITERIA": ("The tests passed. Some acceptance criteria can only be judged by a person.", False),
     "PAUSED_BY_USER": ("Paused by a person.", True),
     "ATTEMPTS_EXHAUSTED": ("Every allowed attempt was used and the phase still does not pass.", False),
@@ -90,6 +91,8 @@ REASONS = {
     "PROTECTED_PATH": ("A change touched protected files (git, ccc-mcp, CI or test configuration).", True),
     "TASK_NEEDS_DECISION": ("The task is waiting for a decision that is not the runner's to make.", True),
     "PLAN_REVIEW_NEEDED": ("The analyst asked for a decision instead of giving a plan.", True),
+    "PRE_IMPLEMENTATION_REVIEW": ("Review requested changes before implementation could start.", False),
+    "SUPERSEDED_BY_PLAN_REVISION": ("This phase was stopped to revise the plan.", False),
     "TASK_STOPPED": ("The task was stopped outside the runner.", False),
     "EVIDENCE_MISSING": ("The task finished but the host test evidence does not support passing.", True),
 }
@@ -162,6 +165,26 @@ class PhaseHub(PhaseRepairMixin):
             else self.store.one(query, (project_id, task_id))
         )
         return dict(row) if row else None
+
+    def _assisted_phase_of_task(self, project_id, task_id):
+        phase = self._phase_run_of_task(project_id, task_id)
+        if phase and phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]:
+            return phase
+        return None
+
+    def _wait_for_phase_chatgpt(self, phase, execution):
+        return self._stop_for_person(phase["id"], "CHATGPT_HANDOFF", {
+            "execution_id": execution["id"], "role": execution["role_ref"] or execution["role"],
+        })
+
+    def _continue_phase_chatgpt_handoff(self, phase, execution_id):
+        # Only the report for this handoff can restart active time and wake the phase worker.
+        if self._set_status(
+            phase["id"], "RUNNING", expect=("NEEDS_HUMAN",), resume_to="HANDOVER",
+            kind="phase_run_resumed", detail={"was": "CHATGPT_HANDOFF", "execution_id": execution_id},
+            expect_handoff=execution_id,
+        ):
+            self.wake_phase_run(phase["id"])
 
     def _run_lock_path(self, run_id):
         path = self.home / "locks" / f"phaserun-{run_id}.lock"
@@ -315,7 +338,7 @@ class PhaseHub(PhaseRepairMixin):
 
     def _set_status(
         self, run_id, new, *, expect=None, reason=None, detail=None, resume_to=None,
-        kind=None, actor="system", extra=None,
+        kind=None, actor="system", extra=None, expect_handoff=None,
     ):
         """Move a run to `new` if it is still in one of the `expect` statuses; the one place a
         status changes. Wall-clock time is accounted for here: it runs while the run is STARTING
@@ -328,6 +351,9 @@ class PhaseHub(PhaseRepairMixin):
             if row["status"] == new or (expect and row["status"] not in expect):
                 return False
             if row["status"] in TERMINAL:
+                return False
+            if expect_handoff and (row["reason"] != "CHATGPT_HANDOFF" or
+                                   json.loads(row["detail"])["execution_id"] != expect_handoff):
                 return False
             seconds, since = row["active_seconds"] or 0.0, row["active_since"]
             if row["status"] in ACTIVE and since:
@@ -435,10 +461,25 @@ class PhaseHub(PhaseRepairMixin):
         phase = next(item for item in plan["phases"] if item["id"] == run["phase_id"])
         return dict(goal), dict(version), phase, plan
 
-    def check_phase_runnable(self, project_id, goal, phase, adapter, requirement=None, *, version=None):
+    def _with_goal_role_overrides(self, project_id, flow, overrides):
+        if not overrides:
+            return flow
+        steps = []
+        for step in flow["steps"]:
+            override = overrides.get(step.get("role_ref") or step["role"])
+            if override:
+                _, runtime = self.goal_step_runtime(project_id, step)
+                step = {**step, "runtime_override": self.goal_tool_runtime(runtime, override)}
+            steps.append(step)
+        return {**flow, "steps": steps}
+
+    def check_phase_runnable(
+        self, project_id, goal, phase, adapter, requirement=None, *, version=None, role_overrides=None,
+        allow_chatgpt=False,
+    ):
         """Everything that must be true for a phase to run, without creating anything: the project is
         authorized, a test command is configured, the workflow is a step workflow with a developer
-        step, and no role needs a person at a browser. Returns (access, test_command, flow id,
+        step, and browser roles require an assisted goal run. Returns (access, test_command, flow id,
         workflow choice, workflow catalog entry). Shared by a phase start and by a goal run's
         pre-flight, so the goal run refuses at the start, not half way through."""
         access = self.get_project_access(project_id)
@@ -458,7 +499,7 @@ class PhaseHub(PhaseRepairMixin):
         requirement = requirement or phase_requirement(goal, phase)
         flow_id = phase["workflow"]
         choice = (flow_id, "goal_plan", "Selected in the goal plan")
-        flow = self.goal_plan_workflow(version or {}, flow_id)
+        flow = self.goal_plan_workflow(version or {}, flow_id, phase.get("workflow_phase_id", phase["id"]))
         if flow is None:
             catalog = {entry["id"]: entry for entry in self.workflow_catalog(project_id)["workflows"]}
             flow = catalog.get(flow_id)
@@ -476,7 +517,12 @@ class PhaseHub(PhaseRepairMixin):
             if step.get("snapshot_id"):
                 self.require_role_snapshot_trusted(project_id, step["snapshot_id"])
         if adapter == "real":
-            self._require_unattended(project_id, flow)
+            if not allow_chatgpt:
+                self._require_unattended(
+                    project_id, self._with_goal_role_overrides(project_id, flow, role_overrides)
+                )
+            if not self.goal_has_git_baseline(project_id):
+                raise BridgeError("Create an initial Git commit in the project folder before starting a goal.")
         return access, test_command, flow_id, choice, flow
 
     def start_phase_run(
@@ -514,9 +560,17 @@ class PhaseHub(PhaseRepairMixin):
 
         goal, version, phase, plan, approval = self._approved_phase(
             project_id, goal_id, phase_id, synthetic)
+        saved = json.loads(goal["role_settings"] or "{}")
+        owner = self._goal_run(goal_run_id) if goal_run_id else None
+        if owner and (owner["project_id"], owner["goal_id"]) != (project_id, goal_id):
+            raise BridgeError("The phase does not belong to this goal run")
+        overrides = (
+            json.loads(owner["role_overrides"] or "{}") if owner else saved.get("roles", {})
+        )
         requirement = phase_requirement(goal, phase, handoff)
-        access, test_command, flow_id, choice, entry = self.check_phase_runnable(
-            project_id, goal, phase, adapter, requirement, version=version)
+        access, test_command, flow_id, choice, _ = self.check_phase_runnable(
+            project_id, goal, phase, adapter, requirement, version=version, role_overrides=overrides,
+            allow_chatgpt=bool(owner and owner["allow_chatgpt"]))
         if synthetic is None:
             for dependency in phase["depends_on"]:
                 done = self.store.one(
@@ -533,11 +587,12 @@ class PhaseHub(PhaseRepairMixin):
             raise BridgeError(
                 f"Phase {busy['phase_id']} of {busy['goal_id']} is still open; finish or cancel it first"
             )
-        pm = {"scenario": pm_scenario}
-        if adapter == "real":
-            pm = {**self._planning_settings(project_id, pm_provider, adapter)}
+        if owner:
+            pm = json.loads(owner["pm_settings"])
         else:
-            pm = {**self._planning_settings(project_id, pm_provider, adapter), **pm}
+            pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"))
+        if adapter == "fake":
+            pm = {**pm, "scenario": pm_scenario}
         if budget_override is not None:
             budget = dict(budget_override)
         else:
@@ -562,7 +617,7 @@ class PhaseHub(PhaseRepairMixin):
             self._record_run(
                 project_id, goal, phase, phase_id, version, approval, task_id, flow_id, requirement,
                 acceptance, adapter, fake_scenario, pm, pm_timeout, budget, criteria, test_command,
-                actor, stamp, run_id, access, choice, goal_run_id, handoff, synthetic)
+                actor, stamp, run_id, access, choice, goal_run_id, handoff, synthetic, overrides)
         except sqlite3.IntegrityError:
             # Another caller recorded this phase a moment ago: there is one run, and it is theirs.
             winner = self.store.one(
@@ -577,17 +632,19 @@ class PhaseHub(PhaseRepairMixin):
     def _record_run(
         self, project_id, goal, phase, phase_id, version, approval, task_id, flow_id, requirement,
         acceptance, adapter, fake_scenario, pm, pm_timeout, budget, criteria, test_command, actor,
-        stamp, run_id, access, choice, goal_run_id=None, handoff=None, synthetic=None,
+        stamp, run_id, access, choice, goal_run_id, handoff, synthetic, overrides,
     ):
         with self.store.transaction() as conn:
             # The goal's plan cannot move under a run, and the approval is checked again here, in
             # the transaction that records the run, so a plan edited a moment ago cannot slip by.
             current = conn.execute(
-                "SELECT current_version FROM goals WHERE project_id=? AND id=?",
+                "SELECT current_version,role_settings FROM goals WHERE project_id=? AND id=?",
                 (project_id, goal["id"]),
             ).fetchone()
             if current["current_version"] != version["version"]:
                 raise BridgeError("The plan changed while the phase was being started; try again")
+            if not goal_run_id and current["role_settings"] != goal["role_settings"]:
+                raise BridgeError("The plan or goal role settings changed. Review them and try again.")
             if conn.execute(
                 "SELECT 1 FROM tasks WHERE project_id=? AND id=?", (project_id, task_id)
             ).fetchone():
@@ -597,19 +654,25 @@ class PhaseHub(PhaseRepairMixin):
                     "SELECT status FROM goal_runs WHERE id=?", (goal_run_id,)).fetchone()
                 if not owner or owner["status"] not in ("RUNNING", "VERIFYING"):
                     raise BridgeError("The goal run is not running, so it starts no phase")
+            snapshot = None
+            if overrides:
+                flow = self.goal_plan_workflow(version, flow_id, phase.get("workflow_phase_id", phase_id))
+                if flow is None:
+                    flow = self.freeze_workflow(conn, project_id, choice)
+                snapshot = canonical(self._with_goal_role_overrides(project_id, flow, overrides))
             conn.execute(
                 "INSERT INTO goal_phase_runs(id,project_id,goal_id,phase_id,plan_version,plan_sha256,"
                 "approval_id,task_id,workflow_id,requirement_sha256,adapter,fake_scenario,pm_settings,"
                 "pm_timeout,budget,criteria,test_command,status,creator,created,updated,kind,"
-                "synthetic,handoff,goal_run_id) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'STARTING',?,?,?,?,?,?,?)",
+                "synthetic,handoff,goal_run_id,team_snapshot) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'STARTING',?,?,?,?,?,?,?,?)",
                 (run_id, project_id, goal["id"], phase_id, version["version"], version["sha256"],
                  approval["id"], task_id, flow_id,
                  hashlib.sha256(canonical([requirement, acceptance]).encode()).hexdigest(),
                  adapter, fake_scenario if adapter == "fake" else None, canonical(pm), pm_timeout,
                  canonical(budget), canonical(criteria), canonical(list(test_command)), actor,
                  stamp, stamp, "INTEGRATION" if synthetic else "PLAN",
-                 canonical(synthetic) if synthetic else None, handoff, goal_run_id),
+                 canonical(synthetic) if synthetic else None, handoff, goal_run_id, snapshot),
             )
             self._event(
                 conn, project_id, goal["id"], "phase_run_started", actor,
@@ -626,20 +689,13 @@ class PhaseHub(PhaseRepairMixin):
         """A role played by ChatGPT in a browser cannot run without a person, so a flow that
         contains one cannot be run by this."""
         for step in flow["steps"]:
-            if step.get("snapshot_id"):
-                snapshot = self.role_snapshot(project_id, step["snapshot_id"])
-                provider = self.snapshot_agent_settings(snapshot)["provider"]
-            elif step.get("role_ref"):
-                role = self.get_custom_role(project_id, step["role_ref"])
-                provider = self._resolved_runtime(project_id, step["role"], role["definition"])["provider"]
-            else:
-                provider = (step.get("runtime") or
-                            self.resolve_agent_settings(project_id, step["role"]))["provider"]
+            runtime = step.get("runtime_override") or self.goal_step_runtime(project_id, step)[1]
+            provider = runtime["provider"]
             if provider == "chatgpt":
                 raise BridgeError(
                     f"Role {step['role']} in the {flow['name']} workflow is played by ChatGPT in a "
                     "browser, which cannot run unattended. Choose Codex or Claude Code for it in "
-                    "AI team settings"
+                    "this goal's role settings"
                 )
 
     def _finish_start(self, run_id, requirement=None, acceptance=None):
@@ -651,7 +707,10 @@ class PhaseHub(PhaseRepairMixin):
         project_id, task_id = run["project_id"], run["task_id"]
         if not self.store.one("SELECT 1 FROM tasks WHERE project_id=? AND id=?", (project_id, task_id)):
             goal, version, phase, _ = self._bound_phase(run)
-            frozen = self.goal_plan_workflow(version, run["workflow_id"])
+            frozen = (
+                json.loads(run["team_snapshot"]) if run["team_snapshot"]
+                else self.goal_plan_workflow(version, run["workflow_id"], phase.get("workflow_phase_id", phase["id"]))
+            )
             if requirement is None:
                 requirement = phase_requirement(goal, phase, run["handoff"])
                 acceptance = [item["statement"] for item in json.loads(run["criteria"])]
@@ -772,8 +831,9 @@ class PhaseHub(PhaseRepairMixin):
         note = _clean_note(note)
         if run["status"] not in ("PAUSED", "NEEDS_HUMAN"):
             raise BridgeError(f"A run that is {run['status']} cannot be resumed")
-        if run["reason"] and run["reason"] in REASONS and not REASONS[run["reason"]][1]:
-            raise BridgeError(f"This run cannot be resumed: {REASONS[run['reason']][0]}")
+        reason = self._phase_stop_reason(run)
+        if reason in REASONS and not REASONS[reason][1]:
+            raise BridgeError(f"This run cannot be resumed: {REASONS[reason][0]}")
         if run["reason"] == "PROTECTED_PATH" and acknowledge != "protected-paths":
             raise PermissionDenied(
                 "Files that are protected were changed. Look at the diff; to continue anyway, "
@@ -796,7 +856,7 @@ class PhaseHub(PhaseRepairMixin):
             self.wake_phase_run(run_id)
         return self.get_phase_run(project_id, run_id)
 
-    def cancel_phase_run(self, project_id, run_id, reason=""):
+    def cancel_phase_run(self, project_id, run_id, reason="", *, superseded=False):
         """End the run and stop its Task. Whatever a running worker has already written stays; no
         further step starts."""
         run = self._phase_run(run_id)
@@ -807,7 +867,7 @@ class PhaseHub(PhaseRepairMixin):
             return self.get_phase_run(project_id, run_id)
         actor = self._goal_actor()
         if self._set_status(
-            run_id, "CANCELLED", reason="CANCELLED_BY_USER", actor=actor,
+            run_id, "CANCELLED", reason="SUPERSEDED_BY_PLAN_REVISION" if superseded else "CANCELLED_BY_USER", actor=actor,
             detail={"note": note}, kind="phase_run_cancelled",
         ):
             self._close_open_attempt(run, "FAILED", "cancelled")
@@ -980,6 +1040,15 @@ class PhaseHub(PhaseRepairMixin):
                 detail={"message": REASONS["PAUSED_BY_USER"][0], "note": "the task was paused"},
                 kind="phase_run_paused")
             return {"status": "PAUSED", "acted": "paused"}
+        if run["goal_run_id"] and self._goal_run(run["goal_run_id"])["allow_chatgpt"]:
+            # Recover an interactive execution prepared just before its wait was recorded.
+            with self.lock(project_id):
+                pending = self.store.one(
+                    "SELECT id,role,role_ref FROM agent_executions WHERE project_id=? AND task_id=? "
+                    "AND status='RUNNING' AND adapter='interactive'", (project_id, task_id),
+                )
+                if pending and self._wait_for_phase_chatgpt(run, pending):
+                    return {"status": "NEEDS_HUMAN", "acted": "chatgpt_handoff"}
         budget = self.phase_budget(run)
         if budget["minutes"]["left"] <= 0 and task["state"] != "COMPLETED":
             self._exhaust(run_id, "TIME_BUDGET", {"budget": budget})
@@ -999,10 +1068,13 @@ class PhaseHub(PhaseRepairMixin):
             self._exhaust(run_id, code, {"budget": budget, "refused": json.loads(refused["detail"])})
             return {"status": "EXHAUSTED", "acted": code.lower()}
         handover = run["resume_to"] == "HANDOVER"
-        if handover:
-            self.store.execute("UPDATE goal_phase_runs SET resume_to=NULL WHERE id=?", (run_id,))
         if recovering or handover or run["adapter"] == "fake":
             progressed = self._advance_stalled(run)
+            if handover:
+                self.store.execute(
+                    "UPDATE goal_phase_runs SET resume_to=NULL WHERE id=? AND resume_to='HANDOVER' "
+                    "AND updated=?", (run_id, run["updated"]),
+                )
             if progressed:
                 return {"status": self._phase_run(run_id)["status"], "acted": "advanced"}
             task = self.task(project_id, task_id)
@@ -1020,6 +1092,11 @@ class PhaseHub(PhaseRepairMixin):
             return self._refine_analysis(run, task)
         if task["state"] in {"BLOCKED", "FAILED"}:
             return self._on_execution_problem(run, task)
+        if handover and json.loads(run["detail"] or "{}").get("was") == "CHATGPT_HANDOFF" and task["state"] in {
+            "AWAITING_PM_REVIEW", "NEEDS_REVISION",
+        }:
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
+            return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         return {"status": run["status"], "acted": None, "waiting_for": "engine"}
 
     def _resume_work(self, run_id, was, operator_confirmed=False):
@@ -1048,12 +1125,25 @@ class PhaseHub(PhaseRepairMixin):
         do not auto-advance). Everything used here is the engine's own, idempotent entry point."""
         project_id, task_id = run["project_id"], run["task_id"]
         try:
-            if self._pending_dispatch_row(project_id, task_id):
-                self.resume_pending_dispatch(project_id, task_id)
-                return True
             latest = self.store.one(
-                "SELECT id,status,role FROM agent_executions WHERE project_id=? AND task_id=? "
+                "SELECT id,status,role,adapter,options FROM agent_executions WHERE project_id=? AND task_id=? "
                 "ORDER BY created DESC LIMIT 1", (project_id, task_id))
+            pending = self._pending_dispatch_row(project_id, task_id)
+            if pending:
+                detail = json.loads(run["detail"] or "{}")
+                if (detail.get("was") == "CHATGPT_HANDOFF" and latest
+                        and detail.get("execution_id") == latest["id"]
+                        and pending["source_execution_id"] != latest["id"]):
+                    # The next execution already returned a report. Retire the previous pointer
+                    # if the process that dispatched the handoff never got to clear it.
+                    self._clear_pending_dispatch(project_id, task_id, pending["source_execution_id"])
+                else:
+                    self.resume_pending_dispatch(project_id, task_id)
+                    return True
+            if latest and latest["status"] == "SUCCEEDED" and latest["adapter"] == "interactive" and (
+                json.loads(latest["options"]).get("report_schema", "agent_report") != "agent_report"
+            ):
+                return bool(self.advance_meeting_clarification(latest["id"]))
             if latest and latest["status"] == "SUCCEEDED" and latest["role"] != "SA":
                 outcome = self.auto_advance_low_risk(latest["id"], allow_fake=run["adapter"] == "fake")
                 return bool(outcome.get("advanced"))

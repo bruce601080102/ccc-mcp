@@ -248,6 +248,7 @@ class GoalVerifyMixin:
                               (run["project_id"], anchor)):
             ledger = self._ledger(run["id"])
             flow = ledger[-1]["evidence"]["workflow_id"] if ledger else plan["phases"][0]["workflow"]
+            phase_id = ledger[-1]["phase_id"] if ledger else plan["phases"][0]["id"]
             try:
                 self.create_task(
                     run["project_id"],
@@ -256,7 +257,7 @@ class GoalVerifyMixin:
                     ["The configured test command passes on the whole project"],
                     task_id=anchor, workflow=flow, phase_workflow=True,
                     frozen_workflow=self.goal_plan_workflow(
-                        dict(self._plan_version_row(run)), flow))
+                        dict(self._plan_version_row(run)), flow, phase_id))
             except BridgeError as exc:
                 if "already exists" not in str(exc):
                     raise
@@ -577,6 +578,7 @@ class GoalVerifyMixin:
                 "verify": {"kind": "host_test", "command": list(test_command),
                            "expect_exit_code": None, "description": None}}],
             "workflow": ledger[-1]["evidence"]["workflow_id"] if ledger else plan["phases"][0]["workflow"],
+            "workflow_phase_id": ledger[-1]["phase_id"] if ledger else plan["phases"][0]["id"],
             "provider_hint": None, "risk": "medium",
         }
         handoff = compose_handoff([r for r in ledger])

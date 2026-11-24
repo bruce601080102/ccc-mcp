@@ -63,6 +63,8 @@ NOTE_MAX = 2000
 
 # reason code -> (what a person reads, can `resume` move it on)
 GOAL_REASONS = {
+    "CHATGPT_HANDOFF": PHASE_REASONS["CHATGPT_HANDOFF"],
+    "PRE_IMPLEMENTATION_REVIEW": PHASE_REASONS["PRE_IMPLEMENTATION_REVIEW"],
     "PAUSED_BY_USER": ("Paused by a person.", True),
     "PHASE_NEEDS_PERSON": ("A phase stopped and needs a person. Deal with it, then resume.", True),
     "PHASE_AWAITING_ACCEPTANCE": (
@@ -95,7 +97,7 @@ GOAL_REASONS = {
 }
 # A goal run stopped for these is waiting on the phase run named in its detail, and moves on by itself
 # when that phase run does (a person may act on the phase directly, not only through the goal).
-PHASE_DERIVED = {"PHASE_NEEDS_PERSON", "PHASE_AWAITING_ACCEPTANCE", "PAUSED_BY_USER"}
+PHASE_DERIVED = {"PHASE_NEEDS_PERSON", "PHASE_AWAITING_ACCEPTANCE", "PAUSED_BY_USER", "CHATGPT_HANDOFF"}
 
 
 def reason_text(code):
@@ -212,7 +214,7 @@ class GoalRunHub(GoalVerifyMixin):
 
     def start_goal_run(
         self, project_id, goal_id, *, adapter=None, fake_scenario="success", pm_provider=None,
-        pm_scenario="success", pm_timeout=300, spawn=True,
+        pm_scenario="success", pm_timeout=300, allow_chatgpt=False, spawn=True,
     ):
         """Start the whole approved goal, on purpose. One call, one run: calling it again returns the
         run that exists and creates nothing. Everything that could stop it half way is checked first."""
@@ -231,6 +233,8 @@ class GoalRunHub(GoalVerifyMixin):
             return {**self.get_goal_run(project_id, existing["id"]), "already_started": True}
 
         goal, version, _, plan, approval = self._approved_phase(project_id, goal_id, "-", synthetic={})
+        saved = json.loads(goal["role_settings"] or "{}")
+        overrides = saved.get("roles", {})
         others = self.store.one(
             "SELECT goal_id FROM goal_runs WHERE project_id=? AND goal_id<>? AND status IN "
             "('RUNNING','WAITING_USER','PAUSED','VERIFYING')", (project_id, goal_id))
@@ -255,10 +259,11 @@ class GoalRunHub(GoalVerifyMixin):
         for phase in plan["phases"]:
             try:
                 access, test_command, *_ = self.check_phase_runnable(
-                    project_id, goal, phase, adapter, phase_requirement(goal, phase), version=version)
+                    project_id, goal, phase, adapter, phase_requirement(goal, phase),
+                    version=version, role_overrides=overrides, allow_chatgpt=allow_chatgpt)
             except (BridgeError, PermissionDenied) as exc:
                 raise type(exc)(f"Phase {phase['id']} cannot run: {exc}") from None
-        pm = self._planning_settings(project_id, pm_provider, adapter)
+        pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"))
         if adapter == "fake":
             pm = {**pm, "scenario": pm_scenario}
         root = Path(self.project(project_id)["root"])
@@ -270,14 +275,21 @@ class GoalRunHub(GoalVerifyMixin):
         budget = plan_budget(plan)
         try:
             with self.store.transaction() as conn:
+                current = self._goal(conn, project_id, goal_id)
+                if (current["current_version"], current["role_settings"], current["cancelled"]) != (
+                    version["version"], goal["role_settings"], goal["cancelled"]
+                ):
+                    raise BridgeError("The plan or goal role settings changed. Review them and try again.")
                 conn.execute(
                     "INSERT INTO goal_runs(id,project_id,goal_id,plan_version,plan_sha256,approval_id,"
                     "adapter,fake_scenario,pm_settings,pm_timeout,test_command,budget,base,status,"
-                    "creator,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?)",
+                    "creator,created,updated,role_overrides,allow_chatgpt) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?,?)",
                     (run_id, project_id, goal["id"], version["version"], version["sha256"],
                      approval["id"], adapter, fake_scenario if adapter == "fake" else None,
                      canonical(pm), pm_timeout, canonical(list(test_command)), canonical(budget),
-                     canonical(base), actor, stamp, stamp))
+                     canonical(base), actor, stamp, stamp, canonical(overrides),
+                     "yes" if allow_chatgpt else None))
                 self._event(
                     conn, project_id, goal["id"], "goal_run_started", actor,
                     {"goal_run_id": run_id, "plan_version": version["version"],
@@ -294,6 +306,58 @@ class GoalRunHub(GoalVerifyMixin):
         if spawn:
             self.wake_goal_run(run_id)
         return {**self.get_goal_run(project_id, run_id), "already_started": False}
+
+    def prepare_goal_restart(self, project_id, goal_id):
+        """Prepare a linked draft from a finished goal. Each goal retains its own run and approval."""
+        self.project(project_id)
+        actor = self._goal_actor()
+        with self.store.transaction() as conn:
+            source = self._goal(conn, project_id, goal_id)
+            run = conn.execute(
+                "SELECT * FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, source["id"]),
+            ).fetchone()
+            if not run or run["status"] not in TERMINAL:
+                raise BridgeError("Wait for this goal run to end before starting again.")
+            existing = conn.execute(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_restart_prepared' "
+                "ORDER BY seq DESC LIMIT 1", (project_id, source["id"]),
+            ).fetchone()
+            if existing:
+                return {"id": _json(existing["detail"], {})["goal_id"], "created_now": False}
+
+            new_id = self._next_goal_id(conn, project_id)
+            version = source["current_version"]
+            stamp = now()
+            conn.execute(
+                "INSERT INTO goals(project_id,id,title,requirement,creator,current_version,created,updated,role_settings) "
+                "VALUES(?,?,?,?,?,1,?,?,?)",
+                (project_id, new_id, source["display_title"] or source["title"], source["requirement"],
+                 actor, stamp, stamp, source["role_settings"]),
+            )
+            copied = conn.execute(
+                "INSERT INTO goal_plan_versions(project_id,goal_id,version,content,sha256,source,author,based_on,"
+                "created,team_snapshots,phase_team_snapshots) "
+                "SELECT project_id,?,1,content,sha256,'manual',?,0,?,team_snapshots,phase_team_snapshots "
+                "FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+                (new_id, canonical({"kind": "manual", "identity": actor}), stamp, project_id, source["id"], version),
+            )
+            if copied.rowcount != 1:
+                raise BridgeError("The goal does not have a plan to restart from.")
+            conn.execute(
+                "INSERT INTO goal_plan_phases(project_id,goal_id,version,phase_id,ordinal,title,depends_on,content) "
+                "SELECT project_id,?,1,phase_id,ordinal,title,depends_on,content FROM goal_plan_phases "
+                "WHERE project_id=? AND goal_id=? AND version=?",
+                (new_id, project_id, source["id"], version),
+            )
+            phase_id = _json(run["detail"], {}).get("phase_run_id")
+            phase = conn.execute("SELECT * FROM goal_phase_runs WHERE id=?", (phase_id,)).fetchone()
+            review = self._preimplementation_review(phase) if phase else None
+            self._event(conn, project_id, new_id, "goal_created", actor,
+                        {"title": source["display_title"] or source["title"], "requirement": source["requirement"]})
+            self._event(conn, project_id, new_id, "goal_restarted_from", actor,
+                        {"goal_id": source["id"], "run_id": run["id"], "plan_version": version, "review": review})
+            self._event(conn, project_id, source["id"], "goal_restart_prepared", actor, {"goal_id": new_id})
+        return {"id": new_id, "created_now": True}
 
     # ---- waking and stepping ------------------------------------------------------------------------
 
@@ -441,11 +505,7 @@ class GoalRunHub(GoalVerifyMixin):
                             "phase_run_id": row["id"]}, kind="goal_run_exhausted")
                 return {"status": "EXHAUSTED", "acted": "phase_exhausted"}
             if row["status"] == "CANCELLED":
-                self._set_goal_status(
-                    run_id, "FAILED", expect=ACTIVE, reason="PHASE_CANCELLED",
-                    detail={"message": reason_text("PHASE_CANCELLED"), "phase_id": row["phase_id"],
-                            "phase_run_id": row["id"]}, kind="goal_run_failed")
-                return {"status": "FAILED", "acted": "phase_cancelled"}
+                return self._fail_for_cancelled_phase(run, row)
         for row in runs:                                           # 4. write down what passed
             if row["status"] == "PASSED":
                 self._record_passed(run, row)
@@ -471,7 +531,8 @@ class GoalRunHub(GoalVerifyMixin):
             return
         if self.store.one(
             "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
-            "AND status IN ('QUEUED','RUNNING')", (row["project_id"], row["task_id"])):
+            "AND status IN ('QUEUED','RUNNING') AND adapter<>'interactive'",
+            (row["project_id"], row["task_id"])):
             return
         idle = time.time() - self._clock(row["updated"]).timestamp()
         if recovering or idle > self.phase_stall_seconds:
@@ -482,8 +543,9 @@ class GoalRunHub(GoalVerifyMixin):
         if status not in ("PAUSED", "NEEDS_HUMAN", "AWAITING_ACCEPTANCE"):
             return None
         detail = _json(row["detail"], {}) or {}
-        base = {"phase_id": row["phase_id"], "phase_run_id": row["id"], "phase_reason": row["reason"],
-                "phase_message": reason_text(row["reason"])}
+        reason = self._phase_stop_reason(row)
+        base = {"phase_id": row["phase_id"], "phase_run_id": row["id"], "phase_reason": reason,
+                "phase_message": reason_text(reason)}
         if status == "PAUSED":
             self._set_goal_status(
                 run["id"], "PAUSED", expect=ACTIVE, reason="PAUSED_BY_USER",
@@ -492,7 +554,11 @@ class GoalRunHub(GoalVerifyMixin):
             return {"status": "PAUSED", "acted": "paused"}
         if status == "AWAITING_ACCEPTANCE":
             code = "PHASE_AWAITING_ACCEPTANCE"
-        elif row["reason"] == "PM_NEEDS_HUMAN" and detail.get("plan_change"):
+        elif reason in ("CHATGPT_HANDOFF", "PRE_IMPLEMENTATION_REVIEW"):
+            code = reason
+            if reason == "PRE_IMPLEMENTATION_REVIEW":
+                base["failing"] = (self._preimplementation_review(row) or {}).get("findings", [])
+        elif reason == "PM_NEEDS_HUMAN" and detail.get("plan_change"):
             code = "PLAN_REVISION_NEEDED"
             base["plan_change_summary"] = detail.get("plan_change_summary")
         else:
@@ -501,6 +567,19 @@ class GoalRunHub(GoalVerifyMixin):
             run["id"], "WAITING_USER", expect=ACTIVE, reason=code,
             detail={"message": reason_text(code), **base}, resume_to="RUNNING")
         return {"status": "WAITING_USER", "acted": code.lower()}
+
+    def _fail_for_cancelled_phase(self, run, phase):
+        self._set_goal_status(
+            run["id"], "FAILED", expect=LIVE, reason="PHASE_CANCELLED",
+            detail={"message": reason_text("PHASE_CANCELLED"), "phase_id": phase["phase_id"],
+                    "phase_run_id": phase["id"]}, kind="goal_run_failed")
+        return {"status": self._goal_run(run["id"])["status"], "acted": "phase_cancelled"}
+
+    @staticmethod
+    def _phase_stopped_by_user(phase):
+        return phase["status"] == "CANCELLED" and phase["reason"] != "SUPERSEDED_BY_PLAN_REVISION" and (
+            _json(phase["detail"], {}).get("note") != "Superseded by a revised plan"
+        )
 
     def _start_next_phase(self, run, plan, phase):
         run_id = run["id"]
@@ -535,15 +614,26 @@ class GoalRunHub(GoalVerifyMixin):
         """A goal run that waits because of a phase moves on by itself when that phase does, so a
         person can deal with the phase directly (accept it, resume it) or through the goal."""
         reason = run["reason"]
-        if reason not in PHASE_DERIVED:
-            return {"status": run["status"], "acted": None}
         detail = _json(run["detail"], {}) or {}
         phase_run = detail.get("phase_run_id")
+        row = self._phase_run(phase_run) if phase_run else None
+        if row and self._phase_stopped_by_user(row):
+            return self._fail_for_cancelled_phase(run, row)
+        if reason not in PHASE_DERIVED:
+            return {"status": run["status"], "acted": None}
         if reason == "PAUSED_BY_USER" and detail.get("source") != "phase":
             return {"status": run["status"], "acted": None}
-        row = self.store.one("SELECT status FROM goal_phase_runs WHERE id=?", (phase_run,)) \
-            if phase_run else None
-        if row and row["status"] in ("STARTING", "RUNNING", "PASSED"):
+        if row and reason == "CHATGPT_HANDOFF" and row["reason"] == reason:
+            # Recover a report committed just before a worker or request was interrupted.
+            execution_id = _json(row["detail"], {}).get("execution_id")
+            execution = self.store.one(
+                "SELECT status FROM agent_executions WHERE id=?", (execution_id,))
+            if execution and execution["status"] == "SUCCEEDED":
+                self._continue_phase_chatgpt_handoff(row, execution_id)
+            row = self._phase_run(phase_run)
+        if row and (row["status"] in ("STARTING", "RUNNING", "PASSED") or (
+            reason == "CHATGPT_HANDOFF" and row["reason"] != reason
+        )):
             moved = self._set_goal_status(
                 run["id"], "RUNNING", expect=("WAITING_USER", "PAUSED"), kind="goal_run_resumed",
                 detail={"was": reason, "phase_run_id": phase_run, "by": "the phase continued"})
@@ -602,10 +692,18 @@ class GoalRunHub(GoalVerifyMixin):
         # A newer plan version is the way on for a run whose plan cannot be finished as it stands: it
         # continues under it only if a person approved that exact version (see _adopt_plan).
         revised = goal["current_version"] != run["plan_version"]
+        detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        if phase and self._phase_stopped_by_user(phase):
+            self._fail_for_cancelled_phase(run, phase)
+            return self.get_goal_run(project_id, run_id)
+        if not revised and phase and phase["status"] == "CANCELLED":
+            raise BridgeError("Approve a revised plan before resuming this goal.")
+        if not revised and phase and self._phase_stop_reason(phase) == "PRE_IMPLEMENTATION_REVIEW":
+            raise BridgeError(reason_text("PRE_IMPLEMENTATION_REVIEW"))
         if not revised and reason in GOAL_REASONS and not GOAL_REASONS[reason][1]:
             raise BridgeError(f"This goal run cannot be resumed: {GOAL_REASONS[reason][0]}")
         actor = self._goal_actor()
-        detail = _json(run["detail"], {}) or {}
         target = run["resume_to"] if run["resume_to"] in ACTIVE else "RUNNING"
         if revised or reason in ("PLAN_CHANGED", "PLAN_REVISION_NEEDED"):
             self._adopt_plan(run, actor)
@@ -725,7 +823,11 @@ class GoalRunHub(GoalVerifyMixin):
         run = self._owned(project_id, run_id)
         if run["status"] != "WAITING_USER":
             raise BridgeError("A revised plan is drafted for a goal run that is waiting for a person")
+        if run["reason"] == "CHATGPT_HANDOFF":
+            raise BridgeError(reason_text("CHATGPT_HANDOFF"))
         detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        review = self._preimplementation_review(phase) if phase else None
         if change_request is None or not str(change_request).strip():
             parts = [detail.get("plan_change_summary"), detail.get("why"),
                      *(detail.get("failing") or [])[:5]]
@@ -734,10 +836,16 @@ class GoalRunHub(GoalVerifyMixin):
                 + " ".join(str(p) for p in parts if p)
                 + " Propose a revised plan. Keep the definition of every phase that already passed "
                   "unchanged, and give any new or redone work new phase ids.")[:3900]
+        if review and review["findings"]:
+            findings = "\n".join(f"- {finding}" for finding in review["findings"][:3])
+            change_request = (
+                f"Resolve these findings before implementation ({review['role']}):\n{findings}\n\n"
+                "Use a new phase ID for the stopped phase.\n\n" + change_request
+            )[:3900]
         for row in self.store.all(
             "SELECT id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
             "('PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')", (project_id, run["goal_id"])):
-            self.cancel_phase_run(project_id, row["id"], "Superseded by a revised plan")
+            self.cancel_phase_run(project_id, row["id"], "Superseded by a revised plan", superseded=True)
         pm = _json(run["pm_settings"], {})
         planned = self.request_goal_plan(
             project_id, run["goal_id"], change_request, provider=provider or pm.get("provider"),
@@ -833,7 +941,12 @@ class GoalRunHub(GoalVerifyMixin):
         explicit act. Returns the ids woken."""
         woken = []
         for row in self.store.all(
-            "SELECT id,updated FROM goal_runs WHERE status IN ('RUNNING','VERIFYING')"
+            "SELECT id,updated FROM goal_runs WHERE status IN ('RUNNING','VERIFYING') OR ("
+            "status='WAITING_USER' AND reason='CHATGPT_HANDOFF' AND EXISTS ("
+            "SELECT 1 FROM goal_phase_runs p LEFT JOIN agent_executions e "
+            "ON e.id=json_extract(p.detail,'$.execution_id') "
+            "WHERE p.id=json_extract(goal_runs.detail,'$.phase_run_id') "
+            "AND (p.reason IS NOT 'CHATGPT_HANDOFF' OR e.status='SUCCEEDED')))"
         ):
             if self._supervisor_alive(row["id"]):
                 continue
@@ -871,10 +984,15 @@ class GoalRunHub(GoalVerifyMixin):
         limits = _json(row["budget"], {})
         budget = self.goal_budget(project_id, row["goal_id"], limits)
         runs = self._relevant_phase_runs(row, plan)
+        paused_phase = next((r for r in runs if r["id"] == summary["detail"].get("phase_run_id")), None)
+        blocked_review = bool(paused_phase and self._phase_stop_reason(paused_phase) == "PRE_IMPLEMENTATION_REVIEW")
+        if blocked_review and row["status"] == "WAITING_USER":
+            summary.update(reason="PRE_IMPLEMENTATION_REVIEW", reason_text=reason_text("PRE_IMPLEMENTATION_REVIEW"),
+                           resumable=False)
         by_phase = {r["phase_id"]: r for r in runs}
         ledger = {r["phase_id"]: r for r in self._ledger(run_id)}
         passed = {pid for pid, r in by_phase.items() if r["status"] == "PASSED"}
-        phases, current = [], None
+        phases, current, chatgpt_handoff = [], None, None
         for item in [*plan["phases"], *[
             _json(r["synthetic"], {}) for r in runs if (r["kind"] or "PLAN") == "INTEGRATION"
         ]]:
@@ -888,15 +1006,23 @@ class GoalRunHub(GoalVerifyMixin):
                 "kind": "INTEGRATION" if item["id"].startswith("INT-") else "PLAN",
                 "state": state, "outputs": item["outputs"],
                 "phase_run_id": r["id"] if r else None, "task_id": r["task_id"] if r else None,
-                "reason": r["reason"] if r else None,
-                "reason_text": reason_text(r["reason"]) if r and r["reason"] else None,
+                "reason": self._phase_stop_reason(r) if r else None,
                 "recorded": item["id"] in ledger,
                 "waiting_for": [d for d in item["depends_on"] if d not in passed] if r is None else [],
             }
+            entry["reason_text"] = reason_text(entry["reason"]) if entry["reason"] else None
             if r is not None:
                 full = self._run_summary(r)
                 entry["attempts"] = full["budget"]["attempts"]
                 entry["updated"] = r["updated"]
+                if r["status"] == "NEEDS_HUMAN" and r["reason"] == "CHATGPT_HANDOFF" and row["status"] in (
+                    "RUNNING", "WAITING_USER"
+                ):
+                    detail = _json(r["detail"], {})
+                    chatgpt_handoff = {
+                        "phase_id": item["id"], "task_id": r["task_id"],
+                        "execution_id": detail["execution_id"], "role": detail["role"],
+                    }
                 if r["status"] in PHASE_ACTIVE:
                     active = self.store.one(
                         "SELECT role,agent,status,created FROM agent_executions WHERE project_id=? "
@@ -931,7 +1057,7 @@ class GoalRunHub(GoalVerifyMixin):
             **summary,
             "approval_id": row["approval_id"], "creator": row["creator"],
             "test_command": _json(row["test_command"], []), "base": _json(row["base"], {}),
-            "phases": phases, "current": current, "ledger": [
+            "phases": phases, "current": current, "chatgpt_handoff": chatgpt_handoff, "ledger": [
                 {"phase_id": r["phase_id"], "kind": r["kind"], "task_id": r["task_id"],
                  "evidence_sha256": r["evidence_sha256"], "handoff_sha256": r["handoff_sha256"],
                  "created": r["created"], "evidence": r["evidence"], "handoff": r["handoff"]}
@@ -948,7 +1074,9 @@ class GoalRunHub(GoalVerifyMixin):
             "time_policy": "Counts the time phases are running and the final verification runs. "
                            "Waiting for a person and a pause do not count; a machine that sleeps "
                            "while a run is active does.",
-            "actions": self._actions(row, verifications),
+            "actions": [action for action in self._actions(row, verifications)
+                        if action != "resume" or not (blocked_review or
+                                                      (paused_phase and paused_phase["status"] == "CANCELLED"))],
         }
 
     def _acceptance_view(self, row, ledger, verifications):
@@ -978,7 +1106,7 @@ class GoalRunHub(GoalVerifyMixin):
             actions.append("pause")
         if status in ("PAUSED", "WAITING_USER") and reason in GOAL_REASONS and GOAL_REASONS[reason][1]:
             actions.append("resume")
-        if status == "WAITING_USER":
+        if status == "WAITING_USER" and reason != "CHATGPT_HANDOFF":
             if reason in ("FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON"):
                 actions.append("accept")
             actions.append("revise")

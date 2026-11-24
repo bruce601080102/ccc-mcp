@@ -57,6 +57,7 @@ def make_goal(client, **extra):
 def test_every_goal_route_is_behind_the_session_token(client, tmp_path):
     anonymous = TestClient(client.app)
     for method, path in [("get", WORK), ("post", CREATE), ("get", goal_path("GOAL-0001")),
+                         ("post", goal_path("GOAL-0001") + "/role-settings"),
                          ("post", goal_path("GOAL-0001") + "/plan"),
                          ("post", goal_path("GOAL-0001") + "/approve"),
                          ("post", goal_path("GOAL-0001") + "/cancel")]:
@@ -155,7 +156,7 @@ def test_the_console_imports_and_cancels(client):
     assert client.post(goal_path(goal["id"]) + "/plan", json={}).status_code == 400
 
 
-def test_a_chatgpt_only_project_gets_a_clear_refusal_from_the_console(tmp_path):
+def test_a_chatgpt_only_project_can_choose_a_planning_tool_for_one_goal(tmp_path):
     app = create_app(tmp_path / "home", token=TOKEN)
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -166,6 +167,26 @@ def test_a_chatgpt_only_project_gets_a_clear_refusal_from_the_console(tmp_path):
     response = client.post(goal_path(goal["id"]) + "/plan", json={})
     assert response.status_code == 400 and "ChatGPT" in response.json()["error"]
     assert client.get(goal_path(goal["id"])).json()["runs"] == []
+    service = app.state.bridge
+    service.planning_adapter_default = "fake"
+    service.spawn_planning_worker = service.execute_planning_run
+    path = goal_path(goal["id"])
+    assert client.post(path + "/role-settings", json={"planner": "chatgpt"}).status_code == 400
+    assert client.post(path + "/role-settings", json={"planner": "claude"}).status_code == 200
+    assert client.get(path).json()["role_settings"]["planner"] == "claude"
+    invalid = {"provider": "claude", "model": "opus", "effort": "minimal"}
+    assert client.post(path + "/role-settings", json={"planner": invalid}).status_code == 400
+    planner = {"provider": "claude", "model": "sonnet", "effort": "high"}
+    assert client.post(path + "/role-settings", json={"planner": planner}).status_code == 200
+    result = client.post(path + "/plan", json={})
+    assert result.status_code == 200 and result.json()["status"] == "SUCCEEDED"
+    assert result.json()["provider"] == "claude"
+    shown = client.get(path).json()["role_settings"]
+    assert shown["planner"] == planner and shown["planner_default"] == "chatgpt"
+    recorded = service.store.one("SELECT settings FROM goal_plan_runs WHERE id=?", (result.json()["id"],))
+    assert json.loads(recorded["settings"]) == {**planner, "quota_fallback": None}
+    other = make_goal(client)
+    assert client.get(goal_path(other["id"])).json()["role_settings"]["planner"] is None
 
 
 def test_the_goals_page_script_is_served_and_loaded_before_the_console(client):

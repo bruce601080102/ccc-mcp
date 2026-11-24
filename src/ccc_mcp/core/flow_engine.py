@@ -146,8 +146,11 @@ class FlowHub:
     def _task_agent_settings(self, project_id, task_id, role, agent="auto", model=None, effort=None):
         flow = self._task_flow(project_id, task_id, include_legacy=True)
         for step in (flow or {}).get("steps", []):
-            if step["role"] == role and step.get("runtime"):
-                return self._resolve_settings(step["runtime"], agent, model, effort)
+            runtime = step.get("runtime_override") or step.get("runtime")
+            if step["role"] == role and not step.get("role_ref") and runtime:
+                if agent == "auto":
+                    agent = step.get("provider_override", agent)
+                return self._resolve_settings(runtime, agent, model, effort)
         return self.resolve_agent_settings(project_id, role, agent, model, effort)
 
     def _flow_roles(self, project_id, task_id):
@@ -288,7 +291,7 @@ class FlowHub:
                     "The host test did not pass; the Delivery PM analyses it.",
                     {"blocking": [], "verdict": "HOST_TEST"}, adapter, fake_scenario,
                 ))
-                self._clear_pending_dispatch(project_id, task_id)
+                self._clear_pending_dispatch(project_id, task_id, source["id"])
                 return result
         elif role in GATE_ROLES:
             gate = self._flow_record_gate(project_id, task_id, index, role, source)
@@ -298,14 +301,14 @@ class FlowHub:
                     project_id, task_id, flow, index, gate, adapter, fake_scenario
                 )
                 result.update(outcome)
-                self._clear_pending_dispatch(project_id, task_id)
+                self._clear_pending_dispatch(project_id, task_id, source["id"])
                 return result
         result.update(
             self._flow_continue(
                 project_id, task_id, flow, index + 1, adapter, fake_scenario, notes=notes
             )
         )
-        self._clear_pending_dispatch(project_id, task_id)
+        self._clear_pending_dispatch(project_id, task_id, source["id"])
         return result
 
     @staticmethod

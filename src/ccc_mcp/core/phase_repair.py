@@ -71,6 +71,26 @@ class PhaseRepairMixin:
     def _builder_rows(self, run):
         return self.store.all(_BUILDER_SQL, (run["project_id"], run["task_id"]))
 
+    def _preimplementation_review(self, run, escalation=None):
+        if escalation is None:
+            escalation = self.store.one(
+                "SELECT * FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+                "ORDER BY created DESC LIMIT 1", (run["project_id"], run["task_id"]),
+            )
+        gate = _json(escalation["detail"], {}) if escalation else {}
+        if gate.get("verdict") not in {"NEEDS_REVISION", "REJECT"} or self._builder_rows(run):
+            return None
+        return {"role": escalation["role"], "findings": [
+            redact(item["claim"])[:500] for item in gate.get("blocking", [])[:5] if item.get("claim")
+        ]}
+
+    def _phase_stop_reason(self, run):
+        reason = run["reason"]
+        if reason == "ENVIRONMENT_BLOCKED" and _json(run["detail"], {}).get("failure") == "host_test_not_run":
+            if self._preimplementation_review(run):
+                return "PRE_IMPLEMENTATION_REVIEW"
+        return reason
+
     def _artifact_text(self, project_id, path):
         row = self.store.one(
             "SELECT content FROM artifacts WHERE project_id=? AND path=?", (project_id, path))
@@ -257,6 +277,11 @@ class PhaseRepairMixin:
 
     def _on_failure(self, run, task, escalation):
         run_id = run["id"]
+        review = self._preimplementation_review(run, escalation)
+        if review:
+            self._close_open_attempt(run, "FAILED", "pre_implementation_review", {"review": review})
+            self._stop_for_person(run_id, "PRE_IMPLEMENTATION_REVIEW", review)
+            return {"status": "NEEDS_HUMAN", "acted": "pre_implementation_review"}
         failure, observation = self._gather_failure(run, escalation)
         kind = observation["kind"]
         attempts = self._attempt_rows(run)
@@ -823,7 +848,7 @@ class PhaseRepairMixin:
 
     def _run_summary(self, row):
         budget = self.phase_budget(row)
-        reason = row["reason"]
+        reason = self._phase_stop_reason(row)
         from .phase_runner import REASONS
 
         return {
@@ -850,6 +875,8 @@ class PhaseRepairMixin:
             {"id": e["id"], "role": e["role"], "agent": e["agent"], "status": e["status"],
              "created": e["created"], "finished": e["finished"], "error": e["error"],
              "flow_step": _json(e["options"], {}).get("flow_step"),
+             "implementation": e["role"] in BUILDER_ROLES and not _json(e["options"], {}).get("read_only")
+             and _json(e["options"], {}).get("report_schema", "agent_report") == "agent_report",
              "fallback_from": _json(e["options"], {}).get("fallback_from"),
              # which prompt this run was given, recognisable after a restart without storing it twice
              "instruction_sha256": hashlib.sha256((e["instruction"] or "").encode()).hexdigest()}
@@ -893,8 +920,9 @@ class PhaseRepairMixin:
         active = next((e for e in executions if e["status"] in ("QUEUED", "RUNNING")), None)
         idle_since = max(
             [row["updated"], *[e["finished"] or e["created"] for e in executions]])
+        control = self.task_control(project_id, task_id) if task else {}
         stalled = bool(
-            row["status"] in ("RUNNING", "STARTING") and not active
+            row["status"] in ("RUNNING", "STARTING") and not active and not control.get("host_test_running")
             and not self._stepper_alive(run_id)
             and (time.time() - self._clock(idle_since).timestamp()) > self.phase_stall_seconds
         )
@@ -905,6 +933,8 @@ class PhaseRepairMixin:
             "creator": row["creator"], "task_state": task["state"] if task else None,
             "attempts": self._attempt_rows(row), "repairs": repairs, "executions": executions,
             "active_execution": active, "host_test": host, "events": events,
+            "host_test_running": bool(control.get("host_test_running")),
+            "review_blocker": self._preimplementation_review(row) if row["status"] in ("NEEDS_HUMAN", "CANCELLED") else None,
             "gates": self.flow_gate_history(project_id, task_id) if task else [],
             "stalled": stalled, "idle_since": idle_since,
             "pm": {k: v for k, v in _json(row["pm_settings"], {}).items() if k != "scenario"},
