@@ -129,6 +129,12 @@ def test_a_phase_that_needs_a_person_stops_the_goal_and_nothing_downstream_start
     assert done["status"] == "WAITING_USER" and done["reason"] == "PHASE_NEEDS_PERSON", done
     assert done["detail"]["phase_id"] == "P1" and done["detail"]["phase_reason"] == "PM_NEEDS_HUMAN"
     assert [p["state"] for p in done["phases"]] == ["NEEDS_HUMAN", "BLOCKED"]
+    # the page can say what failed and why the Delivery PM gave up, without the person digging
+    assert done["detail"]["test_command"] == list(command) and done["detail"]["why"]
+    assert done["detail"]["failing_lines"]
+    # resuming with nothing new would only repeat the same analysis, so it is refused with the reason
+    with pytest.raises(BridgeError, match="already looked at this failure"):
+        env.resume_goal_run("demo", done["id"], spawn=False)
     assert phase_order(env) == ["P1"]
     assert not env.store.one("SELECT 1 FROM tasks WHERE id='GOAL-0001-P2'")
     before = rows(env, "SELECT COUNT(*) AS n FROM agent_executions")[0]["n"]
@@ -247,37 +253,246 @@ def test_cancelling_the_goal_ends_the_phase_and_dispatches_nothing_more(env, tmp
     assert env.cancel_goal_run("demo", run["id"])["status"] == "CANCELLED"   # again: nothing happens
 
 
-def test_review_before_development_explains_the_block_and_stopping_it_ends_the_goal(env, tmp_path):
+def test_a_run_can_ask_the_person_to_confirm_after_each_phase_but_not_after_the_last(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, confirm_each_phase=True)
+    assert run["confirm_each_phase"] is True
+    seen = drive_goal(env, run["id"])
+    assert seen["status"] == "WAITING_USER" and seen["reason"] == "PHASE_CHECKPOINT", seen
+    assert seen["detail"]["phase_id"] == "P1" and seen["detail"]["next"] == ["P2"]
+    assert seen["detail"]["tests_passed"] is True and seen["resumable"] is True
+    assert phase_order(env) == ["P1"]                                   # P2 waits for the person
+    assert "resume" in seen["actions"]
+    env.resume_goal_run("demo", run["id"], spawn=False)
+    done = drive_goal(env, run["id"])
+    assert phase_order(env) == ["P1", "P2"]
+    assert done["status"] == "PASSED", (done["status"], done["reason"])  # no checkpoint after the last phase
+    assert [e["kind"] for e in done["events"]].count("goal_checkpoint_confirmed") == 1
+
+
+def test_without_the_option_phases_run_straight_through(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    assert run["confirm_each_phase"] is False
+    assert drive_goal(env, run["id"])["status"] == "PASSED"
+
+
+def document_stages(plan):
+    """Make every phase a document: written by the spec team, with nothing for a command to decide."""
+    for phase in plan["phases"]:
+        phase["workflow"] = "spec"
+        phase["acceptance"] = [{"id": item["id"], "statement": item["statement"],
+                                "verify": {"kind": "reviewer_check", "description": "Read it"}}
+                               for item in phase["acceptance"]]
+
+
+def test_a_document_team_stage_that_lists_a_host_test_is_tested_like_any_other(env, tmp_path):
+    """A goal writing Go on the specification team passed five stages without one test being run, although
+    each of them listed `go test` as how it would be checked."""
+    command, plan = two_phases(tmp_path, outcomes=["fail"])
+    for phase in plan["phases"]:
+        phase["workflow"] = "spec"
+    goal = make_ready_goal(env, command, plan=plan)
+    seen = drive_goal(env, start(env, goal)["id"])
+    assert seen["reason"] != "PHASE_AWAITING_ACCEPTANCE", seen          # a failing test stops it
+    assert json.loads((tmp_path / "gate_state.json").read_text())["calls"] >= 1
+    assert env.store.one("SELECT COUNT(*) AS n FROM host_test_runs")["n"] >= 1
+
+
+def test_a_document_team_stage_whose_host_test_passes_says_so_when_it_asks_to_be_accepted(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    for phase in plan["phases"]:
+        phase["workflow"] = "spec"
+        phase["acceptance"].append({"id": "M-" + phase["id"], "statement": "A person reads it",
+                                    "verify": {"kind": "manual", "description": "Read it"}})
+    goal = make_ready_goal(env, command, plan=plan)
+    seen = drive_goal(env, start(env, goal)["id"])
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["tested"] is True, seen
+    shown = env.accept_phase_description("demo", seen["phases"][0]["phase_run_id"])
+    assert "host tests passed" in shown["description"] and [c["id"] for c in shown["criteria"]] == ["M-P1"], shown
+
+
+def test_a_specification_goal_is_never_judged_by_the_projects_code_test(env, tmp_path):
+    # the project's test command ALWAYS fails (like `go test ./...` in a folder with no Go module)
+    command, plan = two_phases(tmp_path, outcomes=["fail"])
+    document_stages(plan)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    seen = drive_goal(env, run["id"])
+    assert seen["detail"]["tested"] is False, seen["detail"]
+    assert "NO code test was run" in env.accept_phase_description("demo", seen["phases"][0]["phase_run_id"])["description"]
+    # the writing team finished and its reviewers passed; nothing in the way of the person confirming the stage
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE", seen
+    env.accept_phase_web("demo", seen["phases"][0]["phase_run_id"], "ACCEPT GOAL-0001 P1")
+    seen = drive_goal(env, run["id"])
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["phase_id"] == "P2", seen
+    env.accept_phase_web("demo", seen["phases"][1]["phase_run_id"], "ACCEPT GOAL-0001 P2")
+    final = drive_goal(env, run["id"])
+    # the whole-goal check does not run the code test either; the final criteria are the person's
+    assert final["reason"] == "FINAL_ACCEPTANCE_NEEDED", final
+    assert final["verifications"][-1]["evidence"]["host_test"]["executed_by_host"] in (None, False)
+    calls = json.loads((tmp_path / "gate_state.json").read_text())["calls"]
+    assert calls == 0                                          # the failing command was never run
+    # a person accepting the result finishes the goal
+    env.accept_goal_web("demo", run["id"], "ACCEPT GOAL-0001")
+    assert env.get_goal_run("demo", run["id"])["status"] == "PASSED"
+
+
+def test_a_specification_reviewer_asking_for_changes_is_a_review_problem_not_a_blocked_test(env, tmp_path):
+    command, plan = two_phases(tmp_path, outcomes=["fail"])         # the code test would fail, and is never run
+    document_stages(plan)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="SR:revision,success")      # the reviewer asks for changes once
+    seen = drive_goal(env, run["id"])
+    assert seen["reason"] != "ENVIRONMENT_BLOCKED" and seen["detail"].get("phase_reason") != "ENVIRONMENT_BLOCKED", seen
+    task_id = seen["phases"][0]["task_id"]
+    roles = [r["role"] for r in env.store.all(
+        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
+    assert roles[:6] == ["SA", "SD", "RD", "SR", "RD", "SR"], roles   # the writer redid it, the reviewer looked again
+    assert env.store.one("SELECT 1 FROM goal_phase_repairs WHERE run_id=?", (seen["phases"][0]["phase_run_id"],))
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE", seen         # and then it waits for the person's confirmation
+
+
+def test_a_stop_stored_as_a_blocked_test_but_really_a_reviewers_verdict_is_shown_as_such_and_resumes(
+    env, tmp_path, monkeypatch
+):
+    command, plan = two_phases(tmp_path, outcomes=["fail"])
+    document_stages(plan)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="SR:revision,success")
+    with monkeypatch.context() as old_build:                   # the build that mislabelled it
+        old_build.setattr(type(env), "_classify", staticmethod(lambda test, detail, document=False: "host_test_not_run"))
+        stopped = drive_goal(env, run["id"])
+    assert stopped["reason"] == "PHASE_NEEDS_PERSON" and stopped["detail"]["phase_reason"] == "REVIEW_NOT_PASSED", stopped
+    assert env.store.one("SELECT reason FROM goal_phase_runs WHERE id=?",
+                         (stopped["phases"][0]["phase_run_id"],))["reason"] == "ENVIRONMENT_BLOCKED"   # as it was stored
+    # the page is told what really stopped it: SR asked for changes, with its findings
+    assert stopped["detail"]["gate"]["role"] == "SR" and stopped["detail"]["gate"]["findings"], stopped["detail"]
+    assert "reviewer asked for changes" in stopped["phases"][0]["reason_text"]
+    # resuming now lets the team fix it: the writer redoes the work and the reviewer looks again
+    env.resume_goal_run("demo", run["id"], spawn=False)
+    after = drive_goal(env, run["id"])
+    roles = [r["role"] for r in env.store.all(
+        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (stopped["phases"][0]["task_id"],))]
+    assert roles[:6] == ["SA", "SD", "RD", "SR", "RD", "SR"], roles
+    assert after["reason"] == "PHASE_AWAITING_ACCEPTANCE", after
+
+
+def test_a_goal_of_code_teams_is_still_judged_by_the_code_test(env, tmp_path):
+    command, plan = two_phases(tmp_path, outcomes=["fail"])
+    goal = make_ready_goal(env, command, plan=plan)
+    seen = drive_goal(env, start(env, goal)["id"])
+    assert seen["reason"] != "PHASE_AWAITING_ACCEPTANCE", seen   # a failing test still stops a code phase
+    assert json.loads((tmp_path / "gate_state.json").read_text())["calls"] >= 1
+
+
+def test_a_goal_is_deleted_only_when_it_is_not_working_and_takes_its_step_tasks_with_it(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    env.step_goal_run(run["id"])
+    step_task = env.get_goal_run("demo", run["id"])["phases"][0]["task_id"]
+    with pytest.raises(BridgeError, match="Stop this work"):             # it is working
+        env.delete_goal("demo", goal["id"])
+    with pytest.raises(BridgeError, match="step of a goal"):             # a step is never deleted alone
+        env.cancel_goal_run("demo", run["id"], "x")
+        env.delete_task("demo", step_task)
+    assert env.delete_goal("demo", goal["id"]) == {"deleted": goal["id"]}
+    assert goal["id"] not in [g["id"] for g in env.list_goals("demo")]
+    with pytest.raises(BridgeError, match="Goal not found"):
+        env.get_goal("demo", goal["id"])
+    assert step_task not in [t["id"] for t in env.list_tasks("demo")]     # its steps went with it
+    assert env.create_goal("demo", "Another piece of work")["id"] != goal["id"]   # the id is not reused
+    assert env.store.one("SELECT 1 FROM goals WHERE id=?", (goal["id"],))          # history stays for audit
+
+
+def test_a_goal_page_survives_a_step_task_that_an_older_build_let_the_person_delete(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    env.step_goal_run(run["id"])
+    phase = env.get_goal_run("demo", run["id"])["phases"][0]
+    env.store.execute("INSERT INTO task_deletions(id,project_id,task_id,identity,created) VALUES('x','demo',?,'me','now')",
+                      (phase["task_id"],))
+    shown = env.get_phase_run("demo", phase["phase_run_id"])              # used to raise "Task not found"
+    assert shown["id"] == phase["phase_run_id"] and shown["task_state"] is None
+    assert env.get_goal("demo", goal["id"])["state"]
+
+
+def test_a_running_goal_whose_step_task_was_deleted_ends_plainly_instead_of_failing_on_every_look(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    env.step_goal_run(run["id"])
+    phase = env.get_goal_run("demo", run["id"])["phases"][0]
+    env.store.execute("INSERT INTO task_deletions(id,project_id,task_id,identity,created) VALUES('y','demo',?,'me','now')",
+                      (phase["task_id"],))
+    env.recover_goal_runs("demo")                                   # "Pick this up again": used to raise Task not found
+    seen = drive_goal(env, run["id"])
+    assert seen["status"] == "FAILED" and seen["reason"] == "PHASE_CANCELLED", seen
+    assert env.get_phase_run("demo", phase["phase_run_id"])["status"] == "CANCELLED"
+
+
+def test_a_design_reviewer_asking_for_changes_is_answered_automatically_inside_a_phase(env, tmp_path):
     command, plan = two_phases(tmp_path)
     plan["phases"][0]["workflow"] = "full"
     goal = make_ready_goal(env, command, plan=plan)
-    run = start(env, goal, fake_scenario="AR:revision")
+    run = start(env, goal, fake_scenario="AR:revision")          # this reviewer asks for changes every time
+    seen = drive_goal(env, run["id"])
+    assert seen["reason"] != "PRE_IMPLEMENTATION_REVIEW", seen    # nobody had to read the rejection
+    task_id = seen["phases"][0]["task_id"]
+    roles = [row["role"] for row in env.store.all(
+        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
+    assert roles[:6] == ["SA", "SD", "AR", "SD", "AR", "SR"]      # one automatic redo, then it carried on
+    assert "RD" in roles                                         # and the code was actually written
+    redo = env.store.one(
+        "SELECT instruction FROM agent_executions WHERE task_id=? AND role='SD' ORDER BY created DESC",
+        (task_id,))["instruction"]
+    assert "Scripted blocking problem" in redo                   # the designer got the reviewer's points
+    after = env.store.one(
+        "SELECT instruction FROM agent_executions WHERE task_id=? AND role='SR'", (task_id,))["instruction"]
+    assert "still had concerns" in after                         # and the next role was told what stayed open
+
+
+def test_review_before_development_can_be_answered_and_the_same_phase_carries_on(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    plan["phases"][0]["workflow"] = "full"
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="AR:reject")
     waiting = drive_goal(env, run["id"])
     assert waiting["reason"] == "PRE_IMPLEMENTATION_REVIEW", waiting
-    assert waiting["actions"] == ["revise", "cancel"]
+    assert waiting["actions"] == ["resume", "revise", "cancel", "switch_tools"]      # answering comes first
     phase_id = waiting["phases"][0]["phase_run_id"]
     phase = env.get_phase_run("demo", phase_id)
-    assert phase["review_blocker"] == {"role": "AR", "findings": ["Scripted blocking problem"]}
+    # the person is told which role would redo the work
+    assert phase["review_blocker"] == {"role": "AR", "findings": ["Scripted fundamental flaw"],
+                                       "send_back_to": "SD"}
     assert phase["host_test"] is None and phase["budget"]["attempts"]["used"] == 0
     assert [execution["role"] for execution in phase["executions"]] == ["SA", "SD", "AR"]
-    with pytest.raises(BridgeError, match="Review requested changes"):
-        env.resume_goal_run("demo", run["id"], spawn=False)
 
-    # Runs saved by an earlier build used the missing test as the stop reason.
-    env.store.execute("UPDATE goal_phase_runs SET reason='ENVIRONMENT_BLOCKED',detail=? WHERE id=?",
-                      (json.dumps({"failure": "host_test_not_run"}), phase_id))
-    env.store.execute("UPDATE goal_runs SET reason='PHASE_NEEDS_PERSON' WHERE id=?", (run["id"],))
-    assert "resume" not in env.get_goal_run("demo", run["id"])["actions"]
-    with pytest.raises(BridgeError, match="Review requested changes"):
-        env.resume_phase_run("demo", phase_id, spawn=False)
+    # Resume = send it back with my words: the designer redoes the step with the findings and the note
+    env.resume_goal_run("demo", run["id"], note="Keep the installer, only add a read-only probe", spawn=False)
+    again = drive_goal(env, run["id"])
+    same = env.get_phase_run("demo", phase_id)
+    assert [execution["role"] for execution in same["executions"]] == ["SA", "SD", "AR", "SD", "AR"]
+    assert same["budget"]["attempts"]["used"] == 0                    # no developer attempt was spent
+    redo = env.store.one(
+        "SELECT instruction FROM agent_executions WHERE task_id=? AND role='SD' ORDER BY created DESC",
+        (same["task_id"],))["instruction"]
+    assert "Scripted fundamental flaw" in redo and "read-only probe" in redo
+    assert again["reason"] == "PRE_IMPLEMENTATION_REVIEW"             # this scenario's reviewer never relents
+    assert [p["phase_run_id"] for p in again["phases"]][0] == phase_id  # still the same phase, not a new one
+    assert len({p["phase_id"] for p in env.store.all("SELECT phase_id FROM goal_phase_runs")}) == 1
 
+    # Stopping is still available and ends the goal
     env.cancel_phase_run("demo", phase_id)
     env.step_goal_run(run["id"])
     stopped = env.get_goal_run("demo", run["id"])
     assert stopped["status"] == "FAILED" and stopped["reason"] == "PHASE_CANCELLED"
     assert stopped["detail"]["phase_id"] == "P1" and stopped["actions"] == []
-    assert stopped["budget"]["dispatches"]["used"] == 3
-    assert not any(event["kind"] == "goal_run_resumed" for event in stopped["events"])
+    assert stopped["budget"]["dispatches"]["used"] == 5
 
 
 def test_cancelling_between_phases_means_the_next_phase_never_gets_a_task(env, tmp_path, monkeypatch):
@@ -402,7 +617,7 @@ def test_final_criteria_that_only_a_person_can_judge_wait_for_the_typed_acceptan
     run = start(env, goal)
     waiting = drive_goal(env, run["id"])
     assert waiting["status"] == "WAITING_USER" and waiting["reason"] == "FINAL_ACCEPTANCE_NEEDED", waiting
-    assert waiting["detail"]["criteria"] == ["FM"] and waiting["actions"] == ["accept", "revise", "cancel"]
+    assert waiting["detail"]["criteria"] == ["FM"] and waiting["actions"] == ["accept", "revise", "cancel", "switch_tools"]
     assert waiting["verifications"][-1]["status"] == "PASSED"           # the machine's part passed
     assert env.get_goal("demo", goal["id"])["state"] == "WAITING_USER"
     with pytest.raises(BridgeError, match="cannot be resumed"):
@@ -437,7 +652,7 @@ def test_when_the_integration_fix_is_not_allowed_the_goal_waits_and_resume_is_re
     waiting = drive_goal(env, run["id"])
     assert waiting["status"] == "WAITING_USER" and waiting["reason"] == "FINAL_VERIFICATION_FAILED", waiting
     assert "FAILED" in waiting["detail"]["failing"][0] or waiting["detail"]["failing"]
-    assert waiting["actions"] == ["revise", "cancel"]
+    assert waiting["actions"] == ["revise", "cancel", "switch_tools"]
     with pytest.raises(BridgeError, match="cannot be resumed"):
         env.resume_goal_run("demo", run["id"], spawn=False)
     n = rows(env, "SELECT COUNT(*) AS n FROM agent_executions")[0]["n"]
@@ -491,6 +706,39 @@ def test_a_revised_plan_that_changes_a_finished_phase_cannot_continue_the_run(en
     with pytest.raises(PermissionDenied, match="already passed and must stay exactly"):
         env.resume_goal_run("demo", run["id"], spawn=False)
     assert env.get_goal_run("demo", run["id"])["plan_version"] == 1
+
+
+def test_a_planner_that_rewords_a_finished_phase_cannot_make_its_revision_unusable(env, tmp_path, monkeypatch):
+    """The Delivery PM rewrote every passed phase, so the revised plan could never continue the run."""
+    monkeypatch.setattr("ccc_mcp.core.goal_verify.MAX_INTEGRATION_RUNS", 0)
+    command, plan = two_phases(tmp_path, outcomes=["pass", "pass", "fail"])
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    drive_goal(env, run["id"])
+    approved = {p["id"]: p for p in env.get_goal("demo", goal["id"])["plan"]["plan"]["phases"]}
+    planned = env.draft_goal_revision("demo", run["id"], fake_scenario="phases:4", spawn=False)
+    env.execute_planning_run(planned["id"])
+    draft = env.get_goal("demo", goal["id"])["plan"]
+    assert draft["version"] == 2 and "kept the stages that already passed" in draft["message"], draft["message"]
+    for phase in draft["plan"]["phases"]:
+        if phase["id"] in approved:
+            assert phase == approved[phase["id"]], phase
+    assert not [p for p in env.get_goal_run("demo", run["id"])["revision"]["problems"] if p["code"] == "PASSED_CHANGED"]
+
+
+def test_a_reply_to_a_draft_carries_what_the_planner_said_about_it(env, tmp_path, monkeypatch):
+    monkeypatch.setattr("ccc_mcp.core.goal_verify.MAX_INTEGRATION_RUNS", 0)
+    command, plan = two_phases(tmp_path, outcomes=["pass", "pass", "fail"])
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    drive_goal(env, run["id"])
+    first = env.draft_goal_revision("demo", run["id"], fake_scenario="phases:4", spawn=False)
+    env.execute_planning_run(first["id"])
+    said = env.get_goal("demo", goal["id"])["plan"]["message"]
+    again = env.draft_goal_revision("demo", run["id"], change_request="Why four stages?", fake_scenario="phases:4",
+                                    spawn=False)
+    asked = env.store.one("SELECT request FROM goal_plan_runs WHERE id=?", (again["id"],))["request"]
+    assert "Why four stages?" in asked and "version 2" in asked and said[:60] in asked, asked
 
 
 def test_a_plan_cannot_be_changed_while_the_goal_is_working(env, tmp_path):
@@ -557,7 +805,13 @@ def test_a_pm_that_says_the_plan_must_change_stops_the_goal_and_the_new_plan_use
     assert env.get_goal("demo", goal["id"])["current_version"] == 1        # the PM changed nothing
 
     planned = env.draft_goal_revision("demo", run["id"], fake_scenario="phases:3", spawn=False)
+    asked = [e for e in env.get_goal("demo", goal["id"])["events"] if e["kind"] == "plan_requested"]
+    assert "P1" in asked[-1]["detail"]["change_request"]                    # the PM is told P1 is spent
     env.execute_planning_run(planned["id"])
+    # the run view says up front that this draft reuses a spent id, and offers no resume for it
+    shown = env.get_goal_run("demo", run["id"])
+    assert shown["revision"] == {"version": 2, "problems": [{"phase": "P1", "code": "REUSED_ID"}]}
+    assert "resume" not in shown["actions"] and "revise" in shown["actions"]
     approve_current(env, goal["id"])
     with pytest.raises(PermissionDenied, match="cannot run again"):        # P1 ended; its id is spent
         env.resume_goal_run("demo", run["id"], spawn=False)
@@ -565,6 +819,7 @@ def test_a_pm_that_says_the_plan_must_change_stops_the_goal_and_the_new_plan_use
 
     replacement = custom_plan(command, [("Q1", []), ("Q2", ["Q1"])])
     env.import_goal_plan("demo", goal["id"], replacement, 2)
+    assert env.get_goal_run("demo", run["id"])["revision"] == {"version": 3, "problems": []}
     approve_current(env, goal["id"])
     env.resume_goal_run("demo", run["id"], spawn=False)
     done = drive_goal(env, run["id"])
@@ -798,3 +1053,45 @@ def test_the_approval_says_before_hand_who_decides_each_criterion(env, tmp_path)
     assert "[P1] C-P1:" in text and "-> host test" in text
     assert "[goal] FM: A person is happy with the result -> you (a person)" in text
     assert "not built yet" not in text and "you start the goal" in text
+
+
+# ---- carrying on with what is left --------------------------------------------------------------------------
+
+
+def test_a_goal_that_ran_out_of_budget_continues_with_only_the_stages_that_did_not_pass(env, tmp_path):
+    command, plan = two_phases(tmp_path, budget={"max_agent_dispatches": 7})
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] == "EXHAUSTED" and "continue_rest" in done["actions"]
+
+    draft = env.prepare_goal_continuation("demo", goal["id"])
+    assert draft["created_now"] and draft["kept"] == ["P1"] and draft["left"] == ["P2"]
+    again = env.prepare_goal_continuation("demo", goal["id"])
+    assert again == {"id": draft["id"], "created_now": False}                    # asking twice makes one draft
+    new = env.get_goal("demo", draft["id"])
+    assert [p["id"] for p in new["plan"]["plan"]["phases"]] == ["P2"]
+    assert new["plan"]["plan"]["phases"][0]["depends_on"] == []                  # P1 is behind us, not a wait
+    assert "already passed" in new["requirement"] and "P1" in new["requirement"]
+    assert new["state"] != "READY"                                                # it still needs the person's approval
+    assert "continue_rest" not in env.get_goal_run("demo", done["id"])["actions"]  # only offered once
+
+
+def test_a_plan_that_does_not_state_a_budget_has_no_limit_on_runs_or_minutes():
+    from test_goal_planner import good_plan
+
+    from ccc_mcp.core.goal_plan import StoredGoalPlan
+
+    budget = StoredGoalPlan.model_validate(good_plan(8)).budget
+    assert budget.max_agent_dispatches == 0 and budget.max_wall_clock_minutes == 0     # 0 is "no limit"
+    assert budget.max_attempts_per_phase == 3                                          # a repair loop stays bounded
+    stated = StoredGoalPlan.model_validate({**good_plan(8), "budget": {"max_agent_dispatches": 20}})
+    assert stated.budget.max_agent_dispatches == 20                                    # a plan that states one keeps it
+
+
+def test_a_goal_without_a_limit_is_not_stopped_part_way(env, tmp_path):
+    command, plan = two_phases(tmp_path, budget={"max_agent_dispatches": 0, "max_wall_clock_minutes": 0})
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] != "EXHAUSTED", done
+    assert [p["state"] for p in done["phases"]] == ["PASSED", "PASSED"]
+    assert done["budget"]["dispatches"]["unlimited"] and done["budget"]["dispatches"]["left"] > 1000

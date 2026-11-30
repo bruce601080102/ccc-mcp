@@ -9,13 +9,13 @@
 window.cccTasks = function (ctx) {
   "use strict";
   const { api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen, livePoll, whenHtml,
-    loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask, removableStates } = ctx;
+    loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask, confirmDeleteGoal, removableStates } = ctx;
   const T = (text) => esc(UI.translate(text));
 
   // Day-to-day names for the roles; the code names stay in the data.
   const WORKER = {
     PM: "Project manager", SA: "Analyst", SD: "Designer", RD: "Developer", "SD/RD": "Developer",
-    REVIEW: "Code reviewer", SR: "Security reviewer", AR: "Architecture reviewer", SEC: "Security reviewer",
+    REVIEW: "Code reviewer", SR: "Specification reviewer", AR: "Adversarial reviewer", SEC: "Security reviewer",
     QA: "Tester", SW: "Writer",
   };
   const AGENT = { codex: "Codex", claude: "Claude", chatgpt: "ChatGPT" };
@@ -93,6 +93,7 @@ window.cccTasks = function (ctx) {
           <div class="work-group-titleline">
             <a class="work-group-title" href="${link}" data-no-i18n>${esc(group.title)}</a>
             <button type="button" class="btn small quiet" data-rename="${esc(group.id)}" data-title="${esc(group.title)}">${T("Rename")}</button>
+            ${group.removable ? `<button type="button" class="btn small danger quiet" data-delete-goal="${esc(group.id)}" data-title="${esc(group.title)}">${T("Delete")}</button>` : ""}
           </div>
           <div class="work-group-line" data-no-i18n>${esc(headlineText(group.headline))}</div>
           ${worker}
@@ -173,10 +174,26 @@ window.cccTasks = function (ctx) {
       ? `<select id="project-picker" aria-label="${esc(UI.translate("Project"))}">${projects.map((p) => `<option value="${esc(p.id)}"${p.id === project ? " selected" : ""} data-no-i18n>${esc(p.id)}</option>`).join("")}</select>`
       : `<span data-no-i18n>${esc(project)}</span>`;
     layout(`
-      <div class="title-row"><div><h1>${T("Tasks")}</h1><div class="sub">${picker}</div></div></div>
+      <div class="title-row"><div><h1>${T("Tasks")}</h1><div class="sub">${picker}</div></div>
+        <a class="btn" id="open-backlog" href="#/backlog">${T("Problems to be solved later")}<span id="backlog-count"></span></a></div>
+      <section class="work-intro" aria-labelledby="work-intro-title">
+        <h2 id="work-intro-title">${T("What is this page for?")}</h2>
+        <p>${T("Hand over a piece of work that takes several steps: a feature, a bug fix or a specification. A team of AI roles plans it, does it, tests it on your computer and asks you to confirm after each stage.")}</p>
+        <ol class="work-flow" aria-label="${esc(UI.translate("How it goes"))}">
+          <li>${T("You describe what you want")}</li><li>${T("The team plans it in stages")}</li>
+          <li>${T("You approve the plan once")}</li><li>${T("It works; you confirm each stage")}</li>
+        </ol>
+        <p class="muted">${T("Already have a specification? Write: build what docs/your-file.md describes. The planner reads the file, and the language it names is set up for you.")}</p>
+        <p class="muted">${T("For a quick question or a one-line change you do not need this page: just ask ChatGPT.")}</p>
+      </section>
       <section class="work-new">
         <label for="work-text">${T("What do you want done?")}</label>
         <textarea id="work-text" rows="3" maxlength="20000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
+        <div class="work-team">
+          <label for="work-team">${T("Which team should do it?")}</label>
+          <select id="work-team"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
+          <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
+        </div>
         <div class="work-new-actions">
           <button class="btn primary" id="work-start" type="button">${T("Start")}</button>
           <span class="hint">${T("Starting only writes the request down. You approve the plan before anything changes your files.")}</span>
@@ -185,6 +202,12 @@ window.cccTasks = function (ctx) {
       </section>
       <div id="work-list" aria-live="polite">${listHtml(data)}</div>
     `);
+    // How many are waiting; the page works without it.
+    api("/deferred-issues").then((items) => {
+      const count = document.getElementById("backlog-count");
+      const waiting = items.filter((item) => item.state === "waiting").length;
+      if (count && !stale(gen) && waiting) count.textContent = ` (${waiting})`;
+    }).catch(() => {});
     const list = document.getElementById("work-list");
     UI.localize(list);
     paintBadge(data.needs_you);
@@ -235,12 +258,50 @@ window.cccTasks = function (ctx) {
         });
         return;
       }
+      const removeGoal = event.target.closest("[data-delete-goal]");
+      if (removeGoal) { confirmDeleteGoal(project, removeGoal.dataset.deleteGoal, removeGoal.dataset.title, refresh); return; }
       const remove = event.target.closest("[data-delete-task]");
       if (remove) confirmDeleteTask(project, remove.dataset.deleteTask, refresh);
     };
 
     const picked = document.getElementById("project-picker");
     if (picked) picked.onchange = () => navTo(`/p/${encodeURIComponent(picked.value)}/tasks`);
+
+    // ---- which team: only teams that can run stages, each with the scenario it is for -------------
+    const teamSelect = document.getElementById("work-team");
+    const teamHelp = document.getElementById("work-team-help");
+    const defaultHelp = teamHelp.textContent;
+    let teams = [];
+    const describe = (flow) => {
+      const help = (window.cccFlowHelp || {})[flow.id];
+      const steps = flow.steps.map((s) => UI.translate(WORKER[s.role] || s.role)).join(" → ");
+      return `${help && flow.builtin ? `${UI.translate(help.text)} ` : ""}${steps}`;
+    };
+    api(`${base}/settings`).then((overview) => {
+      if (stale(gen)) return;
+      teams = (overview.workflow_choices || []).filter((flow) => flow.goal_ready && !flow.legacy);
+      const keep = teamSelect.value;
+      teamSelect.innerHTML = `<option value="auto">${esc(UI.translate("Let ccc-mcp choose (recommended)"))}</option>` + teams.map((flow) => {
+        const help = (window.cccFlowHelp || {})[flow.id];
+        const label = `${flow.builtin ? UI.translate(flow.name) : flow.name}${help && flow.builtin ? ` — ${UI.translate(help.tag)}` : ""}`;
+        return `<option value="${esc(flow.id)}" data-no-i18n>${esc(label)}</option>`;
+      }).join("");
+      teamSelect.value = teams.some((flow) => flow.id === keep) ? keep : "auto";
+    }).catch(() => { /* the default choice still works */ });
+    teamSelect.onchange = () => {
+      const flow = teams.find((item) => item.id === teamSelect.value);
+      teamHelp.textContent = flow ? describe(flow) : defaultHelp;
+    };
+
+    // "Build from this document" on a finished specification arrives here with the request already typed.
+    try {
+      const prefill = sessionStorage.getItem("ccc-work-prefill");
+      if (prefill) {
+        sessionStorage.removeItem("ccc-work-prefill");
+        const box = document.getElementById("work-text");
+        if (box && !box.value) { box.value = prefill; box.focus(); }
+      }
+    } catch (err) { /* storage can be blocked; nothing is lost */ }
 
     // ---- a new request: the same call ChatGPT's start_goal makes ----------------------------------
     let requestKey = newKey();
@@ -252,7 +313,8 @@ window.cccTasks = function (ctx) {
       if (!text) { toast("Describe what you want first.", true); return; }
       startButton.disabled = true;
       try {
-        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, request_key: requestKey, confirm_new: confirmNew || undefined } });
+        const team = document.getElementById("work-team")?.value || "auto";
+        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team } });
         if (result.status === "needs_choice") { showChoice(result); return; }
         requestKey = newKey();
         document.getElementById("work-text").value = "";

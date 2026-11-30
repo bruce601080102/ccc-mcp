@@ -134,12 +134,47 @@ def same_text_content(old: bytes, new: bytes | None) -> bool:
     return old.replace(b"\r\n", b"\n") == new.replace(b"\r\n", b"\n")
 
 
+# In Go a comment marker inside a string, raw string or rune literal is not a comment, so those are matched
+# first and skipped. Go has nothing else (no regex literals) that could hide one.
+_GO_TOKEN = re.compile(
+    r"(?P<line>//[^\n]*)|(?P<block>/\*.*?\*/)|\"(?:\\.|[^\"\\\n])*\"|`[^`]*`|'(?:\\.|[^'\\\n])*'|(?P<open>/\*|\"|`|')",
+    re.DOTALL)
+
+
+def go_comments(data: bytes) -> Counter:
+    """The text of each comment in a Go file. Layout is ignored (gofmt re-indents and reflows doc comments);
+    empty comment lines say nothing and are not counted. ValueError for a file that cannot be read this way."""
+    found = Counter()
+    for match in _GO_TOKEN.finditer(data.decode("utf-8")):
+        if match["open"]:
+            raise ValueError("unterminated comment or literal")
+        comment = match["line"][2:] if match["line"] else match["block"][2:-2] if match["block"] else None
+        if comment is not None:
+            for line in comment.split("\n"):
+                text = " ".join(line.strip().lstrip("*").split())
+                if text:
+                    found[text] += 1
+    return found
+
+
 def comment_check(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
-    """Exact Python comment tokens; other changed languages require human review."""
-    violations, uncertain = [], []
+    """Comments must survive a change. Python is checked exactly and a lost comment is a violation. Go is
+    checked too: nothing to look at when every comment is still there, and a person looks (and is told what
+    is gone) when one is not. Other changed languages always need a person."""
+    violations, uncertain, removed = [], [], {}
     for path, old in before.items():
         new = after.get(path, b"")
         if same_text_content(old, new):
+            continue
+        if Path(path).suffix == ".go":
+            try:
+                lost = go_comments(old) - go_comments(new)
+            except (ValueError, UnicodeError):
+                uncertain.append(path)
+                continue
+            if lost:
+                uncertain.append(path)
+                removed[path] = [redact(text)[:200] for text in list(lost)[:10]]
             continue
         if Path(path).suffix != ".py":
             uncertain.append(path)
@@ -161,4 +196,5 @@ def comment_check(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
         "ok": not violations and not uncertain,
         "violations": violations,
         "requires_human_review": uncertain,
+        **({"removed": removed} if removed else {}),
     }

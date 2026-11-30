@@ -1,11 +1,15 @@
 import argparse
 import json
+import os
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import portalocker
 
 from .adapters.agents import ADAPTERS, FakeAgentAdapter
 from .adapters.git import git, tracked_snapshot, working_snapshot, worktree
+from .core.goal_verify import tree_digest
 from .core.host_test_run import child_identity
 from .core.role_prompt import describe_sent
 from .core.roles import REVIEWER_ROLES, writes_files
@@ -13,6 +17,11 @@ from .infra.errors import AgentCancelled, AgentTimeout, BridgeError
 from .infra.security import canonical, comment_check, redact, reject_credentials, same_text_content
 from .infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
 from .service import CCCMCP
+
+
+def note(execution_id, what):
+    """A line in the worker's log (stderr), so a process that vanished shows how far it got."""
+    print(f"{datetime.now(UTC).isoformat()} pid={os.getpid()} {execution_id} {what}", file=sys.stderr, flush=True)
 
 
 def record_fallback_outcome(bridge, execution_id, fallback_info):
@@ -106,9 +115,12 @@ def run_execution(bridge, execution_id):
                         bridge.get_project_settings(project_id)["worktree_dir"],
                     )
                 before = tracked_snapshot(cwd)
+                # Kept so that, if this process dies, it can be told whether anything was changed.
                 bridge.store.execute(
-                    "UPDATE agent_executions SET worktree=? WHERE id=?", (str(cwd), execution_id)
+                    "UPDATE agent_executions SET worktree=?,options=json_set(options,'$.tree_before',?) WHERE id=?",
+                    (str(cwd), tree_digest(cwd)["digest"], execution_id)
                 )
+                note(execution_id, "working folder ready")
                 package["repository_reference"] = str(cwd)
             elif row["role"] in REVIEWER_ROLES:
                 prior = bridge.store.one(
@@ -154,6 +166,7 @@ def run_execution(bridge, execution_id):
             observer = PROCESS_OBSERVER.set(remember_child)
             try:
                 with audit_scope(audit):
+                    note(execution_id, f"calling {row['agent']}")
                     report = adapter.run(
                         package, row["instruction"], cwd, options["timeout"], cancelled
                     )
@@ -302,15 +315,15 @@ def run_execution(bridge, execution_id):
                             )[:500],
                         }
                 record_fallback_outcome(bridge, execution_id, fallback_info)
-        # Whatever happened, a phase run that supervises this Task wants to look at it now. A no-op
-        # for any other Task, and it never raises: the execution is already recorded.
-        bridge.notify_phase_runner(execution_id)
     finally:
         try:
             lease.release()
         finally:
             with bridge._inprocess_worker_lock:
                 bridge._inprocess_worker_ids.discard(execution_id)
+    # Whatever happened, a phase run that supervises this Task wants to look at it now, once this worker
+    # has let go. A no-op for any other Task, and it never raises: the execution is already recorded.
+    bridge.notify_phase_runner(execution_id)
 
 
 def main():
@@ -320,7 +333,10 @@ def main():
     args = parser.parse_args()
     from .core.context import identifier
 
-    run_execution(CCCMCP(args.home), identifier(args.execution))
+    execution_id = identifier(args.execution)
+    note(execution_id, "worker started")
+    run_execution(CCCMCP(args.home), execution_id)
+    note(execution_id, "worker finished")
 
 
 if __name__ == "__main__":

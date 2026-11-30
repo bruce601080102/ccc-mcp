@@ -41,6 +41,8 @@ is a short process that takes a lock, acts and exits) and never commits, pushes 
 import hashlib
 import json
 import os
+import platform
+import re
 import sqlite3
 import subprocess
 import sys
@@ -50,20 +52,22 @@ from datetime import UTC, datetime
 
 import portalocker
 
-from ..adapters.storage import now
+from ..adapters.storage import decode, event, now
 from ..infra.errors import BridgeError, PermissionDenied
-from ..infra.security import canonical, reject_secrets
+from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
-from .flows import BUILDER_ROLES, goal_blocker
+from .flows import BUILDER_ROLES, GATE_ROLES, goal_blocker, is_document_flow
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
-from .goal_repair import coverage
-from .phase_repair import PhaseRepairMixin
+from .goal_repair import TEST_RULE, coverage
+from .host_test_run import HostTestBusy
+from .phase_repair import PhaseRepairMixin, _json
 
 ACTIVE = ("STARTING", "RUNNING")
 LIVE = ("STARTING", "RUNNING", "PAUSED", "NEEDS_HUMAN", "AWAITING_ACCEPTANCE")
 TERMINAL = ("PASSED", "EXHAUSTED", "CANCELLED")
 PM_TIMEOUT_DEFAULT = 300
 STALL_SECONDS = 60
+UNLIMITED = 10**9      # what "left" reads when a limit is not set
 NOTE_MAX = 2000
 
 # reason code -> (what a person reads, can a person resume it)
@@ -71,7 +75,8 @@ REASONS = {
     "CHATGPT_HANDOFF": ("A role is waiting for a ChatGPT handoff.", False),
     "MANUAL_CRITERIA": ("The tests passed. Some acceptance criteria can only be judged by a person.", False),
     "PAUSED_BY_USER": ("Paused by a person.", True),
-    "ATTEMPTS_EXHAUSTED": ("Every allowed attempt was used and the phase still does not pass.", False),
+    "ATTEMPTS_EXHAUSTED": ("Every try was used and the phase still does not pass. Say what to do, or let it try again.",
+                           True),
     "DISPATCH_BUDGET": ("The goal's agent-dispatch budget is used up.", False),
     "TIME_BUDGET": ("The goal's time budget is used up.", False),
     "NO_PROGRESS": ("The last repair changed nothing that matters: the same failure came back.", True),
@@ -85,16 +90,58 @@ REASONS = {
     "PROVIDER_TIMEOUT": ("A provider run timed out.", True),
     "INTERRUPTED": ("A worker was interrupted. Its changes need a look before anything runs again.", True),
     "EXECUTION_ERROR": ("An agent run failed.", True),
+    "COMMENT_REVIEW_NEEDED": ("The developer finished, but changed existing files whose comments ccc-mcp cannot check. "
+                              "A person has to look at them.", True),
     "HOST_TEST_UNSAFE": ("A host test may still be running; it was not run again.", True),
     "HOST_TEST_INTERRUPTED": ("The host test was interrupted, so nothing is verified.", True),
     "ENVIRONMENT_BLOCKED": ("The test environment is blocked; a code change cannot fix it.", True),
     "PROTECTED_PATH": ("A change touched protected files (git, ccc-mcp, CI or test configuration).", True),
     "TASK_NEEDS_DECISION": ("The task is waiting for a decision that is not the runner's to make.", True),
     "PLAN_REVIEW_NEEDED": ("The analyst asked for a decision instead of giving a plan.", True),
-    "PRE_IMPLEMENTATION_REVIEW": ("Review requested changes before implementation could start.", False),
+    "REVIEW_NOT_PASSED": ("A reviewer asked for changes. The team can fix it: resume.", True),
+    "PRE_IMPLEMENTATION_REVIEW": ("Review requested changes before implementation could start.", True),
     "SUPERSEDED_BY_PLAN_REVISION": ("This phase was stopped to revise the plan.", False),
     "TASK_STOPPED": ("The task was stopped outside the runner.", False),
     "EVIDENCE_MISSING": ("The task finished but the host test evidence does not support passing.", True),
+}
+
+
+# What a role is told when a person resumes without writing anything.
+ASSUMPTIONS_MESSAGE = (
+    "Do not stop for missing information. Settle each open point with the most reasonable assumption, "
+    "list every assumption plainly in your report, and finish the work."
+)
+
+
+# How much of what a person already said in a phase is repeated to each later step.
+DECISIONS_MAX = 6000
+# A developer that ends its turn unfinished, having asked nothing, is sent on by itself this many times in a
+# row before the person is asked. The person chose the number: each time spends tokens.
+AUTO_CONTINUE_MAX = 1            # more rounds of the same did not finish what one did not
+CONTINUE_PREFIX = "CONTINUE (automatic"
+
+
+# The person's decision, as the later steps read it, when they take unfinished work on to test and review.
+TAKEN_AS_IS_MESSAGE = {
+    "zh-TW": ("就用開發者目前交付的成果往下做主機測試與審查。還沒做完的部分先延後，不算未完成，也不要因此擋下審查，"
+              "請列在 risks；已經寫好的程式有錯仍要指出。"),
+    "ch": ("就用开发者目前交付的成果往下做主机测试与审查。还没做完的部分先延后，不算未完成，也不要因此挡下审查，"
+           "请列在 risks；已经写好的代码有错仍要指出。"),
+    "en": ("Take what the developer has delivered on to the host test and the review. What is not done yet is put off: "
+           "it is not unfinished work and not a reason to block the review, name it in risks. Faults in the code that "
+           "was written are still findings."),
+}
+
+
+# The same for the analyst's questions: the person goes on without answering them.
+UNANSWERED_MESSAGE = {
+    "zh-TW": ("分析師問的事我先不回答：照已核准的階段範圍往下做。缺少核准資料的部分保持阻擋，不可自行編造；"
+              "不算未完成，也不要因此擋下審查，請列在 risks。"),
+    "ch": ("分析师问的事我先不回答：照已核准的阶段范围往下做。缺少核准数据的部分保持阻挡，不可自行编造；"
+           "不算未完成，也不要因此挡下审查，请列在 risks。"),
+    "en": ("I am not answering the analyst's questions now: carry on with the approved scope of the phase. What lacks "
+           "approved information stays blocked and is never made up; it is not unfinished work and not a reason to "
+           "block the review, name it in risks."),
 }
 
 
@@ -104,6 +151,11 @@ class BudgetExhausted(PermissionDenied):
     def __init__(self, code, message):
         self.code = code
         super().__init__(message)
+
+
+def asks_the_person(next_action):
+    """Whether a role's next step is a question for the person. Roles are told to number their questions."""
+    return bool(re.match(r"\s*(?:1\s*[.、)）:：]|\(1\)|（1）|Q1\b)", str(next_action or "")))
 
 
 def _clean_note(value):
@@ -131,7 +183,10 @@ def phase_requirement(goal, phase, handoff=None):
         f"{goal['requirement']}\n\n"
         f"THIS TASK IS PHASE {phase['id']} - {phase['title']} ONLY.\n"
         f"Scope of this phase:\n{phase['scope']}\n\nWhat this phase delivers:\n{outputs}\n\n"
-        "Other phases of the goal are out of scope for this task: do not start or pre-empt them."
+        "Other phases of the goal are out of scope for this task: do not start or pre-empt them.\n"
+        "If you cannot finish without a person deciding or providing something, set needs_revision and begin "
+        "next_action with exactly what you need from them, as short numbered questions in the language of the "
+        "requirement. The person sees only your report."
     )
     if handoff:
         text += (
@@ -166,11 +221,113 @@ class PhaseHub(PhaseRepairMixin):
         )
         return dict(row) if row else None
 
+    def phase_standing_notes(self, project_id, task_id, gate_step):
+        """What every step of a phase Task is told on top of its instruction, or "" for any other Task.
+
+        Without it a role is only handed the person's newest reply, so an earlier decision is forgotten
+        and asked again, and a criterion only a person can check (another operating system, real
+        hardware) reads as unfinished work that no turn can ever finish."""
+        phase = self._phase_run_of_task(project_id, task_id)
+        if not phase:
+            return ""
+        parts = []
+        if not gate_step:
+            parts.append(
+                "Do all the work of your step in this one turn: do not stop after one part and report that more "
+                "remains. Report needs_revision only when you cannot continue without the person, and then begin "
+                "next_action with exactly what you need from them, as numbered questions.")
+        # The person works on one machine. Another platform in the requirement must not hold everything up.
+        machine = {"Darwin": "macOS"}.get(platform.system(), platform.system())
+        parts.append(
+            f"This work is done on a {machine} machine, and that machine is the reference: build and verify for it "
+            "first. What can only be run or checked on another operating system or environment is never a reason "
+            "for needs_revision, a blocking finding or leaving code unwritten, even when the requirement targets "
+            "that system. Write what can be written, say in risks that it is unverified there, and never claim it "
+            "works there."
+)
+        if gate_step:
+            # Only goal stages: the fixed report format every role is sent stays as released.
+            parts.append(
+                "When something cannot be fixed or checked by changing files in this project on this machine "
+                "(another operating system or machine, a company network or service, an account, a permission, a "
+                "tool that cannot be installed), write it as `[severity] [env] <claim> | evidence: ...`, the "
+                "severity saying how urgent it is. It never blocks, so do not set needs_revision for it; the person "
+                "is shown it. Whatever can be fixed here is not [env].")
+        # What a person reads as cards beside the stage.
+        parts.append(
+            "Write each item of risks as `[blocker|major|minor] <what is missing or unverified>`, the tag saying how "
+            "urgent it is, and add `[env]` right after it when it cannot be fixed or checked from this machine.")
+        # The person reading those cards may not be a programmer.
+        parts.append(
+            "A person who may not be a programmer reads your summary, next_action, risks and findings. Write them in "
+            "everyday words and short sentences. Say first what it means for them, then, only if it helps, the "
+            "technical name in parentheses. For each risk say what can be done about it, and by whom (the AI, or "
+            "the person). In next_action say the one thing that should happen next.")
+        theirs = [item["statement"] for item in json.loads(phase["criteria"]) if item["coverage"] == "needs_person"]
+        if theirs:
+            parts.append(
+                "The person checks these acceptance criteria themselves, after this phase and on their own "
+                "machines:\n" + "\n".join(f"- {item}" for item in theirs) + "\n"
+                "Not having that operating system, environment or evidence here is never a reason for "
+                "needs_revision, a blocking finding or leaving code unwritten. Write what can be written and list "
+                "what stays unverified in risks.")
+        # Once something did not pass, every later step (the reviewers too) knows what a test may become.
+        if self.store.one("SELECT 1 FROM goal_phase_repairs WHERE run_id=?", (phase["id"],)):
+            parts.append(TEST_RULE)
+        # The Delivery PM's repair messages travel the same way as the person's words, and are not theirs.
+        # A stage made by splitting a stuck one keeps what the person had already decided there.
+        tasks = [event["task_id"] for event in (json.loads(row["detail"]) for row in self.store.all(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_phase_split' "
+            "ORDER BY seq", (project_id, phase["goal_id"])))
+            if event["goal_run_id"] == phase["goal_run_id"] and phase["phase_id"] not in event["known"]]
+        said = [row["content"] for source in [*tasks, task_id] for row in self.store.all(
+            "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='user_message' "
+            "ORDER BY seq", (project_id, source))
+            if row["content"] != ASSUMPTIONS_MESSAGE
+            and not row["content"].startswith(("REPAIR (attempt ", CONTINUE_PREFIX))]
+        kept, size = [], 0
+        for text in dict.fromkeys(reversed(said)):      # newest first, each said once
+            size += len(text)
+            if kept and size > DECISIONS_MAX:
+                break
+            kept.append(text)
+        if kept:
+            parts.append(
+                "The person has already decided the following in this phase (oldest first; a later one wins). "
+                "Do not ask again. Where they leave out or put off part of the phase, follow them: that part is "
+                "not unfinished work and not a blocking finding, and you name it in risks.\n"
+                + "\n".join(f"{number}. {text}" for number, text in enumerate(reversed(kept), 1)))
+        if not parts:
+            return ""
+        return "\n\nStanding notes for this phase (they never change the operator policy):\n\n" + "\n\n".join(parts)
+
+    def _untested_document_task(self, project_id, task_id, flow):
+        """A document team's Task that no code test applies to. A goal stage listing a host test is tested."""
+        if not is_document_flow(flow):
+            return False
+        row = self.store.one(
+            "SELECT criteria FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task_id))
+        return not (row and any(item["kind"] == "host_test" for item in json.loads(row["criteria"])))
+
+    def _host_test_passed(self, project_id, task_id):
+        test = self._latest_test_result(project_id, task_id) or {}
+        return bool(test.get("executed_by_host") and test.get("passed") is True and not test.get("no_tests_collected"))
+
     def _assisted_phase_of_task(self, project_id, task_id):
         phase = self._phase_run_of_task(project_id, task_id)
         if phase and phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]:
             return phase
         return None
+
+    def _goal_title_of_phase(self, phase):
+        """The goal's name as the console's task list shows it, or None when it cannot be read."""
+        try:
+            run = self._goal_run(phase["goal_run_id"])
+            goal = self.store.one("SELECT title, display_title FROM goals WHERE project_id=? AND id=?",
+                                  (run["project_id"], run["goal_id"]))
+        except BridgeError:
+            return None
+        return ((goal["display_title"] or goal["title"]) if goal else None) or None
 
     def _wait_for_phase_chatgpt(self, phase, execution):
         return self._stop_for_person(phase["id"], "CHATGPT_HANDOFF", {
@@ -252,13 +409,15 @@ class PhaseHub(PhaseRepairMixin):
         usage = self.goal_usage(project_id, goal_id, conn)
         used = usage["executions"] + usage["analyses"] + usage["plans"]
         minutes = usage["seconds"] / 60
+        runs_max, minutes_max = limits["max_agent_dispatches"], limits["max_wall_clock_minutes"]
         return {
-            "dispatches": {"used": used, "max": limits["max_agent_dispatches"],
-                           "left": max(0, limits["max_agent_dispatches"] - used),
+            # A maximum of 0 is "no limit": there is always something left.
+            "dispatches": {"used": used, "max": runs_max, "unlimited": runs_max == 0,
+                           "left": UNLIMITED if runs_max == 0 else max(0, runs_max - used),
                            "executions": usage["executions"], "analyses": usage["analyses"],
                            "plans": usage["plans"]},
-            "minutes": {"used": round(minutes, 1), "max": limits["max_wall_clock_minutes"],
-                        "left": round(max(0.0, limits["max_wall_clock_minutes"] - minutes), 1)},
+            "minutes": {"used": round(minutes, 1), "max": minutes_max, "unlimited": minutes_max == 0,
+                        "left": UNLIMITED if minutes_max == 0 else round(max(0.0, minutes_max - minutes), 1)},
             "tokens": {"available": False, "reason": "The provider CLIs do not report token or cost use"},
             "enforced": True,
         }
@@ -287,14 +446,56 @@ class PhaseHub(PhaseRepairMixin):
             "SELECT COUNT(*) AS n FROM agent_executions WHERE project_id=? AND task_id=? "
             "AND role IN ('RD','SD/RD') AND COALESCE(json_extract(options,'$.report_schema'),"
             "'agent_report')='agent_report' AND COALESCE(json_extract(options,'$.read_only'),0)=0 "
-            "AND json_extract(options,'$.fallback_from') IS NULL",
+            "AND json_extract(options,'$.fallback_from') IS NULL "
+            # A ChatGPT step handed to a local tool before anyone took it never was an attempt.
+            "AND NOT (status='CANCELLED' AND COALESCE(error,'') LIKE 'Switched to %') "
+            # Neither was one whose process died before it reported anything.
+            "AND NOT (status='FAILED' AND COALESCE(error,'') LIKE 'Interrupted worker:%')",
             (project_id, run["task_id"]),
         )["n"]
+        # The limit bounds what happens unattended. A person who answers or resumes a phase that has
+        # used it up is given more (see _grant_attempts); each grant is its own entry in the history.
+        allowed = limits["max_attempts_per_phase"] + self.store.one(
+            "SELECT COALESCE(SUM(json_extract(detail,'$.extra')),0) AS n FROM goal_events WHERE project_id=? "
+            "AND goal_id=? AND kind='phase_attempts_granted' AND json_extract(detail,'$.run_id')=?",
+            (project_id, run["goal_id"], run["id"]))["n"]
+        # A developer sent on to finish its own work is still on the same try, not a new one.
+        builders = max(0, builders - self.store.one(
+            "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? "
+            "AND kind='phase_step_continued' AND json_extract(detail,'$.run_id')=?",
+            (project_id, run["goal_id"], run["id"]))["n"])
         return {
-            "attempts": {"used": builders, "max": limits["max_attempts_per_phase"],
-                         "left": max(0, limits["max_attempts_per_phase"] - builders)},
+            "attempts": {"used": builders, "max": allowed, "left": max(0, allowed - builders)},
             **self.goal_budget(project_id, run["goal_id"], limits),
         }
+
+    def _grant_attempts(self, run, why, by_person=True):
+        """A person is putting a phase that has used all its tries back to work: give it a fresh set.
+        Only a person can: a repair loop stays bounded when nobody is looking, and an assistant asking
+        for a resume (the ChatGPT tool) is refused rather than given more."""
+        budget = self.phase_budget(run)["attempts"]
+        if budget["left"] > 0:
+            return False
+        if not by_person:
+            raise PermissionDenied(
+                "This stage has used all its tries. Only the person can give it more, from the console: "
+                "tell them to open the goal and answer the card at the top.")
+        per_phase = json.loads(run["budget"])["max_attempts_per_phase"]
+        actor = self._goal_actor()
+        with self.store.transaction() as conn:
+            self._event(conn, run["project_id"], run["goal_id"], "phase_attempts_granted", actor,
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "why": why,
+                         "extra": budget["used"] + per_phase - budget["max"]})
+        return True
+
+    def _unheeded_refusal(self, run):
+        """The newest refused dispatch that no later grant of tries answered."""
+        return self.store.one(
+            "SELECT detail FROM goal_events e WHERE project_id=? AND goal_id=? "
+            "AND kind='phase_dispatch_refused' AND json_extract(detail,'$.run_id')=? "
+            "AND NOT EXISTS (SELECT 1 FROM goal_events g WHERE g.project_id=e.project_id AND g.goal_id=e.goal_id "
+            "AND g.kind='phase_attempts_granted' AND json_extract(g.detail,'$.run_id')=? AND g.seq>e.seq) "
+            "ORDER BY seq DESC LIMIT 1", (run["project_id"], run["goal_id"], run["id"], run["id"]))
 
     def _phase_dispatch_gate(self, project_id, task_id, role, report_schema, read_only, fallback_from):
         """Called by dispatch_agent for every dispatch. Refuses one the goal's budget does not
@@ -473,32 +674,10 @@ class PhaseHub(PhaseRepairMixin):
             steps.append(step)
         return {**flow, "steps": steps}
 
-    def check_phase_runnable(
-        self, project_id, goal, phase, adapter, requirement=None, *, version=None, role_overrides=None,
-        allow_chatgpt=False,
-    ):
-        """Everything that must be true for a phase to run, without creating anything: the project is
-        authorized, a test command is configured, the workflow is a step workflow with a developer
-        step, and browser roles require an assisted goal run. Returns (access, test_command, flow id,
-        workflow choice, workflow catalog entry). Shared by a phase start and by a goal run's
-        pre-flight, so the goal run refuses at the start, not half way through."""
-        access = self.get_project_access(project_id)
-        if access["mode"] != "read-write":
-            raise PermissionDenied(
-                "The project is not authorized for writes. Approving a goal does not authorize "
-                f"work on the project; run `ccc-mcp project authorize {project_id}` locally first"
-            )
-        settings = self.get_project_settings(project_id)
-        test_command = settings.get("test_command")
-        if not test_command:
-            raise BridgeError(
-                "Configure the project's test command first (`ccc-mcp config test-command`). A phase "
-                "is accepted only on a test command the operator chose, never on one picked "
-                "automatically or proposed by a model"
-            )
-        requirement = requirement or phase_requirement(goal, phase)
+    def phase_workflow_checked(self, project_id, phase, version=None):
+        """The workflow a phase will run on, or a BridgeError saying why it cannot run a goal phase.
+        Shared by the real start and by the console's pre-flight, so both say the same thing."""
         flow_id = phase["workflow"]
-        choice = (flow_id, "goal_plan", "Selected in the goal plan")
         flow = self.goal_plan_workflow(version or {}, flow_id, phase.get("workflow_phase_id", phase["id"]))
         if flow is None:
             catalog = {entry["id"]: entry for entry in self.workflow_catalog(project_id)["workflows"]}
@@ -516,6 +695,36 @@ class PhaseHub(PhaseRepairMixin):
         for step in flow["steps"]:
             if step.get("snapshot_id"):
                 self.require_role_snapshot_trusted(project_id, step["snapshot_id"])
+        return flow
+
+    def check_phase_runnable(
+        self, project_id, goal, phase, adapter, requirement=None, *, version=None, role_overrides=None,
+        allow_chatgpt=False,
+    ):
+        """Everything that must be true for a phase to run, without creating anything: the project is
+        authorized, a test command is configured, the workflow is a step workflow with a developer
+        step, and browser roles require an assisted goal run. Returns (access, test_command, flow id,
+        workflow choice, workflow catalog entry). Shared by a phase start and by a goal run's
+        pre-flight, so the goal run refuses at the start, not half way through."""
+        access = self.get_project_access(project_id)
+        if access["mode"] != "read-write":
+            raise PermissionDenied(
+                "The project is not authorized for writes. Approving a goal does not authorize "
+                f"work on the project; run `ccc-mcp project authorize {project_id}` locally first"
+            )
+        settings = self.get_project_settings(project_id)
+        test_command = settings.get("test_command")
+        requirement = requirement or phase_requirement(goal, phase)
+        flow_id = phase["workflow"]
+        choice = (flow_id, "goal_plan", "Selected in the goal plan")
+        flow = self.phase_workflow_checked(project_id, phase, version)
+        asks_for_test = any(item["verify"]["kind"] == "host_test" for item in phase["acceptance"])
+        if not test_command and (asks_for_test or not is_document_flow(flow)):
+            raise BridgeError(
+                "Configure the project's test command first (`ccc-mcp config test-command`). A phase "
+                "is accepted only on a test command the operator chose, never on one picked "
+                "automatically or proposed by a model"
+            )
         if adapter == "real":
             if not allow_chatgpt:
                 self._require_unattended(
@@ -670,7 +879,7 @@ class PhaseHub(PhaseRepairMixin):
                  approval["id"], task_id, flow_id,
                  hashlib.sha256(canonical([requirement, acceptance]).encode()).hexdigest(),
                  adapter, fake_scenario if adapter == "fake" else None, canonical(pm), pm_timeout,
-                 canonical(budget), canonical(criteria), canonical(list(test_command)), actor,
+                 canonical(budget), canonical(criteria), canonical(list(test_command or [])), actor,
                  stamp, stamp, "INTEGRATION" if synthetic else "PLAN",
                  canonical(synthetic) if synthetic else None, handoff, goal_run_id, snapshot),
             )
@@ -775,6 +984,16 @@ class PhaseHub(PhaseRepairMixin):
             )
         return number
 
+    def _carry_on_after_review(self, run, outcome):
+        """The last attempt was closed only because a person had to look at files, and they did. A closed
+        attempt is history and cannot be rewritten, so the work carries on in a new one, which ends as the
+        tests and review decide. No developer runs for it, so it costs none of the tries."""
+        row = self.store.one(
+            "SELECT number,status,outcome FROM goal_phase_attempts WHERE run_id=? ORDER BY number DESC LIMIT 1",
+            (run["id"],))
+        if row and row["status"] != "RUNNING" and row["outcome"] == outcome:
+            self._open_attempt(run, "REPAIR", None)
+
     def _close_open_attempt(self, run, status, outcome, evidence=None):
         with self.store.transaction() as conn:
             row = conn.execute(
@@ -821,6 +1040,7 @@ class PhaseHub(PhaseRepairMixin):
 
     def resume_phase_run(
         self, project_id, run_id, note="", acknowledge=None, operator_confirmed=False, spawn=True,
+        by_person=True,
     ):
         """Resume a paused run, or one that stopped for a person. What was stopped for is dealt
         with first (an unsafe host test stays refused unless the operator confirms), nothing that
@@ -832,6 +1052,32 @@ class PhaseHub(PhaseRepairMixin):
         if run["status"] not in ("PAUSED", "NEEDS_HUMAN"):
             raise BridgeError(f"A run that is {run['status']} cannot be resumed")
         reason = self._phase_stop_reason(run)
+        if reason == "PRE_IMPLEMENTATION_REVIEW":
+            return self._send_back_before_implementation(project_id, run, note, spawn)
+        if acknowledge == "let-review-through":
+            waiting = self._review_waiting_only(run)
+            if not waiting:
+                raise BridgeError("This phase is not stopped on a reviewer's objection")
+            if not by_person:
+                raise PermissionDenied("Only the person can let review findings through, from the console")
+            with self.store.transaction() as conn:
+                self._event(conn, project_id, run["goal_id"], "phase_review_pass_requested", self._goal_actor(),
+                            {"run_id": run_id, "escalation_id": waiting[0]["id"], "note": note or None})
+        if reason == "PM_NEEDS_HUMAN" and not note and acknowledge != "let-review-through":
+            raise BridgeError(
+                "The Delivery PM already looked at this failure and asked for a person. Resuming without "
+                "telling it anything new gives the same answer: write what it should do, or change what "
+                "it cannot fix (for example the test command) first.")
+        if acknowledge == "take-as-is":
+            if reason not in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
+                raise BridgeError("This phase is not waiting on a step that said it is not done")
+            if not by_person:
+                raise PermissionDenied("Only the person can take unfinished work on, from the console")
+            self._take_flagged_step(run, note)
+        elif reason in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
+            answered = self._answer_flagged_step(project_id, run, note, spawn, by_person)
+            if answered is not None:
+                return answered
         if reason in REASONS and not REASONS[reason][1]:
             raise BridgeError(f"This run cannot be resumed: {REASONS[reason][0]}")
         if run["reason"] == "PROTECTED_PATH" and acknowledge != "protected-paths":
@@ -839,10 +1085,21 @@ class PhaseHub(PhaseRepairMixin):
                 "Files that are protected were changed. Look at the diff; to continue anyway, "
                 "resume with acknowledge='protected-paths'"
             )
+        accepted = None
+        if reason == "COMMENT_REVIEW_NEEDED" and acknowledge == "comment-review":
+            # The person looked at the changed files: keep the developer's result and go on with it.
+            accepted = (self.accepted_but_not_carried_on(project_id, run["task_id"])
+                        or self.accept_unchecked_comments(project_id, run["task_id"], note))
+            self._carry_on_after_review(run, "comment_review_needed")
+        if not accepted:
+            self._grant_attempts(run, reason or "resume", by_person)
         actor = self._goal_actor()
+        recheck = self._host_test_to_recheck(run) if by_person else None
         if self._set_status(
             run_id, "RUNNING", expect=("PAUSED", "NEEDS_HUMAN"), kind="phase_run_resumed", actor=actor,
-            detail={"was": run["reason"], "note": note or None, "acknowledged": acknowledge},
+            detail={"was": run["reason"], "note": note or None, "acknowledged": acknowledge,
+                    **({"recheck": recheck} if recheck else {}),
+                    **({"accepted_files": accepted["accepted_files"]} if accepted else {})},
             # A step that finished while the run was paused had its result recorded, but the engine's
             # hand-over to the next role is refused for a paused Task. The next look at the run
             # (a short worker process, never this request) does that hand-over, once.
@@ -852,6 +1109,212 @@ class PhaseHub(PhaseRepairMixin):
             if control["paused"]:
                 self.resume_task(project_id, run["task_id"])
             self._resume_work(run_id, run["reason"], operator_confirmed=operator_confirmed)
+        if spawn:
+            self.wake_phase_run(run_id)
+        return self.get_phase_run(project_id, run_id)
+
+    def _host_test_to_recheck(self, run):
+        """The open host test stop a person's resume should test again before anything else, or None.
+
+        The Delivery PM only ever sees the recorded failure, so a cause fixed by hand would never be
+        noticed. Run again when the files changed since the test did not pass, when the test could
+        not run at all (what stood in the way is often outside the project), or when the stop was
+        recorded without a fingerprint. With the same files and a real failure there is nothing new."""
+        project_id, task_id = run["project_id"], run["task_id"]
+        escalation = self.store.one(
+            "SELECT id,detail FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+            "ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        if not escalation:
+            return None
+        detail = _json(escalation["detail"], {}) or {}
+        if detail.get("verdict") != "HOST_TEST":
+            return None
+        test = self._latest_test_result(project_id, task_id) or {}
+        ran = test.get("executed_by_host") and not (test.get("interrupted") or test.get("runtime_blocked"))
+        builders = self._builder_rows(run)
+        if ran and detail.get("tree") and builders and detail["tree"] == self._tree_fingerprint(builders[-1]):
+            return None
+        return escalation["id"]
+
+    def _recheck_asked(self, run, escalation):
+        """Whether the latest resume asked for this stop to be tested again and that is still to do."""
+        resumed = self.store.one(
+            "SELECT seq,detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_run_resumed' "
+            "AND json_extract(detail,'$.run_id')=? ORDER BY seq DESC LIMIT 1",
+            (run["project_id"], run["goal_id"], run["id"]))
+        if not resumed or (_json(resumed["detail"], {}).get("detail") or {}).get("recheck") != escalation["id"]:
+            return False
+        return not self.store.one(
+            "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_host_test_rechecked' "
+            "AND json_extract(detail,'$.run_id')=? AND seq>?",
+            (run["project_id"], run["goal_id"], run["id"], resumed["seq"]))
+
+    def _recheck_host_test(self, run, escalation):
+        """Run the host test once more for a stop a person resumed. A pass sends the work on to the
+        next step, with no developer and no try spent. Returns None when it still does not pass: the
+        new result is the one the Delivery PM then reads."""
+        project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
+        try:
+            evidence = self.run_configured_test_command(project_id, task_id)
+        except HostTestBusy:
+            return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
+        except (BridgeError, PermissionDenied) as exc:
+            self._stop_for_person(run_id, "HOST_TEST_UNSAFE", {"why": redact(str(exc))[:500]})
+            return {"status": "NEEDS_HUMAN", "acted": "host_test_unsafe"}
+        passed = bool(evidence.get("executed_by_host") and evidence.get("passed")
+                      and not evidence.get("no_tests_collected"))
+        why = "The person resumed this stage, so the host ran the tests again and they passed."
+        if passed:
+            last = self.store.one(
+                "SELECT status FROM goal_phase_attempts WHERE run_id=? ORDER BY number DESC LIMIT 1", (run_id,))
+            if last and last["status"] != "RUNNING":
+                # A closed attempt is history: the pass belongs to a new one, which costs no try.
+                self._open_attempt(run, "REPAIR", None)
+        builders = self._builder_rows(run)
+        tree = self._tree_fingerprint(builders[-1]) if builders else None
+        with self.store.transaction() as conn:
+            if passed:
+                conn.execute(
+                    "UPDATE flow_escalations SET status='RESOLVED',decision='proceed',decision_note=?,"
+                    "decided=? WHERE id=? AND status='OPEN'", (why, now(), escalation["id"]))
+            else:
+                conn.execute(
+                    "UPDATE flow_escalations SET detail=json_set(detail,'$.tree',?) WHERE id=?",
+                    (tree, escalation["id"]))
+            self._event(conn, project_id, run["goal_id"], "phase_host_test_rechecked", "system",
+                        {"run_id": run_id, "phase_id": run["phase_id"], "passed": passed})
+        if not passed:
+            return None
+        self._flow_continue(
+            project_id, task_id, self._task_flow(project_id, task_id), escalation["step_index"] + 1,
+            escalation["adapter"], escalation["fake_scenario"], notes=[self._test_note(evidence), why])
+        return {"status": "RUNNING", "acted": "host_test_rechecked"}
+
+    def _step_to_take(self, project_id, task_id):
+        """(latest execution, "analyst" | "developer") for a finished step that said it is not done and may
+        be taken as it is, or (latest, None)."""
+        task = self.task(project_id, task_id)
+        latest = self.store.one(
+            "SELECT id,project_id,role,status,result FROM agent_executions WHERE project_id=? AND task_id=? "
+            "ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        if not latest or latest["status"] != "SUCCEEDED":
+            return latest, None
+        if latest["role"] == "SA" and task["state"] == "AWAITING_PM_DECISION":
+            return latest, "analyst"
+        if latest["role"] not in BUILDER_ROLES:
+            return latest, None
+        if task["state"] == "NEEDS_REVISION":
+            return latest, "developer"
+        # Accepting changed files used to leave such a step waiting for a review it had not asked for.
+        report = (decode(latest, "result").get("result") or {}).get("report") or {}
+        if task["state"] == "AWAITING_PM_REVIEW" and report.get("needs_revision") and not self._person_took_step(latest):
+            return latest, "developer"
+        return latest, None
+
+    def _take_flagged_step(self, run, note):
+        """A person decides that a step which says it is not done goes on all the same: the developer's
+        work to the host test and the review, or the analyst's notes to the designer although its
+        questions are unanswered. Nothing is verified by this: the test and the review still decide, and
+        the decision is written to the history and told to every later step."""
+        project_id, task_id = run["project_id"], run["task_id"]
+        language = self.get_project_settings(project_id)["language"]
+        with self.lock(project_id):
+            latest, kind = self._step_to_take(project_id, task_id)
+            if not kind:
+                raise BridgeError("Only an analyst or developer step that finished and said it is not done "
+                                  "can be taken as it is")
+            analyst = kind == "analyst"
+            developer = kind == "developer" and self.task(project_id, task_id)["state"] == "NEEDS_REVISION"
+            words = UNANSWERED_MESSAGE if analyst else TAKEN_AS_IS_MESSAGE
+            message = words.get(language, words["en"]) + (f"\n{note}" if note else "")
+            with self.store.transaction() as conn:
+                if developer:
+                    conn.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?",
+                                 (project_id, task_id))
+                    event(conn, project_id, task_id, "NEEDS_REVISION", "AWAITING_PM_REVIEW",
+                          "A person took the developer's unfinished result on to the host test and review")
+                self._record_intervention(conn, project_id, task_id, "user_message", message)
+                self._event(conn, project_id, run["goal_id"], "phase_step_taken_as_is", self._goal_actor(),
+                            {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
+                             "note": note or None})
+
+    def _person_took_step(self, execution):
+        return bool(self.store.one(
+            "SELECT 1 FROM goal_events WHERE project_id=? AND kind='phase_step_taken_as_is' AND detail LIKE ?",
+            (execution["project_id"], f'%"{execution["id"]}"%')))
+
+    def _answer_flagged_step(self, project_id, run, note, spawn, by_person=True):
+        """A role finished but flagged something it could not settle. Pressing resume changes nothing
+        by itself, so resuming answers it: that role redoes its step with the person's words (or, with
+        none, with an instruction to settle it by stating its own assumptions) and the phase carries
+        on. Returns None when there is no step to redo, so the ordinary resume still applies."""
+        run_id, task_id = run["id"], run["task_id"]
+        latest = self.store.one(
+            "SELECT id,role,options FROM agent_executions WHERE project_id=? AND task_id=? "
+            "ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        index = json.loads(latest["options"]).get("flow_step") if latest else None
+        if index is None:
+            return None
+        self._grant_attempts(run, "TASK_NEEDS_DECISION", by_person)
+        message = note or ASSUMPTIONS_MESSAGE
+        if not note and latest["role"] in {"SD", "SW"}:
+            # A designer that flagged open points before any code exists: with nothing to add, carry on
+            # with the design it already produced (its open points travel on in its report).
+            if not self._set_status(
+                run_id, "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed", actor=self._goal_actor(),
+                detail={"was": "TASK_NEEDS_DECISION", "note": None, "continued_with": latest["role"]},
+                resume_to=None,
+            ):
+                raise BridgeError("This phase was already resumed")
+            try:
+                advanced = self.auto_advance_low_risk(latest["id"], allow_fake=run["adapter"] == "fake")
+            except (BridgeError, PermissionDenied):
+                advanced = {"advanced": False}
+            if advanced.get("advanced"):
+                if spawn:
+                    self.wake_phase_run(run_id)
+                return self.get_phase_run(project_id, run_id)
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": self.task(project_id, task_id)["state"]})
+            run = self._phase_run(run_id)
+        if not self._set_status(
+            run_id, "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed", actor=self._goal_actor(),
+            detail={"was": "TASK_NEEDS_DECISION", "note": note or None, "answered": latest["role"]},
+            resume_to=None,
+        ):
+            raise BridgeError("This phase was already resumed")
+        try:
+            self.restart_from_step(project_id, task_id, index, message)
+        except BudgetExhausted:
+            raise
+        except (BridgeError, PermissionDenied):
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": self.task(project_id, task_id)["state"]})
+            raise
+        if spawn:
+            self.wake_phase_run(run_id)
+        return self.get_phase_run(project_id, run_id)
+
+    def _send_back_before_implementation(self, project_id, run, note, spawn):
+        """A reviewer sent the work back before any code was written. Resuming answers that review:
+        the role that produced the work redoes it with the reviewer's findings and the person's own
+        words, and the same phase carries on. Nothing is restarted and no plan changes."""
+        run_id, task_id = run["id"], run["task_id"]
+        review = self._preimplementation_review(run)
+        if not review:
+            raise BridgeError("There is no open review to answer for this phase")
+        if not self._set_status(
+            run_id, "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed", actor=self._goal_actor(),
+            detail={"was": "PRE_IMPLEMENTATION_REVIEW", "note": note or None, "sent_back": True},
+            resume_to="HANDOVER",
+        ):
+            raise BridgeError("This phase was already resumed")
+        try:
+            self.resolve_flow_gate(project_id, task_id, "retry", note)
+        except BudgetExhausted:
+            raise                       # the run's own next look ends it as exhausted
+        except (BridgeError, PermissionDenied):
+            # Nothing went back, so the phase still waits for the person.
+            self._stop_for_person(run_id, "PRE_IMPLEMENTATION_REVIEW", review)
+            raise
         if spawn:
             self.wake_phase_run(run_id)
         return self.get_phase_run(project_id, run_id)
@@ -875,20 +1338,43 @@ class PhaseHub(PhaseRepairMixin):
                 self.cancel_task(project_id, run["task_id"], note or "Phase run cancelled")
             except (BridgeError, PermissionDenied):
                 pass
+            # A report nobody will act on would otherwise hold up every later step of the project.
+            self._set_aside_pending_results(
+                project_id, run["task_id"], None,
+                "The stage was replaced by a revised plan." if superseded else "The stage was cancelled.")
         return self.get_phase_run(project_id, run_id)
 
     def accept_phase_description(self, project_id, run_id):
         """What a person reads before accepting the criteria no command can decide."""
         run = self._phase_run(run_id)
-        pending = [c for c in json.loads(run["criteria"]) if c["coverage"] != "host_test"]
+        # Say only what was observed: a stage nobody tested must not read as tested.
+        tested = self._host_test_passed(run["project_id"], run["task_id"])
+        pending = [c for c in json.loads(run["criteria"]) if not tested or c["coverage"] != "host_test"]
+        # What a reviewer still raised after its one send-back is not a pass, and must not read as one.
+        let = [f"- {row['role']}: {finding}" for row in self.let_through(run) for finding in row["findings"]]
+        review = ("Not every reviewer finding was fixed (listed below)." if let else "The Review Gate passed.")
         lines = [f"Accept phase {run['phase_id']} of {run['goal_id']}", "",
-                 "The host tests passed and the Review Gate passed. You are accepting these "
-                 "criteria yourself:"]
+                 (f"The host tests passed. {review}" if tested
+                  else f"{review} NO code test was run for this phase.")
+                 + " You are accepting these criteria yourself:"]
         lines += [f"- {c['id']}: {c['statement']} ({c['kind']})" for c in pending]
+        if let:
+            lines += ["", "Reviewer findings that were let through:", *let]
         return {
             "challenge": f"ACCEPT {run['goal_id']} {run['phase_id']}",
             "description": "\n".join(lines), "criteria": pending,
         }
+
+    def let_through(self, run):
+        """The reviewer findings the person let this phase run past, oldest first, newest per reviewer."""
+        latest = {}
+        for row in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND "
+                "kind='phase_review_let_through' ORDER BY seq", (run["project_id"], run["goal_id"])):
+            detail = json.loads(row["detail"])
+            if detail["run_id"] == run["id"]:
+                latest[detail["role"]] = {"role": detail["role"], "findings": detail["findings"]}
+        return list(latest.values())
 
     def accept_phase_local(self, project_id, run_id):
         from .approval import confirm_local
@@ -907,7 +1393,8 @@ class PhaseHub(PhaseRepairMixin):
         run = self._phase_run(run_id)
         if run["project_id"] != project_id or run["status"] != "AWAITING_ACCEPTANCE":
             raise BridgeError("This run is not waiting for a person's acceptance")
-        pending = [c["id"] for c in json.loads(run["criteria"]) if c["coverage"] != "host_test"]
+        tested = self._host_test_passed(run["project_id"], run["task_id"])
+        pending = [c["id"] for c in json.loads(run["criteria"]) if not tested or c["coverage"] != "host_test"]
         if self._set_status(
             run_id, "PASSED", expect=("AWAITING_ACCEPTANCE",), reason="PASSED_WITH_ACCEPTANCE",
             actor=identity, kind="phase_run_passed",
@@ -1026,6 +1513,17 @@ class PhaseHub(PhaseRepairMixin):
 
     def _decide(self, run, recovering):
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
+        if self.store.one(
+            "SELECT 1 FROM task_deletions WHERE project_id=? AND task_id=?", (project_id, task_id)
+        ):
+            # The task of this step was hidden from the console (older builds allowed that). There is
+            # nothing left to supervise: end the phase plainly instead of failing on every look.
+            if self._set_status(
+                run_id, "CANCELLED", expect=ACTIVE + ("PAUSED", "NEEDS_HUMAN"), reason="TASK_STOPPED",
+                detail={"message": "The task of this step was deleted, so the phase cannot go on."},
+                kind="phase_run_cancelled"):
+                self._close_open_attempt(run, "FAILED", "task deleted")
+            return {"status": "CANCELLED", "acted": "task_deleted"}
         task = self.task(project_id, task_id)
         control = self.task_control(project_id, task_id)
         if control["stop_requested"] or task["state"] in {"CANCELLED", "REJECTED"}:
@@ -1059,15 +1557,17 @@ class PhaseHub(PhaseRepairMixin):
             return {"status": run["status"], "acted": None, "waiting_for": "agent"}
         if control.get("host_test_running") and not recovering:
             return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
-        refused = self.store.one(
-            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind='phase_dispatch_refused' AND json_extract(detail,'$.run_id')=? "
-            "ORDER BY seq DESC LIMIT 1", (project_id, run["goal_id"], run_id))
+        refused = self._unheeded_refusal(run)
         if refused and task["state"] != "COMPLETED":
             code = json.loads(refused["detail"])["code"]
+            if code == "ATTEMPTS_EXHAUSTED":
+                # The tries are what may happen unattended. Whether it gets more is a person's call.
+                self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"refused": json.loads(refused["detail"])})
+                return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
             self._exhaust(run_id, code, {"budget": budget, "refused": json.loads(refused["detail"])})
             return {"status": "EXHAUSTED", "acted": code.lower()}
         handover = run["resume_to"] == "HANDOVER"
+        progressed = False
         if recovering or handover or run["adapter"] == "fake":
             progressed = self._advance_stalled(run)
             if handover:
@@ -1087,6 +1587,10 @@ class PhaseHub(PhaseRepairMixin):
             "SELECT * FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
             "ORDER BY created DESC LIMIT 1", (project_id, task_id))
         if escalation:
+            if self._recheck_asked(run, escalation):
+                outcome = self._recheck_host_test(run, escalation)
+                if outcome:
+                    return outcome
             return self._on_failure(run, task, escalation)
         if task["state"] == "AWAITING_PM_DECISION":
             return self._refine_analysis(run, task)
@@ -1097,7 +1601,105 @@ class PhaseHub(PhaseRepairMixin):
         }:
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
+        if self._finished_step_left_open(project_id, task) and self._continue_unfinished(run, task):
+            return {"status": "RUNNING", "acted": "developer_continued"}
+        # A step run by a local CLI that asked for a decision has nobody to carry it on: the engine hands
+        # over only clean results. Waiting for it forever looks like "nothing is running", so ask the person.
+        # The same when a person asked to pick a stalled run up and nothing could be advanced.
+        if self._finished_step_left_open(project_id, task) or (
+                recovering and not progressed and task["state"] in {"AWAITING_PM_REVIEW", "NEEDS_REVISION"}
+                and not self._pending_dispatch_row(project_id, task_id)):
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
+            return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         return {"status": run["status"], "acted": None, "waiting_for": "engine"}
+
+    def _auto_continues(self, run):
+        """The automatic continuations since the person last resumed this run, oldest first."""
+        found = []
+        for row in self.store.all(
+                "SELECT kind,detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                "AND kind IN ('phase_step_continued','phase_run_resumed') AND json_extract(detail,'$.run_id')=? "
+                "ORDER BY seq DESC", (run["project_id"], run["goal_id"], run["id"])):
+            if row["kind"] == "phase_run_resumed":
+                break
+            found.append(json.loads(row["detail"]))
+        return found[::-1]
+
+    def _continue_unfinished(self, run, task):
+        """Send a developer that ended unfinished straight back to work, instead of making the person press
+        the same button after every piece. Only when it asked nothing, it runs on this computer (a ChatGPT
+        step needs the person to paste it anyway), fewer than AUTO_CONTINUE_MAX times in a row, and the
+        files moved since the last time: a developer that changes nothing is not sent on again."""
+        from .goal_verify import tree_digest
+
+        project_id, task_id = run["project_id"], run["task_id"]
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (project_id, task_id))
+        if (task["state"] != "NEEDS_REVISION" or not latest or latest["status"] != "SUCCEEDED"
+                or latest["role"] not in BUILDER_ROLES or latest["adapter"] == "interactive"):
+            return False
+        report = (decode(latest, "result").get("result") or {}).get("report") or {}
+        index = json.loads(latest["options"]).get("flow_step")
+        if index is None or not report.get("needs_revision") or asks_the_person(report.get("next_action")):
+            return False
+        earlier = self._auto_continues(run)
+        if len(earlier) >= AUTO_CONTINUE_MAX:
+            return False
+        try:
+            digest = tree_digest(self.execution_workspace(latest))["digest"]
+        except (BridgeError, PermissionDenied, OSError):
+            digest = None
+        if digest and earlier and earlier[-1].get("digest") == digest:
+            return False
+        number = len(earlier) + 1
+        message = (
+            f"{CONTINUE_PREFIX} {number} of {AUTO_CONTINUE_MAX}): your last turn ended with the work unfinished "
+            "and asked the person nothing. Do not start over: keep what is already in the files and write "
+            "everything that is still missing in this turn. What you said remains: "
+            + str(report.get("next_action") or "")[:1500])
+        # A repair that was being worked on is still the task: its text travels with the continuation.
+        said = next((row["content"] for row in self.store.all(
+            "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='user_message' "
+            "ORDER BY seq DESC", (project_id, task_id)) if not row["content"].startswith(CONTINUE_PREFIX)), "")
+        if said.startswith("REPAIR (attempt "):
+            message += "\n\n" + said
+        # Counted before it is sent, so a crash in between can never make this go on for ever.
+        with self.store.transaction() as conn:
+            self._event(conn, project_id, run["goal_id"], "phase_step_continued", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
+                         "number": number, "digest": digest})
+        try:
+            self.restart_from_step(project_id, task_id, index, message[:7900])
+        except (BridgeError, PermissionDenied):
+            return False
+        return True
+
+    def _finished_step_left_open(self, project_id, task):
+        """Whether the Task's last step finished, flagged that something has to be decided, and nothing is
+        going to take it further."""
+        if task["state"] != "NEEDS_REVISION" or self._pending_dispatch_row(project_id, task["id"]):
+            return False
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (project_id, task["id"]))
+        if not latest or latest["status"] != "SUCCEEDED" or latest["role"] in GATE_ROLES:
+            return False
+        report = ((decode(latest, "result").get("result") or {}).get("report") or {})
+        return bool(report.get("needs_revision")) and not self._worker_still_settling(latest["id"])
+
+    def _worker_still_settling(self, execution_id):
+        """The agent's worker records the result first and hands it over afterwards, holding its lock."""
+        with self._inprocess_worker_lock:
+            if execution_id in self._inprocess_worker_ids:
+                return True
+        path = self.home / "locks" / f"{execution_id}.lock"
+        path.parent.mkdir(exist_ok=True)
+        try:
+            with portalocker.Lock(path, timeout=0):
+                return False
+        except portalocker.exceptions.LockException:
+            return True
 
     def _resume_work(self, run_id, was, operator_confirmed=False):
         """After a person resumed (`was` is why it had stopped): put the Task back in motion from

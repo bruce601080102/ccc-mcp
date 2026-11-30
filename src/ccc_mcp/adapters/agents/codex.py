@@ -104,11 +104,20 @@ class CodexAdapter(BaseAgentAdapter):
                     )
             # Placed just before the "-" stdin marker, after every other option.
             argv[-1:-1] = [flag for name, spec in mcp.items() for flag in codex_mcp_flags(name, spec)]
-            if options.get("model"):
-                argv[4:4] = ["--model", options["model"]]
-            if options.get("effort"):
-                argv[4:4] = ["-c", "model_reasoning_effort=" + options["effort"]]
-            prompt = self.sent(self.prompt(package, instruction) + self.EXTRA_INSTRUCTION)
+            # `--ignore-user-config` keeps their permissions and MCP servers out of a run, but it also drops
+            # their model and thinking level: pass those, or "Default" is not what the console says it is.
+            from ..model_catalog import own_defaults
+
+            own = own_defaults("codex")
+            chosen = options.get("model") or own["model"]
+            if chosen:
+                argv[4:4] = ["--model", chosen]
+            effort = options.get("effort") or own["effort"]
+            if effort:
+                argv[4:4] = ["-c", "model_reasoning_effort=" + effort]
+            # A rewording works from its text alone: it is not told to go and look through files.
+            prompt = self.sent(self.prompt(package, instruction)
+                               + ("" if report_schema == "plain_note" else self.EXTRA_INSTRUCTION))
             stdout, stderr = run_process(argv, cwd, prompt, timeout, cancelled)
             record_output("codex", stdout, stderr)
             if not output.is_file():

@@ -801,6 +801,7 @@ tr:last-child td { border-bottom: none; }
 .mcp-command { padding: 11px 13px; background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-control); overflow-wrap: anywhere; margin: 12px 0 18px; }
 .notice { padding: 11px 13px; background: var(--pill-warning-bg); color: var(--pill-warning-ink); border: 1px solid var(--pill-warning-border); border-radius: 9px; margin-bottom: 16px; font-size: 12px; }
 .modal textarea { width: 100%; min-height: 108px; resize: vertical; background: var(--surface); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.modal textarea.prose { min-height: 148px; font-family: inherit; font-size: var(--fs-body); line-height: 1.55; }
  select, textarea) { width: 100%; }
 .result-label { font-size: 12px; font-weight: 650; margin: 14px 0 7px; }
 .connect-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1207,6 +1208,7 @@ tr:last-child td { border-bottom: none; }
 a.work-step:hover .work-step-title { color: var(--accent); text-decoration: underline; }
 .work-nosteps { padding: 8px 0; }
 .live-offline { position: fixed; right: 16px; bottom: 16px; z-index: 50; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted); box-shadow: var(--shadow-sm); font-size: 12.5px; }
+.session-expired { position: fixed; inset: 0 0 auto 0; z-index: 2000; padding: 12px 16px; text-align: center; background: var(--pill-negative-bg); color: var(--pill-negative-ink); border-bottom: 1px solid var(--danger-border); font-weight: 600; }
 .settings-more { margin-top: 14px; }
 .settings-more > summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 @media (max-width: 720px) {
@@ -1353,3 +1355,242 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .done-checks li { display: flex; gap: 8px; margin: 4px 0; font-size: 13px; }
 .done-checks li.ok { color: var(--positive); }
 .task-next .note-muted { color: var(--muted); font-size: 12px; }
+
+/* What stops "Start execution" and how to fix it, and what to do after a run stopped. */
+.goal-problems {
+  margin: 16px 0; padding: 14px 16px; border: 1px solid var(--pill-negative-ink);
+  border-radius: 10px; background: var(--raised);
+}
+.goal-problems-title { margin: 0 0 8px; font-weight: 650; color: var(--pill-negative-ink); }
+.goal-problems ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.goal-problem p { margin: 4px 0 10px; }
+.goalrun-recover {
+  margin: 12px 0; padding: 14px 16px; border-radius: 10px; background: var(--raised);
+}
+.goalrun-recover h3 { margin: 0 0 8px; }
+.goalrun-recover ol { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 6px; }
+
+/* The one thing to do now. Loud only when it is the person's turn. */
+.goal-next {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px;
+  margin: 16px 0; padding: 20px 24px; border-radius: 14px; background: var(--raised);
+  border: 1px solid var(--border, var(--active)); border-left: 6px solid var(--accent);
+}
+.goal-next.is-attention { background: var(--accent-bg); border-left-color: var(--accent); }
+.goal-next.is-working { border-left-color: var(--active); }
+.goal-next.is-stopped { border-left-color: var(--negative); }
+.goal-next.is-done { border-left-color: var(--pill-positive-ink); }
+.goal-next-main { flex: 1 1 320px; min-width: 0; }
+.goal-next-wrap.has-issues { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 0 16px; align-items: start; }
+@media (max-width: 1000px) { .goal-next-wrap.has-issues { grid-template-columns: minmax(0, 1fr); } }
+.goal-issues { margin: 16px 0; min-width: 0; }
+.goal-issues h3 { margin: 0; font-size: 1rem; }
+.goal-issues > p { margin: 2px 0 8px; font-size: var(--fs-small); }
+.goal-issues ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-height: 70vh; overflow: hidden auto; }
+.goal-issue { min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--issue); border-left-width: 5px; overflow-wrap: anywhere; }
+.goal-issue.is-environment { --issue: #d97706; }
+.goal-issue.is-fix { --issue: var(--negative); }
+.goal-issue.is-unsorted { --issue: var(--control); }
+.goal-issue.is-solved { --issue: var(--positive); }
+.goal-issue-done { font-weight: 650; color: var(--positive); }
+.goal-solved { margin-top: 12px; }
+.goal-solved > summary { cursor: pointer; min-height: 32px; font-weight: 650; }
+.goal-solved ul { margin-top: 8px; max-height: 60vh; overflow-y: auto; }
+.goal-issue[draggable="true"] { cursor: grab; }
+.goal-issue .btn { margin-top: 8px; min-height: 36px; }
+.goal-solve { margin: 0 0 12px; padding: 12px; border: 2px dashed var(--control); border-radius: 12px; }
+.goal-solve.is-over { border-color: var(--accent); background: var(--accent-bg); }
+.goal-solve h4 { margin: 0 0 8px; font-size: .95rem; }
+/* The box grows with what is written in it: a scroll box inside a scroll box hid the text being typed. */
+.goal-solve > ul, .goal-issues .goal-solve > ul { margin-bottom: 10px; max-height: none; overflow: visible; }
+.goal-solve-empty { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-small); }
+.goal-solve > .btn { width: 100%; min-height: 44px; }
+.goal-solve-choice { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
+.goal-solve-choice label { display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.goal-solve textarea { display: block; width: 100%; max-width: 100%; min-height: 110px; box-sizing: border-box; margin-top: 6px; resize: vertical; }
+.goal-solve-count { display: block; text-align: right; color: var(--muted); font-size: var(--fs-small); }
+.goal-solve-count.is-over { color: var(--negative); font-weight: 650; }
+.goal-solve > .btn + .btn { margin-top: 8px; }
+.chat-page { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
+.chat-list ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; max-height: 65vh; overflow-y: auto; }
+.chat-list a:not(.btn) { display: grid; gap: 2px; padding: 8px 10px; border-radius: var(--radius-control); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.chat-list a:not(.btn):hover { background: var(--hover); }
+.chat-list a.is-current { background: var(--active); }
+.chat-list li.chat-row { display: flex; align-items: center; gap: 4px; }
+.chat-list li.chat-row > a { flex: 1; min-width: 0; }
+.chat-delete { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted); cursor: pointer; }
+.chat-delete:hover, .chat-delete:focus-visible { background: var(--hover); color: var(--negative); }
+.chat-main { min-width: 0; }
+.chat-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.chat-controls label { display: grid; gap: 4px; font-size: var(--fs-small); color: var(--muted); min-width: 140px; flex: 1 1 140px; }
+.chat-log { height: 52vh; overflow-y: auto; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
+.chat-item.is-user { display: flex; justify-content: flex-end; }
+.chat-bubble { max-width: 80%; padding: 10px 14px; border-radius: 14px; background: var(--accent-bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-answer { overflow-wrap: anywhere; line-height: 1.6; }
+.chat-answer > * { margin: 0 0 8px; }
+.chat-answer > :last-child { margin-bottom: 0; }
+.chat-answer ul, .chat-answer ol { padding-left: 22px; }
+.chat-answer li { margin: 3px 0; }
+.chat-answer li.is-nested { margin-left: 18px; list-style-type: circle; }
+.chat-answer .chat-heading { margin-top: 12px; }
+.chat-answer code { background: var(--raised); border-radius: var(--radius-chip); padding: 0 4px; }
+.chat-answer pre code { padding: 0; background: none; }
+.chat-item.is-step { font-size: var(--fs-small); color: var(--muted); }
+.chat-item code, .chat-item pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-item pre { max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px; background: var(--raised); border-radius: var(--radius-chip); }
+.chat-item.is-error p { margin: 0; color: var(--negative); }
+.chat-item.is-working { color: var(--muted); }
+.chat-item.is-usage { margin-top: -4px; }
+.chat-quota { margin: 6px 0 10px; }
+.chat-quota ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: var(--fs-small); }
+.chat-quota li { display: flex; align-items: center; gap: 8px; }
+.chat-quota-bar { display: inline-block; width: 90px; height: 8px; border-radius: 99px; background: var(--raised); border: 1px solid var(--border); overflow: hidden; }
+.chat-quota-bar > span { display: block; height: 100%; background: var(--accent); }
+.chat-quota-bar.is-low > span { background: var(--negative); }
+.goal-usage { margin: 0 0 16px; }
+.goal-usage:empty { display: none; }
+.goal-usage h3 { margin: 0 0 4px; font-size: 1rem; }
+.goal-usage p { margin: 0 0 6px; font-size: var(--fs-small); }
+.goal-usage-tool > strong { font-size: var(--fs-small); }
+.chat-changed { margin-top: 8px; font-size: var(--fs-small); }
+.chat-skills { list-style: none; margin: 10px 0 0; padding: 4px; max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); box-shadow: var(--shadow-md); }
+.chat-skills li { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; padding: 8px 10px; border-radius: var(--radius-chip); cursor: pointer; }
+.chat-skills li[aria-selected="true"], .chat-skills li:hover { background: var(--active); }
+.chat-skills small { grid-column: 1 / -1; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.chat-composer { display: flex; gap: 10px; align-items: flex-end; margin-top: 10px; }
+.chat-composer textarea { flex: 1; min-width: 0; resize: vertical; }
+.chat-composer .btn { min-height: 44px; }
+@media (max-width: 900px) { .chat-page { grid-template-columns: minmax(0, 1fr); } .chat-list ul { max-height: 160px; } .chat-log { height: 46vh; } }
+.goal-issue-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; align-content: start; }
+.backlog { margin: 16px 0 28px; }
+.backlog h2 { font-size: var(--fs-section); }
+.backlog-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 16px; align-items: start; }
+.backlog .goal-solve { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: hidden auto; }
+.backlog .goal-solve > ul { margin: 0 0 10px; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+@media (max-width: 900px) { .backlog-columns { grid-template-columns: minmax(0, 1fr); } .backlog .goal-solve { position: static; max-height: none; } }
+.goal-issue p { margin: 4px 0 0; font-size: var(--fs-small); }
+.goal-issue-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px !important; }
+.goal-issue-urgency { padding: 1px 8px; border-radius: var(--radius-chip); border: 1px solid var(--issue); font-weight: 650; }
+.goal-issue-urgency.is-high { background: var(--issue); color: var(--surface); }
+.goal-issue summary { cursor: pointer; list-style: none; }
+.goal-issue-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.goal-issue details[open] .goal-issue-text { display: block; }
+.goal-next h2 { margin: 0 0 4px; font-size: 1.25rem; line-height: 1.3; }
+.goal-next p { margin: 4px 0 0; max-width: 60ch; }
+.goal-next-actions { display: flex; flex-wrap: wrap; gap: 10px; flex-basis: 100%; }
+.goal-next-recommend { flex-basis: 100%; margin: 0; }
+.goal-next-actions .btn { min-height: 44px; }
+.goal-next-other { flex-basis: 100%; }
+.goal-next-effects { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+.goal-next-effects p { margin: 4px 0; font-weight: 650; }
+.goal-next-effects ul { margin: 0; padding-left: 18px; }
+.goal-tag { display: inline-block; margin-right: 6px; padding: 0 7px; border: 1px solid var(--border); border-radius: 99px; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.goal-tag.is-blocker, .goal-tag.is-major { border-color: var(--negative); color: var(--negative); }
+.goal-plain { margin: 12px 0; }
+.goal-plain-summary { font-size: 17px; font-weight: 700; margin: 0 0 10px; }
+.goal-plain ul { margin: 0; padding: 0; list-style: none; }
+.goal-plain li { margin: 8px 0; }
+.goal-plain li.is-must, .goal-plain li.is-important { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.goal-plain li.is-must > strong, .goal-plain li.is-important > strong, .goal-plain li.is-must > span, .goal-plain li.is-important > span { display: block; }
+.goal-plain li.is-info, .goal-plain li.is-no_action { color: var(--muted); font-size: 13px; }
+.goal-plain-original > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.goal-plain-wait { color: var(--muted); font-size: 13px; }
+.goal-next-other > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.goal-next-other-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.goal-next-other-row .btn { min-height: 40px; }
+.goal-next-list { margin: 8px 0 0; padding-left: 20px; }
+.goal-next-steps { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 14px 0 0; padding: 0; list-style: none; counter-reset: next-step; }
+.goal-next-steps li { counter-increment: next-step; color: var(--muted, inherit); opacity: .75; }
+.goal-next-steps li::before { content: counter(next-step) ". "; }
+.goal-next-steps li.is-now { opacity: 1; font-weight: 650; color: var(--text); }
+.goal-next-steps li.is-done { opacity: 1; text-decoration: line-through; }
+.goalrun-actions, .run-review-finding[open] { margin: 10px 0; }
+.goalrun-actions > summary, .run-review-finding > summary { cursor: pointer; }
+.goal-page-details .goal-page-details { margin-left: 0; }
+
+/* "Is it running?" stays in view while the page scrolls. */
+.goal-next { position: sticky; top: 8px; z-index: 30; box-shadow: 0 6px 24px rgba(0, 0, 0, .28); background: var(--raised); }
+.goal-next.is-attention { background: var(--accent-bg); }
+.goal-next .run-status-message { margin: 4px 0 0; font-weight: 600; }
+.goal-next-elapsed { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; color: var(--muted, inherit); font-variant-numeric: tabular-nums; }
+.goal-next-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: none; animation: goal-pulse 1.4s ease-in-out infinite; }
+@keyframes goal-pulse { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+@media (prefers-reduced-motion: reduce) { .goal-next-pulse { animation: none; } }
+.goalrun-summary { margin: 4px 0 8px; }
+.goalrun-waiting { margin: 8px 0; }
+.goalrun-waiting ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+@media (max-width: 640px) { .goal-next { position: static; } }
+
+/* An unmistakable answer to "is it running?" */
+.goal-next-state { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 3px 12px 3px 10px; border-radius: 999px; font-size: .85rem; font-weight: 650; background: var(--active); }
+.goal-next-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--muted, #8a9a92); }
+.goal-next-state.is-running { background: var(--pill-positive-bg, var(--accent-bg)); color: var(--pill-positive-ink, var(--text)); }
+.goal-next-state.is-running .goal-next-dot { background: var(--accent); animation: goal-pulse 1.4s ease-in-out infinite; }
+.goal-next-state.is-idle .goal-next-dot { background: transparent; border: 2px solid var(--muted, #8a9a92); }
+.goal-next-state.is-stopped .goal-next-dot { background: var(--negative); border-radius: 2px; }
+.goal-next-state.is-done .goal-next-dot { background: var(--pill-positive-ink, var(--accent)); }
+.goal-next-steps li.is-done { text-decoration: none; }
+.goal-next-steps li.is-done::before { content: "\2713  "; }
+@media (prefers-reduced-motion: reduce) { .goal-next-state.is-running .goal-next-dot { animation: none; } }
+
+/* Tasks page: what it is for, which team, and the per-stage confirmation. */
+.work-intro { margin: 16px 0; padding: 18px 22px; border-radius: 14px; background: var(--raised); border: 1px solid var(--border, var(--active)); }
+.work-intro h2 { margin: 0 0 6px; font-size: 1.05rem; }
+.work-intro p { margin: 6px 0; max-width: 70ch; }
+.work-flow { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 12px 0; padding: 0; list-style: none; counter-reset: flow; }
+.work-flow li { counter-increment: flow; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--active); font-size: .9rem; }
+.work-flow li::before { content: counter(flow); display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--surface, #fff); font-size: .75rem; font-weight: 700; }
+.work-team { margin: 12px 0; display: grid; gap: 6px; max-width: 640px; }
+.work-team select { width: 100%; }
+.work-team .hint { margin: 0; }
+.goal-confirm-each { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: start; margin: 12px 0; max-width: 60ch; cursor: pointer; }
+.goal-confirm-each input { margin-top: 4px; grid-row: 1 / span 2; }
+.goal-confirm-each small { grid-column: 2; }
+.goal-next-files { margin: 8px 0; }
+.goal-next-files ul { margin: 6px 0 0; padding-left: 20px; max-height: 180px; overflow: auto; }
+.goal-next-said { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--active); border-radius: 0 8px 8px 0; max-width: 70ch; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-next-fact { margin: 6px 0 0; }
+.goal-next-fact code { padding: 2px 6px; border-radius: 6px; background: var(--active); }
+.goal-next.is-stuck { border-left-color: var(--negative); }
+/* The stage's team as one row: finished steps grey, the current step lit, later steps in the to-do colour. */
+.goal-next-team { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(104px, 1fr); gap: 0; overflow-x: auto; padding-bottom: 4px; }
+.goal-next-team li { position: relative; display: grid; align-content: start; justify-items: center; gap: 3px; padding: 0 6px; text-align: center; opacity: 1; color: var(--text); }
+.goal-next-team li::before, .goal-next-team li.is-done::before { content: none; }
+.goal-next-team li:not(:last-child)::after { content: ""; position: absolute; top: 13px; left: calc(50% + 18px); right: calc(-50% + 18px); height: 2px; border-radius: 2px; background: var(--control); opacity: .6; }
+.goal-next-team li.is-done:not(:last-child)::after { background: var(--accent); opacity: .55; }
+.team-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-size: .8rem; font-weight: 700; border: 2px solid var(--control); background: var(--surface); }
+.team-name { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.team-via { color: var(--muted); font-size: .72rem; }
+.team-state { font-size: .72rem; font-weight: 650; }
+.goal-next-team li.is-done { color: var(--muted); }
+.goal-next-team li.is-done .team-mark { background: var(--active); border-color: var(--control); color: var(--muted); }
+.goal-next-team li.is-now .team-mark { background: var(--accent); border-color: var(--accent); color: var(--surface, #fff); box-shadow: 0 0 0 4px var(--accent-bg); }
+.goal-next-team li.is-now .team-name { font-weight: 750; }
+.goal-next-team li.is-now .team-state { color: var(--accent); }
+.goal-next-team li.is-todo .team-mark { background: var(--pill-warning-bg); border-color: var(--pill-warning-border); color: var(--pill-warning-ink); }
+.goal-next-team li.is-todo .team-state { color: var(--pill-warning-ink); }
+
+/* Switching a run to local tools: which stages, then what runs each role. */
+.team-dialog:has(.auto-rows) { max-height: 92vh; overflow-y: auto; }
+.auto-scope, .auto-row { margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); display: grid; gap: 10px; min-width: 0; }
+.auto-scope legend, .auto-row legend { padding: 0 6px; font-weight: 650; }
+.auto-scope-choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.auto-scope-choice input { margin-top: 3px; flex: none; }
+.auto-scope-choice span { display: grid; gap: 2px; }
+.auto-scope-choice small { color: var(--muted); }
+.auto-rows { display: grid; gap: 12px; }
+.auto-row[hidden] { display: none; }
+.auto-row { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); align-items: start; }
+.auto-row .field { margin: 0; align-content: start; }
+.auto-row select, .auto-row input[type=text] { width: 100%; min-width: 0; }
+
+/* What a stopped role reported: readable in place, never taller than the screen allows. */
+.goal-next-report { margin-top: 10px; max-width: 75ch; max-height: 46vh; overflow: auto; padding: 2px 14px 10px; border-left: 3px solid var(--accent); background: var(--active); border-radius: 0 8px 8px 0; }
+.goal-next-report h3 { margin: 12px 0 4px; font-size: .9rem; }
+.goal-next-report p, .goal-next-report ul { margin: 4px 0; overflow-wrap: anywhere; }
+.goal-next-report ul { padding-left: 20px; }
+.goal-next-report details { margin-top: 10px; }
+.goal-next-report summary { cursor: pointer; color: var(--muted); }
+.modal .body { max-height: 46vh; overflow: auto; }
+/* A dialog you write in: the quoted report gives way so the box and its buttons stay in view. */
+.modal .body:has(~ .fields textarea.prose) { max-height: 34vh; }

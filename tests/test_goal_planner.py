@@ -122,7 +122,7 @@ def test_more_phases_than_the_runaway_guard_are_refused(goals):
     ("shell_command", "shell"),
     ("git_push", "read-only git"),
     ("unknown_workflow", "not one this project can run"),
-    ("empty", "1 to 12 phases"),
+    ("empty", f"1 to {MAX_PHASES} phases"),
     ("schema_error", "invalid structured report"),
 ])
 def test_an_invalid_model_answer_is_refused_and_nothing_is_stored(goals, scenario, fragment):
@@ -205,7 +205,7 @@ def test_every_problem_is_reported_not_just_the_first():
     (lambda p: p["budget"].update(enforced=True) if "budget" in p else p.update(
         budget={"enforced": True}), "enforced"),
     (lambda p: p.update(budget={"max_attempts_per_phase": 99}), "budget.max_attempts_per_phase"),
-    (lambda p: p.update(budget={"max_wall_clock_minutes": 0}), "budget.max_wall_clock_minutes"),
+    (lambda p: p.update(budget={"max_wall_clock_minutes": -1}), "budget.max_wall_clock_minutes"),   # 0 means no limit
     (lambda p: p.update(in_scope=[]), "in_scope"),
 ])
 def test_the_validator_refuses_what_it_cannot_trust(mutate, fragment):
@@ -236,7 +236,7 @@ def test_the_plan_declares_the_budget_and_the_plan_itself_never_enables_it(goals
     goal = plan(goals, goals.create_goal("demo", REQUIREMENT)["id"])
     budget = goal["plan"]["plan"]["budget"]
     assert (budget["max_attempts_per_phase"], budget["max_agent_dispatches"],
-            budget["max_wall_clock_minutes"], budget["enforced"]) == (3, 20, 60, False)
+            budget["max_wall_clock_minutes"], budget["enforced"]) == (3, 0, 0, False)     # 0 is "no limit"
     # Stage B enforces the declared budget when a phase runs (core/phase_runner.py); the plan's own
     # `enforced` flag stays False and cannot be set by a plan. An unapproved goal cannot run.
     assert goal["budget_enforced"] is True and goal["execution"]["available"] is False

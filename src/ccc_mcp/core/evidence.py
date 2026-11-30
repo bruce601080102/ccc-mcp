@@ -1,4 +1,5 @@
 from ..adapters.git import git, tracked_snapshot, working_snapshot
+from ..adapters.storage import decode
 from ..infra.security import comment_check, redact, reject_credentials, same_text_content
 
 
@@ -33,3 +34,21 @@ def implementation_evidence(bridge, row, cwd):
         state = "BLOCKED"
         extras["context_changed_during_execution"] = True
     return extras, state
+
+
+def comment_review(execution):
+    """(violations, unchecked) of a finished step: Python files that lost comments, and existing
+    files of other languages that ccc-mcp could not check. Both empty for a clean step."""
+    if not execution or execution["status"] != "SUCCEEDED":
+        return [], []
+    result = (decode(execution, "result") or {}).get("result") or {}
+    check = result.get("comment_check") or {}
+    if check.get("ok", True):
+        return [], []
+    return list(check.get("violations") or []), list(check.get("requires_human_review") or [])
+
+
+def unchecked_comment_files(execution):
+    """Every file a person has to look at before a finished step's result is used."""
+    violations, unchecked = comment_review(execution)
+    return [*violations, *unchecked]

@@ -1,0 +1,322 @@
+"""The chat page: one message is one turn of the person's CLI, which works in the project right away. What it
+changed is written back to ccc-mcp's records. The CLIs here are scripts that print the JSON streams the real
+ones print and edit a file in the folder they run in."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+from ccc_mcp.core.chat import parse_event
+from ccc_mcp.interfaces.web import create_app
+
+TOKEN = "chat-token"
+
+CHAT_CLI = r'''#!{python}
+import json, os, sys, time
+argv = sys.argv[1:]
+if "--version" in argv:
+    print("fake 1.0"); sys.exit(0)
+if "--help" in argv:
+    print("--json"); sys.exit(0)
+prompt = sys.stdin.read()
+said = prompt.split("The person says:\n")[-1].strip()
+with open(os.environ["CHAT_LOG"], "a") as log:
+    log.write(json.dumps({{"tool": os.path.basename(sys.argv[0]), "argv": argv, "prompt": prompt, "cwd": os.getcwd()}}) + "\n")
+def say(item): print(json.dumps(item), flush=True)
+if said.startswith("slow"):
+    time.sleep(30)
+if "write" in said:
+    open("made_by_chat.py", "w").write("VALUE = 1\n")
+if os.path.basename(sys.argv[0]) == "codex":
+    say({{"type": "thread.started", "thread_id": "thread-1"}})
+    if said.startswith("fail"):
+        say({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit."}}}}); sys.exit(1)
+    say({{"type": "item.started", "item": {{"type": "command_execution", "command": "ls"}}}})
+    say({{"type": "item.completed", "item": {{"type": "command_execution", "aggregated_output": "app.py", "exit_code": 0}}}})
+    say({{"type": "item.completed", "item": {{"type": "agent_message", "text": "Done: " + said}}}})
+    say({{"type": "turn.completed", "usage": {{}}}})
+else:
+    say({{"type": "system", "subtype": "init", "session_id": "session-9"}})
+    say({{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "name": "Bash", "input": {{"command": "ls"}}}}]}}}})
+    say({{"type": "user", "message": {{"content": [{{"type": "tool_result", "content": "app.py"}}]}}}})
+    say({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "Claude did: " + said}}]}}}})
+    if said.startswith("limits"):
+        say({{"type": "rate_limit_event", "rate_limit_info": {{"status": "allowed", "resetsAt": 4000000000, "rateLimitType": "five_hour"}}}})
+    say({{"type": "result", "subtype": "success", "result": "Claude did: " + said, "session_id": "session-9"}})
+'''
+
+
+def install_chat_cli(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("the scripted CLIs are POSIX scripts")
+    folder = tmp_path / "chat-bin"
+    folder.mkdir()
+    for name in ("codex", "claude"):
+        script = folder / name
+        script.write_text(CHAT_CLI.format(python=sys.executable), encoding="utf-8")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "chat.log"
+    log.write_text("")
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CHAT_LOG", str(log))
+    return lambda: [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+
+def git_repo(path):
+    path.mkdir()
+    (path / "app.py").write_text("VALUE = 0\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                                                  "commit", "-q", "-m", "init"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def client(tmp_path, human):
+    app = create_app(tmp_path / "home", token=TOKEN)
+    git_repo(tmp_path / "repo")
+    test_client = TestClient(app, headers={"X-CCC-UI-Token": TOKEN})
+    assert test_client.post("/api/projects/add", json={"path": str(tmp_path / "repo"), "id": "demo"}).status_code == 200
+    return test_client
+
+
+BASE = "/api/projects/demo/chats"
+
+
+def new_chat(client, tool="codex", **extra):
+    made = client.post(BASE, json={"tool": tool, **extra})
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def say(client, chat, text, timeout=40):
+    sent = client.post(f"{BASE}/{chat}/messages", json={"text": text})
+    assert sent.status_code == 200, sent.text
+    deadline = time.time() + timeout
+    while True:
+        seen = client.get(f"{BASE}/{chat}").json()
+        if not seen["running"]:
+            return seen
+        assert time.time() < deadline, seen
+        time.sleep(0.2)
+
+
+def kinds(chat, turn=None):
+    turn = turn or chat["turns"][-1]["id"]
+    return [(e["kind"], e["text"]) for e in chat["events"] if e["turn_id"] == turn]
+
+
+@pytest.mark.parametrize("tool, session, answer", [
+    ("codex", "thread-1", "Done: write the file"), ("claude", "session-9", "Claude did: write the file")])
+def test_a_message_is_worked_on_at_once_and_the_next_one_continues_the_same_session(
+        client, tmp_path, monkeypatch, tool, session, answer):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    chat = new_chat(client, tool)
+    first = say(client, chat, "write the file")
+    assert first["turns"][-1]["status"] == "DONE", first
+    seen = kinds(first)
+    assert seen[0] == ("user", "write the file") and ("command", "$ ls") in seen and ("text", answer) in seen
+    assert [k for k, _ in seen].count("text") == 1, seen
+    assert first["turns"][-1]["files"] == ["made_by_chat.py"] and (tmp_path / "repo" / "made_by_chat.py").exists()
+    assert first["session_id"] == session and first["title"] == "write the file"
+    second = say(client, chat, "and now?")
+    assert second["turns"][-1]["files"] == []
+    one, two = calls()
+    assert one["cwd"] == str((tmp_path / "repo").resolve())
+    assert "not a workflow" in one["prompt"] and 'project id is "demo"' in one["prompt"]
+    assert two["prompt"].strip() == "and now?"                              # told once per session
+    assert session in two["argv"] and ("resume" in two["argv"] if tool == "codex" else "--resume" in two["argv"])
+    joined = " ".join(one["argv"])
+    assert "ccc-mcp" in joined and "mark_deferred_solved" in joined and "dispatch_agent" not in joined
+    if tool == "codex":
+        assert "--sandbox workspace-write" in joined and 'sandbox_mode="workspace-write"' in " ".join(two["argv"])
+        assert "danger" not in joined
+    else:
+        assert "--dangerously-skip-permissions" not in one["argv"] and "Bash(ccc-mcp:*)" in joined
+
+
+def test_what_a_chat_changed_is_written_back_for_other_work(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    goal = bridge.create_goal("demo", "Something the chat helps with")["id"]
+    before = bridge.latest("demo")
+    chat = new_chat(client, goal_id=goal)
+    say(client, chat, "just answer")                                          # no change, nothing recorded
+    assert bridge.latest("demo")["version"] == before["version"]
+    done = say(client, chat, "write the file")
+    latest = bridge.latest("demo")
+    assert latest["version"] == before["version"] + 1
+    changes = latest["snapshot"]["workspace_changes"]
+    assert [(c["path"], c["edit_id"]) for c in changes] == [("made_by_chat.py", done["turns"][-1]["id"])]
+    path = f".ccc-mcp/chats/{chat}/CHAT.md"
+    assert path in [ref["path"] for ref in latest["snapshot"]["source_document_refs"]]
+    document = (tmp_path / "repo" / path).read_text(encoding="utf-8") if (tmp_path / "repo" / path).exists() else \
+        bridge.store.one("SELECT content FROM artifacts WHERE path=?", (path,))["content"]
+    assert "write the file" in document and "made_by_chat.py" in document and "Done: write the file" in document
+    assert bridge.store.one("SELECT 1 FROM goal_events WHERE goal_id=? AND kind='goal_chat_note'", (goal,))
+
+
+def test_a_chat_needs_write_access_and_never_works_beside_a_running_task(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    chat = new_chat(client)
+    refused = client.post(f"{BASE}/{chat}/messages", json={"text": "write"})
+    assert refused.status_code == 400 and "write access" in refused.text, refused.text
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(type(bridge), "_chat_blocker", lambda *args: "A task is working in this project right now.")
+    assert client.post(f"{BASE}/{chat}/messages", json={"text": "write"}).status_code == 400
+    assert client.get("/api/projects/demo/chat-options").json()["busy"].startswith("A task is working")
+    assert calls() == []
+    for bad in ({"tool": "chatgpt"}, {"tool": "codex", "goal_id": "GOAL-9999"}, {"tool": "codex", "extra": 1}):
+        assert client.post(BASE, json=bad).status_code == 400, bad
+    anonymous = TestClient(client.app)
+    assert anonymous.post(f"{BASE}/{chat}/messages", json={"text": "write"}).status_code == 401
+
+
+def test_a_turn_can_be_stopped_and_a_failure_says_why(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    chat = new_chat(client)
+    assert client.post(f"{BASE}/{chat}/messages", json={"text": "slow please"}).status_code == 200
+    assert client.post(f"{BASE}/{chat}/messages", json={"text": "another"}).status_code == 400   # one at a time
+    assert client.post(f"{BASE}/{chat}", json={"tool": "claude"}).status_code == 400
+    assert client.post(f"{BASE}/{chat}/stop", json={}).status_code == 200
+    deadline = time.time() + 20
+    while client.get(f"{BASE}/{chat}").json()["running"]:
+        assert time.time() < deadline
+        time.sleep(0.2)
+    assert client.get(f"{BASE}/{chat}").json()["turns"][-1]["status"] == "STOPPED"
+    failed = say(client, chat, "fail now")
+    assert failed["turns"][-1]["status"] == "FAILED" and "usage limit" in failed["turns"][-1]["error"], failed
+    changed = client.post(f"{BASE}/{chat}", json={"tool": "claude"}).json()
+    assert changed["tool"] == "claude" and changed["session_id"] is None
+
+
+def test_unknown_lines_of_a_stream_are_ignored():
+    for tool in ("codex", "claude"):
+        for line in ("not json", "[1]", '{"type": "something.new"}', '{"type": "assistant", "message": 3}'):
+            assert parse_event(tool, line) == (None, []), (tool, line)
+
+
+def test_removing_a_project_removes_its_chats(client, tmp_path, monkeypatch, human):
+    install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    chat = new_chat(client)
+    say(client, chat, "hello")
+    info = client.get("/api/projects/demo/remove-preview")
+    assert info.status_code == 200, info.text
+    removed = client.post("/api/projects/demo/remove", json={"confirm": info.json()["challenge"]})
+    assert removed.status_code == 200, removed.text
+    assert bridge.store.all("SELECT 1 FROM chats") == [] and bridge.store.all("SELECT 1 FROM chat_events") == []
+
+
+def make_skill(folder, name, body="Always answer in rhymes."):
+    (folder / name).mkdir(parents=True)
+    (folder / name / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: What {name} does\n---\n\n{body}\n", encoding="utf-8")
+
+
+def test_a_message_starting_with_slash_calls_a_skill(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home-of-the-person"))
+    make_skill(tmp_path / "home-of-the-person" / ".claude" / "skills", "rhyme")
+    make_skill(tmp_path / "repo" / ".claude" / "skills", "house-style", "Use tabs.")
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    listed = client.get("/api/projects/demo/chat-options").json()["skills"]
+    assert [(s["name"], s["source"]) for s in listed] == [("house-style", "Project"), ("rhyme", "Claude Code")], listed
+    chat = new_chat(client, "claude")
+    done = say(client, chat, "/rhyme tell me about app.py")
+    assert done["turns"][-1]["status"] == "DONE", done
+    assert ("tool", "skill rhyme (Claude Code)") in kinds(done) and ("user", "/rhyme tell me about app.py") in kinds(done)
+    sent = calls()[-1]
+    assert "Always answer in rhymes." in sent["prompt"] and "Their request: tell me about app.py" in sent["prompt"]
+    folder = sent["argv"][sent["argv"].index("--add-dir") + 1]
+    assert folder.endswith("/.claude/skills/rhyme")
+    unknown = client.post(f"{BASE}/{chat}/messages", json={"text": "/nothing here"})
+    assert unknown.status_code == 400 and "No skill named /nothing" in unknown.text
+    plain = say(client, chat, "/Users/me/file.txt is a path, not a command")
+    assert plain["turns"][-1]["status"] == "DONE" and "--add-dir" not in calls()[-1]["argv"], plain
+
+
+def rows(client, table, chat):
+    column = "id" if table == "chats" else "chat_id"
+    return client.app.state.bridge.store.one(f"SELECT COUNT(*) AS n FROM {table} WHERE {column}=?", (chat,))["n"]
+
+
+def test_a_chat_can_be_deleted_with_what_was_said_and_the_others_stay(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    gone, kept = new_chat(client), new_chat(client)
+    say(client, gone, "hello")
+    say(client, kept, "hello too")
+    versions = client.app.state.bridge.latest("demo")["version"]
+
+    answered = client.post(f"{BASE}/{gone}/delete", json={})
+
+    assert answered.status_code == 200, answered.text
+    assert [item["id"] for item in client.get(BASE).json()] == [kept]
+    assert client.get(f"{BASE}/{gone}").status_code >= 400
+    for table in ("chats", "chat_turns", "chat_events"):
+        assert rows(client, table, gone) == 0 and rows(client, table, kept) > 0, table
+    # what the chat changed in the project stays on the shared record
+    assert client.app.state.bridge.latest("demo")["version"] == versions
+    assert client.post(f"{BASE}/{gone}/delete", json={}).status_code >= 400
+
+
+def test_a_chat_still_answering_is_not_deleted(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    chat = new_chat(client)
+    client.app.state.bridge.send_chat_message("demo", chat, "still going", spawn=False)
+
+    refused = client.post(f"{BASE}/{chat}/delete", json={})
+
+    assert refused.status_code >= 400 and "Stop" in refused.json()["error"], refused.text
+    assert rows(client, "chats", chat) == 1
+
+
+def test_each_reply_shows_what_it_used_and_the_page_knows_what_is_left(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    folder = tmp_path / "codex-home" / "sessions" / "2030" / "01" / "01"
+    folder.mkdir(parents=True)
+    record = {"timestamp": "2099-01-01T00:00:00Z", "type": "event_msg", "payload": {
+        "type": "token_count",
+        "info": {"total_token_usage": {"input_tokens": 500, "cached_input_tokens": 100, "output_tokens": 30},
+                 "last_token_usage": {"input_tokens": 500, "output_tokens": 30}, "model_context_window": 1000},
+        "rate_limits": {"primary": {"used_percent": 25.0, "window_minutes": 300, "resets_at": 4_000_000_000}}}}
+    (folder / "rollout-2099-01-01T00-00-00-thread-1.jsonl").write_text(json.dumps(record) + "\n")
+    chat = new_chat(client)
+
+    say(client, chat, "hello")
+
+    seen = client.get(f"{BASE}/{chat}").json()
+    (used,) = [json.loads(item["text"]) for item in seen["events"] if item["kind"] == "usage"]
+    assert used["turn"] == {"input": 500, "cached": 100, "output": 30}
+    assert used["context"] == {"used": 530, "window": 1000}
+    options = client.get("/api/projects/demo/chat-options").json()
+    assert options["usage"]["codex"]["windows"][0]["used_percent"] == 25
+
+
+def test_what_claude_says_about_its_limit_is_kept_for_the_page(client, tmp_path, monkeypatch):
+    install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+    chat = new_chat(client, "claude")
+
+    say(client, chat, "limits please")
+
+    options = client.get("/api/projects/demo/chat-options").json()
+    (window,) = options["usage"]["claude"]["windows"]
+    assert window["kind"] == "five_hour" and window["status"] == "allowed" and window["used_percent"] is None
+    assert options["usage"]["codex"] is None

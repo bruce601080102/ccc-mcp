@@ -99,10 +99,14 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
         ]
         if mcp:
             argv += ["--disable-slash-commands", "--allowedTools", ",".join(claude_tool_patterns(mcp))]
-        if options.get("model"):
-            argv += ["--model", options["model"]]
-        if options.get("effort"):
-            argv += ["--effort", options["effort"]]
+        # Settings files are switched off above, so the person's model and level have to be passed.
+        from ..model_catalog import own_defaults
+
+        own = own_defaults("claude")
+        if options.get("model") or own["model"]:
+            argv += ["--model", options.get("model") or own["model"]]
+        if options.get("effort") or own["effort"]:
+            argv += ["--effort", options.get("effort") or own["effort"]]
         extra = (
             [{**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}]
             if mcp

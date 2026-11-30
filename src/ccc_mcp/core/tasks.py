@@ -14,7 +14,7 @@ from pathlib import Path
 import portalocker
 
 from ..adapters.agents.base import native_executable
-from ..adapters.storage import artifact, decode, event, now
+from ..adapters.storage import artifact, decode, event, now, reads
 from ..infra.config import metadata_name, setting_env
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import canonical, digest, redact, reject_secrets
@@ -52,6 +52,10 @@ from .roles import (
 # before it counts as an orphan. Measured on macOS (30 warm spawns, spawn -> RUNNING):
 # median 0.29 s, max 0.39 s. Re-measure on each platform before changing it.
 ORPHAN_GRACE_SECONDS = 5
+# The console acts by itself on a step whose process is gone only after this long, and only on one that was
+# started recently: an old leftover must not start an AI call out of nowhere.
+DEAD_WORKER_SECONDS = 60
+DEAD_WORKER_MAX_AGE_SECONDS = 6 * 3600
 
 # Host-test runners alive in this very process, as (home, project, task). The OS file lease is the
 # real proof across processes; this set covers threads, where lock semantics differ by platform.
@@ -398,8 +402,31 @@ def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
     )
 
 
-def chatgpt_handoff_prompt(project_id, pending, language, *, goal_managed=False):
-    text = _chatgpt_handoff_prompt_base(project_id, pending, language, goal_managed=goal_managed)
+def goal_return_instruction(language, goal_title=None):
+    """What ChatGPT should tell the person after it has submitted a goal phase's report.
+
+    The person may never have seen the console's names, so this spells out the whole click path
+    (the labels are the console's own) and what to do on arrival, instead of "go back to Execution
+    progress"."""
+    if language in {"zh-TW", "ch"}:
+        goal = f"開啟「{goal_title}」" if goal_title else "開啟這個目標"
+        return (
+            f"請原文告訴使用者下一步怎麼做：回到 ccc-mcp 控制台，點左側「任務」→ {goal} → 切到「執行」。"
+            "若最上方的卡片寫著「輪到你」，就按「複製 ChatGPT 接手指令」，再貼到 ChatGPT 送出；"
+            "若沒有「輪到你」，什麼都不用做，目標會自己接著跑。"
+        )
+    goal = f"open \"{goal_title}\"" if goal_title else "open this goal"
+    return (
+        "Tell the user exactly what to do next: go back to the ccc-mcp console, click Tasks in the "
+        f"sidebar, {goal}, then switch to the Execution step. If the card at the top says it is "
+        "their turn, press \"Copy ChatGPT handoff prompt\" and paste it into ChatGPT; if it does not, "
+        "nothing is needed and the goal carries on by itself."
+    )
+
+
+def chatgpt_handoff_prompt(project_id, pending, language, *, goal_managed=False, goal_title=None):
+    text = _chatgpt_handoff_prompt_base(
+        project_id, pending, language, goal_managed=goal_managed, goal_title=goal_title)
     servers = sorted((pending.get("package") or {}).get("mcp_servers") or {})
     if not servers:
         return text
@@ -416,7 +443,7 @@ def chatgpt_handoff_prompt(project_id, pending, language, *, goal_managed=False)
     )
 
 
-def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=False):
+def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=False, goal_title=None):
     """Paste-ready text for a human operator to hand this exact ChatGPT conversation
     (or a fresh one with the ccc-mcp connection selected) the pending interactive role.
 
@@ -431,7 +458,7 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
         return _meeting_mode_handoff_prompt(project_id, pending, language, schema)
     readonly = not writes_files(role, pending.get("options") or {}, schema)
     if language in {"zh-TW", "ch"}:
-        next_step = ("回傳報告後請讓使用者回到控制台查看執行進度，由目標安排下一步。" if goal_managed else
+        next_step = (f"回傳報告後：{goal_return_instruction(language, goal_title)}" if goal_managed else
                      "PM 整理並提交 ContextPatch 後，後端會自動接續。")
         write_step = (
             ""
@@ -449,8 +476,7 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
             "needs_revision, context_updates, document})。主機會另外實際執行並記錄測試證據。\n"
             f"不要自行派出下一個角色。{next_step}"
         )
-    next_step = ("After submitting the report, direct the user back to Execution progress in the console. "
-                 "The goal run handles the next step." if goal_managed else
+    next_step = (f"After submitting the report: {goal_return_instruction(language, goal_title)}" if goal_managed else
                  "The backend continues automatically once the PM refines and commits a ContextPatch.")
     write_step = (
         ""
@@ -572,6 +598,7 @@ class TaskHub:
             raise BridgeError("Task not found")
         return decode(row, "acceptance")
 
+    @reads
     def list_tasks(self, project_id):
         self.project(project_id)
         return [
@@ -594,6 +621,10 @@ class TaskHub:
     def delete_task(self, project_id, task_id):
         """Hide a finished task from the console. History stays in the database for audit."""
         task = self.task(project_id, task_id)
+        if self.store.one(
+            "SELECT 1 FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task["id"])
+        ):
+            raise BridgeError("This task is a step of a goal. Delete the goal instead.")
         if task["state"] not in REMOVABLE_TASK_STATES:
             raise BridgeError("Stop or finish the task before removing it")
         with self.lock(project_id):
@@ -1225,6 +1256,14 @@ class TaskHub:
         # A step-workflow gate may legitimately say "revise": the engine decides what
         # happens next, so that outcome is not a reason to stop for the PM.
         engine_gate = in_flow and row["role"] in GATE_ROLES
+        # Inside a goal phase a designer that flags open points before any code exists does not stop the
+        # work for a person to read: the points travel on in its report to the next role, and host
+        # tests plus the final code review still decide whether the phase passes.
+        design_producer = (
+            in_flow and row["role"] in {"SD", "SW"}
+            and bool(self._phase_run_of_task(row["project_id"], row["task_id"]))
+            and not self._has_builder_run(row["project_id"], row["task_id"])
+        )
         if row["role"] not in {"SD", "RD", "SD/RD", "REVIEW"} and not (in_flow and row["role"] != "SA"):
             return {"advanced": False, "reason": "SA and non-delivery roles require PM review"}
         if self.get_project_access(row["project_id"])["mode"] != "read-write":
@@ -1232,7 +1271,8 @@ class TaskHub:
         if self.task(row["project_id"], row["task_id"])["state"] in {
             "BLOCKED", "FAILED", "NEEDS_REVISION",
         } and not (
-            engine_gate and self.task(row["project_id"], row["task_id"])["state"] == "NEEDS_REVISION"
+            (engine_gate or design_producer)
+            and self.task(row["project_id"], row["task_id"])["state"] == "NEEDS_REVISION"
         ):
             return {"advanced": False, "reason": "Execution outcome requires PM attention"}
 
@@ -1240,7 +1280,8 @@ class TaskHub:
         report = saved.get("report") or {}
         if report.get("simulated") and not allow_fake:
             return {"advanced": False, "reason": "Simulated Agent result requires PM review"}
-        if report.get("needs_revision") and not engine_gate:
+        if (report.get("needs_revision") and not engine_gate and not design_producer
+                and not self._person_took_step(row)):
             return {"advanced": False, "reason": "Agent requested revision or a decision"}
         if row["role"] == "REVIEW" and not in_flow and (
             self._host_test_failed(row["project_id"], row["task_id"])
@@ -1283,6 +1324,59 @@ class TaskHub:
             automatic=True,
         )
         return {"advanced": True, **result}
+
+    def accept_unchecked_comments(self, project_id, task_id, note=""):
+        """A person looked at the existing files a finished developer step changed that ccc-mcp cannot
+        check for removed comments (only Python comments can be checked), and accepts them.
+
+        The task was left BLOCKED for exactly that. It goes on from the step's saved result, as if the
+        step had passed the check, and the acceptance is written to the task's history with the file
+        names. A Python file that really lost comments is never accepted this way: that is a violation,
+        not a file that could not be checked."""
+        from .evidence import comment_review
+
+        with self.lock(project_id):
+            task = self.task(project_id, task_id)
+            if task["state"] != "BLOCKED":
+                raise BridgeError("This task is not waiting for a look at changed files")
+            latest = self.store.one(
+                "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+                (project_id, task_id))
+            violations, unchecked = comment_review(latest)
+            if violations:
+                raise BridgeError(
+                    "Comments were removed from " + ", ".join(violations[:5]) + ". That is not accepted here: "
+                    "have the developer put them back")
+            if not unchecked:
+                raise BridgeError("The last step has no changed files waiting for a look")
+            reason = "A person looked at changes to files whose comments could not be checked and accepted them: " \
+                + ", ".join(unchecked[:10])
+            # The look was about the files. A step that said it is not done is still not done: it goes where
+            # any such step goes, so the person is asked about that next.
+            report = (decode(latest, "result").get("result") or {}).get("report") or {}
+            state = "NEEDS_REVISION" if report.get("needs_revision") else "AWAITING_PM_REVIEW"
+            with self.store.transaction() as conn:
+                conn.execute("UPDATE tasks SET state=? WHERE project_id=? AND id=?", (state, project_id, task_id))
+                event(conn, project_id, task_id, "BLOCKED", state,
+                      reason + (f" (note: {note[:200]})" if note else ""))
+        return {"task_id": task_id, "execution_id": latest["id"], "accepted_files": unchecked}
+
+    def accepted_but_not_carried_on(self, project_id, task_id):
+        """The files of the last step were accepted and nothing has happened to the Task since: what should
+        have followed failed. Returns that acceptance, so it can be carried on without asking again."""
+        from .evidence import comment_review
+
+        last = self.store.one(
+            "SELECT reason FROM task_events WHERE project_id=? AND task_id=? ORDER BY seq DESC LIMIT 1",
+            (project_id, task_id))
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (project_id, task_id))
+        _, unchecked = comment_review(latest)
+        if (self.task(project_id, task_id)["state"] not in {"AWAITING_PM_REVIEW", "NEEDS_REVISION"} or not unchecked
+                or not (last and (last["reason"] or "").startswith("A person looked at changes"))):
+            return None
+        return {"task_id": task_id, "execution_id": latest["id"], "accepted_files": unchecked}
 
     def resume_pending_dispatch(self, project_id, task_id=None):
         """Explicitly retry the last interrupted advance_project dispatch without needing
@@ -1976,24 +2070,32 @@ class TaskHub:
             "UPDATE agent_executions SET options=json_set(options,'$.worker_spawned_at',?) WHERE id=?",
             (_utc_now().isoformat(), execution_id),
         )
-        subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "ccc_mcp.worker",
-                "--home",
-                str(self.home),
-                "--execution",
-                execution_id,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            shell=False,
-            creationflags=flags,
-            start_new_session=os.name != "nt",
-        )
+        # What the process says when it fails is kept: a step that died left nothing to find out why from.
+        logs = self.home / "logs"
+        logs.mkdir(exist_ok=True)
+        log = os.open(logs / f"{execution_id}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "ccc_mcp.worker",
+                    "--home",
+                    str(self.home),
+                    "--execution",
+                    execution_id,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                shell=False,
+                creationflags=flags,
+                start_new_session=os.name != "nt",
+            )
+        finally:
+            os.close(log)
 
+    @reads
     def get_task_status(self, project_id, task_id):
         with self._status_read_scope(project_id):
             task = self.task(project_id, task_id)
@@ -2298,6 +2400,7 @@ class TaskHub:
             stage = "starting"
         return {"host_test_started": run["started"], "host_test_stage": stage}
 
+    @reads
     def task_handoff(self, project_id, task_id=None):
         """Read-only answer to "what is this task waiting on right now, and what do
         I do about it" — built entirely from get_task_status's brief,
@@ -2369,8 +2472,10 @@ class TaskHub:
             result["expected_report_fields"] = _EXPECTED_FIELDS_BY_SCHEMA[
                 (pending.get("options") or {}).get("report_schema", "agent_report")
             ]
+            assisted = self._assisted_phase_of_task(project_id, task_id)
             result["chatgpt_prompt"] = chatgpt_handoff_prompt(
-                project_id, pending, language, goal_managed=bool(self._assisted_phase_of_task(project_id, task_id)),
+                project_id, pending, language, goal_managed=bool(assisted),
+                goal_title=self._goal_title_of_phase(assisted) if assisted else None,
             )
             result["next_action"] = (
                 "把 chatgpt_prompt 貼給任一個已選取 ccc-mcp 連線的 ChatGPT 對話。"
@@ -3482,6 +3587,7 @@ class TaskHub:
             or (result.get("executed_by_host") and result.get("no_tests_collected"))
         ))
 
+    @reads
     def get_task_result(self, project_id, task_id):
         with self.lock(project_id):
             self.task(project_id, task_id)
@@ -3559,6 +3665,7 @@ class TaskHub:
             )
         return usage
 
+    @reads
     def task_timeline(self, project_id, task_id):
         """Rebuild the conversation from durable task, execution, test and intervention rows."""
         task = self.task(project_id, task_id)
@@ -3668,6 +3775,7 @@ class TaskHub:
             item["metadata"] = {}
         return {"project_id": project_id, "task_id": task_id, "events": events}
 
+    @reads
     def task_artifacts(self, project_id, task_id):
         """Read saved task evidence for the UI without exposing arbitrary workspace paths."""
         self.task(project_id, task_id)
@@ -3904,6 +4012,77 @@ class TaskHub:
             self.sync_documents(project_id)
         return self.get_task_status(project_id, task_id)["brief"]
 
+    def retry_dead_workers(self):
+        """Used by the console's watchdog, over every project: AI steps whose process is gone while the record
+        still says they run, which the console would show as working for ever. Such a step is started once more
+        when it cannot have changed anything; otherwise, or the second time, it is closed as interrupted so
+        that the person is asked."""
+        done = []
+        for row in self.store.all(
+                "SELECT * FROM agent_executions WHERE status IN ('QUEUED','RUNNING') AND adapter!='interactive' "
+                "ORDER BY created"):
+            options = json.loads(row["options"])
+            spawned = options.get("worker_spawned_at")
+            if options.get("interactive") or not spawned or row["cancel_requested"]:
+                continue
+            age = (_utc_now() - datetime.fromisoformat(spawned)).total_seconds()
+            if not DEAD_WORKER_SECONDS <= age <= DEAD_WORKER_MAX_AGE_SECONDS:
+                continue
+            control = self.task_control(row["project_id"], row["task_id"])
+            if control["paused"] or control["stop_requested"] or self.store.one(
+                    "SELECT 1 FROM task_deletions WHERE project_id=? AND task_id=?",
+                    (row["project_id"], row["task_id"])):
+                continue
+            with self._inprocess_worker_lock:
+                if row["id"] in self._inprocess_worker_ids:
+                    continue
+            lockfile = self.home / "locks" / f"{row['id']}.lock"
+            lockfile.parent.mkdir(exist_ok=True)
+            try:
+                with portalocker.Lock(lockfile, timeout=0):
+                    acted = self._retry_or_close(row, options)
+            except portalocker.exceptions.LockException:
+                continue                                   # its worker is alive
+            if acted == "retried":
+                self.spawn_worker(row["id"])               # outside the lock: the worker takes it
+            elif acted == "stopped":
+                self.notify_phase_runner(row["id"])
+            if acted:
+                done.append({"execution_id": row["id"], "acted": acted})
+        return done
+
+    def _retry_or_close(self, row, options):
+        """With the dead worker's lock held: "retried", "stopped", or None when nothing may be done yet."""
+        from .goal_verify import tree_digest
+
+        if stop_process(options.get("child")) == "failed":
+            return None                                    # its AI tool still runs and could not be stopped
+        # Only a developer gets a folder to write in. Without one, nothing can have been changed.
+        unchanged = not row["worktree"]
+        if not unchanged and options.get("tree_before"):
+            try:
+                unchanged = tree_digest(self.execution_workspace(row))["digest"] == options["tree_before"]
+            except (BridgeError, PermissionDenied, OSError):
+                unchanged = False
+        if unchanged and not options.get("dead_retries"):
+            state = self.task(row["project_id"], row["task_id"])["state"]
+            with self.store.transaction() as conn:
+                changed = conn.execute(
+                    "UPDATE agent_executions SET status='QUEUED',options=json_set(options,'$.dead_retries',1) "
+                    "WHERE id=? AND status IN ('QUEUED','RUNNING')", (row["id"],)).rowcount
+                if changed != 1:
+                    return None
+                event(conn, row["project_id"], row["task_id"], state, state,
+                      f"The {row['role']} step stopped without a result and had changed nothing: started again")
+            return "retried"
+        how = ("a second time" if options.get("dead_retries") else
+               "and it may have changed files" if row["worktree"] else "")
+        self.finish_execution(
+            row["id"], state="BLOCKED",
+            error=f"Interrupted worker: the step stopped without a result {how}".rstrip()
+                  + ". Look at the files before dispatching it again.")
+        return "stopped"
+
     def recover_workers(self, project_id, operator_confirmed=False):
         self.project(project_id)
         recovered, not_recovered = [], []
@@ -3912,6 +4091,15 @@ class TaskHub:
             (project_id,),
         )
         for row in rows:
+            if self.store.one(
+                "SELECT 1 FROM task_deletions WHERE project_id=? AND task_id=?", (project_id, row["task_id"])
+            ):
+                # Its task was hidden from the console: nobody is waiting for this run any more.
+                self.store.execute(
+                    "UPDATE agent_executions SET status='CANCELLED',error=?,finished=? WHERE id=? "
+                    "AND status IN ('QUEUED','RUNNING')",
+                    ("The task was deleted", now(), row["id"]))
+                continue
             if decode(row, "options")["options"].get("interactive"):
                 continue
             if row["status"] == "QUEUED" and self.task_control(project_id, row["task_id"])["paused"]:

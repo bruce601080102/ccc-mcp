@@ -301,7 +301,8 @@ def test_every_sentence_the_goal_pages_show_has_a_traditional_chinese_entry():
     literals = {m.group(1) for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', GOALS_JS)}
     shown = {text for text in literals if re.fullmatch(r"[A-Z][A-Za-z0-9 ,.'’()\-:?]+", text)}
     # Names that are not prose: protocol words, ids and CSS-like tokens.
-    ignore = {"PM", "APPROVE", "APPROVE ", "Enter", "POST", "PLANNING", "READY"}
+    ignore = {"PM", "SA", "RD", "APPROVE", "APPROVE ", "Enter", "POST", "PLANNING", "READY", "VERIFYING", "DRAFT",
+              "EXHAUSTED"}
     missing = sorted(shown - ignore - zh_keys())
     assert not missing, missing
 

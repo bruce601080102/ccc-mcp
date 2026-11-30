@@ -1,0 +1,124 @@
+"""The project's runtime follows the language a goal asks for; a finished specification points the way
+to code; and a document team's reviewer says what it is."""
+
+import pytest
+
+from ccc_mcp.core import runtime_auto
+from ccc_mcp.core.flows import BUILTIN_FLOWS, choose_workflow, step_instruction
+from ccc_mcp.core.runtime_auto import detect_language
+
+
+@pytest.mark.parametrize("text, language, version", [
+    ("請用 Go 語言開發 CLI，Go 1.22", "go", "1.22"),
+    ("須使用 go 來開發。另外 officecli-patch Python 套件 0.1.8 是外部相依", "go", None),
+    ("Implement it in Python using FastAPI", "python", None),
+    ("The service is written in Rust", "rust", None),
+])
+def test_the_language_a_request_asks_for_is_read_from_its_words(text, language, version):
+    found, hint, _ = detect_language([text])
+    assert (found, hint) == (language, version)
+
+
+@pytest.mark.parametrize("text", [
+    "write a spec for a go-between service",         # "go" is an ordinary word
+    "請整理需求",                                       # no language at all
+    "用 Python 開發，也可以用 Go 開發",                   # two languages about equally
+])
+def test_nothing_is_decided_when_the_words_do_not_say_one_language(text):
+    language, _, reason = detect_language([text])
+    assert language is None and reason
+
+
+def test_a_request_to_build_from_a_specification_goes_to_a_code_team():
+    catalog = {key: {**flow, "id": key} for key, flow in BUILTIN_FLOWS.items()}
+    assert choose_workflow("請撰寫 DA4 系統開發規格書", catalog, "standard")[0] == "spec"
+    assert choose_workflow("請依照 docs/spec.md 規格書實作", catalog, "standard")[0] == "standard"
+    assert choose_workflow("Build what the specification written by GOAL-0004 describes", catalog, "standard")[0] == "standard"
+
+
+def test_a_document_teams_reviewer_is_told_that_no_code_applies():
+    text = step_instruction("REVIEW", "Write the spec", document=True)
+    assert "writes a document, not code" in text and "never block" in text
+    assert "writes a document" not in step_instruction("REVIEW", "Write the spec")
+    assert "writes a document" not in step_instruction("RD", "Write the spec", document=True)
+
+
+def test_the_project_runtime_is_set_from_the_language_the_specification_names(bridge, tmp_path, monkeypatch):
+    root = bridge.project("demo")["root"]
+    from pathlib import Path
+    (Path(root) / "docs").mkdir(exist_ok=True)
+    (Path(root) / "docs" / "SPEC.md").write_text("開發語言為 Go。使用 Go 1.22 開發。", encoding="utf-8")
+    (Path(root) / "go.mod").write_text("module demo\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: seen.append(language) or [
+        {"executable": "/opt/go/bin/go", "version": "1.22.4", "short_version": "1", "source": "PATH", "label": "PATH"},
+    ])
+    result = bridge.auto_configure_runtime("demo", "請依照 docs/SPEC.md 實作")
+    assert result["status"] == "configured" and result["language"] == "go"
+    settings = bridge.get_project_settings("demo")
+    assert settings["runtime"]["language"] == "go" and settings["runtime"]["executable"] == "/opt/go/bin/go"
+    assert settings["test_command"] == ["go", "test", "./..."]
+    assert seen == ["go"]
+    # already set for that language: left alone
+    assert bridge.auto_configure_runtime("demo", "請依照 docs/SPEC.md 實作")["status"] == "unchanged"
+
+
+def test_nothing_is_changed_when_no_copy_is_installed_or_the_words_are_unclear(bridge, monkeypatch):
+    before = bridge.get_project_settings("demo")["runtime"]
+    monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: [])
+    missing = bridge.auto_configure_runtime("demo", "請用 Rust 語言開發")
+    assert missing["status"] == "not_found" and "Rust" in missing["reason"]
+    vague = bridge.auto_configure_runtime("demo", "請把它做出來")
+    assert vague["status"] == "undecided"
+    assert bridge.get_project_settings("demo")["runtime"] == before
+
+
+def test_a_finished_step_that_changed_files_nobody_can_check_is_not_reported_as_a_failed_run():
+    import json
+
+    from ccc_mcp.core.phase_repair import PhaseRepairMixin
+    from ccc_mcp.core.phase_runner import REASONS
+
+    def row(status, check):
+        return {"status": status, "result": json.dumps({"comment_check": check})}
+
+    blocked = {"ok": False, "violations": [], "requires_human_review": [".gitignore"]}
+    assert PhaseRepairMixin._unchecked_comment_files(row("SUCCEEDED", blocked)) == [".gitignore"]
+    assert PhaseRepairMixin._unchecked_comment_files(row("SUCCEEDED", {"ok": True})) == []
+    assert PhaseRepairMixin._unchecked_comment_files(row("FAILED", blocked)) == []
+    assert PhaseRepairMixin._unchecked_comment_files(None) == []
+    text, resumable = REASONS["COMMENT_REVIEW_NEEDED"]
+    assert resumable and "A person has to look" in text
+
+
+def _blocked_task(bridge, check):
+    import json
+
+    task = bridge.create_task("demo", "Write a small module")["id"]
+    bridge.store.execute(
+        "INSERT INTO agent_executions(id,project_id,task_id,agent,role,context_version,instruction,adapter,"
+        "options,status,package,result,error,worktree,cancel_requested,created,finished) "
+        "VALUES('EXEC-t1','demo',?,'chatgpt','RD',1,'x','interactive','{}','SUCCEEDED','{}',?,'','',0,"
+        "'2026-01-01T00:00:00+00:00','2026-01-01T00:00:01+00:00')",
+        (task, json.dumps({"comment_check": check})))
+    bridge.store.execute("UPDATE tasks SET state='BLOCKED' WHERE project_id='demo' AND id=?", (task,))
+    return task
+
+
+def test_a_person_can_accept_changes_to_files_that_could_not_be_checked(bridge):
+    task = _blocked_task(bridge, {"ok": False, "violations": [], "requires_human_review": [".gitignore"]})
+    done = bridge.accept_unchecked_comments("demo", task, "looked, fine")
+    assert done["accepted_files"] == [".gitignore"]
+    assert bridge.task("demo", task)["state"] == "AWAITING_PM_REVIEW"
+    reason = bridge.store.one(
+        "SELECT reason FROM task_events WHERE task_id=? ORDER BY seq DESC LIMIT 1", (task,))["reason"]
+    assert ".gitignore" in reason and "accepted" in reason
+    with pytest.raises(Exception, match="not waiting"):          # nothing left to accept the second time
+        bridge.accept_unchecked_comments("demo", task)
+
+
+def test_lost_python_comments_are_never_accepted_that_way(bridge):
+    task = _blocked_task(bridge, {"ok": False, "violations": ["app.py"], "requires_human_review": []})
+    with pytest.raises(Exception, match="put them back"):
+        bridge.accept_unchecked_comments("demo", task)
+    assert bridge.task("demo", task)["state"] == "BLOCKED"

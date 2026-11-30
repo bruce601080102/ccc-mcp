@@ -261,3 +261,28 @@ def test_ai_report_mentioning_token_variables_is_saved_not_failed(bridge):
     bridge.finish_execution(execution, report=report)
     row = bridge.store.one("SELECT status, error FROM agent_executions WHERE id=?", (execution,))
     assert (row["status"], row["error"]) == ("SUCCEEDED", None)
+
+
+GO_BEFORE = (b'// Package notes keeps notes.\npackage notes\n\n/* Limit is the most allowed.\n * Do not raise it.\n */\n'
+             b'const Limit = 3 // per run\nvar url = "http://not-a-comment"\nvar raw = `/* not one either */`\n'
+             b"var slash = '/'\n")
+
+
+def test_a_go_file_that_keeps_its_comments_needs_nobody_to_look():
+    after = (b'// Package notes keeps notes.\npackage notes\n\n/*\n\tLimit is the most allowed.\n\tDo not raise it.\n*/\n'
+             b'const Limit = 4 // per run\n// Added later.\nvar url = "https://other"\nvar raw = `x`\n'
+             b"var slash = '\\\\'\n")
+    assert comment_check({"n.go": GO_BEFORE}, {"n.go": after}) == {
+        "ok": True, "violations": [], "requires_human_review": []}
+
+
+def test_a_go_comment_that_is_gone_stops_for_a_person_and_is_named():
+    after = GO_BEFORE.replace(b" * Do not raise it.\n", b"").replace(b" // per run", b"")
+    result = comment_check({"n.go": GO_BEFORE}, {"n.go": after})
+    assert result["requires_human_review"] == ["n.go"] and result["violations"] == [], result
+    assert sorted(result["removed"]["n.go"]) == ["Do not raise it.", "per run"], result
+    # a deleted file loses all of them; a file that cannot be read as Go is for a person to judge
+    assert comment_check({"n.go": GO_BEFORE}, {})["requires_human_review"] == ["n.go"]
+    # a result that cannot be read as Go is never called fine, even when the old file had nothing to lose
+    assert comment_check({"n.go": b"x := 1\n"}, {"n.go": b'x := "unterminated\n'})["requires_human_review"] == ["n.go"]
+    assert comment_check({"n.go": b"// a\n"}, {"n.go": b"/* never closed\n"})["requires_human_review"] == ["n.go"]

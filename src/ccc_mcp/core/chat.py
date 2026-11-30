@@ -1,0 +1,658 @@
+"""Direct chat: the person talks to Codex or Claude Code, which works in the project right away.
+
+This is not a workflow: no plan, no roles, no gates. One message starts one turn of the person's CLI in the
+project folder; what it says and does is stored as it happens. The same chat continues the same CLI
+session. The turn can read ccc-mcp's own records through its tool server, and what it changed is written
+back to the shared record, so other work knows about it.
+"""
+
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import psutil
+
+from ..adapters.git import revision, working_snapshot
+from ..adapters.storage import artifact, now, reads
+from ..adapters.usage import ClaudeUsage, codex_quota, codex_turn
+from ..infra.config import metadata_name
+from ..infra.errors import BridgeError, PermissionDenied
+from ..infra.security import canonical, digest, redact, reject_secrets
+from .context import identifier
+
+CHAT_TOOLS = ("codex", "claude")
+MESSAGE_MAX = 20000
+EVENT_MAX = 6000
+TURN_TIMEOUT = 3600
+# What a chat may ask ccc-mcp's own tool server for: reading, and the list of problems put off. Nothing that
+# starts a workflow, and nothing that approves or accepts.
+CCC_TOOLS = (
+    "list_projects", "get_context", "get_work_overview", "get_goal", "get_task_status", "get_task_result",
+    "get_source_reference", "build_handoff", "get_project_settings", "list_workspace", "read_workspace",
+    "collect_context_updates", "list_deferred_issues", "mark_deferred_solved",
+)
+# Set for the tool server a chat starts, so the two backlog tools exist there and nowhere else.
+CHAT_ENV = "CCC_MCP_CHAT"
+# "/name" at the start of a message calls a skill. A path such as /Users/me is not one.
+SKILL_COMMAND = re.compile(r"^/([A-Za-z0-9][A-Za-z0-9._:-]{0,79})(?=\s|$)")
+
+
+def parse_event(tool, line):
+    """(session id or None, [(kind, text), ...]) for one line of a CLI's JSON stream. Unknown lines are
+    ignored, so a newer CLI never breaks the chat."""
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None, []
+    if not isinstance(data, dict):
+        return None, []
+    return (_codex_event if tool == "codex" else _claude_event)(data)
+
+
+def _message(value):
+    if isinstance(value, dict):
+        value = value.get("message") or value.get("error")
+    return str(value or "")
+
+
+def _codex_event(data):
+    kind = data.get("type")
+    if kind == "thread.started":
+        return data.get("thread_id"), []
+    if kind in ("turn.failed", "error"):
+        return None, [("error", _message(data.get("error") or data.get("message")) or "The turn failed")]
+    item = data.get("item") if isinstance(data.get("item"), dict) else {}
+    what = item.get("type")
+    if kind == "item.started" and what == "command_execution":
+        return None, [("command", f"$ {item.get('command', '')}")]
+    if kind != "item.completed":
+        return None, []
+    if what == "agent_message":
+        return None, [("text", str(item.get("text") or ""))]
+    if what == "command_execution":
+        output = str(item.get("aggregated_output") or "")[-2000:]
+        return None, [("output", f"{output}\n(exit {item.get('exit_code')})".strip())]
+    if what == "file_change":
+        changes = item.get("changes") or []
+        return None, [("file", "\n".join(f"{c.get('kind', 'change')} {c.get('path', '')}" for c in changes))]
+    if what == "mcp_tool_call":
+        return None, [("tool", f"{item.get('server', '')}.{item.get('tool', '')}")]
+    if what == "error":
+        return None, [("error", str(item.get("message") or ""))]
+    return None, []
+
+
+def _claude_event(data):
+    kind = data.get("type")
+    session = data.get("session_id") if kind in ("system", "result") else None
+    if kind == "result":
+        if data.get("is_error"):
+            return session, [("error", str(data.get("result") or data.get("subtype") or "The turn failed"))]
+        return session, [("final", str(data.get("result") or ""))]
+    content = (data.get("message") or {}).get("content") if isinstance(data.get("message"), dict) else None
+    if not isinstance(content, list):
+        return session, []
+    events = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if kind == "assistant" and block.get("type") == "text":
+            events.append(("text", str(block.get("text") or "")))
+        elif kind == "assistant" and block.get("type") == "tool_use":
+            name, given = str(block.get("name") or ""), block.get("input") or {}
+            if name == "Bash":
+                events.append(("command", f"$ {given.get('command', '')}"))
+            elif name in ("Edit", "Write", "NotebookEdit"):
+                events.append(("file", f"{name} {given.get('file_path', '')}"))
+            else:
+                events.append(("tool", f"{name} {given.get('file_path') or given.get('pattern') or ''}".strip()))
+        elif kind == "user" and block.get("type") == "tool_result":
+            result = block.get("content")
+            if isinstance(result, list):
+                result = "\n".join(str(part.get("text") or "") for part in result if isinstance(part, dict))
+            events.append(("output", str(result or "")[-2000:]))
+    return session, events
+
+
+class ChatHub:
+    # ---- reading ----------------------------------------------------------------------------------
+
+    @reads
+    def chat_options(self, project_id):
+        """What the new-chat controls offer, and why sending is not possible right now (if it is not)."""
+        access = self.get_project_access(project_id)
+        goals = self.store.all(
+            "SELECT id,title FROM goals WHERE project_id=? AND cancelled=0 ORDER BY created DESC LIMIT 30",
+            (project_id,))
+        return {"usage": {"codex": codex_quota(), "claude": self._claude_quota()},
+                "skills": [{key: item[key] for key in ("name", "description", "source")}
+                           for item in self.chat_skills(project_id)],
+                "tools": {tool: self._tool_installed(tool) for tool in CHAT_TOOLS},
+                "writable": access["mode"] == "read-write",
+                "busy": self._chat_blocker(project_id),
+                "goals": [{"id": row["id"], "title": row["title"]} for row in goals]}
+
+    def chat_skills(self, project_id):
+        """The skills a message can call with /name: the ones installed in ccc-mcp, the project's own
+        (.claude/skills), then the ones installed for Claude Code or Codex on this computer. The first of a name
+        wins."""
+        from ..adapters.skills import _parse_skill_md, discover_skills, list_skills
+
+        found = {}
+
+        def add(name, description, source, folder):
+            if SKILL_COMMAND.match("/" + name) and name not in found and (Path(folder) / "SKILL.md").is_file():
+                found[name] = {"name": name, "description": str(description or "")[:300], "source": source,
+                               "path": str(folder)}
+
+        for item in list_skills(self.home):
+            add(item["id"], item.get("description"), "ccc-mcp", item["path"])
+        local = Path(self.project(project_id)["root"]) / ".claude" / "skills"
+        if local.is_dir() and not local.is_symlink():
+            for folder in sorted(local.iterdir()):
+                skill = folder / "SKILL.md"
+                if skill.is_file() and not skill.is_symlink() and not folder.is_symlink():
+                    try:
+                        meta, _ = _parse_skill_md(skill.read_text(encoding="utf-8"))
+                    except (OSError, ValueError, BridgeError):
+                        continue
+                    add(folder.name, meta.get("description"), "Project", folder)
+        for item in discover_skills(self.home):
+            if item.get("usable"):
+                add(Path(item["path"]).name, item.get("description"), item["provider"], item["path"])
+        return sorted(found.values(), key=lambda item: item["name"].lower())
+
+    def _called_skill(self, project_id, text):
+        """(skill, what is asked of it) when the message starts with /name, else (None, text)."""
+        match = SKILL_COMMAND.match(text)
+        if not match:
+            return None, text
+        skill = next((item for item in self.chat_skills(project_id) if item["name"] == match[1]), None)
+        if not skill:
+            raise BridgeError(f"No skill named /{match[1]}. Type / to see the list.")
+        return skill, text[match.end():].strip()
+
+    def _skill_prompt(self, skill, asked):
+        body = (Path(skill["path"]) / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:200_000]
+        return (f"The person called the skill /{skill['name']}. Follow its instructions for this request. Files it "
+                f"refers to are in {skill['path']}.\n\n<skill name=\"{skill['name']}\">\n{body}\n</skill>\n\n"
+                f"Their request: {asked or '(nothing more was written; start the skill and ask what you need)'}")
+
+    @reads
+    def list_chats(self, project_id):
+        self.project(project_id)
+        return self.store.all(
+            "SELECT c.*, EXISTS(SELECT 1 FROM chat_turns t WHERE t.chat_id=c.id AND t.status='RUNNING') AS running "
+            "FROM chats c WHERE c.project_id=? ORDER BY c.updated DESC", (project_id,))
+
+    @reads
+    def get_chat(self, project_id, chat_id, after=0):
+        self._reap_chat_turns(project_id)
+        chat = self._chat(project_id, chat_id)
+        turns = self.store.all(
+            "SELECT id,status,error,files,created,finished FROM chat_turns WHERE chat_id=? ORDER BY created",
+            (chat_id,))
+        for turn in turns:
+            turn["files"] = json.loads(turn["files"] or "[]")
+        events = self.store.all(
+            "SELECT seq,turn_id,kind,text,created FROM chat_events WHERE chat_id=? AND seq>? ORDER BY seq",
+            (chat_id, int(after or 0)))
+        return {**chat, "turns": turns, "events": events,
+                "running": any(turn["status"] == "RUNNING" for turn in turns)}
+
+    def _chat(self, project_id, chat_id):
+        row = self.store.one("SELECT * FROM chats WHERE id=? AND project_id=?", (identifier(chat_id), project_id))
+        if not row:
+            raise BridgeError("Chat not found")
+        return row
+
+    # ---- the person's actions (console only) ------------------------------------------------------
+
+    def create_chat(self, project_id, tool, model=None, effort=None, goal_id=None):
+        self.project(project_id)
+        settings = self._chat_settings(project_id, tool, model, effort, goal_id)
+        chat_id = "CHAT-" + uuid.uuid4().hex[:12]
+        stamp = now()
+        self.store.execute(
+            "INSERT INTO chats(id,project_id,tool,model,effort,goal_id,session_id,title,created,updated) "
+            "VALUES(?,?,?,?,?,?,NULL,'',?,?)",
+            (chat_id, project_id, *settings, stamp, stamp))
+        return self.get_chat(project_id, chat_id)
+
+    def update_chat(self, project_id, chat_id, tool, model=None, effort=None, goal_id=None):
+        """Change the tool, model, thinking level or the work this chat records to. Another tool starts a new
+        CLI session: neither can read the other's."""
+        chat = self._chat(project_id, chat_id)
+        tool, model, effort, goal_id = self._chat_settings(project_id, tool, model, effort, goal_id)
+        if self.store.one("SELECT 1 FROM chat_turns WHERE chat_id=? AND status='RUNNING'", (chat_id,)):
+            raise BridgeError("Wait for the answer, or stop it, before changing this chat")
+        self.store.execute(
+            "UPDATE chats SET tool=?,model=?,effort=?,goal_id=?,session_id=?,updated=? WHERE id=?",
+            (tool, model, effort, goal_id, chat["session_id"] if tool == chat["tool"] else None, now(), chat_id))
+        return self.get_chat(project_id, chat_id)
+
+    def _chat_settings(self, project_id, tool, model, effort, goal_id):
+        if tool not in CHAT_TOOLS:
+            raise BridgeError("Choose Codex or Claude Code")
+        checked = self._validated_role("SA", tool, model or None, effort or None)
+        if goal_id and not self.store.one("SELECT 1 FROM goals WHERE project_id=? AND id=?", (project_id, goal_id)):
+            raise BridgeError("Work not found")
+        return tool, checked["model"], checked["effort"], goal_id or None
+
+    def _chat_blocker(self, project_id):
+        """Why no turn may start now: two writers in one folder overwrite each other."""
+        if self.store.one("SELECT 1 FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,)):
+            return "Another chat in this project is still answering."
+        if self.store.one(
+                "SELECT 1 FROM agent_executions WHERE project_id=? AND status IN ('QUEUED','RUNNING') "
+                "AND adapter<>'interactive'", (project_id,)):
+            return "A task is working in this project right now. Wait for it, or pause it."
+        return None
+
+    def send_chat_message(self, project_id, chat_id, text, spawn=True):
+        chat = self._chat(project_id, chat_id)
+        if not isinstance(text, str) or not text.strip() or len(text) > MESSAGE_MAX:
+            raise BridgeError(f"Write a message of at most {MESSAGE_MAX} characters")
+        text = text.strip()
+        reject_secrets(text)
+        skill, _ = self._called_skill(project_id, text)
+        if self.get_project_access(project_id)["mode"] != "read-write":
+            raise PermissionDenied("Turn on write access for this project first")
+        if not self._tool_installed(chat["tool"]):
+            raise BridgeError(f"{chat['tool']} is not installed on this computer")
+        self._reap_chat_turns(project_id)
+        turn_id = "TURN-" + uuid.uuid4().hex[:12]
+        with self.lock(project_id):
+            blocker = self._chat_blocker(project_id)
+            if blocker:
+                raise BridgeError(blocker)
+            with self.store.transaction() as conn:
+                stamp = now()
+                conn.execute(
+                    "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created) "
+                    "VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?)", (turn_id, chat_id, project_id, text, stamp))
+                self._chat_event(conn, project_id, chat_id, turn_id, "user", text)
+                if skill:
+                    self._chat_event(conn, project_id, chat_id, turn_id, "tool",
+                                     f"skill {skill['name']} ({skill['source']})")
+                conn.execute("UPDATE chats SET updated=?, title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?",
+                             (stamp, text.splitlines()[0][:60], chat_id))
+        if spawn:
+            self.spawn_chat_worker(turn_id)
+        return self.get_chat(project_id, chat_id)
+
+    def stop_chat(self, project_id, chat_id):
+        self._chat(project_id, chat_id)
+        self.store.execute(
+            "UPDATE chat_turns SET cancel_requested=1 WHERE chat_id=? AND status='RUNNING'", (chat_id,))
+        self._reap_chat_turns(project_id)
+        return self.get_chat(project_id, chat_id)
+
+    def delete_chat(self, project_id, chat_id):
+        """Remove a chat: what was asked, said and done in it. What it changed in the project, and the record
+        of that change which other work reads, stay."""
+        self._chat(project_id, chat_id)
+        self._reap_chat_turns(project_id)
+        with self.lock(project_id):
+            with self.store.transaction() as conn:
+                if conn.execute("SELECT 1 FROM chat_turns WHERE chat_id=? AND status='RUNNING'",
+                                (chat_id,)).fetchone():
+                    raise BridgeError("Stop the reply this chat is working on before deleting it")
+                for table, column in (("chat_events", "chat_id"), ("chat_turns", "chat_id"), ("chats", "id")):
+                    conn.execute(f"DELETE FROM {table} WHERE {column}=? AND project_id=?", (chat_id, project_id))
+        return {"deleted": chat_id}
+
+    def spawn_chat_worker(self, turn_id):
+        process = subprocess.Popen(
+            [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(self.home), "--turn", turn_id],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        self._remember_chat_worker(turn_id, process.pid)
+
+    def _remember_chat_worker(self, turn_id, pid):
+        try:
+            identity = {"pid": pid, "create_time": psutil.Process(pid).create_time()}
+        except psutil.Error:
+            return
+        self.store.execute("UPDATE chat_turns SET worker=? WHERE id=?", (canonical(identity), turn_id))
+
+    def _reap_chat_turns(self, project_id):
+        """A turn whose worker is gone will never finish: say so instead of showing it as working for ever."""
+        for turn in self.store.all(
+                "SELECT id,chat_id,worker FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,)):
+            if not turn["worker"]:
+                continue
+            worker = json.loads(turn["worker"])
+            try:
+                process = psutil.Process(worker["pid"])
+                alive = (abs(process.create_time() - worker["create_time"]) < 1
+                         and process.status() != psutil.STATUS_ZOMBIE)
+            except psutil.Error:
+                alive = False
+            if not alive:
+                self._finish_chat_turn(project_id, turn["chat_id"], turn["id"], "FAILED",
+                                       "The chat process ended unexpectedly.")
+
+    def _chat_event(self, conn, project_id, chat_id, turn_id, kind, text):
+        text = redact(str(text))
+        if len(text) > EVENT_MAX and kind != "user":
+            text = text[:EVENT_MAX] + "\n…"
+        conn.execute(
+            "INSERT INTO chat_events(project_id,chat_id,turn_id,kind,text,created) VALUES(?,?,?,?,?,?)",
+            (project_id, chat_id, turn_id, kind, text, now()))
+
+    def _add_chat_event(self, project_id, chat_id, turn_id, kind, text):
+        with self.store.transaction() as conn:
+            self._chat_event(conn, project_id, chat_id, turn_id, kind, text)
+
+    def _finish_chat_turn(self, project_id, chat_id, turn_id, status, error=None, files=()):
+        with self.store.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE chat_turns SET status=?,error=?,files=?,finished=? WHERE id=? AND status='RUNNING'",
+                (status, redact(str(error))[:1000] if error else None, canonical(list(files)), now(),
+                 turn_id)).rowcount
+            if changed and error:
+                self._chat_event(conn, project_id, chat_id, turn_id, "error", error)
+            conn.execute("UPDATE chats SET updated=? WHERE id=?", (now(), chat_id))
+
+    # ---- one turn (in the worker process) ---------------------------------------------------------
+
+    def run_chat_turn(self, turn_id):
+        turn = self.store.one("SELECT * FROM chat_turns WHERE id=?", (turn_id,))
+        if not turn or turn["status"] != "RUNNING":
+            return
+        project_id, chat_id = turn["project_id"], turn["chat_id"]
+        self._remember_chat_worker(turn_id, os.getpid())
+        chat = self._chat(project_id, chat_id)
+        root = Path(self.project(project_id)["root"])
+        before = self._chat_snapshot(root)
+        status, error, answer = "DONE", None, ""
+        try:
+            status, error, answer = self._run_chat_cli(chat, turn, root)
+        except (BridgeError, PermissionDenied, OSError, subprocess.SubprocessError) as exc:
+            status, error = "FAILED", str(exc)
+        after = self._chat_snapshot(root)
+        files = sorted(p for p in {*before, *after} if before.get(p) != after.get(p))
+        if files:
+            try:
+                self.record_chat_work(project_id, chat_id, turn_id, files, after, answer)
+            except (BridgeError, PermissionDenied, OSError) as exc:
+                self._add_chat_event(project_id, chat_id, turn_id, "error",
+                                     f"The files changed, but the shared record could not be updated: {exc}")
+        self._finish_chat_turn(project_id, chat_id, turn_id, status, error, files)
+
+    @staticmethod
+    def _chat_snapshot(root):
+        """path -> sha256 of every file git would show, so a turn's changes are the ones it made."""
+        if revision(root) == "UNBORN":
+            return {}
+        return {path: digest(content) for path, content in working_snapshot(root).items()}
+
+    def _chat_servers(self, project_id, chat_id):
+        servers = {"ccc-mcp": {"command": sys.executable,
+                               "args": ["-m", "ccc_mcp", "--home", str(self.home), "serve", "--enable-writes"],
+                               "allowed_tools": list(CCC_TOOLS)}}
+        for name, spec in (self.effective_mcp_servers(project_id) or {}).items():
+            if name != "ccc-mcp" and Path(spec["command"]).is_file():
+                servers[name] = spec
+        return servers
+
+    def chat_command(self, chat, root, last_message):
+        """The CLI invocation of one turn. Codex works inside its workspace-write sandbox (no network);
+        Claude Code has no such sandbox, and the console says so."""
+        from ..adapters.agents.base import native_executable
+        from ..adapters.agents.codex import codex_mcp_flags
+        from ..adapters.model_catalog import own_defaults
+
+        tool, session = chat["tool"], chat["session_id"]
+        own = own_defaults(tool)
+        model, effort = chat["model"] or own["model"], chat["effort"] or own["effort"]
+        servers = self._chat_servers(chat["project_id"], chat["id"])
+        if tool == "codex":
+            argv = [native_executable("codex"), "-a", "never", "exec", *(["resume"] if session else []),
+                    "--json", "--skip-git-repo-check", "--ignore-user-config",
+                    "--output-last-message", str(last_message)]
+            argv += (["-c", 'sandbox_mode="workspace-write"'] if session
+                     else ["--sandbox", "workspace-write", "--cd", str(root)])
+            if model:
+                argv += ["--model", model]
+            if effort:
+                argv += ["-c", "model_reasoning_effort=" + effort]
+            for name, spec in servers.items():
+                argv += codex_mcp_flags(name, spec)
+            argv += ["-c", f'mcp_servers.ccc-mcp.env={{{CHAT_ENV}={json.dumps(chat["id"])}}}']
+            return argv + ([session, "-"] if session else ["-"])
+        tools = "Bash,Read,Edit,Write,Glob,Grep"
+        allowed = [*tools.split(","),
+                   *(f"mcp__{name}__{item}" for name, spec in servers.items() for item in spec["allowed_tools"])]
+        config = {"mcpServers": {name: {"command": spec["command"], "args": spec["args"],
+                                        **({"env": {CHAT_ENV: chat["id"]}} if name == "ccc-mcp" else {})}
+                                 for name, spec in servers.items()}}
+        argv = [native_executable("claude"), "--print", "--verbose", "--output-format", "stream-json",
+                "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", ",".join(allowed),
+                "--disallowedTools", "Bash(ccc-mcp:*),Bash(git push:*)",
+                "--setting-sources", "", "--strict-mcp-config", "--mcp-config", json.dumps(config)]
+        if model:
+            argv += ["--model", model]
+        if effort:
+            argv += ["--effort", effort]
+        if chat.get("skill_dir"):
+            argv += ["--add-dir", chat["skill_dir"]]          # so Claude Code may read the skill's own files
+        return argv + (["--resume", session] if session else [])
+
+    def chat_preamble(self, chat):
+        """Sent once, with the first message of a CLI session."""
+        from ..adapters.skills import available_skills
+
+        project_id = chat["project_id"]
+        language = self.get_project_settings(project_id)["language"]
+        skills = ", ".join(item["name"] for item in available_skills(self.home)) or "-"
+        work = ""
+        if chat["goal_id"]:
+            goal = self.store.one(
+                "SELECT id,title FROM goals WHERE project_id=? AND id=?", (project_id, chat["goal_id"]))
+            if goal:
+                work = f"This chat belongs to the work {goal['id']} \"{goal['title']}\"; read it with get_goal.\n"
+        return (
+            "You are working directly for the person in ccc-mcp's chat page, in their project folder. This is a "
+            "conversation, not a workflow: answer, and when asked to do something, do it yourself now.\n"
+            f"The ccc-mcp project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
+            "shared context (get_context), the work and its stages (get_work_overview, get_goal, get_task_result) and "
+            "the problems put off to be solved later (list_deferred_issues; report one you solved with "
+            "mark_deferred_solved).\n"
+            f"{work}Installed skills (read them with get_context when relevant): {skills}\n"
+            "Do not push, merge or deploy. Do not read or print credentials. Do not run the ccc-mcp command line or "
+            "touch its database, and never approve or accept anything for the person. Files you change are recorded "
+            "for the other work automatically.\n"
+            + ("Reply in Traditional Chinese.\n" if language == "zh-TW" else
+               "Reply in Simplified Chinese.\n" if language == "ch" else "")
+            + "\nThe person says:\n"
+        )
+
+    def _run_chat_cli(self, chat, turn, root):
+        project_id, chat_id, turn_id = chat["project_id"], chat["id"], turn["id"]
+        skill, asked = self._called_skill(project_id, turn["prompt"])
+        with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
+            last_message = Path(folder) / "last.txt"
+            argv = self.chat_command({**chat, "skill_dir": skill["path"] if skill else None}, root, last_message)
+            prompt = ("" if chat["session_id"] else self.chat_preamble(chat)) + (
+                self._skill_prompt(skill, asked) if skill else turn["prompt"])
+            claude_usage = ClaudeUsage() if chat["tool"] == "claude" else None
+            began = time.time()
+            with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
+                given.write(prompt.encode("utf-8"))
+                given.seek(0)
+                process = subprocess.Popen(
+                    argv, cwd=root, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
+                    start_new_session=os.name != "nt",
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                status, error, answer = self._follow_chat(process, chat, turn_id, claude_usage)
+                if status == "DONE" and process.returncode:
+                    errors.seek(0)
+                    tail = redact(errors.read(200_000).decode("utf-8", "replace")).strip()[-800:]
+                    status, error = "FAILED", f"{chat['tool']} exited {process.returncode}: {tail}"
+            if not answer and last_message.is_file():
+                answer = last_message.read_text(encoding="utf-8", errors="replace").strip()
+                if answer:
+                    self._add_chat_event(project_id, chat_id, turn_id, "text", answer)
+            self._record_chat_usage(chat, turn_id, claude_usage, began)
+            return status, error, answer
+
+    def _record_chat_usage(self, chat, turn_id, claude_usage, began):
+        """One line after the reply with what it used. Never part of whether the turn succeeded."""
+        project_id, chat_id = chat["project_id"], chat["id"]
+        try:
+            if claude_usage:
+                used = claude_usage.result(time.time())
+            else:
+                session = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
+                used = codex_turn(session and session["session_id"], began)
+            if used:
+                self._add_chat_event(project_id, chat_id, turn_id, "usage", canonical(used))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def _claude_quota(self):
+        """What Claude Code last said about each of its limits, in any chat: the limit is the account's."""
+        windows, captured = {}, 0
+        for row in self.store.all(
+                "SELECT e.text FROM chat_events e JOIN chats c ON c.id=e.chat_id WHERE e.kind='usage' "
+                "AND c.tool='claude' ORDER BY e.seq DESC LIMIT 20"):
+            try:
+                quota = json.loads(row["text"]).get("quota") or {}
+                for window in quota.get("windows") or []:
+                    windows.setdefault(window["kind"], window)
+                captured = max(captured, quota.get("captured_at") or 0)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return {"captured_at": captured, "plan": "", "windows": list(windows.values())} if windows else None
+
+    def _follow_chat(self, process, chat, turn_id, claude_usage=None):
+        from ..adapters.agents.base import terminate_tree
+
+        project_id, chat_id = chat["project_id"], chat["id"]
+        lines = queue.Queue()
+
+        def read():
+            for raw in iter(lambda: process.stdout.readline(1_000_000), b""):
+                lines.put(raw.decode("utf-8", "replace"))
+            lines.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
+        started, checked, answer, failure = time.monotonic(), 0.0, "", None
+        try:
+            while True:
+                if time.monotonic() - checked > 0.3:
+                    checked = time.monotonic()
+                    row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
+                    if not row or row["cancel_requested"] or row["status"] != "RUNNING":
+                        terminate_tree(process)
+                        return "STOPPED", None, answer
+                    if checked - started > TURN_TIMEOUT:
+                        terminate_tree(process)
+                        return "FAILED", "The turn ran for an hour and was stopped.", answer
+                try:
+                    line = lines.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                if claude_usage:
+                    claude_usage.feed(line)
+                session, events = parse_event(chat["tool"], line)
+                if session:
+                    self.store.execute("UPDATE chats SET session_id=? WHERE id=?", (str(session), chat_id))
+                for kind, text in events:
+                    if kind == "final":
+                        if not answer and text:
+                            answer = text
+                            self._add_chat_event(project_id, chat_id, turn_id, "text", text)
+                        continue
+                    if kind == "text":
+                        answer = text
+                    elif kind == "error":
+                        failure = text
+                    if text.strip():
+                        self._add_chat_event(project_id, chat_id, turn_id, kind, text)
+            process.wait(timeout=30)
+        except BaseException:
+            terminate_tree(process)
+            raise
+        if failure:
+            return "FAILED", failure, answer
+        return "DONE", None, answer
+
+    # ---- writing back -----------------------------------------------------------------------------
+
+    def record_chat_work(self, project_id, chat_id, turn_id, files, snapshot, answer):
+        """Tell the rest of ccc-mcp what a turn changed, in the formats it already reads: a context version
+        listing the files, the chat as a document the context points to, and, for a chat that belongs to a
+        piece of work, that work's history and its open stage."""
+        chat = self._chat(project_id, chat_id)
+        root = Path(self.project(project_id)["root"])
+        turns = self.store.all(
+            "SELECT prompt FROM chat_turns WHERE chat_id=? ORDER BY created", (chat_id,))
+        said = [row["text"] for row in self.store.all(
+            "SELECT text FROM chat_events WHERE turn_id=? AND kind='text' ORDER BY seq", (turn_id,))]
+        path = f"{metadata_name(root)}/chats/{chat_id}/CHAT.md"
+        previous = self.store.one("SELECT content FROM artifacts WHERE project_id=? AND path=?", (project_id, path))
+        entry = redact(
+            f"\n## {now()} · {chat['tool']} · {turn_id}\n\n**Asked:** {turns[-1]['prompt'][:2000]}\n\n"
+            f"**Changed:** {', '.join(files[:40])}\n\n**Answer:**\n{(answer or (said[-1] if said else ''))[:4000]}\n")
+        document = ((previous["content"] if previous else f"# Chat {chat_id}\n") + entry)[-60_000:]
+        with self.lock(project_id):
+            latest = self.latest(project_id)
+            state = latest["snapshot"]
+            state["workspace_changes"] = (state["workspace_changes"] + [
+                {"edit_id": turn_id, "path": name, "sha256": snapshot.get(name) or digest(b"")}
+                for name in files])[-20:]
+            # A fact that cited a file that changed is no longer evidenced.
+            stale = [fact for fact in state["architecture"]
+                     if any(ref["path"] in files for ref in fact["source_document_refs"])]
+            state["architecture"] = [fact for fact in state["architecture"] if fact not in stale]
+            reference = {"path": path, "sha256": digest(document.encode("utf-8"))}
+            state["source_document_refs"] = [
+                ref for ref in state["source_document_refs"] if ref["path"] != path and ref["path"] not in files
+            ] + [reference]
+            version = latest["version"] + 1
+            metadata = {
+                "base_context_version": latest["version"], "new_context_version": version,
+                "changed_sections": ["workspace_changes", "source_document_refs"],
+                "source_chat_id": chat_id, "update_reason": "A direct chat changed files",
+                "author_role": "SYSTEM", "git_revision": self.git_revision(root), "timestamp": now(),
+            }
+            with self.store.transaction() as conn:
+                artifact(conn, project_id, path, document, ai_output=True)
+                conn.execute("INSERT INTO context_versions VALUES(?,?,?,?,?)",
+                             (project_id, version, canonical(state), canonical(metadata), now()))
+        self.sync_documents(project_id)
+        if chat["goal_id"]:
+            self._note_goal_of_chat(project_id, chat, turn_id, files, answer)
+
+    def _note_goal_of_chat(self, project_id, chat, turn_id, files, answer):
+        goal_id = chat["goal_id"]
+        note = redact("Done in a direct chat, outside this stage (for your information; do not undo it).\n"
+                      f"Files changed: {', '.join(files[:20])}\n{(answer or '')[:600]}")
+        open_phase = self._open_phase_run(project_id, goal_id)
+        with self.store.transaction() as conn:
+            self._event(conn, project_id, goal_id, "goal_chat_note", "chat",
+                        {"chat_id": chat["id"], "turn_id": turn_id, "files": files[:60]})
+            if open_phase:
+                self._record_intervention(conn, project_id, open_phase["task_id"], "user_message", note)
+
+    def mark_deferred_solved(self, project_id, ids, note=""):
+        """A chat reports that it dealt with problems that had been put off. Recorded as the chat's report;
+        nothing is verified or accepted by it."""
+        waiting = self._waiting_deferred(project_id, ids)
+        self._mark_deferred(project_id, waiting, ids, "goal_issues_solved_in_chat",
+                            {"note": redact(str(note or ""))[:600]})
+        return {"marked": len(ids)}

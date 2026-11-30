@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ccc_mcp.core import flows
-from ccc_mcp.core.flows import judge_adversarial, parse_findings
+from ccc_mcp.core.flows import judge_adversarial, judge_gate, parse_findings
 from ccc_mcp.infra.errors import BridgeError
 from ccc_mcp.interfaces.cli import app
 from ccc_mcp.worker import run_execution
@@ -419,9 +419,9 @@ def test_a_saved_workflow_is_named_workflow_2_then_3(bridge):
 
     catalog = bridge.workflow_catalog("demo")
     assert [f["id"] for f in catalog["workflows"]] == [
-        "classic", "standard", "full", "life", "business", "content", "decision", "flow-2", "flow-3",
+        "classic", "standard", "full", "spec", "life", "business", "content", "decision", "flow-2", "flow-3",
     ]
-    assert [f["builtin"] for f in catalog["workflows"]] == [True] * 7 + [False, False]
+    assert [f["builtin"] for f in catalog["workflows"]] == [True] * 8 + [False, False]
 
 
 def test_default_names_follow_the_project_language(bridge):
@@ -902,3 +902,18 @@ def test_stopping_at_an_escalated_last_gate_cancels_the_task(full_flow):
     drive(bridge, task_id, "AR:revision")
     stopped = bridge.resolve_flow_gate("demo", task_id, "stop", "No")
     assert stopped["state"] == "CANCELLED" and bridge.task("demo", task_id)["state"] == "CANCELLED"
+
+
+def test_an_environment_finding_never_blocks_whatever_its_severity_but_a_fixable_one_still_does():
+    env = "[blocker] [env] Not run on Windows | evidence: no Windows here"
+    fix = "[major] The retry is missing | evidence: app.py:1"
+    only = judge_gate("REVIEW", {"needs_revision": True, "findings": [env]}, "normal")
+    assert only["verdict"] == "PASS" and only["blocking"] == []
+    assert only["environment"] == [{"severity": "blocker", "claim": "Not run on Windows",
+                                    "evidence": "no Windows here"}]
+    mixed = judge_gate("REVIEW", {"needs_revision": True, "findings": [env, fix]}, "normal")
+    assert mixed["verdict"] == "NEEDS_REVISION" and [i["claim"] for i in mixed["blocking"]] == [fix]
+    # A revision asked for without saying why is still one.
+    assert judge_gate("REVIEW", {"needs_revision": True, "findings": []}, "normal")["verdict"] == "NEEDS_REVISION"
+    adversarial = judge_adversarial({"needs_revision": True, "findings": [env]}, "extreme")
+    assert adversarial["verdict"] == "PASS" and adversarial["environment"], adversarial

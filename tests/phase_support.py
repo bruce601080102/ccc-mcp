@@ -177,11 +177,22 @@ if config.get("sleep", {{}}).get(key):
 if key in config.get("fail", {{}}) and nth in config["fail"][key]:
     print("simulated provider crash", file=sys.stderr); sys.exit(3)
 
+if schema == "goal_repair" and os.path.basename(sys.argv[0]) in config.get("pm_out_of_quota", []):
+    # As `codex exec --json` does it: the reason is an event on stdout, nothing on stderr.
+    print(json.dumps({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit."}}}}))
+    sys.exit(1)
+
 def write_report(report):
     if "--output-last-message" in argv:
         open(argv[argv.index("--output-last-message") + 1], "w").write(json.dumps(report))
     else:
         print(json.dumps({{"structured_output": report, "is_error": False}}))
+
+if schema == "goal_plan":
+    from ccc_mcp.core.goal_plan import DeliveryPMReport
+    write_report(DeliveryPMReport.model_validate(
+        {{"message": "I split it.", "plan": config["replan"]}}).model_dump())
+    sys.exit(0)
 
 if schema == "goal_repair":
     from ccc_mcp.adapters.agents.fake import scripted_goal_repair
@@ -217,10 +228,25 @@ if role in ("RD", "SD/RD") and schema == "agent_report":
             open(os.path.join(cwd, item["file"]), "w").write(item["content"])
             changed.append(item["file"])
 
+unfinished = role == "RD" and schema == "agent_report" and nth <= config.get("unfinished", 0)
+if unfinished and not config.get("idle"):
+    open(os.path.join(cwd, f"part_{{nth}}.py"), "w").write(f"PART = {{nth}}\\n")
+asks = role in cfg("flags", []) and nth == 1
+sends_back = role in cfg("always_revises", [])
+only_env = role in cfg("env_only", [])
+
 report = {{
     "summary": f"{{role}} did its part (call {{nth}}); changed {{changed or 'nothing'}}",
-    "findings": [], "risks": [], "next_action": "Run the host tests",
-    "tests": [], "needs_revision": False, "simulated": False, "context_updates": [],
+    "findings": (["[blocker] [env] Not run on Windows | evidence: app.py:1",
+                  "[minor] [env] No company network here | evidence: app.py:1"] if only_env else
+                 [f"[major] Edge case {{nth}} is not handled | evidence: app.py:1"]
+                 + (["[blocker] [env] Not run on Windows | evidence: app.py:1"] if config.get("also_env") else [])
+                 if sends_back else
+                 ["[major] The retry is missing | evidence: app.py:1"]
+                 if role == "REVIEW" and role in cfg("flags", []) and nth == 1 else []),
+    "risks": cfg("risks", []) if role == "RD" else [], "next_action": ("1. Which name should it use?" if asks
+                                 else "Keep writing the rest." if unfinished else "Run the host tests"),
+    "tests": [], "needs_revision": asks or unfinished or sends_back or only_env, "simulated": False, "context_updates": [],
     "document": "",
 }}
 write_report(report)
@@ -252,7 +278,12 @@ def make_slug_project(bridge, tmp_path):
 
 def install_fake_cli(tmp_path, monkeypatch, **config):
     """Put the scripted CLI first on PATH as `codex` and `claude`; returns (config path, log path).
-    `config` may hold: initial, variants, pm_fix, pm_scenario, fail, also_write, sleep."""
+    `config` may hold: initial, variants, pm_fix, pm_scenario, pm_out_of_quota (the tools whose Delivery PM
+    calls fail), fail, also_write, sleep, flags (roles whose first report asks the person a question),
+    unfinished (how many developer turns end unfinished, asking nothing), idle (those turns change no file),
+    replan (the plan the scripted planner answers a planning request with), always_revises (roles whose every report
+    sends the work back with a new finding), env_only (roles that ask for a revision over [env] findings only),
+    also_env (a role that always revises reports one [env] finding as well), risks (what RD lists as risks)."""
     import os
     import stat
 

@@ -29,7 +29,7 @@ from ..infra.errors import BridgeError
 from ..infra.security import canonical, reject_secrets
 from .models import StrictModel
 
-MAX_PHASES = 12
+MAX_PHASES = 30
 MAX_CRITERIA = 20
 MAX_OUTPUTS = 20
 MAX_LIST_ITEMS = 30
@@ -41,9 +41,12 @@ ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 PROVIDER_HINTS = ("codex", "claude")
 VERIFY_KINDS = ("host_test", "host_command", "reviewer_check", "manual")
 
-# Budget caps (declared, not yet enforced) and the defaults Stage B/C intend to use.
-DEFAULT_BUDGET = {"max_attempts_per_phase": 3, "max_agent_dispatches": 20,
-                  "max_wall_clock_minutes": 60}
+# Budget caps, and the defaults. Agent runs and minutes for the whole goal are 0 by default, which means
+# no limit: a goal is not stopped half way because a number nobody asked for ran out. A plan that states a
+# number keeps it. Tries per phase stay limited: they bound a repair loop on one stage.
+NO_LIMIT = 0
+DEFAULT_BUDGET = {"max_attempts_per_phase": 3, "max_agent_dispatches": NO_LIMIT,
+                  "max_wall_clock_minutes": NO_LIMIT}
 BUDGET_CAPS = {"max_attempts_per_phase": 5, "max_agent_dispatches": 100,
                "max_wall_clock_minutes": 240}
 
@@ -333,8 +336,9 @@ def validate_plan(plan, *, known_workflows):
     _check_criteria(model.final_acceptance, "final_acceptance", seen_criteria, problems)
     for name, cap in BUDGET_CAPS.items():
         value = getattr(model.budget, name)
-        if not 1 <= value <= cap:
-            problems.append(f"budget.{name} must be 1 to {cap}")
+        floor = 0 if name in ("max_agent_dispatches", "max_wall_clock_minutes") else 1
+        if not floor <= value <= cap:
+            problems.append(f"budget.{name} must be {floor} to {cap}" + (" (0 means no limit)" if floor == 0 else ""))
     if problems:
         raise GoalPlanInvalid(problems)
     return model

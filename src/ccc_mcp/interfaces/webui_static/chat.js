@@ -1,0 +1,355 @@
+// "Chat": talk to Codex or Claude Code, which works in the project right away. Not a workflow: one
+// message is one turn of the CLI, what it says and does appears as it happens, and what it changed is
+// written back to ccc-mcp's records.
+// The little of Markdown that AI answers actually use: bold, code, headings, lists and web links. The whole
+// text is escaped before anything is added, so an answer can never put its own element or handler on the
+// page; only links that start with http(s) become links.
+window.cccMarkdown = function (text, esc) {
+  "use strict";
+  const inline = (raw) => {
+    const codes = [];
+    const keep = (html) => `\u0000${codes.push(html) - 1}\u0000`;
+    // Code and links are set aside first, so nothing inside them is read as formatting.
+    let out = esc(raw)
+      .replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${code}</code>`))
+      .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => keep(/^https?:\/\//i.test(url)
+        ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        : `${label} <code>${url}</code>`));
+    // "**" next to a slash is a file pattern such as src/**/*.go, not bold.
+    out = out.replace(/(^|[^\w/\\*])\*\*(?=[^\s/*])(.+?)(?<=[^\s/])\*\*(?![\w/*])/g, "$1<strong>$2</strong>");
+    // What was set aside may itself hold something set aside (code inside a link's words).
+    const restore = (value) => value.replace(/\u0000(\d+)\u0000/g, (_, index) => restore(codes[index]));
+    return restore(out);
+  };
+
+  const lines = String(text ?? "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let paragraph = [];
+  let list = null;                    // { tag, start, items: [{ nested, text: [] }] }
+  const endParagraph = () => {
+    if (paragraph.length) out.push(`<p>${paragraph.map(inline).join("<br>")}</p>`);
+    paragraph = [];
+  };
+  const endList = () => {
+    if (!list) return;
+    const start = list.tag === "ol" && list.start !== 1 ? ` start="${list.start}"` : "";
+    out.push(`<${list.tag}${start}>${list.items.map((item) =>
+      `<li${item.nested ? ' class="is-nested"' : ""}>${item.text.map(inline).join("<br>")}</li>`).join("")}</${list.tag}>`);
+    list = null;
+  };
+
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at];
+    const fence = /^\s*(```|~~~)/.exec(line);
+    if (fence) {
+      endParagraph(); endList();
+      const body = [];
+      for (at += 1; at < lines.length && !lines[at].trim().startsWith(fence[1]); at += 1) body.push(lines[at]);
+      out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    const item = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
+    if (heading) {
+      endParagraph(); endList();
+      out.push(`<p class="chat-heading"><strong>${inline(heading[1])}</strong></p>`);
+    } else if (item) {
+      endParagraph();
+      const nested = item[1].length >= 2 && Boolean(list);
+      const tag = item[3] ? "ol" : "ul";
+      if (list && !nested && list.tag !== tag) endList();
+      if (!list) list = { tag, start: item[3] ? Number(item[3]) : 1, items: [] };
+      list.items.push({ nested, text: [item[4]] });
+    } else if (!line.trim()) {
+      endParagraph(); endList();
+    } else if (list && /^\s+/.test(line)) {
+      list.items[list.items.length - 1].text.push(line.trim());
+    } else {
+      endList();
+      paragraph.push(line);
+    }
+  }
+  endParagraph(); endList();
+  return out.join("");
+};
+
+window.cccChat = function (ctx) {
+  "use strict";
+  const { api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen, livePoll, morphContent, loadingView,
+    errorView, rememberedProject, promptAuthorize, showModal } = ctx;
+  const T = (text) => esc(UI.translate(text));
+  const NAMES = { codex: "Codex", claude: "Claude Code" };
+  const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
+
+  async function renderHome() {
+    const gen = getGen();
+    layout(loadingView());
+    let projects;
+    try { projects = await api("/projects"); } catch (err) { if (!stale(gen)) errorView(err); return; }
+    if (stale(gen)) return;
+    const ids = projects.map((p) => p.id);
+    const remembered = rememberedProject();
+    const target = ids.includes(remembered) ? remembered : ids[0];
+    if (target) navTo(`/p/${encodeURIComponent(target)}/chat`);
+    else layout(`<div class="empty">${T("Add a project first.")}</div>`);
+  }
+
+  const option = (value, label, selected) =>
+    `<option value="${esc(value)}"${value === (selected || "") ? " selected" : ""} data-no-i18n>${esc(label)}</option>`;
+
+  async function render() {
+    const gen = getGen();
+    const route = parseRoute();
+    const project = route.project;
+    const chatId = route.sub || "";
+    const base = `/projects/${encodeURIComponent(project)}`;
+    layout(loadingView());
+    let projects, options, chats, models = null, modelsError = "", chat = null, events = [];
+    const picked = { tool: "codex", model: "", effort: "", goal_id: "" };
+    try {
+      [projects, options, chats] = await Promise.all([api("/projects"), api(`${base}/chat-options`), api(`${base}/chats`)]);
+      if (chatId) chat = await api(`${base}/chats/${encodeURIComponent(chatId)}`);
+    } catch (err) { if (!stale(gen)) errorView(err); return; }
+    if (stale(gen)) return;
+    if (chat) {
+      events = chat.events;
+      Object.assign(picked, { tool: chat.tool, model: chat.model || "", effort: chat.effort || "", goal_id: chat.goal_id || "" });
+    } else if (!options.tools.codex && options.tools.claude) picked.tool = "claude";
+
+    const key = chatId || `new:${project}`;
+    // "/" at the start of a message lists the skills, as in Claude Code.
+    const menu = { index: 0, closed: "" };
+    const matches = () => {
+      const typed = /^\/(\S*)$/.exec(drafts.get(key) || "");
+      if (!typed || menu.closed === typed[0]) return [];
+      const wanted = typed[1].toLowerCase();
+      return (options.skills || []).filter((skill) => skill.name.toLowerCase().includes(wanted))
+        .sort((a, b) => Number(!a.name.toLowerCase().startsWith(wanted)) - Number(!b.name.toLowerCase().startsWith(wanted)))
+        .slice(0, 50);
+    };
+    const menuHtml = () => {
+      const found = matches();
+      menu.index = Math.min(menu.index, Math.max(found.length - 1, 0));
+      return found.length ? `<ul class="chat-skills" role="listbox" aria-label="${T("Skills")}">${found.map((skill, index) =>
+        `<li role="option" aria-selected="${index === menu.index}" data-key="skill-${esc(skill.name)}" data-skill="${esc(skill.name)}">
+          <code data-no-i18n>/${esc(skill.name)}</code><span class="muted" data-no-i18n>${esc(skill.source)}</span>
+          <small data-no-i18n>${esc(skill.description)}</small></li>`).join("")}</ul>` : "";
+    };
+    const eventHtml = (item) => {
+      const wrap = (cls, body) => `<div class="chat-item ${cls}" data-key="ev-${item.seq}">${body}</div>`;
+      const first = item.text.split("\n")[0];
+      if (item.kind === "user") return wrap("is-user", `<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
+      if (item.kind === "text") return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${window.cccMarkdown(item.text, esc)}</div>`);
+      if (item.kind === "command") return wrap("is-step", `<code data-no-i18n>${esc(item.text)}</code>`);
+      if (item.kind === "usage") return wrap("is-usage", usageHtml(item.text));
+      if (item.kind === "output") return wrap("is-step", `<details><summary>${T("Command output")}</summary><pre data-no-i18n>${esc(item.text)}</pre></details>`);
+      if (item.kind === "file") return wrap("is-step is-file", `<span>${T("Edited")}</span> <code data-no-i18n>${esc(item.text)}</code>`);
+      if (item.kind === "tool") return wrap("is-step", `<span>${T("Used")}</span> <code data-no-i18n>${esc(first)}</code>`);
+      return wrap("is-error", `<p role="alert" data-no-i18n>${esc(UI.error(item.text))}</p>`);
+    };
+
+    const { short, fill, quotaHtml: limitsHtml } = window.cccUsage(esc, UI);
+    const share = (used, window) => Math.min(100, Math.round((used / window) * 100));
+
+    // What one reply used, as a quiet line under it.
+    function usageHtml(raw) {
+      let used;
+      try { used = JSON.parse(raw); } catch (_) { return ""; }
+      const parts = [];
+      if (used.turn) parts.push(fill("This reply: {input} read ({cached} from cache), {output} written", {
+        input: short(used.turn.input), cached: short(used.turn.cached), output: short(used.turn.output) }));
+      if (used.context?.window) parts.push(fill("Conversation space: {left} left of {window} ({percent}% used)", {
+        left: short(Math.max(0, used.context.window - used.context.used)), window: short(used.context.window),
+        percent: share(used.context.used, used.context.window) }));
+      return parts.length ? `<small class="muted" data-no-i18n>${esc(parts.join(" · "))}</small>` : "";
+    }
+
+    const controls = () => {
+      const info = models?.[picked.tool] || {};
+      const list = info.models || [];
+      const standard = info.defaults || {};
+      const fallback = (value) => `${UI.translate("Default")}${value ? ` · ${value}` : ""}`;
+      const known = list.some((m) => m.id === picked.model);
+      const efforts = list.find((m) => m.id === picked.model)?.efforts || info.efforts || ["low", "medium", "high"];
+      const locked = chat?.running ? " disabled" : "";
+      return `<div class="chat-controls">
+        <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
+        <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
+        <label>${T("Thinking level")}<select id="chat-effort"${locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
+        <label>${T("Record to work")}<select id="chat-goal"${locked}><option value="">${T("None")}</option>${options.goals.map((g) => option(g.id, `${g.id} ${g.title}`.slice(0, 60), picked.goal_id)).join("")}</select></label>
+      </div>
+      ${modelsError ? `<p class="hint" role="alert">${esc(UI.translate("The model list could not be read ({reason}).").replace("{reason}", modelsError))}</p>`
+        : models ? "" : `<p class="hint">${T("Reading the model list…")}</p>`}
+      <p class="hint">${T(picked.tool === "claude"
+        ? "Claude Code can change files and run commands directly on this computer: there is no sandbox."
+        : "Codex can change files and run commands inside the project folder (sandbox, no network).")}</p>
+      ${limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;
+    };
+
+    const html = () => {
+      const running = Boolean(chat?.running);
+      const turn = chat?.turns?.at(-1);
+      const changed = (chat?.turns || []).flatMap((t) => t.files);
+      const why = !options.writable ? "Turn on write access for this project first"
+        : !running && options.busy ? options.busy : "";
+      return `<div class="title-row"><div><h1>${T("Chat")}</h1>
+          <div class="sub"><select id="chat-project" aria-label="${T("Project")}">${projects.map((p) => option(p.id, p.id, project)).join("")}</select></div></div></div>
+        <div class="chat-page">
+          <nav class="chat-list" aria-label="${T("Chats")}">
+            <a class="btn" href="#/p/${encodeURIComponent(project)}/chat">${T("New chat")}</a>
+            <ul>${chats.map((item) => `<li class="chat-row" data-key="c-${esc(item.id)}"><a class="${item.id === chatId ? "is-current" : ""}" href="#/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(item.id)}">
+              <span data-no-i18n>${esc(item.title || item.id)}</span><small class="muted" data-no-i18n>${esc(NAMES[item.tool])}</small></a>
+              <button type="button" class="chat-delete" data-chat-delete="${esc(item.id)}" aria-label="${T("Delete chat")}" title="${T("Delete chat")}">✕</button></li>`).join("")}</ul>
+          </nav>
+          <section class="chat-main">
+            ${controls()}
+            <div class="chat-log" id="chat-log" aria-live="polite">
+              ${events.length ? events.map(eventHtml).join("") : `<p class="muted">${T("Ask anything about this project, or tell it what to do. It works right away; there is no plan to approve.")}</p>`}
+              ${running ? `<div class="chat-item is-working" data-key="working">${T("Working…")}</div>` : ""}
+              ${turn?.status === "STOPPED" ? `<p class="muted" data-key="stopped">${T("Stopped. What was already changed stays.")}</p>` : ""}
+            </div>
+            ${changed.length ? `<details class="chat-changed"><summary>${esc(UI.translate("Files changed in this chat ({n}), recorded for other work").replace("{n}", new Set(changed).size))}</summary>
+              <ul class="mono" data-no-i18n>${[...new Set(changed)].slice(0, 50).map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>` : ""}
+            ${menuHtml()}
+            <form class="chat-composer" id="chat-form">
+              <textarea id="chat-text" rows="3" maxlength="20000" aria-label="${T("Message")}" placeholder="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
+              ${running ? `<button type="button" class="btn danger" id="chat-stop">${T("Stop")}</button>`
+                : `<button type="submit" class="btn primary" id="chat-send"${why ? " disabled" : ""}>${T("Send")}</button>`}
+            </form>
+            ${why ? `<p class="muted">${T(why)}${!options.writable ? ` <button type="button" class="btn small" id="chat-authorize">${T("Turn it on")}</button>` : ""}</p>` : ""}
+          </section>
+        </div>`;
+    };
+
+    const log = () => document.getElementById("chat-log");
+    const atEnd = () => { const el = log(); return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
+    const toEnd = () => { const el = log(); if (el) el.scrollTop = el.scrollHeight; };
+    let painted = false;
+    const draw = () => {
+      const follow = !painted || atEnd();
+      if (painted) morphContent(html()); else { layout(html()); painted = true; }
+      bind();
+      if (follow) toEnd();
+    };
+
+    const refresh = async () => {
+      if (chatId) {
+        const after = events.length ? events.at(-1).seq : 0;
+        const next = await api(`${base}/chats/${encodeURIComponent(chatId)}?after=${after}`);
+        const wasRunning = chat?.running;
+        chat = next;
+        events = events.concat(next.events.filter((item) => !events.some((had) => had.seq === item.seq)));
+        if (wasRunning && !next.running) { options = await api(`${base}/chat-options`); chats = await api(`${base}/chats`); }
+      } else {
+        options = await api(`${base}/chat-options`);
+      }
+      if (!stale(gen)) draw();
+    };
+
+    const saveSettings = async () => {
+      if (!chatId) { draw(); return; }
+      try {
+        const next = await api(`${base}/chats/${encodeURIComponent(chatId)}`, { method: "POST", body: picked });
+        chat = next; toast("Saved.");
+      } catch (err) { toast(err.message, true); }
+      draw();
+    };
+
+    const send = async () => {
+      const text = (drafts.get(key) || "").trim();
+      if (!text) return;
+      const button = document.getElementById("chat-send");
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      try {
+        let id = chatId;
+        if (!id) id = (await api(`${base}/chats`, { method: "POST", body: picked })).id;
+        await api(`${base}/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: { text } });
+        drafts.delete(key);
+        const box = document.getElementById("chat-text");
+        if (box) box.value = "";
+        if (!chatId) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(id)}`);
+        else await refresh();
+      } catch (err) { toast(err.message, true); button.disabled = false; }
+    };
+
+    function bind() {
+      const el = (id) => document.getElementById(id);
+      el("chat-project").onchange = (event) => navTo(`/p/${encodeURIComponent(event.target.value)}/chat`);
+      el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = ""; picked.effort = ""; saveSettings(); };
+      el("chat-model").onchange = (event) => { picked.model = event.target.value; saveSettings(); };
+      el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
+      el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(); };
+      const box = el("chat-text");
+      const choose = (name) => {
+        drafts.set(key, `/${name} `);
+        box.value = drafts.get(key);
+        box.focus();
+        draw();
+      };
+      document.querySelectorAll(".chat-skills [data-skill]").forEach((item) => {
+        item.onmousedown = (event) => { event.preventDefault(); choose(item.dataset.skill); };
+      });
+      box.oninput = () => {
+        const was = matches().length;
+        drafts.set(key, box.value);
+        menu.index = 0;
+        if (was || matches().length) draw();
+      };
+      box.onkeydown = (event) => {
+        const found = matches();
+        if (found.length && !event.isComposing) {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            menu.index = (menu.index + (event.key === "ArrowDown" ? 1 : found.length - 1)) % found.length;
+            draw();
+            return;
+          }
+          if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) { event.preventDefault(); choose(found[menu.index].name); return; }
+          if (event.key === "Escape") { event.preventDefault(); menu.closed = box.value; draw(); return; }
+        }
+        // Enter sends; Shift+Enter, and Enter while an input method is composing, do not.
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); send(); }
+      };
+      el("chat-form").onsubmit = (event) => { event.preventDefault(); send(); };
+      document.querySelectorAll("[data-chat-delete]").forEach((button) => {
+        button.onclick = () => {
+          const id = button.dataset.chatDelete;
+          const item = chats.find((one) => one.id === id);
+          showModal({
+            title: "Delete this chat?",
+            body: `${item?.title || id}\n${UI.translate("What was said here is removed and cannot be brought back. Files it already changed stay, and so does the record of those changes that other work reads. Codex and Claude Code keep their own session history on this computer.")}`,
+            confirmLabel: "Delete chat", danger: true, pendingLabel: "Deleting…",
+            onSubmit: async () => {
+              await api(`${base}/chats/${encodeURIComponent(id)}/delete`, { method: "POST", body: {} });
+              drafts.delete(id);
+              toast("Chat deleted.");
+              if (id === chatId) { navTo(`/p/${encodeURIComponent(project)}/chat`); return; }
+              chats = await api(`${base}/chats`);
+              if (!stale(gen)) draw();
+            },
+          });
+        };
+      });
+      const stop = el("chat-stop");
+      if (stop) stop.onclick = async () => {
+        stop.disabled = true;
+        try { await api(`${base}/chats/${encodeURIComponent(chatId)}/stop`, { method: "POST", body: {} }); await refresh(); }
+        catch (err) { toast(err.message, true); stop.disabled = false; }
+      };
+      const authorize = el("chat-authorize");
+      if (authorize) authorize.onclick = () => promptAuthorize(project, refresh);
+    }
+
+    draw();
+    // Asking the CLIs can take a while the first time: wait longer than a usual read, and try once more.
+    const ask = () => api("/provider-models", { timeout: 60000 });
+    ask().catch(ask)
+      .then((answer) => { models = answer.providers; })
+      .catch((err) => { modelsError = err.message || String(err); })
+      .finally(() => { if (!stale(gen)) draw(); });
+    livePoll(gen, async () => { if (chat?.running || (!chatId && options.busy)) await refresh(); }, 1200);
+  }
+
+  return { render, renderHome };
+};

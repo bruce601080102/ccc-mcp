@@ -164,10 +164,9 @@ def test_an_integration_fix_that_cannot_fix_it_stops_the_goal_and_changes_no_fin
 
     monkeypatch.setattr(bridge, "_run_verification", break_it)
     _, done = run_goal(bridge, goal)
-    assert done["status"] == "EXHAUSTED" and done["reason"] == "ATTEMPTS_EXHAUSTED", done
-    assert done["phases"][2]["state"] == "EXHAUSTED"
+    assert done["status"] == "WAITING_USER" and done["detail"]["phase_reason"] == "ATTEMPTS_EXHAUSTED", done
+    assert done["phases"][2]["state"] == "NEEDS_HUMAN"
     assert [v["status"] for v in done["verifications"]] == ["FAILED"]
-    assert bridge.get_goal("demo", goal["id"])["state"] == "EXHAUSTED"
     # P1 and P2 stay as they were recorded
     assert [p["state"] for p in done["phases"][:2]] == ["PASSED", "PASSED"]
     for task in ("GOAL-0001-P1", "GOAL-0001-P2"):
@@ -175,7 +174,7 @@ def test_an_integration_fix_that_cannot_fix_it_stops_the_goal_and_changes_no_fin
     assert [r["phase_id"] for r in done["ledger"]] == ["P1", "P2"]
 
 
-def test_a_second_phase_that_fails_three_times_stops_the_goal_and_the_fourth_try_never_happens(
+def test_a_second_phase_that_fails_three_times_asks_the_person_and_no_fourth_try_runs_by_itself(
     goal_env, tmp_path, monkeypatch
 ):
     bridge, _ = goal_env
@@ -188,11 +187,12 @@ def test_a_second_phase_that_fails_three_times_stops_the_goal_and_the_fourth_try
     goal = make_ready_goal(bridge, PYTEST, phases=2)
     _, done = run_goal(bridge, goal)
 
-    assert done["status"] == "EXHAUSTED" and done["reason"] == "ATTEMPTS_EXHAUSTED", done
-    assert [p["state"] for p in done["phases"]] == ["PASSED", "EXHAUSTED"]
+    assert done["status"] == "WAITING_USER" and done["detail"]["phase_reason"] == "ATTEMPTS_EXHAUSTED", done
+    assert [p["state"] for p in done["phases"]] == ["PASSED", "NEEDS_HUMAN"]
+    assert "resume" in done["actions"]
     developer = [c for c in cli_calls(log) if c["phase"] == "P2" and c["role"] == "RD"]
     assert len(developer) == 3                                  # the fourth never ran
-    assert done["verifications"] == []                          # no final verification of a failed goal
+    assert done["verifications"] == []                          # no final verification of an unfinished goal
     assert [r["phase_id"] for r in done["ledger"]] == ["P1"]
     n = len(cli_calls(log))
     drive_goal(bridge, done["id"])

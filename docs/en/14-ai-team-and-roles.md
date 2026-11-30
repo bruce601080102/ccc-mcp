@@ -4,7 +4,7 @@ The **AI team and workflow** card on a project's page is where you choose who wo
 
 ## 1. Read the card
 
-- **Workflow.** The drop-down groups the workflows as *Software teams* (Classic, Standard, Full), *Everyday teams* (life, business, content, decision) and *Your workflows*. Choosing one lists **that workflow's own steps**, taken from the saved workflow, not from a fixed template: a content team shows its assistant, researcher, writer, editor and fact checker, never a developer.
+- **Workflow.** The drop-down groups the workflows as *Software teams* (Classic, Standard, Full, Specification), *Everyday teams* (life, business, content, decision) and *Your workflows*. Choosing one lists **that workflow's own steps**, taken from the saved workflow, not from a fixed template: a content team shows its assistant, researcher, writer, editor and fact checker, never a developer.
 - **Steps.** Each row shows the step number, the role's name, the AI tool (ChatGPT, Codex or Claude Code) and an **Advanced** button. Roles run in the order shown. A role that appears twice is one setting, edited on its first step.
 - **Save or discard.** Changes are a draft until you press **Save**; the card says when you have unsaved changes, and the buttons that open other editors wait until you save or discard. If the settings changed in another window, your draft stays on screen and the card asks you to discard it to load the saved ones, instead of overwriting the other change.
 - **Goals.** A team with no developer step shows a hint: it runs ordinary tasks, but a Goal phase needs a developer step (see section 6).
@@ -66,7 +66,7 @@ A bundle with no custom roles is still written as version 1 and read by older re
 
 ## 6. Which teams can run a Goal
 
-A Goal phase is accepted on host-run tests of what a developer changed, and a failed step is repaired by sending it back to that developer. So only a workflow with an `RD` or `SD/RD` step can run one: Classic, Standard, Full, and your own workflows that include a developer step (a custom role counts as the built-in role it works like). The everyday teams write reports and change no files, so they run ordinary tasks only.
+A Goal phase is accepted on host-run tests of what a developer changed, and a failed step is repaired by sending it back to that developer. So only a workflow with an `RD` or `SD/RD` step can run one: Classic, Standard, Full, Specification, and your own workflows that include a developer step (a custom role counts as the built-in role it works like). The everyday teams write reports and change no files, so they run ordinary tasks only.
 
 The check happens where the plan is stored. A plan that names a team with no developer step, or says `default` while one is selected, is refused with the reason, rather than failing after you approve it. The Delivery PM is told which workflows can run a phase, and with Codex or Claude Code for every role in the team it runs without a ChatGPT conversation. See [15](15-goal-planner.md), [16](16-phase-runner.md) and [17](17-goal-run.md).
 

@@ -6,6 +6,7 @@
 //    written by a morph; only its other attributes are);
 //  * scroll positions (the page's and every scrollable box inside it);
 //  * which <details> are open;
+//  * the size the person dragged a text box to;
 //  * event handlers on nodes that stay.
 //
 // Rules the pages follow so that this holds:
@@ -23,6 +24,8 @@ window.cccMorph = (function () {
   function keepAttribute(live, name) {
     if (live.tagName === "DETAILS" && name === "open") return true;
     if (FIELDS.has(live.tagName) && (name === "value" || name === "checked" || name === "selected")) return true;
+    // Dragging a text box's corner writes its size into `style`.
+    if (live.tagName === "TEXTAREA" && name === "style") return true;
     if (name === "data-morph-keep") return true;
     return false;
   }
@@ -80,10 +83,13 @@ window.cccMorph = (function () {
       }
     }
     const active = document.activeElement;
+    // Only something being typed or chosen counts. A button that was just pressed also has the focus, and
+    // keeping that left an old action on a card that had moved on.
+    const typing = active && (FIELDS.has(active.tagName) || active.isContentEditable);
     for (const node of Array.from(live.childNodes)) {
       if (used.has(node)) continue;
       // A field the person is typing in is never taken away from them mid-keystroke.
-      if (active && node.nodeType === 1 && node.contains(active)) continue;
+      if (typing && node.nodeType === 1 && node.contains(active)) continue;
       node.remove();
     }
   }

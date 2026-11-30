@@ -28,11 +28,12 @@
     }
     const method = opts.method || "GET";
     // A stalled read must release the background poll. Mutating requests are never retried here.
-    const signal = method === "GET" ? AbortSignal.timeout(8000) : undefined;
+    const signal = method === "GET" ? AbortSignal.timeout(opts.timeout || 8000) : undefined;
     const res = await fetch("/api" + path, { method, headers, body, signal });
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
+    if (res.status === 401) sessionExpired();
     if (!res.ok) {
       const err = new Error(UI.error(data?.error || ("Request failed: " + res.status), res.status));
       err.status = res.status;
@@ -143,12 +144,15 @@
     ` : `
       <div class="field">
         <label for="mf-${i}">${esc(f.label)}</label>
-        <input type="text" id="mf-${i}" placeholder="${esc(f.placeholder || "")}" value="${esc(f.value || "")}" autocomplete="off" />
+        ${f.type === "textarea"
+          // Something a person writes in sentences: room to see it all, and Enter starts a new line.
+          ? `<textarea class="prose" id="mf-${i}" rows="6" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea>`
+          : `<input type="text" id="mf-${i}" placeholder="${esc(f.placeholder || "")}" value="${esc(f.value || "")}" autocomplete="off" />`}
         ${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ""}
       </div>
     `).join("");
     overlay.innerHTML = `
-      <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal${(fields || []).some((f) => f.type === "textarea") ? " modal-wide" : ""}" role="dialog" aria-modal="true">
         <h2>${esc(title)}</h2>
         <div class="body">${esc(body)}</div>
         <div class="fields">${fieldsHtml}</div>
@@ -192,7 +196,7 @@
         }
       }
     });
-    const first = overlay.querySelector("input");
+    const first = overlay.querySelector("input, textarea");
     if (first) first.focus();
     return overlay;
   }
@@ -241,10 +245,13 @@
         if (sub && GOAL_ID.test(sub)) return { project, view: "goal", sub };
         return { project, view: sub ? "task" : "tasks", sub };
       }
+      if (view === "chat") return { project, view: "chat", sub };
       return { project, view: "overview" };
     }
+    if (parts[0] === "chat") return { view: "chat-home" };
     if (parts[0] === "tasks") return { view: "tasks-home" };
     if (parts[0] === "skills") return { view: "skills" };
+    if (parts[0] === "backlog") return { view: "backlog" };
     if (parts[0] === "settings" || parts[0] === "connect") return { view: "settings" };
     return { view: "projects" };
   }
@@ -252,6 +259,7 @@
   function navTo(path) { location.hash = path; }
 
   const ICON = {
+    chat: `<svg class="icon" viewBox="0 0 16 16"><path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/></svg>`,
     projects: `<svg class="icon" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1h3l1.2 1.5H13.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7.5Z"/></svg>`,
     tasks: `<svg class="icon" viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>`,
     skills: `<svg class="icon" viewBox="0 0 16 16"><path d="M5.7 2.3a1.3 1.3 0 0 1 2.6 0c0 .5-.3.8-.3 1.3 0 .4.3.7.7.7h1.6a.7.7 0 0 1 .7.7v1.6c0 .4.3.7.7.7.5 0 .8-.3 1.3-.3a1.3 1.3 0 0 1 0 2.6c-.5 0-.8-.3-1.3-.3-.4 0-.7.3-.7.7v1.6a.7.7 0 0 1-.7.7H8.7c-.4 0-.7-.3-.7-.7 0-.5.3-.8.3-1.3a1.3 1.3 0 0 0-2.6 0c0 .5.3.8.3 1.3 0 .4-.3.7-.7.7H3.7a.7.7 0 0 1-.7-.7v-1.6c0-.4-.3-.7-.7-.7-.5 0-.8.3-1.3.3a1.3 1.3 0 0 1 0-2.6c.5 0 .8.3 1.3.3.4 0 .7-.3.7-.7V5c0-.4.3-.7.7-.7h1.6c.4 0 .7-.3.7-.7 0-.5-.3-.8-.3-1.3Z"/></svg>`,
@@ -287,8 +295,22 @@
   // A page never reloads to show new information. It asks the server cheaply whether anything
   // changed (`tick`) and patches only what moved. A failed request keeps the screen exactly as it
   // is, retries with a growing delay, and shows a small "reconnecting" note until one succeeds.
+  // Each start of the console makes a new session token, so a tab left from before can never work
+  // again. Say so across the page: its screen is old and its buttons do nothing.
+  function sessionExpired() {
+    document.getElementById("live-offline")?.remove();
+    if (document.getElementById("session-expired")) return;
+    const note = document.createElement("div");
+    note.id = "session-expired";
+    note.className = "session-expired";
+    note.setAttribute("role", "alert");
+    note.textContent = UI.translate("This tab no longer works: the console was restarted. What you see is old and its buttons do nothing. Use the tab the console just opened, or paste the address it printed in the terminal here.");
+    document.body.appendChild(note);
+  }
+
   function setOffline(offline) {
     let note = document.getElementById("live-offline");
+    if (document.getElementById("session-expired")) return;
     if (!offline) { if (note) note.remove(); return; }
     if (note) return;
     note = document.createElement("div");
@@ -346,6 +368,7 @@
         <button type="button" class="skip-link" id="skip-link">Skip to content</button>
         <nav class="sidebar" aria-label="Main">
           <div class="brand"><span class="mark">C</span><span>ccc-mcp<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
+          <a class="nav-item" data-nav="chat" href="#/chat">${ICON.chat}Chat</a>
           <a class="nav-item" data-nav="tasks" href="#/tasks">${ICON.tasks}Tasks<span id="nav-needs-badge" class="nav-badge" hidden></span></a>
           <a class="nav-item" data-nav="projects" href="#/">${ICON.projects}Projects</a>
           <a class="nav-item" data-nav="skills" href="#/skills">${ICON.skills}Skills &amp; MCP</a>
@@ -374,7 +397,7 @@
       });
       UI.localize(root);
     }
-    const active = r.view === "settings" ? "settings" : r.view === "skills" ? "skills" : ["projects", "overview"].includes(r.view) ? "projects" : "tasks";
+    const active = r.view === "chat" || r.view === "chat-home" ? "chat" : r.view === "settings" ? "settings" : r.view === "skills" ? "skills" : ["projects", "overview"].includes(r.view) ? "projects" : "tasks";
     root.querySelectorAll(".sidebar .nav-item[data-nav]").forEach((item) => item.classList.toggle("active", item.dataset.nav === active));
     const activeNav = root.querySelector(".sidebar .nav-item.active");
     if (activeNav && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
@@ -414,6 +437,19 @@
 
   const TERMINAL_STATES = new Set(["COMPLETED", "CANCELLED", "REJECTED"]);
   const REMOVABLE_STATES = new Set([...TERMINAL_STATES, "FAILED"]);
+  // Delete a whole piece of work (a goal) that is not working. Its history stays for audit.
+  function confirmDeleteGoal(projectId, goalId, title, onDone) {
+    showModal({
+      title: "Delete this work?",
+      body: `${title}\n${UI.translate("The work disappears from this console, with the tasks of its steps. Its history is kept for audit and the ID is not reused. Files already changed in the project are not touched.")}`,
+      confirmLabel: "Delete work", danger: true,
+      onSubmit: async () => {
+        await api(`/projects/${encodeURIComponent(projectId)}/goals/${encodeURIComponent(goalId)}/delete`, { method: "POST" });
+        toast("Work deleted.");
+        onDone();
+      },
+    });
+  }
   function confirmDeleteTask(projectId, taskId, onDone) {
     showModal({
       title: "Delete this task?",
@@ -1661,7 +1697,7 @@
     const removedFiles = commentReview?.violations || [];
     const unverifiedFiles = commentReview?.needs_human_review || [];
     const fileList = (files) => `<p class="mono" data-no-i18n>${files.map(esc).join("<br>")}</p>`;
-    const reviewCard = commentReview ? `<div class="task-next waiting handoff"><strong>${esc(UI.translate(removedFiles.length ? "Some existing comments were removed" : "Some changed files need your look"))}</strong>${removedFiles.length ? `<p>${esc(UI.translate("A Python comment that was there before is gone from:"))}</p>${fileList(removedFiles)}<p>${esc(UI.translate("Ask the developer to redo it and keep the original comments: pick Developer below and write which file."))}</p>` : ""}${unverifiedFiles.length ? `<p>${esc(UI.translate(removedFiles.length ? "ccc-mcp cannot check these changed files, so a person has to look:" : "ccc-mcp can only check that Python comments were kept. It cannot check these changed files, so it paused for a person to look:"))}</p>${fileList(unverifiedFiles)}` : ""}${removedFiles.length ? "" : `<p>${esc(UI.translate("Open the Results tab to see what changed. If it is fine, ask ChatGPT to carry on with the next step."))}</p>`}</div>` : "";
+    const reviewCard = commentReview ? `<div class="task-next waiting handoff"><strong>${esc(UI.translate(removedFiles.length ? "Some existing comments were removed" : "Some changed files need your look"))}</strong>${removedFiles.length ? `<p>${esc(UI.translate("A Python comment that was there before is gone from:"))}</p>${fileList(removedFiles)}<p>${esc(UI.translate("Ask the developer to redo it and keep the original comments: pick Developer below and write which file."))}</p>` : ""}${unverifiedFiles.length ? `<p>${esc(UI.translate(removedFiles.length ? "ccc-mcp cannot check these changed files, so a person has to look:" : "ccc-mcp can only check that Python and Go comments were kept. It could not clear these changed files, so it paused for a person to look:"))}</p>${fileList(unverifiedFiles)}` : ""}${removedFiles.length ? "" : `<p>${esc(UI.translate("Open the Results tab to see what changed. If it is fine, ask ChatGPT to carry on with the next step."))}</p>`}</div>` : "";
     // Nothing else runs the host tests when the PM skipped that step, so the page can start them: no
     // terminal, no copying a script. Offered once a developer step is done and until a run passes.
     const hostTestEvents = events.filter((e) => e.event_type === "host_test_completed");
@@ -1717,7 +1753,8 @@
     const restartDefault = workflow.current_step != null ? workflow.current_step : (flowSteps ? flowSteps.length - 1 : 0);
     const closeButton = !["COMPLETED", "CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested ? `<button class="btn small" id="task-close" type="button" title="${esc(UI.translate("End this task as finished, by your own decision"))}">${esc(UI.translate("Close task"))}</button>` : "";
     const stopButton = canMessage ? `<button class="btn small danger" id="task-stop">${esc(UI.translate("Stop task"))}</button>` : "";
-    const deleteButton = REMOVABLE_STATES.has(status.state) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
+    // A step of a goal is deleted with its goal, never by itself.
+    const deleteButton = REMOVABLE_STATES.has(status.state) && !/^GOAL-\d+-/.test(taskId) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
     const diffRows = artifacts.filter((a) => a.path.endsWith("/CHANGES.diff"));
     const testRows = artifacts.filter((a) => /\/executions\/TEST-[^/]+\/TEST-RESULT\.md$/.test(a.path));
     // Documents the steps handed over (the specification, or an everyday team's research, plan,
@@ -1738,7 +1775,8 @@
       nextText: (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
       hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard),
       workflowRoles: flowSteps ? [...new Set(flowSteps)] : null,
-      head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a><h1>${esc(UI.translate("Task discussion"))}</h1><div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
+      head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a>${
+        /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1><div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
       current: waitingKind && upcomingIndex >= 0 ? upcomingIndex : -1, currentKind: waitingKind === "running" ? "running" : "waiting",
       progress: steps.map(([name, done], index) => `<span class="conversation-step ${done ? "done" : ""}${waitingKind && index === upcomingIndex ? (waitingKind === "running" ? " current running" : " current waiting") : ""}"${waitingKind && index === upcomingIndex && waitingNote ? ` title="${esc(UI.translate(waitingNote[0]))}"` : ""}><i aria-hidden="true"></i>${esc(UI.translate(name))}</span>`).join(""),
       feed: taskConversation(events, typingIds),
@@ -1958,14 +1996,14 @@
       });
       document.querySelectorAll("#task-close, [data-close-task]").forEach((button) => { button.onclick = () => showModal({
         title: "Close this task?", body: "This marks the task finished, by your decision, and no more roles will be started. ccc-mcp records that you closed it and keeps showing the real test result: it will not count as passed host tests. Changes already made to files stay as they are.",
-        fields: [{ label: "Note (optional)", placeholder: "For example: I ran the tests myself and they passed" }],
+        fields: [{ type: "textarea", label: "Note (optional)", placeholder: "For example: I ran the tests myself and they passed" }],
         confirmLabel: "Close task",
         onSubmit: async ([note]) => { await api(`${taskBase}/close`, { method: "POST", body: { note } }); toast("The task is closed."); await refresh(); },
       }); });
       const stopTask = document.getElementById("task-stop");
       if (stopTask) stopTask.onclick = () => showModal({
         title: "Stop this task?", body: "Stopping prevents further agent work. Changes already made to files will not be rolled back.",
-        fields: [{ label: "Reason (optional)", placeholder: "Why are you stopping this task?" }], danger: true,
+        fields: [{ type: "textarea", label: "Reason (optional)", placeholder: "Why are you stopping this task?" }], danger: true,
         confirmLabel: "Stop task", onSubmit: async ([reason]) => { await api(`${taskBase}/stop`, { method: "POST", body: { reason } }); toast("Stop requested."); refresh(); },
       });
       document.querySelectorAll("[data-drift-review]").forEach((button) => { button.onclick = () => {
@@ -1981,7 +2019,7 @@
         }[decision];
         showModal({
           title: copy[0], body: copy[1], danger: decision === "stop",
-          fields: [{ label: "Note (optional)", placeholder: "Anything the next step should know" }],
+          fields: [{ type: "textarea", label: "Note (optional)", placeholder: "Anything the next step should know" }],
           confirmLabel: decision === "proceed" ? "Accept and continue" : decision === "retry" ? "Send back once more" : "Stop task",
           onSubmit: async ([note]) => { await api(`${taskBase}/gate-decision`, { method: "POST", body: { decision, note } }); toast("Decision sent."); refresh(); },
         });
@@ -2495,17 +2533,21 @@
   const teamUi = window.cccTeam({ api, esc, UI, toast, mountModal, closeModal });
   const tasksUi = window.cccTasks({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
-    whenHtml, loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask,
+    whenHtml, loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask, confirmDeleteGoal,
     removableStates: REMOVABLE_STATES,
   });
   const skillsUi = window.cccSkills({
     api, esc, UI, layout, toast, showModal, confirmTextModal, mountModal, closeModal, stale,
     getGen: () => renderGen, loadingView, errorView, rememberedProject, pageCard,
   });
+  const chatUi = window.cccChat({
+    api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen: () => renderGen, livePoll, morphContent,
+    loadingView, errorView, rememberedProject, promptAuthorize, showModal,
+  });
   const goalsView = window.cccGoals({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
-    morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings,
-    editWorkflowSteps: teamUi.editWorkflowSteps,
+    morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings, automateDialog: teamUi.automateDialog,
+    editWorkflowSteps: teamUi.editWorkflowSteps, confirmDeleteGoal,
   });
 
   function route() {
@@ -2516,6 +2558,9 @@
     if (r.view === "settings") return renderConnect();
     if (r.view === "projects") return renderProjects();
     if (r.view === "skills") return skillsUi.render();
+    if (r.view === "backlog") return goalsView.renderBacklog();
+    if (r.view === "chat-home") return chatUi.renderHome();
+    if (r.view === "chat") return chatUi.render();
     if (r.view === "tasks-home") return tasksUi.renderHome();
     if (r.view === "tasks") return tasksUi.renderList();
     if (r.view === "goal") return goalsView.renderGoalDetail();
@@ -2525,6 +2570,8 @@
 
   window.addEventListener("hashchange", route);
   route();
+  // Read the model lists now, not when a dialog that needs them is first opened.
+  teamUi.prefetchModels();
   api("/session").then((session) => {
     appVersion = String(session.version || "");
     const label = document.getElementById("app-version");

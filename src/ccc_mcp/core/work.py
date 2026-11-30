@@ -20,8 +20,10 @@ import hashlib
 import json
 import re
 
+from ..adapters.storage import reads
 from ..infra.errors import BridgeError
 from .context import identifier
+from .flows import choose_workflow, goal_blocker
 
 # A new request that looks this much like an unfinished Goal is put to the person as a question
 # ("continue that one?") instead of silently starting a second Goal.
@@ -229,6 +231,7 @@ class WorkHub:
             "plan_version": goal["current_version"], "approved_version": goal["approved_version"],
             "goal_run_id": goal["goal_run_id"], "created": goal["created"],
             "updated": goal["updated"], "finished": state in FINISHED_GOAL,
+            "removable": state in FINISHED_GOAL or state in ("DRAFT", "AWAITING_APPROVAL", "READY"),
             "phases": phases, "actions": (run or {}).get("actions", []),
         }
 
@@ -254,6 +257,7 @@ class WorkHub:
             entry["goal_id"], entry["phase_id"] = owner["goal_id"], owner["phase_id"]
         return entry
 
+    @reads
     def work_overview(self, project_id):
         """Everything the Tasks page and ChatGPT list: work groups (a Goal and its steps) and single
         tasks. `revision` changes exactly when anything shown changes, so a poller can ask "has it
@@ -272,6 +276,7 @@ class WorkHub:
                 "needs_you": sum(1 for g in groups if g["needs_user"])
                 + sum(1 for t in singles if t["needs_user"])}
 
+    @reads
     def goal_view(self, project_id, goal_id):
         """One work group for ChatGPT or the console: the entry plus plan, results and what a person
         can still do. Evidence stays where it is stored; each step names its task so the existing
@@ -305,7 +310,7 @@ class WorkHub:
 
     def start_goal_work(
         self, project_id, requirement, title=None, request_key=None, confirm_new=False, plan=None,
-        auto_plan=False,
+        auto_plan=False, workflow=None,
     ):
         """Begin a work group for a request that needs more than one step, once.
 
@@ -359,6 +364,16 @@ class WorkHub:
                     "to_create_anyway": "call start_goal again with confirm_new=true",
                 }
         created = self.create_goal(project_id, requirement, title, request_key)
+        team_reason = None
+        if workflow == "auto":
+            # "Let ccc-mcp pick": only teams that can run phases, judged from the request's own words.
+            fallback = self.selected_workflow_for_plans(project_id)
+            capable = {flow["id"]: flow for flow in self.workflow_catalog(project_id)["workflows"]
+                       if goal_blocker(flow) is None}
+            picked, team_reason = choose_workflow(requirement, capable, fallback)
+            workflow = picked if picked in capable and picked != fallback else None
+        if workflow and created["created_now"]:
+            self.set_goal_workflow(project_id, created["id"], workflow)
         planning = None
         if auto_plan and plan is None and created["created_now"]:
             try:
@@ -368,7 +383,8 @@ class WorkHub:
                 planning = f"not started: {exc}"
         result = self._started(project_id, created["id"], plan)
         return {**result, "created_now": created["created_now"], "status": "created",
-                **({"planning": planning} if planning else {})}
+                **({"planning": planning} if planning else {}),
+                **({"team": workflow, "team_reason": team_reason} if workflow and team_reason else {})}
 
     def _started(self, project_id, goal_id, plan):
         if plan is not None:
@@ -467,7 +483,8 @@ class WorkHub:
             if action == "pause":
                 self.pause_goal_run(project_id, run["id"], reason)
             elif action == "resume":
-                self.resume_goal_run(project_id, run["id"], note)
+                # This is the assistant's tool: it may resume, never hand a stage more tries.
+                self.resume_goal_run(project_id, run["id"], note, by_person=False)
             else:
                 self.cancel_goal_run(project_id, run["id"], reason)
         return {"action": action, "goal": self.goal_view(project_id, goal["id"])}

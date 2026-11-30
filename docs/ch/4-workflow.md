@@ -113,7 +113,7 @@ ccc-mcp task test TASK-0001
 ccc-mcp task review TASK-0001 --version 2 --adapter fake
 ```
 
-Review 有問題可回到 NEEDS_REVISION，PM 再指派 SD/RD；也可請 SA 再分析。若變更超出原方案，先提出新版本並重新核准。Python 原始註解被改動會 BLOCKED；其他語言或無法判定的修改也要求人工確認，不會自動完成任務。
+Review 有問題可回到 NEEDS_REVISION，PM 再指派 SD/RD；也可請 SA 再分析。若變更超出原方案，先提出新版本並重新核准。Python 原始註解被改動會 BLOCKED。Go 檔會自動檢查：原有註解都還在就直接往下（gofmt 之類只動排版不算），少了任何一則才停下來請人看，並列出不見的註解。其他語言或無法判定的修改仍要求人工確認，不會自動完成任務。比對基準是最後一次 commit。
 
 最後由 PM 與使用者檢查結果：
 

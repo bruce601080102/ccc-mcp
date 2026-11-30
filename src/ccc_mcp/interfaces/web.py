@@ -1313,10 +1313,14 @@ async def work_get(request: Request):
 async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
-    body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new")
+    body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow")
+    workflow = body.get("workflow")
+    if workflow is not None and not isinstance(workflow, str):
+        raise BridgeError("workflow must be a team id")
     return JSONResponse(await run(
         bridge.start_goal_work, request.path_params["project_id"], body.get("requirement", ""),
         body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, True,
+        workflow or None,
     ))
 
 
@@ -1327,6 +1331,14 @@ async def goal_rename(request: Request):
     return JSONResponse(await run(
         bridge.rename_goal, request.path_params["project_id"], request.path_params["goal_id"],
         body.get("title", ""),
+    ))
+
+
+@endpoint
+async def goal_delete(request: Request):
+    bridge = bridge_of(request)
+    return JSONResponse(await run(
+        bridge.delete_goal, request.path_params["project_id"], request.path_params["goal_id"],
     ))
 
 
@@ -1408,10 +1420,9 @@ async def goal_phase_team(request: Request):
 @endpoint
 async def goal_restart(request: Request):
     bridge = bridge_of(request)
-    _only(await _body(request))
-    return JSONResponse(await run(
-        bridge.prepare_goal_restart, request.path_params["project_id"], request.path_params["goal_id"],
-    ))
+    body = _only(await _body(request), "continue_rest")
+    prepare = bridge.prepare_goal_continuation if body.get("continue_rest") is True else bridge.prepare_goal_restart
+    return JSONResponse(await run(prepare, request.path_params["project_id"], request.path_params["goal_id"]))
 
 
 @endpoint
@@ -1499,15 +1510,19 @@ async def phase_runs_recover(request: Request):
 @endpoint
 async def goal_run_start(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "pm_provider", "allow_chatgpt")
+    body = _only(await _body(request), "pm_provider", "allow_chatgpt", "confirm_each_phase")
     if body.get("pm_provider") not in (None, "codex", "claude"):
         raise BridgeError("pm_provider must be codex or claude")
     allow_chatgpt = body.get("allow_chatgpt", False)
     if not isinstance(allow_chatgpt, bool):
         raise BridgeError("allow_chatgpt must be a boolean")
+    confirm_each = body.get("confirm_each_phase", False)
+    if not isinstance(confirm_each, bool):
+        raise BridgeError("confirm_each_phase must be a boolean")
     return JSONResponse(await run(
         bridge.start_goal_run, request.path_params["project_id"], request.path_params["goal_id"],
         adapter="real", pm_provider=body.get("pm_provider"), allow_chatgpt=allow_chatgpt,
+        confirm_each_phase=confirm_each,
     ))
 
 
@@ -1536,6 +1551,26 @@ async def goal_run_resume(request: Request):
     return JSONResponse(await run(
         bridge.resume_goal_run, request.path_params["project_id"], request.path_params["run_id"],
         body.get("note", ""), body.get("acknowledge"),
+    ))
+
+
+@endpoint
+async def goal_run_automate(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "tool", "model", "effort", "scope", "roles")
+    return JSONResponse(await run(
+        bridge.automate_goal_run, request.path_params["project_id"], request.path_params["run_id"],
+        body.get("tool"), body.get("model"), body.get("effort"), body.get("scope", "all"), body.get("roles"),
+    ))
+
+
+@endpoint
+async def goal_run_tools(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "roles", "pm", "start")
+    return JSONResponse(await run(
+        bridge.switch_goal_run_tools, request.path_params["project_id"], request.path_params["run_id"],
+        body.get("roles"), body.get("pm"), body.get("start") is True,
     ))
 
 
@@ -1578,6 +1613,119 @@ async def goal_run_revise(request: Request):
         bridge.draft_goal_revision, request.path_params["project_id"], request.path_params["run_id"],
         body.get("change_request"), provider=body.get("provider"),
     ))
+
+
+@endpoint
+async def goal_run_solve(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "answers")
+    return JSONResponse(await run(
+        bridge.solve_goal_issues, request.path_params["project_id"], request.path_params["run_id"],
+        body.get("answers"),
+    ))
+
+
+@endpoint
+async def goal_run_defer(request: Request):
+    bridge = bridge_of(request)
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge.defer_goal_issues, request.path_params["project_id"], request.path_params["run_id"]))
+
+
+@endpoint
+async def goal_run_usage(request: Request):
+    return JSONResponse(await run(
+        bridge_of(request).goal_run_usage, request.path_params["project_id"], request.path_params["run_id"]))
+
+
+@endpoint
+async def goal_run_plain(request: Request):
+    """Have the stopped stage said again in plain words. The page asks for this by itself; it starts one
+    read-only call of the person's AI tool and answers at once."""
+    bridge = bridge_of(request)
+    body = await _body(request)
+    return JSONResponse(await run(
+        bridge.request_plain, request.path_params["project_id"], request.path_params["run_id"],
+        bool(body.get("retry"))))
+
+
+@endpoint
+async def deferred_list(request: Request):
+    return JSONResponse(await run(bridge_of(request).deferred_issues))
+
+
+@endpoint
+async def deferred_solve(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "answers")
+    return JSONResponse(await run(
+        bridge.solve_deferred_issues, request.path_params["project_id"], body.get("answers")))
+
+
+@endpoint
+async def deferred_dismiss(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "ids")
+    return JSONResponse(await run(
+        bridge.dismiss_deferred_issues, request.path_params["project_id"], body.get("ids")))
+
+
+@endpoint
+async def chat_options_view(request: Request):
+    return JSONResponse(await run(bridge_of(request).chat_options, request.path_params["project_id"]))
+
+
+@endpoint
+async def chats_list(request: Request):
+    return JSONResponse(await run(bridge_of(request).list_chats, request.path_params["project_id"]))
+
+
+@endpoint
+async def chats_create(request: Request):
+    body = _only(await _body(request), "tool", "model", "effort", "goal_id")
+    return JSONResponse(await run(
+        bridge_of(request).create_chat, request.path_params["project_id"], body.get("tool"), body.get("model"),
+        body.get("effort"), body.get("goal_id")))
+
+
+@endpoint
+async def chat_get(request: Request):
+    after = request.query_params.get("after", "0")
+    if not after.isdigit():
+        raise BridgeError("after must be a number")
+    return JSONResponse(await run(
+        bridge_of(request).get_chat, request.path_params["project_id"], request.path_params["chat_id"], int(after)))
+
+
+@endpoint
+async def chat_settings_update(request: Request):
+    body = _only(await _body(request), "tool", "model", "effort", "goal_id")
+    return JSONResponse(await run(
+        bridge_of(request).update_chat, request.path_params["project_id"], request.path_params["chat_id"],
+        body.get("tool"), body.get("model"), body.get("effort"), body.get("goal_id")))
+
+
+@endpoint
+async def chat_send(request: Request):
+    body = _only(await _body(request), "text")
+    return JSONResponse(await run(
+        bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
+        body.get("text")))
+
+
+@endpoint
+async def chat_stop(request: Request):
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge_of(request).stop_chat, request.path_params["project_id"], request.path_params["chat_id"]))
+
+
+@endpoint
+async def chat_delete(request: Request):
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge_of(request).delete_chat, request.path_params["project_id"], request.path_params["chat_id"]))
 
 
 @endpoint
@@ -1684,6 +1832,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/work", work_get, methods=["GET"]),
     Route("/api/projects/{project_id}/work/goals", work_start, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/rename", goal_rename, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/delete", goal_delete, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
           methods=["POST"]),
@@ -1700,11 +1849,28 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}", goal_run_get, methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/pause", goal_run_pause, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/resume", goal_run_resume, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/automate", goal_run_automate, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/tools", goal_run_tools, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/cancel", goal_run_cancel, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept", goal_run_accept, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-preview", goal_run_accept_preview,
           methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/revise", goal_run_revise, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/solve", goal_run_solve, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/defer", goal_run_defer, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
+    Route("/api/deferred-issues", deferred_list, methods=["GET"]),
+    Route("/api/projects/{project_id}/chat-options", chat_options_view, methods=["GET"]),
+    Route("/api/projects/{project_id}/chats", chats_list, methods=["GET"]),
+    Route("/api/projects/{project_id}/chats", chats_create, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}", chat_get, methods=["GET"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}", chat_settings_update, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/messages", chat_send, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/stop", chat_stop, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/delete", chat_delete, methods=["POST"]),
+    Route("/api/projects/{project_id}/deferred-issues/solve", deferred_solve, methods=["POST"]),
+    Route("/api/projects/{project_id}/deferred-issues/dismiss", deferred_dismiss, methods=["POST"]),
     Route("/api/projects/{project_id}/phase-runs/recover", phase_runs_recover, methods=["POST"]),
     Route("/api/projects/{project_id}/phase-runs/{run_id}", phase_run_get, methods=["GET"]),
     Route("/api/projects/{project_id}/phase-runs/{run_id}/pause", phase_run_pause, methods=["POST"]),
@@ -1748,10 +1914,15 @@ GOAL_WATCHDOG_SECONDS = 20
 
 
 def _goal_watchdog(bridge, stop):
-    """While the console runs, wake any live goal run whose workers all died and that has been quiet
-    for a while. It only wakes; it never recovers dead workers or answers anything a person must. A
+    """While the console runs: start again, once, an AI step whose process is gone without having changed
+    anything (or close it as interrupted so the person is asked), and wake any live goal run whose
+    supervisor died and that has been quiet for a while. It never answers anything a person must. A
     console that is not running does nothing, which is why `goal run-recover` exists."""
     while not stop.wait(GOAL_WATCHDOG_SECONDS):
+        try:
+            bridge.retry_dead_workers()
+        except Exception:
+            pass
         try:
             bridge.wake_stalled_goal_runs()
         except Exception:
@@ -1770,10 +1941,11 @@ def create_app(home=None, token=None, goal_watchdog=False):
             name="goal-run-watchdog").start()
         # Once at start: a console that was closed while a goal ran picks it up again, the same way
         # `goal run-recover` would, but only waking, never recovering dead workers by itself.
-        try:
-            app.state.bridge.wake_stalled_goal_runs()
-        except Exception:
-            pass
+        for look in (app.state.bridge.retry_dead_workers, app.state.bridge.wake_stalled_goal_runs):
+            try:
+                look()
+            except Exception:
+                pass
         app.state.goal_watchdog_stop = stop
     app.state.ui_token = token or secrets.token_urlsafe(32)
     app.state.connection_manager = ConnectionManager()

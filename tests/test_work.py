@@ -29,6 +29,31 @@ def work(bridge, human):
     return bridge
 
 
+def test_a_goal_can_be_started_on_a_chosen_team_and_the_planner_is_told_to_use_it(work):
+    started = work.start_goal_work("demo", "Write the system specification", title="Spec", workflow="spec")
+    assert work._goal_workflow_choice("demo", {"id": started["id"]}) == "spec"
+    other = work.start_goal_work("demo", "Add a login page", title="Login")
+    assert work._goal_workflow_choice("demo", {"id": other["id"]}) == work.selected_workflow_for_plans("demo")
+    auto = work.start_goal_work("demo", "幫我產出系統開發規格書", title="Auto spec", workflow="auto")
+    assert auto["team"] == "spec" and "specification" in auto["team_reason"]
+    assert work._goal_workflow_choice("demo", {"id": auto["id"]}) == "spec"
+    plain = work.start_goal_work("demo", "Tidy the wording of the readme intro", title="Plain", workflow="auto")
+    assert "team" not in plain                                      # nothing special: the project's own team
+    with pytest.raises(BridgeError, match="Unknown team"):
+        work.start_goal_work("demo", "Something else entirely", workflow="nope")
+    with pytest.raises(BridgeError, match="no developer step"):       # an everyday team cannot run phases
+        work.start_goal_work("demo", "Plan a holiday in Japan", workflow="life")
+
+
+def test_a_request_to_write_a_specification_is_routed_to_the_specification_team():
+    from ccc_mcp.core.flows import BUILTIN_FLOWS, choose_workflow, flow_definition
+
+    catalog = {flow_id: flow_definition(flow_id) for flow_id in BUILTIN_FLOWS}
+    assert choose_workflow("幫我產出系統開發規格書", catalog, "standard")[0] == "spec"
+    assert choose_workflow("Write a system specification for the CLI", catalog, "standard")[0] == "spec"
+    assert choose_workflow("Fix the bug in the login function", catalog, "standard")[0] != "spec"
+
+
 def test_a_titled_goal_is_created_once_and_grouped_in_the_overview(work):
     first = work.start_goal_work("demo", REQUEST, title="Slug tool", request_key="chat-req-0001")
     again = work.start_goal_work("demo", REQUEST, title="Slug tool", request_key="chat-req-0001")

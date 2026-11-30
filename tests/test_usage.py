@@ -1,0 +1,143 @@
+"""What a turn used and what is left of the plan, read from what the CLIs themselves report."""
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+from phase_support import drive_goal, make_ready_goal, scripted_test
+from starlette.testclient import TestClient
+
+from ccc_mcp.adapters import usage
+from ccc_mcp.interfaces.web import create_app
+
+START = 1_900_000_000.0
+
+
+def stamp(seconds):
+    return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
+
+
+def count(at, total_in, total_out, last_in, last_out, used=None):
+    limits = None if used is None else {
+        "plan_type": "plus",
+        "primary": {"used_percent": used[0], "window_minutes": 300, "resets_at": 1_900_010_000},
+        "secondary": {"used_percent": used[1], "window_minutes": 10080, "resets_at": 1_900_500_000}}
+    return {"timestamp": stamp(at), "type": "event_msg", "payload": {
+        "type": "token_count", "rate_limits": limits, "info": {
+            "total_token_usage": {"input_tokens": total_in, "cached_input_tokens": total_in // 2,
+                                  "output_tokens": total_out},
+            "last_token_usage": {"input_tokens": last_in, "output_tokens": last_out},
+            "model_context_window": 400_000}}}
+
+
+@pytest.fixture
+def codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    folder = tmp_path / "sessions" / "2030" / "03" / "17"
+    folder.mkdir(parents=True)
+
+    def write(thread, *records):
+        path = folder / f"rollout-2030-03-17T10-00-00-{thread}.jsonl"
+        path.write_text("".join(json.dumps(item) + "\n" for item in records))
+        return path
+
+    return write
+
+
+def test_a_codex_turn_is_counted_from_where_the_turn_began(codex):
+    codex("thread-1",
+          count(START - 100, 1000, 50, 1000, 50, (1, 40)),            # an earlier turn of the same chat
+          {"timestamp": stamp(START + 1), "type": "event_msg", "payload": {"type": "agent_message"}},
+          count(START + 5, 31_000, 250, 30_000, 200, (3, 41)),
+          count(START + 9, 61_000, 400, 30_000, 150, (4, 42)))
+
+    got = usage.codex_turn("thread-1", START)
+
+    assert got["turn"] == {"input": 60_000, "cached": 30_000, "output": 350}
+    assert got["context"] == {"used": 30_150, "window": 400_000}
+    five, week = got["quota"]["windows"]
+    assert (five["kind"], five["used_percent"], five["resets_at"]) == ("five_hour", 4, 1_900_010_000)
+    assert (week["kind"], week["used_percent"]) == ("weekly", 42) and got["quota"]["plan"] == "plus"
+
+
+def test_the_newest_codex_record_gives_the_quota_even_before_a_chat_message(codex):
+    older = codex("thread-old", count(START - 5000, 10, 1, 10, 1, (90, 90)))
+    newer = codex("thread-new", count(START, 10, 1, 10, 1, (12, 70)), count(START + 1, 20, 2, 10, 1))
+    import os
+    os.utime(older, (START - 5000, START - 5000))
+    os.utime(newer, (START, START))
+
+    got = usage.codex_quota()
+
+    assert [w["used_percent"] for w in got["windows"]] == [12, 70] and got["captured_at"] == START
+
+
+def test_a_missing_or_unreadable_codex_record_is_simply_unknown(codex):
+    codex("thread-bad", {"timestamp": "never", "payload": {"type": "token_count", "info": "nonsense"}})
+
+    assert usage.codex_turn("thread-bad", START) is None
+    assert usage.codex_turn("no-such-thread", START) is None
+    assert usage.codex_turn("../../etc/passwd", START) is None
+    assert usage.codex_quota() is None
+
+
+def test_claude_reports_its_tokens_and_when_it_resets_but_no_percentage():
+    seen = usage.ClaudeUsage()
+    for item in (
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"usage": {"input_tokens": 100, "cache_read_input_tokens": 900,
+                                                    "output_tokens": 20}, "content": []}},
+        {"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 2000,
+                                                    "cache_creation_input_tokens": 30, "output_tokens": 40},
+                                          "content": []}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1_900_010_000,
+                                                         "rateLimitType": "five_hour"}},
+        {"type": "result", "usage": {"input_tokens": 110, "cache_read_input_tokens": 2900,
+                                     "cache_creation_input_tokens": 30, "output_tokens": 60},
+         "modelUsage": {"claude-x": {"contextWindow": 200_000}}},
+    ):
+        seen.feed(json.dumps(item))
+    seen.feed("not json")
+
+    got = seen.result(START)
+
+    assert got["turn"] == {"input": 3040, "cached": 2900, "output": 60}
+    assert got["context"] == {"used": 2080, "window": 200_000}, "the last call is what fills the conversation"
+    assert got["quota"]["windows"] == [{"kind": "five_hour", "used_percent": None, "resets_at": 1_900_010_000,
+                                        "status": "allowed"}]
+    assert usage.ClaudeUsage().result(START) is None
+
+
+def used(uncached, cached, visible, reasoning):
+    return json.dumps({"invocation": {"usage": {"canonical": {"fields": {
+        "input_uncached": uncached, "cache_read": cached, "cache_write": 0,
+        "output_visible": visible, "reasoning": reasoning}}}}})
+
+
+def test_a_goal_says_what_its_steps_used_and_what_is_left(bridge, human, codex, tmp_path, monkeypatch):
+    bridge.planning_adapter_default = bridge.phase_adapter_default = bridge.goal_adapter_default = "fake"
+    bridge.spawn_phase_worker = lambda run_id: None
+    bridge.spawn_goal_worker = lambda run_id: None
+    codex("thread-new", count(START, 10, 1, 10, 1, (12, 70)))
+    goal = make_ready_goal(bridge, scripted_test(tmp_path, ["pass"]), phases=1)
+    run = bridge.start_goal_run("demo", goal["id"], adapter="fake")
+    drive_goal(bridge, run["id"])
+    steps = [row["id"] for row in bridge.store.all("SELECT id FROM agent_executions ORDER BY created")]
+    assert len(steps) >= 3
+    bridge.store.execute("UPDATE agent_executions SET result=?", (used(100, 900, 40, 10),))
+    bridge.store.execute("UPDATE agent_executions SET result=? WHERE id=?", ('{"report": {}}', steps[0]))
+
+    got = bridge.goal_run_usage("demo", run["id"])
+
+    counted = len(steps) - 1
+    assert got["spent"] == {"steps": counted, "without": 1, "input": 1000 * counted, "cached": 900 * counted,
+                            "output": 50 * counted}
+    ran = {row["agent"] for row in bridge.store.all("SELECT agent FROM agent_executions")}
+    assert got["tools"] == sorted(ran & {"codex", "claude"}), "the tools this goal's steps really ran on"
+    assert [w["used_percent"] for w in got["quota"]["codex"]["windows"]] == [12, 70]
+    assert got["quota"]["claude"] is None
+
+    client = TestClient(create_app(bridge.home, token="t"))
+    url = f"/api/projects/demo/goal-runs/{run['id']}/usage"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-CCC-UI-Token": "t"}).json()["spent"] == got["spent"]

@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -96,6 +97,61 @@ def test_codex_rejects_shell_launcher_without_native_binary(monkeypatch, tmp_pat
     monkeypatch.setattr("ccc_mcp.adapters.agents.base.installed_native_candidates", lambda _: [])
     with pytest.raises(BridgeError, match="Native codex executable unavailable"):
         probe("codex", ["exec"], ["--sandbox"])
+
+
+@pytest.fixture(autouse=True)
+def no_cli_settings(monkeypatch):
+    """Not whatever this machine's ~/.codex and ~/.claude say."""
+    monkeypatch.setattr("ccc_mcp.adapters.model_catalog.configured_defaults",
+                        lambda provider: {"model": "", "effort": ""})
+
+
+@pytest.mark.parametrize("tool, chosen, expected", [
+    ("codex", {}, {"--model": "my-own", "effort": "high"}),
+    ("codex", {"model": "picked", "effort": "low"}, {"--model": "picked", "effort": "low"}),
+    ("claude", {}, {"--model": "my-own", "effort": "high"}),
+    ("claude", {"model": "picked"}, {"--model": "picked", "effort": "high"})])
+def test_default_means_the_persons_own_model_which_is_passed_on(monkeypatch, tmp_path, tool, chosen, expected):
+    """The console showed their model as "Default" while the run, started without their settings, used another."""
+    monkeypatch.setattr(f"ccc_mcp.adapters.agents.{tool}.probe", lambda *args: tool)
+    monkeypatch.setattr("ccc_mcp.adapters.model_catalog.configured_defaults",
+                        lambda provider: {"model": "my-own", "effort": "high"})
+    seen = []
+
+    def run(argv, cwd, prompt, timeout, cancelled, **extra):
+        seen.extend(argv)
+        if tool == "claude":
+            return json.dumps({"structured_output": json.loads(report())}), ""
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(report(), encoding="utf-8")
+        return "", ""
+
+    monkeypatch.setattr(f"ccc_mcp.adapters.agents.{tool}.run_process", run)
+    adapter = CodexAdapter() if tool == "codex" else ClaudeCodeAdapter()
+    adapter.run({"role": "SA", "context_version": 1, "agent_settings": chosen}, "Analyze", tmp_path, 10, lambda: False)
+    assert seen[seen.index("--model") + 1] == expected["--model"]
+    effort = (f"model_reasoning_effort={expected['effort']}" if tool == "codex" else expected["effort"])
+    assert effort in seen and seen.count("--model") == 1
+
+
+@pytest.mark.parametrize("configured, chosen, expected", [
+    ("high", None, "high"), ("high", "low", "low"), ("", None, None), ("nonsense", None, None)])
+def test_codex_gets_the_persons_own_thinking_level_unless_one_is_chosen(
+        monkeypatch, tmp_path, configured, chosen, expected):
+    monkeypatch.setattr("ccc_mcp.adapters.agents.codex.probe", lambda *args: "codex")
+    monkeypatch.setattr("ccc_mcp.adapters.model_catalog.configured_defaults",
+                        lambda provider: {"model": "", "effort": configured})
+    seen = []
+
+    def run(argv, cwd, prompt, timeout, cancelled):
+        seen.extend(argv)
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(report(), encoding="utf-8")
+        return "", ""
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.codex.run_process", run)
+    package = {"role": "SA", "context_version": 1, "agent_settings": {"effort": chosen}}
+    CodexAdapter().run(package, "Analyze", tmp_path, 10, lambda: False)
+    efforts = [item for item in seen if item.startswith("model_reasoning_effort=")]
+    assert efforts == ([f"model_reasoning_effort={expected}"] if expected else [])
 
 
 @pytest.mark.parametrize("role", ["SA", "REVIEW"])
@@ -308,3 +364,13 @@ def test_live_streamable_http_transport(bridge):
     finally:
         process.terminate()
         process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("module", [
+    "ccc_mcp.adapters.model_catalog", "ccc_mcp.adapters.agents", "ccc_mcp.adapters.agents.claude",
+    "ccc_mcp.adapters.agents.codex"])
+def test_each_adapter_module_can_be_the_first_one_imported(module):
+    """The catalog imports the adapters, so an adapter must not import the catalog at module level."""
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], check=False, capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-800:]

@@ -1,6 +1,7 @@
 """The model and thinking-level choices the console offers come from the installed CLIs."""
 
 import json
+import threading
 
 import pytest
 from starlette.testclient import TestClient
@@ -118,5 +119,56 @@ def test_the_defaults_come_from_the_users_own_cli_settings(tmp_path, monkeypatch
     (tmp_path / ".claude" / "settings.json").write_text('{"model": "opus"}', encoding="utf-8")
     assert model_catalog.configured_defaults("codex") == {"model": "gpt-x", "effort": "high"}
     assert model_catalog.configured_defaults("claude") == {"model": "opus", "effort": ""}
+    # A model of another provider is not passed on (its setup is not carried into a run), nor shown as ours.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        'model = "llama"\nmodel_provider = "ollama"\nmodel_reasoning_effort = "nonsense"\n', encoding="utf-8")
+    assert model_catalog.own_defaults("codex") == {"model": "", "effort": ""}
+    (tmp_path / ".codex" / "config.toml").write_text('model = "--oops"\n', encoding="utf-8")
+    assert model_catalog.own_defaults("codex")["model"] == ""
     (tmp_path / ".codex" / "config.toml").write_text("not = [valid", encoding="utf-8")
     assert model_catalog.configured_defaults("codex") == {"model": "", "effort": ""}
+
+
+def test_an_old_list_is_shown_at_once_and_renewed_behind_it(monkeypatch):
+    calls, release = [], threading.Event()
+    release.set()
+
+    def run(argv):
+        release.wait(5)
+        calls.append(argv[1:])
+        return CODEX_CATALOG if argv[1] == "debug" else CLAUDE_HELP
+
+    monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(model_catalog, "_run", run)
+    first = model_catalog.provider_models()
+    monkeypatch.setattr(model_catalog, "CACHE_SECONDS", 0)
+    release.clear()                                    # the CLIs now take their time
+
+    again = model_catalog.provider_models()            # does not wait for them
+
+    assert again == first and len(calls) == 2
+    release.set()
+    model_catalog.wait_for_renewal(5)
+    assert len(calls) == 4
+
+
+def test_warming_at_start_and_a_page_asking_meanwhile_ask_each_cli_once(monkeypatch):
+    calls, release = [], threading.Event()
+
+    def run(argv):
+        release.wait(5)
+        calls.append(argv[1:])
+        return CODEX_CATALOG if argv[1] == "debug" else CLAUDE_HELP
+
+    monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(model_catalog, "_run", run)
+    model_catalog.warm()
+    answers = []
+    page = threading.Thread(target=lambda: answers.append(model_catalog.provider_models()))
+    page.start()
+    release.set()
+    page.join(5)
+    model_catalog.wait_for_renewal(5)
+
+    assert answers and answers[0]["codex"]["source"] == "cli"
+    assert len(calls) == 2

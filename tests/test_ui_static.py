@@ -37,10 +37,11 @@ def test_background_polling_goes_through_the_one_live_poll_helper():
     assert "function livePoll" in app
 
 
-def test_the_sidebar_has_exactly_four_places():
+def test_the_sidebar_has_exactly_five_places():
+    """Four until the user asked for a Chat page of its own."""
     app = text("app.js")
     items = re.findall(r'class="nav-item" data-nav="(\w+)"', app)
-    assert items == ["tasks", "projects", "skills", "settings"]
+    assert items == ["chat", "tasks", "projects", "skills", "settings"]
 
 
 def test_goals_are_not_a_separate_place():
@@ -104,7 +105,7 @@ def test_every_role_workflow_and_selection_mode_is_explained_in_both_languages()
 
 def test_the_model_field_is_a_list_read_from_the_cli_not_a_blank_to_type_into():
     team = text("team.js")
-    assert 'api("/provider-models")' in team
+    assert 'api("/provider-models"' in team
     assert "CUSTOM" in team and "Other (type a name)" in team   # a typed name stays possible
     assert 'type="text" data-field="model"' in team            # ... and is the fallback with no list
     assert "/provider-models" not in text("app.js")

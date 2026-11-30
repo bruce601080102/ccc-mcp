@@ -1,3 +1,4 @@
+import functools
 import json
 import sqlite3
 import threading
@@ -144,6 +145,16 @@ CREATE TRIGGER IF NOT EXISTS task_deletions_no_update BEFORE UPDATE ON task_dele
  BEGIN SELECT RAISE(ABORT, 'Task deletion history is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS task_deletions_no_delete BEFORE DELETE ON task_deletions
  BEGIN SELECT RAISE(ABORT, 'Task deletion history is immutable'); END;
+-- A goal the operator removed from the console. It only hides the goal (lists, the Tasks page); the goal,
+-- its plan versions, runs and events stay for audit, and its ID is never handed out again.
+CREATE TABLE IF NOT EXISTS goal_deletions (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+ goal_id TEXT NOT NULL, identity TEXT NOT NULL, created TEXT NOT NULL,
+ UNIQUE(project_id, goal_id));
+CREATE TRIGGER IF NOT EXISTS goal_deletions_no_update BEFORE UPDATE ON goal_deletions
+ BEGIN SELECT RAISE(ABORT, 'Goal deletion history is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS goal_deletions_no_delete BEFORE DELETE ON goal_deletions
+ BEGIN SELECT RAISE(ABORT, 'Goal deletion history is immutable'); END;
 -- Workflow engine (core/flow_engine.py). task_flows pins the workflow a task runs, as the
 -- steps it had when the task started, so editing a workflow never changes work in flight.
 -- Tasks with no row run the Classic workflow on the original state machine.
@@ -583,15 +594,28 @@ CREATE TRIGGER IF NOT EXISTS goal_verifications_identity_fixed
 CREATE TRIGGER IF NOT EXISTS goal_verifications_final_status
  BEFORE UPDATE ON goal_verifications WHEN OLD.status != 'RUNNING'
  BEGIN SELECT RAISE(ABORT, 'Goal verification history is immutable'); END;
+-- Direct chats (ChatHub): one CLI session per chat, one row per message turn, and what was said and done.
+CREATE TABLE IF NOT EXISTS chats (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL, tool TEXT NOT NULL, model TEXT, effort TEXT, goal_id TEXT,
+ session_id TEXT, title TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_turns (
+ id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('RUNNING','DONE','FAILED','STOPPED')), prompt TEXT NOT NULL,
+ files TEXT NOT NULL, error TEXT, worker TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+ created TEXT NOT NULL, finished TEXT);
+CREATE TABLE IF NOT EXISTS chat_events (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, chat_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+ kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
 """
 
 # Like the role tables, project removal and history clearing manage this table's deletes.
 HOST_TEST_TABLES = ("host_test_runs",)
+CHAT_TABLES = ("chat_events", "chat_turns", "chats")
 HOST_TEST_NO_DELETE_TRIGGERS = ("host_test_runs_no_delete",)
 # Goals belong to a project, not to a task: removing the project removes them, clearing task history
 # does not touch them.
 GOAL_TABLES = (
-    "goal_verifications", "goal_run_phases", "goal_runs",
+    "goal_deletions", "goal_verifications", "goal_run_phases", "goal_runs",
     "goal_phase_repairs", "goal_phase_attempts", "goal_phase_runs",
     "goal_plan_runs", "goal_events", "goal_approvals", "goal_plan_phases", "goal_plan_versions",
     "goals",
@@ -601,6 +625,7 @@ GOAL_NO_DELETE_TRIGGERS = (
     "goal_approvals_no_delete", "goal_events_no_delete", "goal_plan_runs_no_delete",
     "goal_phase_runs_no_delete", "goal_phase_attempts_no_delete", "goal_phase_repairs_no_delete",
     "goal_runs_no_delete", "goal_run_phases_no_delete", "goal_verifications_no_delete",
+    "goal_deletions_no_delete",
 )
 
 # Rows a step workflow (Standard, Full, ...) leaves behind, which reference the project and so used to
@@ -655,7 +680,7 @@ ADDED_COLUMNS = {
     # The name a person gave a goal in the console or in chat. `title` (the name it was created
     # with) never changes; the page shows display_title when there is one.
     "goals": ("display_title", "role_settings"),
-    "goal_runs": ("role_overrides", "allow_chatgpt"),
+    "goal_runs": ("role_overrides", "allow_chatgpt", "confirm_each"),
     "goal_plan_versions": ("team_snapshots", "phase_team_snapshots"),
 }
 
@@ -683,9 +708,11 @@ AGENT_EXECUTION_IDENTITY_TRIGGER = (
     f"agent_executions BEGIN {_IDENTITY_CHECKS} END"
 )
 COLUMN_SCHEMA = f"""
-CREATE TRIGGER IF NOT EXISTS goal_run_tools_fixed
- BEFORE UPDATE OF role_overrides, allow_chatgpt ON goal_runs
- BEGIN SELECT RAISE(ABORT, 'A goal run''s role settings cannot change'); END;
+-- A person may change which AI tool runs a live goal's roles (GoalRunHub.switch_goal_run_tools and
+-- automate_goal_run); each change is written to the goal's history with what it replaced, and a finished run is
+-- already immutable (goal_runs_final_status). The stricter triggers older builds created are removed.
+DROP TRIGGER IF EXISTS goal_run_tools_fixed;
+DROP TRIGGER IF EXISTS goal_run_tools_one_way;
 CREATE TRIGGER IF NOT EXISTS goal_phase_runs_binding_fixed
  BEFORE UPDATE OF kind, synthetic, handoff, goal_run_id ON goal_phase_runs
  BEGIN SELECT RAISE(ABORT, 'What a phase run was started with cannot change'); END;
@@ -711,6 +738,15 @@ CREATE INDEX IF NOT EXISTS idx_agent_executions_role_ref
 CREATE INDEX IF NOT EXISTS idx_evaluations_role_ref ON evaluations(project_id, role_ref);
 CREATE INDEX IF NOT EXISTS idx_reputation_events_role_ref ON reputation_events(role_ref);
 """
+
+
+def reads(method):
+    """For a method that puts a view together from many reads: see Store.reading."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.store.reading():
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 class Store:
@@ -765,7 +801,27 @@ class Store:
     def in_transaction(self):
         return getattr(self._transaction_state, "active", False)
 
+    @contextmanager
+    def reading(self):
+        """Reuse one connection for the reads this thread makes until the block ends.
+
+        Opening a connection makes SQLite read the whole schema again, which costs a hundred times more
+        than a read does, and putting one page together takes hundreds of reads. Only `all` and `one` use
+        it; every write still opens its own. Each read still sees what has been committed by then."""
+        if getattr(self._transaction_state, "reader", None) is not None:
+            yield
+            return
+        with self.connect() as conn:
+            self._transaction_state.reader = conn
+            try:
+                yield
+            finally:
+                self._transaction_state.reader = None
+
     def all(self, query, args=()):
+        reader = getattr(self._transaction_state, "reader", None)
+        if reader is not None:
+            return [dict(r) for r in reader.execute(query, args).fetchall()]
         with self.connect() as conn:
             return [dict(r) for r in conn.execute(query, args).fetchall()]
 

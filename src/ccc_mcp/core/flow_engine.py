@@ -10,9 +10,9 @@ snapshot), so a crash or a retried resume reaches the same decision.
 import json
 import uuid
 
-from ..adapters.storage import event, now
+from ..adapters.storage import event, now, reads
 from ..infra.errors import BridgeError, PermissionDenied
-from ..infra.security import reject_secrets
+from ..infra.security import redact, reject_secrets
 from .flows import (
     BUILDER_ROLES,
     BUILTIN_FLOWS,
@@ -28,6 +28,9 @@ from .flows import (
 from .roles import return_greeting
 
 _DECISIONS = {"proceed", "retry", "stop"}
+# Inside a goal phase, how many times a design-stage reviewer's "revise" sends the work back
+# automatically before the work carries on (each redo costs agent runs from the goal's budget).
+PHASE_DESIGN_REDOS = 1
 
 
 def scenario_for(fake_scenario, role, round_number):
@@ -51,6 +54,7 @@ def scenario_for(fake_scenario, role, round_number):
 
 
 class FlowHub:
+    @reads
     def workflow_catalog(self, project_id):
         """Every workflow this project can run (built-in and its own), the selected one, and
         who picks a new task's workflow."""
@@ -220,7 +224,9 @@ class FlowHub:
             instruction = step_instruction(
                 role, requirement, strictness=gate["ar_strictness"],
                 max_rounds=gate["max_rounds"], feedback=feedback,
+                document=self._untested_document_task(project_id, task_id, flow),
             )
+        instruction += self.phase_standing_notes(project_id, task_id, role in GATE_ROLES)
         # Fake-scenario rounds are counted per role *as it appears in the workflow*, so two
         # custom roles on the same base, or one used at two steps, each start at round zero.
         prior = self.store.one(
@@ -275,6 +281,11 @@ class FlowHub:
             result["plan"] = self.propose_plan(
                 project_id, task_id, "PLAN-A", pointer["plan_content"], pointer["context_version"]
             )
+        elif role in BUILDER_ROLES and self._untested_document_task(project_id, task_id, flow):
+            # A document team: the project's code test command says nothing about a document, so it is not
+            # run. The reviewers after this step judge the document itself.
+            notes.append("This is a document team: no code test was run. Judge the document itself, "
+                         "against the requirement and its acceptance criteria.")
         elif role in BUILDER_ROLES:
             evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = evidence
@@ -289,13 +300,22 @@ class FlowHub:
                 result.update(self._flow_escalate(
                     project_id, task_id, flow, index,
                     "The host test did not pass; the Delivery PM analyses it.",
-                    {"blocking": [], "verdict": "HOST_TEST"}, adapter, fake_scenario,
+                    {"blocking": [], "verdict": "HOST_TEST",
+                     # What the files were when the test did not pass, so a later resume can tell
+                     # whether somebody has changed them since.
+                     "tree": self._tree_fingerprint(source),
+                     # And the tests as they were, so a later change to them can be shown to the person.
+                     "tests": self._test_snapshot(source)}, adapter, fake_scenario,
                 ))
                 self._clear_pending_dispatch(project_id, task_id, source["id"])
                 return result
         elif role in GATE_ROLES:
             gate = self._flow_record_gate(project_id, task_id, index, role, source)
             result["gate"] = gate
+            if gate["verdict"] == "PASS" and gate.get("environment") and gate.get("reported_revision"):
+                # It asked for a revision over [env] items only: nothing to redo.
+                self._settle_unblocking_review(
+                    project_id, task_id, f"The {role} reviewer raised only items this machine cannot settle.")
             if gate["verdict"] != "PASS":
                 outcome = self._flow_gate_failed(
                     project_id, task_id, flow, index, gate, adapter, fake_scenario
@@ -310,6 +330,24 @@ class FlowHub:
         )
         self._clear_pending_dispatch(project_id, task_id, source["id"])
         return result
+
+    def _tree_fingerprint(self, execution):
+        """The working tree an execution worked in, as one string; None when it cannot be told."""
+        from .goal_verify import tree_digest
+
+        try:
+            return tree_digest(self.execution_workspace(execution))["digest"]
+        except (BridgeError, PermissionDenied, OSError):
+            return None
+
+    def _test_snapshot(self, execution):
+        """The test files an execution's working tree holds; None when it cannot be told."""
+        from .goal_verify import snapshot_of_tests
+
+        try:
+            return snapshot_of_tests(self.execution_workspace(execution))
+        except (BridgeError, PermissionDenied, OSError):
+            return None
 
     @staticmethod
     def _test_note(evidence):
@@ -430,6 +468,13 @@ class FlowHub:
 
     def _flow_gate_failed(self, project_id, task_id, flow, index, gate, adapter, fake_scenario):
         if self._phase_run_of_task(project_id, task_id):
+            if gate["verdict"] != "REJECT" and not self._has_builder_run(project_id, task_id):
+                # A design-stage reviewer asked for a revision before any code exists. Nobody should
+                # have to read that: the producer redoes it once, then the work carries on with the
+                # unresolved concerns handed to the next role. Host tests and the final code review
+                # are still what decides whether the phase passes.
+                return self._phase_design_gate_failed(
+                    project_id, task_id, flow, index, gate, adapter, fake_scenario)
             # A phase run supervises this Task: the Delivery PM, inside the run's attempt budget,
             # decides what goes back to the developer, not the gate's own round counter.
             return self._flow_escalate(
@@ -457,6 +502,76 @@ class FlowHub:
         return self._flow_escalate(
             project_id, task_id, flow, index, reason, gate, adapter, fake_scenario
         )
+
+    def _review_may_be_passed(self, project_id, task_id, flow, index, gate):
+        """Whether the person may let this goal stage past its reviewer. Only ever their choice. Failed or empty
+        host tests are not a review and never pass."""
+        return bool(
+            flow["steps"][index]["role"] in GATE_ROLES
+            and gate.get("verdict") in {"NEEDS_REVISION", "REJECT"}
+            and self._flow_failed_rounds(project_id, task_id, index) > 0
+            and not self._host_test_failed(project_id, task_id)
+            and not self._host_tests_unverified(project_id, task_id))
+
+    def _settle_unblocking_review(self, project_id, task_id, why):
+        """A review that asked for a revision but does not hold the work: put the Task and its report where
+        the next step can be sent."""
+        with self.lock(project_id):
+            with self.store.transaction() as conn:
+                state = conn.execute(
+                    "SELECT state FROM tasks WHERE project_id=? AND id=?", (project_id, task_id)
+                ).fetchone()["state"]
+                if state in {"NEEDS_REVISION", "AWAITING_PM_DECISION"}:
+                    conn.execute(
+                        "UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?",
+                        (project_id, task_id))
+                    event(conn, project_id, task_id, state, "AWAITING_PM_REVIEW", why)
+        # Its report would otherwise wait for a PM and hold up the next step.
+        self._set_aside_pending_results(project_id, task_id, None, why)
+
+    def _let_review_through(self, project_id, task_id, flow, index, gate, adapter, fake_scenario):
+        """The person's choice: record what the reviewer still raises, to be dealt with later, and carry on."""
+        phase = self._phase_run_of_task(project_id, task_id)
+        role = flow["steps"][index]["role"]
+        claims = [redact(str(item["claim"]))[:600]
+                  for item in (gate.get("blocking") or []) if item.get("claim")][:8]
+        why = f"The person let the {role} reviewer's remaining findings through, to be dealt with later."
+        with self.store.transaction() as conn:
+            self._event(conn, project_id, phase["goal_id"], "phase_review_let_through", "system",
+                        {"run_id": phase["id"], "goal_run_id": phase["goal_run_id"],
+                         "phase_id": phase["phase_id"], "task_id": task_id, "role": role,
+                         "findings": claims})
+        self._settle_unblocking_review(project_id, task_id, why)
+        note = why + " Carry on." + (" Keep these in mind: " + "; ".join(claims)[:1500] if claims else "")
+        return {"continued_after_review": index, **self._flow_continue(
+            project_id, task_id, flow, index + 1, adapter, fake_scenario, notes=[note])}
+
+    def _has_builder_run(self, project_id, task_id):
+        return bool(self.store.one(
+            "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? AND role IN ('RD','SD/RD')",
+            (project_id, task_id),
+        ))
+
+    def _phase_design_gate_failed(self, project_id, task_id, flow, index, gate, adapter, fake_scenario):
+        target = bounce_index(flow["steps"], index)
+        failed = self._flow_failed_rounds(project_id, task_id, index)
+        if target is not None and failed <= PHASE_DESIGN_REDOS:
+            return {
+                "bounced_to": target,
+                "next_execution": self._flow_dispatch(
+                    project_id, task_id, flow, target, adapter, fake_scenario,
+                    feedback=feedback_text(gate),
+                ),
+            }
+        claims = "; ".join(
+            item["claim"] for item in (gate.get("blocking") or []) if item.get("claim"))[:1500]
+        note = (f"The {gate['role']} reviewer still had concerns after the work was redone. "
+                f"Carry on, and keep these in mind: {claims or gate.get('reason') or 'see its report'}")
+        return {
+            "continued_after_review": index,
+            **self._flow_continue(
+                project_id, task_id, flow, index + 1, adapter, fake_scenario, pm_note=note),
+        }
 
     def _flow_escalate(self, project_id, task_id, flow, index, reason, detail, adapter, fake_scenario):
         escalation = self._task_gate(project_id, task_id, flow)["escalation"]
@@ -668,7 +783,7 @@ class FlowHub:
             "restarted_at": asked, "next_execution": started,
         }
 
-    def _set_aside_pending_results(self, project_id, task_id, role):
+    def _set_aside_pending_results(self, project_id, task_id, role, why=None):
         """Results this task's earlier steps left in the shared Context would block the next
         dispatch (and repeat stale work to the role redoing its step), so a SYSTEM patch consumes
         them. Their raw reports stay untouched as the audit trail."""
@@ -680,11 +795,11 @@ class FlowHub:
             return
         patch = {
             "base_context_version": latest["version"],
-            "changes": {"next_action": f"Redo the work from {role} with the user's feedback."},
+            "changes": {"next_action": why or f"Redo the work from {role} with the user's feedback."},
             "source_execution_ids": [item["execution_id"] for item in pending],
             "source_task_ids": [task_id],
             "source_document_refs": [item["source_document_ref"] for item in pending],
-            "update_reason": "The user restarted the task from an earlier step; the results "
+            "update_reason": why or "The user restarted the task from an earlier step; the results "
             "after it are set aside.",
             "author_role": "SYSTEM",
             "semantic_review_ack": False,

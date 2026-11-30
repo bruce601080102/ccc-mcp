@@ -185,7 +185,9 @@ class WorkspaceHub:
                 }
                 phase = self._assisted_phase_of_task(project_id, row["task_id"])
                 if row["role_ref"]:
-                    self._record_chatgpt_offer(row, package, offered, goal_managed=bool(phase))
+                    self._record_chatgpt_offer(
+                        row, package, offered, goal_managed=bool(phase),
+                        goal_title=self._goal_title_of_phase(phase) if phase else None)
                 if phase:
                     self._wait_for_phase_chatgpt(phase, row)
                 return offered
@@ -193,7 +195,7 @@ class WorkspaceHub:
             self.finish_execution(execution_id, error=str(exc), state="FAILED")
             raise
 
-    def _record_chatgpt_offer(self, row, package, offered, *, goal_managed=False):
+    def _record_chatgpt_offer(self, row, package, offered, *, goal_managed=False, goal_title=None):
         """Keep what ccc-mcp offered the ChatGPT conversation for a custom role: the handoff
         text and the prepared execution (its instruction and context package). ccc-mcp cannot
         see the conversation itself, so this is the record of what was handed over, not proof
@@ -206,7 +208,7 @@ class WorkspaceHub:
             row["project_id"],
             {"id": row["id"], "role": row["role"], "task_id": row["task_id"],
              "options": json.loads(row["options"]), "package": package},
-            language, goal_managed=goal_managed,
+            language, goal_managed=goal_managed, goal_title=goal_title,
         )
         text, segments = describe_offer(handoff, offered)
         with self.store.transaction() as conn:
@@ -378,7 +380,7 @@ class WorkspaceHub:
             "next_action": "PM collects context updates and refines ContextPatch before the next handoff",
         }
         if phase:
-            return {**result, **self._goal_chaining_notice()}
+            return {**result, **self._goal_chaining_notice(row["project_id"], phase)}
         # The report is already durable, so a hand-over problem must not undo it: a failed
         # dispatch stays recorded and wait_for_task asks for resume_pending_dispatch.
         try:
@@ -427,7 +429,7 @@ class WorkspaceHub:
                 self._continue_phase_chatgpt_handoff(phase, execution_id)
         if phase:
             return {"execution_id": execution_id, "status": "RECORDED", "report_schema": schema,
-                    **self._goal_chaining_notice()}
+                    **self._goal_chaining_notice(row["project_id"], phase)}
         # Outside the lock, like the worker: a no-op unless a follow-up dispatch is due.
         next_execution = self.advance_meeting_clarification(execution_id)
         return {
@@ -438,10 +440,13 @@ class WorkspaceHub:
             "next_action": "Meeting Mode continues automatically; follow the task handoff.",
         }
 
-    @staticmethod
-    def _goal_chaining_notice():
+    def _goal_chaining_notice(self, project_id, phase):
+        from .tasks import goal_return_instruction
+
+        language = self.get_project_settings(project_id)["language"]
+        instruction = goal_return_instruction(language, self._goal_title_of_phase(phase))
         return {
             "goal_managed": True,
-            "next_action": "The result was saved. The goal run handles the next step. Tell the user "
-                           "to return to Execution progress in the console for any further handoffs.",
+            "next_action": "The result was saved. The goal run handles the next step by itself. " + instruction,
+            "tell_the_user": instruction,
         }

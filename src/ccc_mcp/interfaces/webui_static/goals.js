@@ -5,7 +5,7 @@
 window.cccGoals = function (ctx) {
   "use strict";
   const { api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen, livePoll,
-    morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings, editWorkflowSteps } = ctx;
+    morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings, editWorkflowSteps, confirmDeleteGoal } = ctx;
   const T = (text) => esc(UI.translate(text));
   const phasesUi = window.cccPhases(ctx);
   const goalRunUi = window.cccGoalRun(ctx);
@@ -42,6 +42,8 @@ window.cccGoals = function (ctx) {
   const base = (project) => `/projects/${encodeURIComponent(project)}/goals`;
   const TOOLS = { chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
   const localTool = (provider) => provider === "codex" || provider === "claude";
+  // A stage stopped because an AI tool did not run (goal_orchestrator.TOOL_STOPS).
+  const TOOL_STOPS = ["PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED", "PROVIDER_UNAVAILABLE"];
   const selectedTool = (value) => (typeof value === "object" && value ? value.provider : value) || "";
 
   function toolRuntime(defaults, selected) {
@@ -70,10 +72,59 @@ window.cccGoals = function (ctx) {
 
   const toolLabel = (tool) => tool === "chatgpt" ? UI.translate("ChatGPT (manual handoff)") : TOOLS[tool] || tool;
 
-  function toolOptions(value, defaultLabel, includeChatGPT = false) {
+  // A tool the server found missing on this computer cannot run anything, so it is shown but cannot be picked.
+  const toolMissing = (settings, tool) => Boolean(settings && settings.tools && settings.tools[tool] === false);
+
+  function toolOptions(value, defaultLabel, includeChatGPT = false, settings = null) {
     const tools = includeChatGPT ? ["codex", "claude", "chatgpt"] : ["codex", "claude"];
-    return `<option value="">${esc(defaultLabel)}</option>${tools.map((tool) =>
-      `<option value="${tool}"${value === tool ? " selected" : ""}>${esc(toolLabel(tool))}</option>`).join("")}`;
+    return `<option value="">${esc(defaultLabel)}</option>${tools.map((tool) => {
+      const missing = toolMissing(settings, tool);
+      const label = missing ? `${toolLabel(tool)} — ${UI.translate("not installed")}` : toolLabel(tool);
+      return `<option value="${tool}"${value === tool ? " selected" : ""}${missing && value !== tool ? " disabled" : ""}>${esc(label)}</option>`;
+    }).join("")}`;
+  }
+
+  const startProblems = (goal) => goal.role_settings.start_problems || [];
+  const installedTools = (settings) => ["codex", "claude"].filter((tool) => !toolMissing(settings, tool));
+
+  // What stops "Start execution", in plain words, each with the button that fixes it.
+  function problemsHtml(goal, busy) {
+    const problems = startProblems(goal);
+    if (!problems.length) return "";
+    const settings = goal.role_settings;
+    const roleById = new Map(settings.workflows.flatMap((flow) => flow.roles).map((role) => [role.id, role]));
+    const disabled = busy ? " disabled" : "";
+    const installed = installedTools(settings);
+    const items = [];
+    const noTool = `<p class="muted">${T("Neither Codex nor Claude Code is installed on this computer.")}
+      <a href="#/settings">${T("Install one in Settings")}</a></p>`;
+    problems.filter((p) => p.code === "planner_chatgpt" || p.code === "planner_tool_missing").forEach((p) => {
+      const choices = installed.filter((tool) => tool !== p.tool);
+      items.push(`<li class="goal-problem"><strong>${T("The Delivery PM cannot run")}</strong>
+        <p>${p.code === "planner_chatgpt"
+          ? T("The Delivery PM plans and repairs by itself, so it needs Codex or Claude Code. ChatGPT is not an option for it.")
+          : esc(UI.translate("{tool} is not installed on this computer, so it cannot be the Delivery PM.").replace("{tool}", TOOLS[p.tool]))}</p>
+        ${choices.length ? `<div class="goal-buttons">${choices.map((tool) =>
+          `<button class="btn primary" type="button" data-goal-fix-planner="${tool}"${disabled}>${esc(UI.translate("Use {tool} for the Delivery PM").replace("{tool}", TOOLS[tool]))}</button>`).join("")}</div>` : noTool}</li>`);
+    });
+    ["codex", "claude"].forEach((tool) => {
+      const ids = problems.filter((p) => p.code === "role_tool_missing" && p.tool === tool).map((p) => p.role);
+      if (!ids.length) return;
+      const names = [...new Set(ids.map((id) => roleById.get(id)).filter(Boolean).map(roleName))].join(UI.getLocale() === "zh-TW" ? "、" : ", ");
+      const choices = [...installed.filter((other) => other !== tool), "chatgpt"];
+      items.push(`<li class="goal-problem"><strong>${esc(UI.translate("{tool} is not installed on this computer").replace("{tool}", TOOLS[tool]))}</strong>
+        <p>${T("These roles are set to use it, so the run could not start them:")} <span data-no-i18n>${esc(names)}</span></p>
+        <div class="goal-buttons">${choices.map((other) => `<button class="btn ${other === "chatgpt" ? "" : "primary"}" type="button" data-goal-fix-from="${tool}" data-goal-fix-to="${other}"${disabled}>${esc(other === "chatgpt"
+          ? UI.translate("Use ChatGPT for these roles (you copy each prompt by hand)")
+          : UI.translate("Use {tool} for these roles").replace("{tool}", TOOLS[other]))}</button>`).join("")}</div>
+        ${installed.length ? "" : noTool}</li>`);
+    });
+    problems.filter((p) => p.code === "workflow").forEach((p) => {
+      items.push(`<li class="goal-problem"><strong>${T("A phase cannot run on its workflow")}</strong>
+        <p data-no-i18n>${esc(UI.error(p.message))}</p>
+        <div class="goal-buttons"><button class="btn" type="button" data-goal-open-revision${disabled}>${T("Request a revision")}</button></div></li>`);
+    });
+    return `<div class="goal-problems" role="alert"><p class="goal-problems-title">${T("Fix these before you can start:")}</p><ul>${items.join("")}</ul></div>`;
   }
 
   function workflowDefault(provider) {
@@ -95,7 +146,7 @@ window.cccGoals = function (ctx) {
     const workflows = new Set(settings.workflows.map((flow) => flow.id));
     return [
       { id: "tools", label: "Delivery PM and workflows", done: goal.plan.plan.phases.every((phase) =>
-        workflows.has(phase.workflow)) && plannerReady(settings) },
+        workflows.has(phase.workflow)) && plannerReady(settings) && !startProblems(goal).length },
       { id: "test", label: "Test command", done: settings.test_command_configured },
       { id: "git", label: "Git baseline", done: settings.git_baseline },
       { id: "access", label: "Write access", done: settings.project_writable },
@@ -114,7 +165,7 @@ window.cccGoals = function (ctx) {
       <h2 id="goal-planner-heading" tabindex="-1">${T("Goal planning")}</h2>
       <label class="goal-tool-field" for="goal-planner-provider"><span>${T("Delivery PM")}</span>
         <select id="goal-planner-provider" aria-describedby="goal-planner-help"${busy || goal.live_run ? " disabled" : ""}>
-          ${toolOptions(selectedTool(settings.planner), defaultLabel)}
+          ${toolOptions(selectedTool(settings.planner), defaultLabel, false, settings)}
         </select>
       </label>
       <p class="muted" id="goal-planner-help">${ready
@@ -165,7 +216,7 @@ window.cccGoals = function (ctx) {
     const settings = goal.role_settings;
     if (!settings.workflows.length) return "";
     return `<details id="goal-phase-tools" class="goal-role-details">
-        <summary>${T("Tools for this goal's phases")}</summary>
+        <summary id="goal-phase-tools-summary">${T("Tools for this goal's phases")}</summary>
         <p class="muted">${readOnly ? T("These are the saved tools for this goal.") : `${T("Selections save automatically for this goal.")} ${T("Model and thinking level are optional.")}`}</p>
         ${settings.workflows.map((flow) => `<fieldset class="goal-role-group" data-key="goal-tool-flow-${esc(flow.group)}"${busy || readOnly ? " disabled" : ""}>
         <legend data-no-i18n>${esc(flow.builtin ? UI.translate(flow.name) : flow.name)}${flow.phase ? ` · ${esc(flow.phase)}` : ""}</legend>
@@ -174,8 +225,9 @@ window.cccGoals = function (ctx) {
           return `<div class="goal-role-row" data-key="goal-tool-role-${esc(role.id)}">
           <label class="goal-tool-field">
             <span data-no-i18n>${esc(roleName(role))}</span>
-            <select data-goal-role="${esc(role.id)}">${toolOptions(selectedTool(settings.roles[role.id]), workflowDefault(role.provider), true)}</select>
+            <select data-goal-role="${esc(role.id)}">${toolOptions(selectedTool(settings.roles[role.id]), workflowDefault(role.provider), true, settings)}</select>
           </label>
+          ${toolMissing(settings, runtime.provider) ? `<small class="goal-inline-error">${esc(UI.translate("{tool} is not installed on this computer").replace("{tool}", TOOLS[runtime.provider]))}</small>` : ""}
           ${runtime.provider === "chatgpt" ? `<small class="muted">${T("Choose the model and thinking level in your ChatGPT conversation.")}</small>`
             : settings.available_providers ? modelSettingsHtml(runtime,
             `data-goal-model-role="${esc(role.id)}" data-goal-model-workflow="${esc(flow.group)}"`, roleName(role), busy || readOnly) : ""}
@@ -208,6 +260,7 @@ window.cccGoals = function (ctx) {
       <p>${T("Write access lets ccc-mcp edit the project and run its test command.")}</p>
       <div class="goal-buttons"><button class="btn primary" type="button" id="goal-enable-write"${disabled}>${T("Enable write")}</button></div>`);
 
+    if (startProblems(goal).length) return step("Fix what stops the start", problemsHtml(goal, busy));
     if (!plannerReady(settings)) return step("Choose a Delivery PM", `
       <p>${T("The Delivery PM helps repair failed steps during the run.")}</p>
       <div class="goal-buttons"><button class="btn primary" type="button" id="goal-find-planner">${T("Go to goal planning")}</button></div>`);
@@ -233,6 +286,7 @@ window.cccGoals = function (ctx) {
         </div>
         <button class="btn primary" id="goalrun-start" type="button" aria-describedby="goal-start-help"${busy || next ? " disabled" : ""}>${T("Start execution")}</button>
       </div>
+      ${confirmEachHtml()}
       <p class="goal-launch-feedback" id="goal-launch-feedback" role="status">${T(feedback)}</p>
       <div class="goal-launch-body">
         <ol class="goal-setup-checks" aria-label="${T("Run checklist")}">
@@ -258,6 +312,665 @@ window.cccGoals = function (ctx) {
     </section>`;
   }
 
+  // The one thing to do now. Every button here hands over to the real control further down, so there is
+  // one place a click is handled; while work is running there is nothing to press but Pause.
+  // The role that would redo the work if a reviewer's rejection is answered (null when nobody can).
+  function sendBackRole(goal, runs) {
+    if (goal.live_run || goal.goal_run?.revision) return null;      // a new plan is in play: Resume continues under it
+    const id = goal.goal_run?.detail?.phase_run_id;
+    const key = (runs || []).find((item) => item.id === id)?.review_blocker?.send_back_to;
+    if (!key) return null;
+    const role = goal.role_settings.workflows.flatMap((flow) => flow.roles).find((item) => item.id === key);
+    return role ? roleName(role) : key;
+  }
+
+  // A role's display name from its id, as the workflow lists it.
+  function roleLabel(goal, key) {
+    if (!key) return null;
+    const role = goal.role_settings.workflows.flatMap((flow) => flow.roles).find((item) => item.id === key);
+    return role ? roleName(role) : key;
+  }
+
+  // What the role that stopped says: how far it got, what is missing, and what it proposes. Agent text,
+  // shown as written; the lists scroll so the card never covers the page.
+  const askedPlain = new Set();   // stops whose plain version this page has already asked for
+
+  // What the goal's tools have left and what the goal has used. Asked for apart from the page's own look,
+  // which comes every few seconds: this changes slowly and adds up many records.
+  const spending = new Map();     // goal run id -> { at, data }
+  const SPENDING_EVERY = 30000;
+
+  function spendingHtml(data) {
+    if (!data) return "";
+    const { short, fill, quotaHtml } = window.cccUsage(esc, UI);
+    const names = { codex: "Codex", claude: "Claude Code" };
+    const limits = (data.tools || []).map((tool) => `<div class="goal-usage-tool"><strong data-no-i18n>${esc(names[tool] || tool)}</strong>
+      ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Claude Code limits appear after a message on the Chat page." : "No limit figures yet.")}</div>`).join("");
+    const spent = data.spent;
+    const total = spent?.steps ? `<p data-no-i18n>${esc(fill("This goal so far: {input} read ({cached} from cache), {output} written, in {steps} AI steps.", {
+      input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>` : "";
+    return limits || total ? `<h3>${T("Usage and limits")}</h3>${total}${limits}` : "";
+  }
+
+  async function showSpending(sheet, goal, project) {
+    const run = goal.goal_run;
+    const box = () => sheet.querySelector(".goal-usage");
+    if (!run || !box()) return;
+    const kept = spending.get(run.id) || { at: 0, data: null };
+    spending.set(run.id, kept);
+    const paint = () => { if (box() && kept.data) window.cccMorph.morph(box(), spendingHtml(kept.data)); };
+    paint();
+    if (Date.now() - kept.at < SPENDING_EVERY) return;
+    kept.at = Date.now();
+    try { kept.data = await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/usage`); } catch (_) { return; }
+    paint();
+  }
+
+  function flaggedHtml(detail) {
+    const part = (title, body) => (body ? `<h3>${T(title)}</h3>${body}` : "");
+    const list = (items) => (items?.length ? `<ul data-no-i18n>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "");
+    // The tags a step writes for the machine are said in words.
+    const tagged = (item) => {
+      const found = /^\s*\[(blocker|major|minor)\]\s*(\[env\]\s*)?/i.exec(item);
+      if (!found) return esc(item);
+      const level = { blocker: "Must fix", major: "Important", minor: "Small" }[found[1].toLowerCase()];
+      return `<span class="goal-tag is-${esc(found[1].toLowerCase())}">${esc(UI.translate(level))}</span>${found[2] ? `<span class="goal-tag is-env">${esc(UI.translate("This computer cannot do it"))}</span>` : ""}${esc(item.slice(found[0].length))}`;
+    };
+    const risks = (items) => (items?.length ? `<ul data-no-i18n>${items.map((item) => `<li>${tagged(item)}</li>`).join("")}</ul>` : "");
+    return `<div class="goal-next-report">
+      ${part("What it asks for or proposes next", detail.next_action ? `<p data-no-i18n>${esc(detail.next_action)}</p>` : "")}
+      ${part("What is missing or at risk", risks(detail.risks))}
+      ${part("How far it got", detail.said ? `<p data-no-i18n>${esc(detail.said)}</p>` : "")}
+      ${detail.done?.length ? `<details><summary>${T(detail.asked_role === "SA" ? "What it found" : "What it changed")}</summary>${list(detail.done)}</details>` : ""}
+    </div>`;
+  }
+
+  // Before accepting a stage: what was done, how it was checked, and what is left to the person.
+  function finishedHtml(goal, detail) {
+    const done = detail.finished;
+    const part = (title, items) => (items?.length
+      ? `<h3>${T(title)}</h3><ul data-no-i18n>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "");
+    const reviewers = (done.reviewed || []).map((role) => roleLabel(goal, role) || role);
+    const checks = [detail.tested ? UI.translate("The tests passed on your computer") : UI.translate("No code test was run"),
+      reviewers.length ? UI.translate("Passed review: {roles}").replace("{roles}", reviewers.join(UI.getLocale() === "zh-TW" ? "、" : ", ")) : ""].filter(Boolean);
+    return `<div class="goal-next-report goal-next-done">
+      ${done.title ? `<p data-no-i18n><strong>${esc(done.title)}</strong></p>` : ""}
+      ${part("Delivered (from the approved plan)", done.delivered)}
+      ${part("How it was checked", checks)}
+      ${part("Yours to judge", done.yours)}
+      ${done.unverified?.length ? `<details><summary>${T("Not verified yet")} (${done.unverified.length})</summary><ul data-no-i18n>${done.unverified.map((item) => `<li>${esc(item)}</li>`).join("")}</ul></details>` : ""}
+    </div>`;
+  }
+
+  // Small cards beside the stage, and on the page of everything put off. Red can be fixed here; orange is
+  // the environment's. A card is dragged (or added) into a box, given a way to deal with it, and the whole
+  // box is sent at once.
+  const solveDrafts = new Map();          // box key -> Map(issue id -> {mode, text}); survives every repaint
+  const ANSWER_MAX = 1500;
+  const countText = (length) => `${length} / ${ANSWER_MAX}`;
+  const draftOf = (key, items) => {
+    if (!solveDrafts.has(key)) solveDrafts.set(key, new Map());
+    const draft = solveDrafts.get(key);
+    const known = new Set(items.map((item) => item.id));
+    for (const id of draft.keys()) if (!known.has(id)) draft.delete(id);
+    return draft;
+  };
+  const ISSUE_STATE = { let_through: "Let through for now", open: "Being worked on", passed: "Passed for now",
+    waiting: "Waiting to be solved", in_progress: "Being solved", solved: "Solved" };
+  const issueHead = (item) => `<p class="goal-issue-head"><span class="goal-issue-urgency${item.rated && item.urgency >= 3 ? " is-high" : ""}">${esc(item.rated
+      ? UI.translate("Urgency {n}").replace("{n}", item.urgency) : UI.translate("Not graded"))}</span>
+    <span class="goal-issue-kind">${T(item.role === "test_change" ? "Check the tests" : item.environment ? "Environment" : item.rated ? "Needs a fix" : "Not sorted yet")}</span>
+    <span class="muted">${T(ISSUE_STATE[item.state])}</span></p>`;
+  const issueClass = (item) => `goal-issue ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}`;
+  const issueBody = (goal, item) => `<details><summary><span class="goal-issue-text" data-no-i18n>${esc(item.text)}</span></summary>
+    <p class="muted mono" data-no-i18n>${esc(item.goal_title ? `${item.goal_title} · ` : "")}${esc(item.phase_id)} · ${esc(item.role === "host_test" ? UI.translate("Host test") : item.role === "test_change" ? UI.translate("Changed tests") : goal ? roleLabel(goal, item.role) : item.role)}${item.evidence ? ` · ${esc(item.evidence)}` : ""}</p></details>`;
+
+  // The box a person fills, and the cards not in it yet. `more` is whatever else belongs under the send button.
+  function boxHtml(goal, key, items, { blocked = "", more = "" } = {}) {
+    const draft = draftOf(key, items);
+    const picked = [...draft.keys()].map((id) => items.find((item) => item.id === id));
+    const choice = (item) => {
+      const answer = draft.get(item.id);
+      const radio = (mode, label) => `<label><input type="radio" name="solve-${esc(item.id)}" value="${mode}" data-solve-mode="${esc(item.id)}"${answer.mode === mode ? " checked" : ""}> ${T(label)}</label>`;
+      return `<li class="${issueClass(item)}" data-key="solve-${esc(item.id)}">${issueHead(item)}${issueBody(goal, item)}
+        <div class="goal-solve-choice">${radio("ai", "Let the AI solve it")}${radio("mine", "Do it my way")}</div>
+        ${answer.mode === "mine" ? `<textarea data-solve-text="${esc(item.id)}" rows="6" aria-label="${T("How to solve it")}" placeholder="${T("How to solve it")}">${esc(answer.text)}</textarea>
+          <small class="goal-solve-count${answer.text.length > ANSWER_MAX ? " is-over" : ""}" data-count="${esc(item.id)}">${countText(answer.text.length)}</small>` : ""}
+        <button type="button" class="btn small quiet" data-solve-remove="${esc(item.id)}">${T("Take it out")}</button></li>`;
+    };
+    return `<section class="goal-solve" data-solve-drop data-key="solve-box" aria-label="${T("To solve")}">
+        <h4>${esc(UI.translate("To solve ({n})").replace("{n}", picked.length))}</h4>
+        ${picked.length ? `<ul>${picked.map(choice).join("")}</ul>` : `<p class="goal-solve-empty">${T("Drag cards here, or press “Add to the box” on a card.")}</p>`}
+        <button type="button" class="btn primary" data-solve-send${picked.length && !blocked ? "" : " disabled"}>${esc(UI.translate("Solve these ({n})").replace("{n}", picked.length))}</button>
+        ${blocked ? `<p class="muted">${T(blocked)}</p>` : ""}${more}
+      </section>`;
+  }
+  function cardsHtml(goal, key, items, extra = () => "") {
+    const draft = draftOf(key, items);
+    return `<ul class="goal-issue-list">${items.filter((item) => !draft.has(item.id)).map((item) =>
+      `<li class="${issueClass(item)}" data-key="issue-${esc(item.id)}" draggable="true" data-issue="${esc(item.id)}" data-urgency="${esc(item.urgency)}">
+        ${issueHead(item)}${issueBody(goal, item)}
+        <button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Add to the box")}</button>${extra(item)}</li>`).join("")}</ul>`;
+  }
+  // Handlers are properties, so binding again after a repaint is harmless.
+  function bindBox(root, key, items, redraw, onSend) {
+    const draft = draftOf(key, items);
+    const put = (id) => { if (id && !draft.has(id) && items.some((item) => item.id === id)) { draft.set(id, { mode: "ai", text: "" }); redraw(); } };
+    root.querySelectorAll("[data-issue]").forEach((el) => {
+      el.ondragstart = (event) => { event.dataTransfer.setData("text/plain", el.dataset.issue); event.dataTransfer.effectAllowed = "move"; };
+    });
+    const target = root.querySelector("[data-solve-drop]");
+    target.ondragover = (event) => { event.preventDefault(); target.classList.add("is-over"); };
+    target.ondragleave = (event) => { if (!target.contains(event.relatedTarget)) target.classList.remove("is-over"); };
+    target.ondrop = (event) => { event.preventDefault(); target.classList.remove("is-over"); put(event.dataTransfer.getData("text/plain")); };
+    root.querySelectorAll("[data-solve-add]").forEach((el) => { el.onclick = () => put(el.dataset.solveAdd); });
+    root.querySelectorAll("[data-solve-remove]").forEach((el) => { el.onclick = () => { draft.delete(el.dataset.solveRemove); redraw(); }; });
+    root.querySelectorAll("[data-solve-mode]").forEach((el) => {
+      el.onchange = () => { draft.get(el.dataset.solveMode).mode = el.value; redraw(); };
+    });
+    // Nothing typed or pasted is ever cut silently: the count turns red and sending waits.
+    root.querySelectorAll("[data-solve-text]").forEach((el) => {
+      el.oninput = () => {
+        draft.get(el.dataset.solveText).text = el.value;
+        const count = root.querySelector(`[data-count="${el.dataset.solveText}"]`);
+        if (count) { count.textContent = countText(el.value.length); count.classList.toggle("is-over", el.value.length > ANSWER_MAX); }
+      };
+    });
+    const send = root.querySelector("[data-solve-send]");
+    send.onclick = async () => {
+      const answers = [...draft].map(([id, answer]) => ({ id, mode: answer.mode, ...(answer.mode === "mine" ? { text: answer.text.trim() } : {}) }));
+      if (answers.some((answer) => answer.mode === "mine" && !answer.text)) { toast("Write how to solve each card you chose to answer yourself.", true); return; }
+      if (answers.some((answer) => (answer.text || "").length > ANSWER_MAX)) { toast("An answer is too long. Keep each within 1500 characters, or save the text to a file in the project and give its path.", true); return; }
+      send.disabled = true;
+      try { await onSend(answers); draft.clear(); redraw(); } catch (error) { toast(error.message, true); send.disabled = false; }
+    };
+  }
+
+  // What shows a problem is solved, in the person's words.
+  const SOLVED_BY = { review: "The reviewer passed it", sent: "You sent it to be solved and the stage passed",
+    task: "A task finished it", chat: "Reported solved in a chat (not verified)" };
+  // Solved cards are kept, out of the way: closed until opened.
+  function solvedHtml(goal, items) {
+    if (!items.length) return "";
+    return `<details class="goal-solved" data-key="goal-solved"><summary>${esc(UI.translate("Solved ({n})").replace("{n}", items.length))}</summary>
+      <ul class="goal-issue-list">${items.map((item) => `<li class="goal-issue is-solved" data-key="solved-${esc(item.id)}">
+        <p class="goal-issue-head"><span class="goal-issue-done">\u2713 ${T("Solved")}</span>
+          <span class="muted">${T(SOLVED_BY[item.how] || "Solved")}</span>${item.at ? whenHtml(item.at) : ""}</p>
+        ${issueBody(goal?.role_settings ? goal : null, item)}
+        ${item.note ? `<p class="muted" data-no-i18n>${esc(item.note)}</p>` : ""}
+        ${item.solver && goal ? `<p><a href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(item.solver)}">${T("Open the task")} <span class="mono">${esc(item.solver)}</span></a></p>` : ""}</li>`).join("")}</ul></details>`;
+  }
+
+  function issuesHtml(goal, run) {
+    const issues = run.issues || [];
+    const solved = run.resolved || [];
+    if (!issues.length) {
+      return solved.length ? `<aside class="goal-issues">${solvedHtml(goal, solved)}</aside>` : "";
+    }
+    const has = (name) => run.actions.includes(name);
+    const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
+      : run.status === "WAITING_USER" && (has("resume") || has("revise")) ? ""
+        : ["RUNNING", "VERIFYING", "PAUSED"].includes(run.status) ? "The work is running. You can send these once it stops."
+          : "This work has ended. Start a new task to deal with these.";
+    const defer = run.can_defer || {};
+    const more = (defer.ok && !goal.live_run
+      ? `<button type="button" class="btn" data-solve-defer>${esc(UI.translate("Pass the current problems for now ({n})").replace("{n}", defer.count))}</button>`
+      : defer.reason ? `<p class="muted">${T(defer.reason)}</p>` : "")
+      + `<p><a href="#/backlog">${T("Problems to be solved later")}</a></p>`;
+    return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
+      <h3 id="goal-issues-title">${esc(UI.translate("Open issues ({n})").replace("{n}", issues.length))}</h3>
+      <p class="muted">${T("The higher the number, the more urgent (4 is the highest).")}</p>
+      ${boxHtml(goal, run.id, issues, { blocked, more })}
+      ${cardsHtml(goal, run.id, issues)}
+      ${solvedHtml(goal, solved)}</aside>`;
+  }
+
+  // Everything put off, from every project, with one box per project: what is picked becomes a new piece of work.
+  async function renderBacklog() {
+    const gen = getGen();
+    layout(loadingView());
+    let items;
+    try { items = await api("/deferred-issues"); } catch (err) { if (!stale(gen)) errorView(err); return; }
+    if (stale(gen)) return;
+    const key = (project) => `backlog:${project}`;
+    const projects = () => [...new Set(items.map((item) => item.project_id))];
+    const of = (project, waiting) => items.filter((item) => item.project_id === project && (item.state === "waiting") === waiting);
+    const dismiss = (item) => `<button type="button" class="btn small quiet" data-dismiss="${esc(item.id)}">${T("No need to solve")}</button>`;
+    const later = (project, items) => items.length ? `<details data-key="doing-${esc(project)}"><summary>${esc(UI.translate("Being solved ({n})").replace("{n}", items.length))}</summary>
+      <ul class="goal-issue-list">${items.map((item) => `<li class="${issueClass(item)}">${issueHead(item)}${issueBody(null, item)}
+        <p><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(item.solver)}">${T("Open the task")} <span class="mono">${esc(item.solver)}</span></a></p></li>`).join("")}</ul></details>` : "";
+    const html = () => `<div class="title-row"><div><h1>${T("Problems to be solved later")}</h1>
+        <div class="sub">${T("What you passed for now is kept here. Drag the ones you want into the box and send them: they become a new task, which you approve before anything runs.")}</div></div></div>
+      ${items.length ? projects().map((project) => {
+        const waiting = of(project, true), done = of(project, false);
+        return `<section class="backlog" data-key="backlog-${esc(project)}" data-project="${esc(project)}">
+          <h2 data-no-i18n>${esc(project)}</h2>
+          ${waiting.length ? `<div class="backlog-columns"><div>${cardsHtml(null, key(project), waiting, dismiss)}</div>${boxHtml(null, key(project), waiting)}</div>`
+            : `<p class="muted">${T("Nothing is waiting.")}</p>`}
+          ${later(project, done.filter((item) => item.state !== "solved"))}
+          ${solvedHtml({ project_id: project }, done.filter((item) => item.state === "solved")
+            .map((item) => ({ ...item, how: "chat" in item ? "chat" : "task", at: item.solved_at, note: item.chat || "" })))}
+        </section>`;
+      }).join("") : `<div class="empty">${T("Nothing has been put off.")}</div>`}`;
+    let painted = false;
+    const reload = async () => { try { items = await api("/deferred-issues"); } catch (err) { toast(err.message, true); } if (!stale(gen)) draw(); };
+    const draw = () => {
+      if (painted) morphContent(html()); else { layout(html()); painted = true; }
+      document.querySelectorAll(".backlog[data-project]").forEach((root) => {
+        const project = root.dataset.project;
+        const base = `/projects/${encodeURIComponent(project)}/deferred-issues`;
+        if (root.querySelector("[data-solve-drop]")) bindBox(root, key(project), of(project, true), draw, async (answers) => {
+          const made = await api(`${base}/solve`, { method: "POST", body: { answers } });
+          toast("A new task was made. Plan and approve it to start.");
+          navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(made.goal_id)}`);
+        });
+        root.querySelectorAll("[data-dismiss]").forEach((el) => {
+          el.onclick = () => showModal({
+            title: "No need to solve", body: "This card is removed from the list. It stays in the history.", confirmLabel: "Remove",
+            onSubmit: async () => { await api(`${base}/dismiss`, { method: "POST", body: { ids: [el.dataset.dismiss] } }); await reload(); },
+          });
+        });
+      });
+    };
+    draw();
+  }
+
+  function nextHtml(goal, runs, busy) {
+    const run = goal.goal_run;
+    if (!run || goal.state === "CANCELLED") return "";
+    const disabled = busy ? " disabled" : "";
+    const via = (selector) => `data-next-click='${selector}'`;
+    const rev = run.revision;
+    const live = Boolean(goal.live_run);
+    const approved = Boolean(rev && goal.approved_version === rev.version);
+    const asked = run.events.some((event) => event.kind === "goal_run_revision_requested");
+    const last = goal.last_run;
+    const failedPlan = asked && !rev && !live && last?.status === "FAILED";
+    const has = (name) => run.actions.includes(name);
+    const button = (label, attrs, primary) =>
+      `<button class="btn ${primary ? "primary" : "quiet"}" type="button" ${attrs}${disabled}>${T(label)}</button>`;
+    let tone = "accent", title, text = "", buttons = [], steps = null, extra = "", lead = "", since = null;
+    let shown = 0;   // when set, only this many buttons stay on the card; the rest go under "Other ways"
+    let explain = false;   // say under the buttons what each of them will do
+    const problemText = (item) => UI.translate(item.code === "REUSED_ID"
+      ? "Phase {phase} already ran and cannot run again, but the new plan still uses that name."
+      : "Phase {phase} already passed, but the new plan changed it.").replace("{phase}", item.phase);
+    if (live && (run.status === "WAITING_USER" || run.status === "PAUSED")) {
+      tone = "working"; title = "The Delivery PM is writing a new plan";
+      text = run.split?.asked
+        ? UI.translate("Stage {id} was still not done, so it is being split into small stages, one thing each. Nothing for you to do.").replace("{id}", run.split.phase_id)
+        : "Nothing for you to do. This page updates by itself.";
+      since = goal.live_run.started || goal.live_run.created;
+      buttons = [button("Stop planning", 'id="goal-stop-plan"', false)];
+      steps = 0;
+    } else if (run.status === "RUNNING" || run.status === "VERIFYING") {
+      tone = "working";
+      title = run.status === "VERIFYING" ? "Testing the whole project" : "Working on your goal";
+      text = "Nothing for you to do. This page updates by itself.";
+      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>`;
+      since = run.current?.working?.created || run.verifications.at(-1)?.started || run.updated;
+      if (run.stalled) {
+        // It is not working, whatever its status says: no process is on it. Say that, and offer the way on.
+        tone = "stuck"; title = "Nothing is running right now"; since = null;
+        text = "The work should be going, but no process is on it. Pick it up again: it checks what is unfinished and carries on. Nothing is lost.";
+        lead = "";
+      }
+      buttons = run.stalled
+        ? [button("Pick this up again", via('[data-grun-act="recover"]'), true)]
+        : has("pause") ? [button("Pause", via('[data-grun-act="pause"]'), false)] : [];
+    } else if (run.status === "WAITING_USER") {
+      tone = "attention";
+      // What the Delivery PM answered with the new plan: often the very thing that was asked.
+      const pmSaid = rev && goal.plan?.version === rev.version && goal.plan.message
+        ? `<p class="goal-next-fact">${T("What the Delivery PM says")}</p><p class="goal-next-said" data-no-i18n>${esc(goal.plan.message)}</p>` : "";
+      // First of all, because asking for a new plan ends the stage that was open: the stop recorded
+      // before it (an acceptance, a question) can no longer be acted on.
+      if (rev && rev.problems.length) {
+        title = "The new plan cannot continue this run";
+        extra = `<ul class="goal-next-list">${rev.problems.map((item) => `<li>${esc(problemText(item))}</li>`).join("")}</ul>${pmSaid}`;
+        text = "Ask the Delivery PM again. Or stop the whole goal: then you can continue with only the stages that are left, from the plan you approved.";
+        buttons = [button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), true),
+          button("Stop the whole goal", via('[data-grun-act="cancel"]'), false)];
+        steps = 0;
+      } else if (rev && approved) {
+        title = "The new plan is approved. It is not running yet";
+        text = "Press the button to continue. Phases that already passed are not run again.";
+        buttons = [button("Resume the run", via('[data-grun-act="resume"]'), true),
+          button("Keep discussing the plan", via('[data-grun-act="revise"]'), false)];
+        steps = 2;
+      } else if (rev) {
+        title = UI.translate("A new plan (version {version}) is ready").replace("{version}", rev.version);
+        const split = run.split?.asked;
+        text = split
+          ? UI.translate("Stage {id} was still not done, so it was split into small stages. What is already written stays. Approve this plan and the work carries on.").replace("{id}", run.split.phase_id)
+          : "Read it, then approve exactly that version.";
+        extra = pmSaid;
+        buttons = [button("View plan", 'id="goal-revision-view"', false),
+          button("Keep discussing the plan", via('[data-grun-act="revise"]'), false),
+          `<button class="btn primary" id="goal-approve" type="button"${disabled}>${T(split ? "Approve and continue" : "Approve this plan")}</button>`];
+        steps = split ? null : 1;
+      } else if (failedPlan) {
+        title = "The Delivery PM could not write a new plan";
+        extra = `<p class="goal-inline-error" role="alert">${T(FAILURE[last.failure_kind] || FAILURE.ERROR)} ${last.error ? esc(UI.error(last.error)) : ""}</p>`;
+        buttons = [button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), true)];
+        steps = 0;
+      } else if (run.reason === "PHASE_CHECKPOINT") {
+        const d = run.detail || {};
+        title = UI.translate("Stage “{title}” is done").replace("{title}", d.phase_title || d.phase_id);
+        text = "Look at what it produced, then continue. The tests passed on your computer.";
+        const files = [...(d.created || []), ...(d.changed || [])];
+        extra = `${files.length ? `<details class="goal-next-files"><summary>${esc(UI.translate("{n} files written or changed").replace("{n}", files.length))}</summary>
+          <ul class="mono">${files.slice(0, 20).map((file) => `<li>${esc(file)}</li>`).join("")}</ul></details>` : ""}
+          ${d.next?.length ? `<p class="muted">${T("Next stage")}: <span class="mono">${esc(d.next.join(", "))}</span></p>` : ""}`;
+        buttons = [button("Looks good, continue", via('[data-grun-act="resume"]'), true),
+          button("Stop here", via('[data-grun-act="cancel"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && run.detail.unfinished) {
+        // It asked nothing, it just has not finished: say that, not "something it cannot decide".
+        const role = roleLabel(goal, run.detail.asked_role);
+        title = UI.translate("{role} has not finished yet").replace("{role}", role);
+        // Sent on by itself and still not done: the same round again would only repeat.
+        const stuck = run.detail.auto > 0 && has("revise");
+        const small = run.detail.can_split !== false;
+        text = stuck && !small
+          ? "This is already a small piece of a split stage, so ccc-mcp does not split it again by itself."
+          : "It asked you nothing: part of the work is still unwritten. This is not a test or a review failing.";
+        const again = run.detail.auto ? ["ccc-mcp already sent it on by itself {n} times and it is still not done.", run.detail.auto]
+          : run.detail.times > 1 ? ["It has reported this {n} times in a row.", run.detail.times] : null;
+        extra = (again ? `<p class="goal-next-fact">${esc(UI.translate(again[0]).replace("{n}", again[1]))}</p>` : "")
+          + (run.split?.error ? `<p class="goal-inline-error" role="alert">${T("The stage could not be split by itself.")} <span data-no-i18n>${esc(run.split.error)}</span></p>` : "")
+          + flaggedHtml(run.detail);
+        explain = true;
+        const asIs = (primary) => button("Test and review what is done", via('[data-grun-act="take-as-is"]'), primary);
+        const answer = `<button class="btn quiet" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Answer {role}").replace("{role}", role))}</button>`;
+        buttons = !stuck ? [button("Let it keep writing", 'data-next-assume', true), asIs(false), answer]
+          : [button(small ? "Split into smaller stages" : "Split it again", via('[data-grun-act="revise"]'), small), asIs(!small),
+            ...(has("switch_tools") ? [button("Change AI tool", via('[data-grun-act="switch-tools"]'), false)] : []),
+            answer];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && run.detail.asked_role) {
+        const role = roleLabel(goal, run.detail.asked_role);
+        title = UI.translate("{role} flagged something it could not settle").replace("{role}", role);
+        text = "Answer it, or let it carry on with its own assumptions. Either way the same stage continues.";
+        extra = flaggedHtml(run.detail);
+        explain = true;
+        buttons = [
+          `<button class="btn primary" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Answer {role}").replace("{role}", role))}</button>`,
+          button("Let it use its own assumptions", 'data-next-assume', false),
+        ];
+        // A developer that keeps saying "not done" would be asked again and again: this is the way out.
+        if (["RD", "SD/RD"].includes(run.detail.asked_role)) {
+          buttons.push(button("Test and review what is done", via('[data-grun-act="take-as-is"]'), false));
+        }
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "PLAN_REVIEW_NEEDED" && run.detail.asked_role) {
+        const role = roleLabel(goal, run.detail.asked_role);
+        title = UI.translate("{role} has questions before it can plan").replace("{role}", role);
+        text = "Answer what you can, or go on without answering: what has no approved answer stays blocked.";
+        extra = flaggedHtml(run.detail);
+        buttons = [
+          `<button class="btn primary" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Answer {role}").replace("{role}", role))}</button>`,
+          button("Go on without answering", via('[data-grun-act="take-as-is"]'), false),
+        ];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "COMMENT_REVIEW_NEEDED") {
+        const files = run.detail.files || [];
+        title = "The developer finished, but a person has to look at some files";
+        const gone = run.detail.removed || [];
+        text = gone.length
+          ? "Some comments that were there are gone. Look before it goes on. Nothing failed."
+          : "ccc-mcp checks that comments were kept in Python and Go files. Changes to other existing files wait for you. Nothing failed.";
+        extra = `${files.length ? `<ul class="goal-next-list mono" data-no-i18n>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ul>` : ""}
+          ${gone.length ? `<p class="goal-next-fact">${T("Comments that are gone")}</p><ul class="goal-next-list" data-no-i18n>${gone.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}
+          <p class="muted">${T("Look at the change in your project. If it is right, accept it: the developer's result is kept and the phase goes on. If it is wrong, restore the file (git checkout -- file) and redo the step.")}</p>`;
+        buttons = [button("I looked at the files: continue", via('[data-grun-act="accept-files"]'), true),
+          button("Redo the step without changing existing files", via('[data-grun-act="resume"]'), false),
+          button("Stop here", via('[data-grun-act="cancel"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "ATTEMPTS_EXHAUSTED") {
+        const d = run.detail;
+        title = UI.translate("This stage tried {n} times and has not passed").replace("{n}", d.tries || "?");
+        text = "Nothing is lost and nothing more runs by itself. Press the green button to let the team try again with a fresh set of tries; you do not need to type anything.";
+        extra = `${d.failing_lines?.length ? `<pre class="goal-next-said mono" data-no-i18n>${esc(d.failing_lines.join("\n"))}</pre>` : ""}
+          ${d.objections?.length ? `<p class="goal-next-fact">${T("What the reviewer objected to")}</p><ul class="goal-next-list" data-no-i18n>${d.objections.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}
+          ${d.said || d.next_action || d.risks?.length ? flaggedHtml(d) : ""}`;
+        buttons = [button("Let it try again", 'data-next-assume', true),
+          button("Tell it what to do", via('[data-grun-act="resume"]'), false),
+          button("Ask for a new plan", via('[data-grun-act="revise"]'), false)];
+        shown = 2;
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "PM_NEEDS_HUMAN") {
+        const d = run.detail;
+        title = "The tests could not pass, and the Delivery PM found no safe fix";
+        text = "Press the green button. You do not need to type anything: the team decides whether the code or the test is wrong and fixes it. If you already changed files yourself, the test is run first and a pass goes straight on.";
+        extra = `${d.test_command?.length ? `<p class="goal-next-fact">${T("Test command")}: <code class="mono">${esc(d.test_command.join(" "))}</code></p>` : ""}
+          ${d.failing_lines?.length ? `<pre class="goal-next-said mono" data-no-i18n>${esc(d.failing_lines.join("\n"))}</pre>` : ""}
+          ${d.why ? `<p class="goal-next-fact" data-no-i18n>${esc(d.why)}</p>` : ""}`;
+        buttons = [
+          button("Let the team fix it", "data-next-fix", true),
+          button("Tell the team what to do", via('[data-grun-act="resume"]'), false),
+          button("Change the test command", 'data-next-nav="overview"', false),
+          button("Ask for a new plan", via('[data-grun-act="revise"]'), false),
+        ];
+        shown = 2;
+      } else if (run.reason === "PHASE_AWAITING_ACCEPTANCE") {
+        const d = run.detail || {};
+        title = "A stage is done and waits for your confirmation";
+        text = d.tested
+          ? "The tests passed on your computer and its reviewers passed it. Some criteria only you can judge."
+          : "Its reviewers passed it. No code test was run for this stage, so you decide whether it is good enough.";
+        extra = d.finished ? finishedHtml(goal, d)
+          : d.criteria?.length ? `<p class="muted">${T("You decide")}: <span class="mono">${esc(d.criteria.join(", "))}</span></p>` : "";
+        buttons = [button("Review and accept", via('[data-phase-act="accept"]'), true),
+          button("Ask the Delivery PM for a revised plan", via('[data-grun-act="revise"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && TOOL_STOPS.includes(run.detail?.phase_reason)) {
+        // The work was not judged here: an AI tool failed. Pressing the team's button again would loop.
+        const d = run.detail;
+        const pm = d.phase_reason.startsWith("PM_");
+        title = d.phase_reason === "PM_QUOTA" ? "The Delivery PM's tool has no usage left"
+          : pm ? "The Delivery PM could not run"
+          : d.phase_reason === "QUOTA_EXHAUSTED" ? "An AI tool has no usage left" : "An AI tool could not do its step";
+        text = pm
+          ? "The Delivery PM has to read the result before the team can go on, and its tool failed. A common reason is that its usage ran out. Change its tool, or wait and try again. Nothing is lost."
+          : "A step did not run because its tool failed. A common reason is that its usage ran out. Change the tool, or wait and try again. Nothing is lost.";
+        const names = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
+        extra = (pm && run.pm_tool?.provider ? `<p class="goal-next-fact">${esc(UI.translate("The Delivery PM now uses {tool}.").replace("{tool}", names[run.pm_tool.provider] || run.pm_tool.provider))}</p>` : "")
+          + (d.error ? `<p class="muted mono" data-no-i18n>${esc(d.error)}</p>` : "");
+        const saved = d.tools_changed || !has("switch_tools");
+        buttons = [...(has("switch_tools") ? [button("Change AI tool", via('[data-grun-act="switch-tools"]'), !saved)] : []),
+          button(d.tools_changed ? "Try again with the new settings" : "Try again without changing", via('[data-grun-act="resume"]'), saved)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.gate) {
+        const gate = run.detail.gate;
+        const reviewer = roleLabel(goal, gate.role) || gate.role;
+        title = UI.translate("{role} asked for changes").replace("{role}", reviewer);
+        text = "The reviewer did not pass the work. Press the button and the team fixes it: the Delivery PM reads the findings and the writer redoes the work.";
+        extra = gate.findings?.length ? `<ul class="goal-next-list" data-no-i18n>${gate.findings.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "";
+        buttons = [button("Let the team fix it", 'data-next-assume', true),
+          button("Add my own instruction", via('[data-grun-act="resume"]'), false),
+          button("Ask for a new plan", via('[data-grun-act="revise"]'), false)];
+      } else if (run.reason === "CHATGPT_HANDOFF") {
+        const h = run.chatgpt_handoff;
+        const team = (h && goal.role_settings.phase_teams?.[h.phase_id]) || [];
+        const phaseRun = h ? (runs || []).find((item) => item.id === run.phases.find((p) => p.id === h.phase_id)?.phase_run_id) : null;
+        const exec = phaseRun?.executions?.find((item) => item.id === h.execution_id);
+        const found = team.findIndex((member) => member.id === h?.role);
+        const at = Number.isInteger(exec?.flow_step) ? exec.flow_step : found;
+        const providerOf = (member) => selectedTool(goal.role_settings.roles[member.id]) || member.provider;
+        const mine = team[at] ? roleName(team[at]) : h?.role;
+        title = mine ? UI.translate("Your turn: ChatGPT does the {role} step").replace("{role}", mine) : "Your turn: continue this step in ChatGPT";
+        text = "Copy the prompt, paste it into ChatGPT, and this page carries on by itself when ChatGPT answers.";
+        if (team.length && at >= 0) {
+          steps = at;
+          extra = `<ol class="goal-next-steps goal-next-team" aria-label="${T("This stage's team")}">${team.map((member, index) => {
+            const state = index < at ? "is-done" : index === at ? "is-now" : "is-todo";
+            const label = index < at ? "Finished" : index === at ? "Current step" : "To do";
+            return `<li class="${state}"${index === at ? ' aria-current="step"' : ""}><span class="team-mark" aria-hidden="true">${index < at ? "\u2713" : index + 1}</span>`
+              + `<span class="team-name" data-no-i18n>${esc(roleName(member))}</span>`
+              + `${providerOf(member) === "chatgpt" ? '<small class="team-via" data-no-i18n>ChatGPT</small>' : ""}`
+              + `<small class="team-state">${T(label)}</small></li>`;
+          }).join("")}</ol>`;
+          steps = null;       // the list above is the whole stepper
+        }
+        // Say why there is pasting at all, and what ends it.
+        const tools = ["codex", "claude"].filter((name) => goal.role_settings.tools?.[name]);
+        extra += `<p class="goal-next-fact">${T("Why you have to paste: ccc-mcp cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex or Claude Code on this computer.")}</p>`;
+        if (!tools.length) extra += `<p class="muted">${T("Neither Codex nor Claude Code was found on this computer. Install one on the Settings page to run automatically.")}</p>`;
+        const switches = [...tools.map((name) => [name, name === "codex" ? "Full auto with Codex" : "Full auto with Claude Code"]),
+          ...(tools.length > 1 ? [["mixed", "Full auto (mix Codex and Claude Code)"]] : [])];
+        // A tool on this computer was saved for the waiting role: running it is a press of its own.
+        const given = (run.run_roles || []).find((item) => item.id === h?.role);
+        const rerun = has("switch_tools") && given && given.provider !== "chatgpt";
+        buttons = [...(rerun ? [button("Run this step with the new tool", via('[data-grun-act="run-handoff"]'), true)] : []),
+          button("Copy ChatGPT handoff prompt", 'id="goal-next-copy"', !rerun),
+          ...(has("automate") ? switches.map(([name, label]) => button(label, via(`[data-grun-act="automate"][data-tool="${name}"]`), false)) : [])];
+      } else if (has("accept")) {
+        title = "Your decision is needed";
+        text = "Everything the computer can check has passed. Some criteria only you can judge.";
+        buttons = [button("Review and accept the result", via('[data-grun-act="accept"]'), true)];
+      } else if (run.reason === "PRE_IMPLEMENTATION_REVIEW" && has("resume") && sendBackRole(goal, runs)) {
+        const role = sendBackRole(goal, runs);
+        title = "A reviewer sent the work back";
+        text = "Nothing was changed in your files. Reply to the reviewer and the same phase carries on.";
+        buttons = [
+          `<button class="btn primary" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Reply and send back to {role}").replace("{role}", role))}</button>`,
+          button("Change the plan instead", via('[data-grun-act="revise"]'), false),
+        ];
+      } else if (run.reason === "PRE_IMPLEMENTATION_REVIEW" || run.reason === "PLAN_REVISION_NEEDED" || run.reason === "FINAL_VERIFICATION_FAILED") {
+        title = "The plan needs a change";
+        text = run.reason === "PRE_IMPLEMENTATION_REVIEW"
+          ? "A reviewer sent the plan back before any code was written. Nothing was changed in your files."
+          : "The run cannot finish with the approved plan as it is.";
+        buttons = [button("Ask the Delivery PM for a revised plan", via('[data-grun-act="revise"]'), true)];
+        steps = 0;
+      } else {
+        title = "The run is waiting for you";
+        text = run.reason_text || "";
+        // Never "deal with it" without saying what "it" is.
+        if (run.detail?.phase_message) extra = `<p class="goal-next-fact">${T(run.detail.phase_message)}</p>`;
+        buttons = has("resume") ? [button("Resume the run", via('[data-grun-act="resume"]'), true)] : [];
+      }
+    } else if (run.status === "PAUSED") {
+      tone = "attention"; title = "Paused"; text = "Nothing runs until you resume.";
+      buttons = has("resume") ? [button("Resume the run", via('[data-grun-act="resume"]'), true)] : [];
+    } else if (run.status === "PASSED") {
+      tone = "done"; title = "Done: the goal passed";
+      const phases = goal.plan?.plan?.phases || [];
+      if (phases.length && phases.every((phase) => phase.workflow === "spec"
+          && !(phase.acceptance || []).some((item) => item.verify?.kind === "host_test"))) {
+        // A document is the end of this goal, not of the project: say where it is and how to build from it.
+        text = "The document is written into your project folder (docs/). Nothing was built yet: a document is not code.";
+        extra = `<p class="goal-next-fact">${T("To build it, start a new task from the Tasks page. The language the document names is set up for you.")}</p>`;
+        buttons = [`<button class="btn primary" type="button" data-next-build="${esc(goal.id)}" data-no-i18n>${T("Build from this document")}</button>`];
+      } else {
+        text = "Every phase passed and the whole project passed its test.";
+      }
+    } else {
+      tone = "stopped";
+      title = run.status === "CANCELLED" ? "You stopped this goal" : "The run stopped";
+      text = "Try again copies the plan and your tool choices into a new draft. You confirm it once.";
+      buttons = [button(goal.restart_draft_id ? "Open the retry" : "Try again", via('[data-grun-act="restart"]'), true)];
+      if (has("continue_rest")) {
+        // Stopped part way: the stages that passed are kept, and the rest goes on in a new draft.
+        const passed = (run.phases || []).filter((phase) => phase.state === "PASSED").length;
+        const spent = run.status === "EXHAUSTED";
+        title = spent ? "The goal used up its budget part way" : "The goal stopped part way";
+        text = "Nothing that passed is lost. You can carry on with the stages that are left: they go into a new draft, you approve it once, and the passed stages are not run again.";
+        extra = `<p class="goal-next-fact">${esc(UI.translate("{n} of {m} stages passed").replace("{n}", passed).replace("{m}", (run.phases || []).length))}</p>`;
+        buttons = [button("Continue with the stages that are left", via('[data-grun-act="restart-rest"]'), true),
+          button("Start over instead", via('[data-grun-act="restart"]'), false)];
+      }
+    }
+    // Which AI does the work can be changed at any stop, not only by starting over.
+    if (run.status !== "PASSED" && has("switch_tools") && run.reason !== "CHATGPT_HANDOFF" && run.run_roles?.length && !live
+        && !TOOL_STOPS.includes(run.detail?.phase_reason) && !(run.detail?.unfinished && run.detail.auto > 0)) {
+      buttons.push(button("Change AI tool", via('[data-grun-act="switch-tools"]'), false));
+    }
+    // Tools saved on a stage that was not finished: trying again is the person's next press, not saving's.
+    if (run.detail?.tools_changed && run.detail.unfinished && run.detail.auto > 0 && run.status === "WAITING_USER" && has("resume") && !live) {
+      buttons = [button("Try again with the new settings", "data-next-assume", true),
+        ...buttons.map((item) => item.replace('class="btn primary"', 'class="btn quiet"'))];
+    }
+    // Passing the current problems is offered on the card itself, not only beside it. It does what "test and
+    // review what is done" did and keeps the problems on the list, so it takes that button's place.
+    if (run.can_defer?.ok && !live) {
+      const asIs = buttons.findIndex((item) => item.includes('data-grun-act="take-as-is"'));
+      const main = asIs >= 0 && buttons[asIs].includes('class="btn primary"');
+      const pass = `<button class="btn ${main ? "primary" : "quiet"}" type="button" data-solve-defer${disabled}>${esc(UI.translate("Pass these problems and go on ({n})").replace("{n}", run.can_defer.count))}</button>`;
+      if (asIs >= 0) buttons.splice(asIs, 1, pass);
+      else buttons.push(pass);
+    }
+    // Fewer choices in sight: the rest stay one click away, each saying when it is the right one.
+    const other = shown ? buttons.splice(shown) : [];
+    const whenToUse = (item) => item.includes('data-next-nav="overview"') ? "Use when the test command itself is wrong, for example a code test on a stage that only writes documents."
+      : item.includes('data-grun-act="revise"') ? "Use when this stage itself should be different."
+      : item.includes('data-grun-act="switch-tools"') ? "Use when you want another AI to do it." : "";
+    const effect = (item) => item.includes("data-next-assume")
+        ? (run.detail?.unfinished ? "Nothing to type: the AI carries on and finishes what is left. Choose this if you are not sure."
+          : "Nothing to type: the AI makes its own choice and carries on.")
+      : item.includes("data-solve-defer") || item.includes('data-grun-act="take-as-is"')
+        ? "The items above are left for later; what is written is tested and reviewed now."
+      : item.includes('data-grun-act="resume"') ? "Use this when you want to say how it should be done."
+      : item.includes('data-grun-act="switch-tools"') ? "Use this to try another AI when this one keeps failing to finish."
+      : item.includes('data-grun-act="revise"') ? "The Delivery PM writes a new plan; you approve it before anything runs." : "";
+    const effects = !explain ? "" : buttons.map((item) => {
+      const label = />([^<]+)<\/button>/.exec(item)?.[1];
+      return label && effect(item) ? `<li><strong>${label}</strong>：${T(effect(item))}</li>` : "";
+    }).join("");
+    // Where a card has much to read, it says which button to press: written here from the green button
+    // itself, so it can never name a different one.
+    const green = buttons.find((item) => item.includes('class="btn primary"'));
+    const greenLabel = />([^<]+)<\/button>/.exec(green || "")?.[1];
+    const recommended = run.status === "WAITING_USER" && run.plain && greenLabel
+      ? `<p class="goal-next-recommend">${T("Not sure? Press the green button:")} <strong>${greenLabel}</strong></p>` : "";
+    // The same thing in everyday words first; the team's own words stay one click away.
+    const plain = !live && run.status === "WAITING_USER" ? run.plain : null;
+    if (plain && extra) {
+      if (plain.status === "ok") {
+        const mark = { must: "❗", important: "❗", info: "ℹ️", no_action: "⚪" };
+        const items = plain.items.map((item) => item.level === "must" || item.level === "important"
+          ? `<li class="is-${esc(item.level)}"><strong data-no-i18n>${mark[item.level]} ${esc(item.title)}</strong>
+              <span>${T("What it means")}：<span data-no-i18n>${esc(item.effect)}</span></span>
+              <span>${T("What to do")}：<span data-no-i18n>${esc(item.action)}</span></span></li>`
+          : `<li class="is-${esc(item.level)}" data-no-i18n>${mark[item.level] || ""} <strong>${esc(item.title)}</strong>：${esc(item.action || item.effect)}</li>`).join("");
+        extra = `<div class="goal-plain"><p class="goal-plain-summary" data-no-i18n>${esc(plain.summary)}</p><ul>${items}</ul></div>
+          <details class="goal-plain-original" data-key="goal-next-original"><summary>${T("The engineer's version (the original words)")}</summary>${extra}</details>`;
+      } else if (plain.status === "failed") {
+        extra = `<p class="muted">${T("A plain version could not be written this time. The original is below.")} <button class="btn small quiet" type="button" data-plain-retry>${T("Try again")}</button></p>${extra}`;
+      } else {
+        extra = `<p class="goal-plain-wait" role="status">${T("Writing a plain-language version… the original is below meanwhile.")}</p>${extra}`;
+      }
+    }
+    // One step from the card to what the team actually said, for the stage this is about.
+    const started = (run.phases || []).filter((phase) => phase.task_id);
+    // While it runs, that is the stage being worked on: the record of an earlier stop still names its own stage.
+    const about = (run.status === "RUNNING" && (started.find((phase) => phase.working) || started.find((phase) => phase.state === "RUNNING")))
+      || started.find((phase) => phase.phase_run_id === run.detail?.phase_run_id || phase.id === run.detail?.phase_id)
+      || started[started.length - 1];
+    const talk = about ? `<p class="goal-next-fact"><a class="goal-next-talk" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(about.task_id)}">${esc(UI.translate("Open the conversation of stage {id}").replace("{id}", about.id))}</a></p>` : "";
+    const labels = ["The Delivery PM writes the new plan", "You approve that exact version", "You resume the run"];
+    const stepper = steps === null ? "" : `<ol class="goal-next-steps" aria-label="${T("Steps")}">${labels.map((label, index) =>
+      `<li class="${index < steps ? "is-done" : index === steps ? "is-now" : ""}"${index === steps ? ' aria-current="step"' : ""}>${T(label)}</li>`).join("")}</ol>`;
+    const state = {
+      working: ["running", "Running now"], stuck: ["stopped", "Not running: it stopped moving"],
+      attention: ["idle", "Not running: waiting for you"],
+      accent: ["idle", "Not running: waiting for you"], stopped: ["stopped", "Stopped"], done: ["done", "Finished"],
+    }[tone];
+    const issues = issuesHtml(goal, run);
+    return `<div class="goal-next-wrap${issues ? " has-issues" : ""}"><section class="goal-next is-${tone}${steps === null ? "" : " goal-revision-card"}" aria-labelledby="goal-next-title">
+      <div class="goal-next-main">
+        <p class="goal-next-state is-${state[0]}"><span class="goal-next-dot" aria-hidden="true"></span>${T(state[1])}</p>
+        <h2 id="goal-next-title" tabindex="-1">${T(title)}</h2>
+        ${lead || (text ? `<p>${T(text)}</p>` : "")}${extra}${talk}${stepper}
+        ${since ? `<p class="goal-next-elapsed"><span class="goal-next-pulse" aria-hidden="true"></span>${T("Running for")} <time data-since="${esc(since)}"></time></p>` : ""}
+      </div>
+      ${buttons.length ? `<div class="goal-next-actions">${recommended}${buttons.join("")}</div>` : ""}
+      ${effects ? `<div class="goal-next-effects"><p>${T("What each button does")}</p><ul>${effects}</ul></div>` : ""}
+      ${other.length ? `<details class="goal-next-other" data-key="goal-next-other"><summary>${T("Other ways")}</summary>${other.map((item) => `<div class="goal-next-other-row">${item}${whenToUse(item) ? `<small class="muted">${T(whenToUse(item))}</small>` : ""}</div>`).join("")}</details>` : ""}
+    </section>${issues}</div>${run.id ? `<section class="goal-usage" data-key="goal-usage" data-morph-skip></section>` : ""}`;
+  }
+
+  // Asking to confirm each stage is on unless the person turns it off.
+  const confirmEachChecked = () => document.getElementById("goal-confirm-each")?.checked ?? true;
+  function confirmEachHtml() {
+    return `<label class="goal-confirm-each"><input type="checkbox" id="goal-confirm-each" checked>
+      <span>${T("Ask me to confirm after each stage")}</span>
+      <small class="muted">${T("Recommended: the run stops after every stage so you can look at the result before it goes on.")}</small></label>`;
+  }
+
   function statePill(state) {
     const [tone, label] = STATE[state] || ["neutral", state];
     return `<span class="pill ${tone}">${T(label)}</span>`;
@@ -281,18 +994,22 @@ window.cccGoals = function (ctx) {
     if (goal.state !== "AWAITING_APPROVAL" || goal.goal_run) return "";
     const copied = goal.restarted_from && goal.current_version === 1;
     const findings = copied ? goal.restarted_from.review?.findings || [] : [];
+    const canStart = setupChecks(goal).every((check) => check.done);
     return `<section class="goal-actions goal-launch goal-review" aria-labelledby="goal-review-heading">
       <h2 id="goal-review-heading" tabindex="-1">${T(copied ? "Review the restart plan" : "Review and approve the plan")}</h2>
-      <p>${T(copied ? "The previous plan was copied into a new draft. You can revise it before approving."
+      <p>${T(copied ? "This is a retry. The request, the plan and the tool choices were copied from the run that stopped. If nothing needs to change, approve and start below."
         : "Review what the goal will deliver. Approving takes you to the setup and start controls.")}</p>
       ${findings.length ? `<div class="run-review-finding">
         <strong>${T("Why the previous run stopped")}</strong>${listHtml(findings)}
       </div>` : ""}
+      ${startProblems(goal).length ? problemsHtml(goal, busy) : ""}
       <div class="goal-buttons">
         <button class="btn" id="goal-review-plan" type="button">${T("View plan")}</button>
         ${copied ? `<button class="btn ${findings.length ? "primary" : ""}" id="goal-open-revision" type="button">${T("Request a revision")}</button>` : ""}
-        <button class="btn ${findings.length ? "" : "primary"}" id="goal-approve" type="button"${busy ? " disabled" : ""}>${T("Approve this plan")}</button>
+        <button class="btn ${findings.length || canStart ? "" : "primary"}" id="goal-approve" type="button"${busy ? " disabled" : ""}>${T(canStart ? "Approve only" : "Approve this plan")}</button>
+        ${canStart ? `<button class="btn ${findings.length ? "" : "primary"}" id="goal-approve-start" type="button"${busy ? " disabled" : ""}>${T("Approve and start")}</button>` : ""}
       </div>
+      ${canStart ? `${confirmEachHtml()}<p class="muted">${T("Approve and start confirms this exact plan once, then begins the run. Everything it needs is already set.")}</p>` : ""}
     </section>`;
   }
 
@@ -360,7 +1077,7 @@ window.cccGoals = function (ctx) {
           <div><h3>${T("Assumptions")}</h3>${listHtml(body.assumptions)}</div>
           <div><h3>${T("Risks")}</h3>${listHtml(body.risks)}</div>
         </div>
-        <p class="goal-budget muted">${T("Limits when a phase runs")}: ${esc(body.budget.max_attempts_per_phase)} ${T("tries per phase")}, ${esc(body.budget.max_agent_dispatches)} ${T("agent runs")}, ${esc(body.budget.max_wall_clock_minutes)} ${T("minutes")}. ${T("The program enforces these limits; a plan cannot switch them off.")}</p>
+        <p class="goal-budget muted">${T("Limits when a phase runs")}: ${esc(body.budget.max_attempts_per_phase)} ${T("tries per phase")}${body.budget.max_agent_dispatches ? `, ${esc(body.budget.max_agent_dispatches)} ${T("agent runs")}` : `, ${T("no limit on agent runs")}`}${body.budget.max_wall_clock_minutes ? `, ${esc(body.budget.max_wall_clock_minutes)} ${T("minutes")}` : `, ${T("no limit on minutes")}`}. ${T("The program enforces these limits; a plan cannot switch them off.")}</p>
       </section>`;
   }
 
@@ -426,11 +1143,27 @@ window.cccGoals = function (ctx) {
       <dl>${rows.map(([k, v]) => `<dt>${T(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl></details>`;
   }
 
+  // A piece of work that is not working can be deleted (hidden, history kept); one that is must be stopped first.
+  const REMOVABLE_GOAL = ["DRAFT", "AWAITING_APPROVAL", "READY", "PASSED", "EXHAUSTED", "FAILED", "CANCELLED"];
+  function deleteHtml(goal, busy) {
+    if (REMOVABLE_GOAL.includes(goal.state)) {
+      return `<div class="goal-buttons end goal-delete-row"><button class="btn danger small" id="goal-delete" type="button"${busy ? " disabled" : ""}>${T("Delete this work")}</button></div>`;
+    }
+    return `<p class="muted goal-delete-row">${T("To delete this work, stop it first.")}</p>`;
+  }
+
+  function planDetailsHtml(goal, busy) {
+    return `<details class="goal-page-details" id="goal-plan-details"${goal.state === "AWAITING_APPROVAL" && !goal.restarted_from && !goal.goal_run ? " open" : ""}>
+      <summary>${T("Plan and phase details")}</summary>${planHtml(goal.plan, goal, busy)}
+      ${goal.state === "AWAITING_APPROVAL" && !goal.goal_run
+        ? `<div class="goal-buttons"><button id="goal-return-to-review" class="btn" type="button">${T("Back to plan approval")}</button></div>` : ""}
+    </details>`;
+  }
+
   function actionsHtml(goal, busy) {
     if (goal.state === "CANCELLED") return "";
     const planning = Boolean(goal.live_run);
     const hasPlan = Boolean(goal.plan);
-    const needsApproval = hasPlan && goal.approved_version !== goal.plan.version;
     const working = Boolean(goal.goal_run);                  // a goal run exists: it owns what happens next
     const revision = working ? "" : `<div class="goal-revision">
       <label for="goal-change">${T("Ask for changes")}</label>
@@ -444,16 +1177,17 @@ window.cccGoals = function (ctx) {
         ${!planning && hasPlan ? `
             ${goal.state === "READY"
               ? `<details id="goal-revision"><summary>${T("Revise the approved plan")}</summary>${revision}</details>` : revision}
-            ${working && needsApproval ? `<div class="goal-buttons"><button class="btn primary" id="goal-approve" type="button"${busy ? " disabled" : ""}>${T("Approve this plan")}</button></div>` : ""}
           ` : ""}
-        <div class="goal-buttons end"><button class="btn danger small" id="goal-cancel" type="button">${T("Cancel goal")}</button></div>
+        ${working && ["RUNNING", "VERIFYING"].includes(goal.goal_run.status) ? "" : `<div class="goal-buttons end"><button class="btn danger small" id="goal-cancel" type="button">${T("Cancel goal")}</button></div>`}
       </section>`;
   }
 
   function signature(goal, runs) {
     return JSON.stringify([goal.state, goal.current_version, goal.events.length, goal.restart_draft_id, goalRunUi.signature(goal),
       goal.live_run && goal.live_run.status, goal.approved_version, goal.role_settings,
-      (goal.phase_runs || []).map((r) => [r.id, r.status]), phasesUi.signature(runs || [])]);
+      (goal.phase_runs || []).map((r) => [r.id, r.status]), phasesUi.signature(runs || []),
+      // the plain version arrives later than the stop it rewords
+      goal.goal_run?.plain && [goal.goal_run.plain.status, goal.goal_run.plain.key]]);
   }
 
   async function renderGoalDetail() {
@@ -482,28 +1216,42 @@ window.cccGoals = function (ctx) {
         ${journeyHtml(goal)}
         ${reviewHtml(goal, busy)}
         ${executionHtml(goal, busy, feedback)}
+        ${nextHtml(goal, runs, busy)}
         ${goal.goal_run ? goalRunUi.panelHtml(goal.goal_run, goal, runs) : ""}
-        ${goal.approval ? `<details class="goal-page-details" id="goal-approval-record">
-          <summary id="goal-approval-record-heading">${T("Plan approval")}</summary>
-          <p>${T("You approved version")} ${esc(goal.approval.plan_version)} · ${whenHtml(goal.approval.created)}</p>
-        </details>` : ""}
-        ${setupRecordHtml(goal, busy)}
+        ${goal.goal_run ? "" : setupRecordHtml(goal, busy)}
         ${goal.plan && !goal.live_run && !goal.goal_run && goal.state !== "CANCELLED"
           ? `<details class="goal-page-details" id="goal-planner-details"><summary>${T("Delivery PM settings")}</summary>${plannerHtml(goal, busy)}</details>`
           : plannerHtml(goal, busy)}
-        ${goal.plan ? `<details class="goal-page-details" id="goal-plan-details"${goal.state === "AWAITING_APPROVAL" ? " open" : ""}>
-          <summary>${T("Plan and phase details")}</summary>${planHtml(goal.plan, goal, busy)}
-          ${goal.state === "AWAITING_APPROVAL" && !goal.goal_run
-            ? `<div class="goal-buttons"><button id="goal-return-to-review" class="btn" type="button">${T("Back to plan approval")}</button></div>` : ""}
-        </details>` : ""}
-        <details class="goal-page-details" id="goal-history"><summary>${T("Request and activity")}</summary>
-          <section class="chat-thread goal-thread" aria-label="${T("Conversation")}">${goal.events.map(eventHtml).join("")}</section>
+        ${goal.plan && !goal.goal_run ? planDetailsHtml(goal, busy) : ""}
+        ${goal.goal_run ? "" : actionsHtml(goal, busy)}
+        <details class="goal-page-details" id="goal-more"><summary>${T("More details")}</summary>
+          ${goal.goal_run ? `${goal.approval ? `<details class="goal-page-details" id="goal-approval-record">
+            <summary id="goal-approval-record-heading">${T("Plan approval")}</summary>
+            <p>${T("You approved version")} ${esc(goal.approval.plan_version)} · ${whenHtml(goal.approval.created)}</p>
+          </details>` : ""}
+          ${roleToolsHtml(goal, busy, true)}
+          ${goal.plan ? planDetailsHtml(goal, busy) : ""}
+          ${runs.length ? `<details class="goal-page-details" id="goal-phase-details"><summary>${T("What each phase did")}</summary>${runs.map(phasesUi.panelHtml).join("")}</details>` : ""}
+          ${actionsHtml(goal, busy)}` : ""}
+          <details class="goal-page-details" id="goal-history"><summary>${T("Request and activity")}</summary>
+            <section class="chat-thread goal-thread" aria-label="${T("Conversation")}">${goal.events.map(eventHtml).join("")}</section>
+          </details>
+          ${versionsHtml(goal)}
+          ${advancedHtml(goal)}
         </details>
-        ${runs.map(phasesUi.panelHtml).join("")}
-        ${actionsHtml(goal, busy)}
-        ${versionsHtml(goal)}
-        ${advancedHtml(goal)}
+        ${deleteHtml(goal, busy)}
       `;
+    // The "running for" clock counts on this page, so it moves even when the server has nothing new.
+    const tick = () => {
+      document.querySelectorAll("time[data-since]").forEach((el) => {
+        const total = Math.max(0, Math.floor((Date.now() - Date.parse(el.dataset.since)) / 1000));
+        const [h, m, sec] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60];
+        el.textContent = UI.translate(h ? "{h} h {m} min" : m ? "{m} min {s} s" : "{s} s")
+          .replace("{h}", h).replace("{m}", m).replace("{s}", sec);
+      });
+    };
+    const runClock = () => { if (stale(gen)) return; tick(); setTimeout(runClock, 1000); };
+    runClock();
     // The first paint builds the page; every later one patches it in place, so what the person is
     // typing, reading or has open stays exactly as it is.
     let painted = false;
@@ -528,6 +1276,7 @@ window.cccGoals = function (ctx) {
         painted = true;
       }
       bind();
+      tick();
     };
 
     const reload = async () => {
@@ -553,6 +1302,7 @@ window.cccGoals = function (ctx) {
         if (details) details.open = true;
       }
       const target = document.getElementById(id);
+      for (let node = target?.closest("details"); node; node = node.parentElement?.closest("details")) node.open = true;
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "start" });
     };
@@ -586,11 +1336,36 @@ window.cccGoals = function (ctx) {
       }
     };
 
+    function bindIssues() {
+      const box = document.querySelector(".goal-issues");
+      const run = goal.goal_run;
+      if (!box || !run || !box.querySelector("[data-solve-drop]")) return;   // nothing open, nothing to pass
+      const url = (action) => `/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/${action}`;
+      bindBox(box, run.id, run.issues || [], draw, async (answers) => {
+        const done = await api(url("solve"), { method: "POST", body: { answers } });
+        toast(done.sent === "plan" ? "Asked the Delivery PM to add the work. Approve the new plan when it is ready." : "Sent. The developer is working on them.");
+        await reload();
+      });
+      document.querySelectorAll("[data-solve-defer]").forEach((defer) => { defer.onclick = () => showModal({
+        title: "Pass the current problems for now",
+        body: "The stage goes on without them. They are moved to “Problems to be solved later” for you to solve when you want. The tests still have to pass.",
+        confirmLabel: "Pass for now",
+        onSubmit: async () => {
+          await api(url("defer"), { method: "POST", body: {} });
+          toast("Passed. They are on the list to be solved later.");
+          await reload();
+        },
+      }); });
+    }
+
     function bind() {
+      bindIssues();
       const on = (id, handler) => { const el = document.getElementById(id); if (el) el.onclick = handler; };
       const sheet = document.getElementById("sheet");
       phasesUi.bind(sheet, { project, reload, runs, focusSection });
-      goalRunUi.bind(sheet, { goal, project, reload, focusSection, assisted: chatgptRoles(goal).length > 0 });
+      goalRunUi.bind(sheet, { goal, project, reload, focusSection, assisted: chatgptRoles(goal).length > 0,
+        sendBackTo: sendBackRole(goal, runs), confirmEach: confirmEachChecked,
+        askedRole: roleLabel(goal, goal.goal_run?.detail?.asked_role) });
       sheet.querySelectorAll("[data-goal-step]").forEach((button) => {
         button.onclick = () => {
           switch (button.dataset.goalStep) {
@@ -604,7 +1379,7 @@ window.cccGoals = function (ctx) {
               break;
             case "2":
               if (goal.state === "READY" && !goal.goal_run) focusSection("goal-execution-heading");
-              else focusSection("goal-setup-record-heading", "goal-phase-tools");
+              else focusSection("goal-phase-tools-summary", "goal-phase-tools");
               break;
             case "3": focusSection(goal.goal_run ? "goal-run-heading" : "goal-execution-heading"); break;
           }
@@ -663,6 +1438,94 @@ window.cccGoals = function (ctx) {
           editModelSettings(roleName(role), settings.available_providers,
             toolRuntime(role, settings.roles[key]), (runtime) => saveTools({ roles: { [key]: runtime } }, false, true));
         };
+      });
+      sheet.querySelectorAll("[data-goal-fix-planner]").forEach((button) => {
+        button.onclick = () => saveTools({ planner: button.dataset.goalFixPlanner }, goal.state === "READY");
+      });
+      sheet.querySelectorAll("[data-goal-fix-from]").forEach((button) => {
+        button.onclick = () => saveTools({
+          roles: Object.fromEntries(startProblems(goal)
+            .filter((p) => p.code === "role_tool_missing" && p.tool === button.dataset.goalFixFrom)
+            .map((p) => [p.role, button.dataset.goalFixTo])),
+        }, goal.state === "READY");
+      });
+      sheet.querySelectorAll("[data-goal-open-revision]").forEach((button) => {
+        button.onclick = () => document.getElementById("goal-open-revision")?.click() || focusSection("goal-change", "goal-revision");
+      });
+      on("goal-approve-start", () => {
+        const { version, sha256 } = goal.plan;
+        const challenge = "APPROVE " + goal.id + " v" + version;
+        showModal({
+          title: "Approve and start",
+          body: "You approve this exact plan version and the run starts right away. The developer roles will change the project's files and the project's own test command will run on your computer. Nothing is committed, pushed or released.",
+          fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],
+          confirmLabel: "Approve and start",
+          onSubmit: async ([typed]) => {
+            if (typed !== challenge) throw new Error(UI.translate("Confirmation text did not match."));
+            await api(`${path}/approve`, { method: "POST", body: { version, sha256, confirm: typed } });
+            try {
+              await api(`${path}/run`, { method: "POST", body: { allow_chatgpt: chatgptRoles(goal).length > 0, confirm_each_phase: confirmEachChecked() } });
+              toast("The goal is running.");
+            } catch (err) {
+              toast(`${UI.translate("The plan is approved, but the run did not start:")} ${err.message}`, true);
+            }
+            if (await reload() && goal.goal_run) focusSection("goal-next-title");
+          },
+        });
+      });
+      on("goal-revision-view", () => focusSection("goal-plan-heading", "goal-plan-details"));
+      on("goal-next-copy", () => document.getElementById("goalrun-copy-handoff")?.click());
+      sheet.querySelectorAll("[data-next-build]").forEach((button) => {
+        button.onclick = () => {
+          const text = UI.translate("Build what the specification written by {goal} describes. It is in this project's docs/ folder. Read it first and follow the language and tools it names.").replace("{goal}", button.dataset.nextBuild);
+          try { sessionStorage.setItem("ccc-work-prefill", text); } catch (err) { /* the person can type it */ }
+          navTo(`/p/${encodeURIComponent(project)}/tasks`);
+        };
+      });
+      sheet.querySelectorAll("[data-next-nav]").forEach((button) => {
+        button.onclick = () => navTo(`/p/${encodeURIComponent(project)}/${button.dataset.nextNav}`);
+      });
+      showSpending(sheet, goal, project);
+      // The plain version is asked for as soon as the stop is on screen, once for each text.
+      const askPlain = (retry) => api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/plain`, { method: "POST", body: { retry } });
+      const wording = goal.goal_run?.plain;
+      if (wording?.status === "none" && !askedPlain.has(wording.key)) {
+        askedPlain.add(wording.key);
+        askPlain(false).catch(() => askedPlain.delete(wording.key));
+      }
+      sheet.querySelectorAll("[data-plain-retry]").forEach((button) => {
+        button.onclick = async () => {
+          button.disabled = true;
+          try { await askPlain(true); } catch (err) { toast(err.message, true); }
+          await reload();
+        };
+      });
+      // One press: the team is asked, in the person's name, to work the failing test out itself.
+      sheet.querySelectorAll("[data-next-fix]").forEach((button) => {
+        button.onclick = async () => {
+          if (busy) return;
+          button.disabled = true;
+          try {
+            await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/resume`, { method: "POST", body: { note: UI.translate("Decide yourself whether the code or the test is wrong, and fix it.") } });
+            toast("Continuing.");
+          } catch (err) { toast(err.message, true); }
+          await reload();
+          focusSection("goal-next-title");
+        };
+      });
+      sheet.querySelectorAll("[data-next-assume]").forEach((button) => {
+        button.onclick = async () => {
+          if (busy) return;
+          try {
+            await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/resume`, { method: "POST", body: { note: "" } });
+            toast("Continuing.");
+          } catch (err) { toast(err.message, true); }
+          await reload();
+          focusSection("goal-next-title");
+        };
+      });
+      sheet.querySelectorAll("[data-next-click]").forEach((button) => {
+        button.onclick = () => sheet.querySelector(button.dataset.nextClick)?.click();
       });
       on("goal-review-plan", () => focusSection("goal-plan-heading", "goal-plan-details"));
       on("goal-restart-to-edit", () => sheet.querySelector('[data-grun-act="restart"]')?.click());
@@ -735,6 +1598,7 @@ window.cccGoals = function (ctx) {
           if (await reload()) focusNextSetup();
         };
       }
+      on("goal-delete", () => confirmDeleteGoal(project, goal.id, goal.title, () => navTo(`/p/${encodeURIComponent(project)}/tasks`)));
       on("goal-rename", () => showModal({
         title: "Rename this work", body: "Only the name changes. The request and the plan stay as they were.",
         fields: [{ label: UI.translate("Name"), value: goal.title }], confirmLabel: "Rename",
@@ -751,9 +1615,13 @@ window.cccGoals = function (ctx) {
         const { version, sha256 } = goal.plan;
         const challenge = "APPROVE " + goal.id + " v" + version;
         const fields = [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }];
+        // A split asked for because a stage could not be finished: approving it is the one thing left to do.
+        const run = goal.goal_run;
+        const carryOn = Boolean(run?.split?.asked && run.revision && !run.revision.problems.length);
         showModal({
           title: "Approve this plan",
-          body: goal.goal_run
+          body: carryOn ? "Approve this version of the plan. The work then carries on with the small stages."
+            : goal.goal_run
             ? "Approve this version of the plan. You can start or resume work separately."
             : "Approve this version of the plan. You will then see how to prepare and start execution.",
           fields,
@@ -762,6 +1630,12 @@ window.cccGoals = function (ctx) {
             if (typed !== challenge) throw new Error(UI.translate("Confirmation text did not match."));
             await api(`${path}/approve`, { method: "POST", body: { version, sha256, confirm: typed } });
             toast("Plan approved.");
+            if (carryOn) {
+              // The plan stays approved if this fails; the page then offers to resume.
+              try {
+                await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/resume`, { method: "POST", body: { note: "" } });
+              } catch (error) { toast(error.message, true); }
+            }
             if (await reload() && !goal.goal_run) focusSection("goal-execution-heading");
           },
         });
@@ -769,7 +1643,7 @@ window.cccGoals = function (ctx) {
       on("goal-cancel", () => {
         showModal({
           title: "Cancel this work", body: "Cancelled work cannot be reopened. Its history is kept.",
-          fields: [{ label: UI.translate("Reason (optional)"), placeholder: "" }], confirmLabel: "Cancel work", danger: true,
+          fields: [{ type: "textarea", label: UI.translate("Reason (optional)"), placeholder: "" }], confirmLabel: "Cancel work", danger: true,
           onSubmit: async ([reason]) => { await api(`${path}/cancel`, { method: "POST", body: { reason } }); await reload(); },
         });
       });
@@ -783,8 +1657,10 @@ window.cccGoals = function (ctx) {
       const freshRuns = await phasesUi.load(path, fresh);
       if (stale(gen) || busy || epoch !== writeEpoch) return;
       if (signature(fresh, freshRuns) !== signature(goal, runs)) { goal = fresh; runs = freshRuns; draw(); }
+      const shown = document.querySelector(".goal-usage");
+      if (shown) showSpending(shown.parentElement, goal, goal.project_id);
     });
   }
 
-  return { renderGoalDetail };
+  return { renderGoalDetail, renderBacklog };
 };

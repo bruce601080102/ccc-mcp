@@ -19,7 +19,7 @@ from ccc_mcp.interfaces.web import create_app
 
 def test_blocker_follows_the_steps_not_the_name():
     capable = {name for name in BUILTIN_FLOWS if goal_blocker(flow_definition(name)) is None}
-    assert capable == {"classic", "standard", "full"}
+    assert capable == {"classic", "standard", "full", "spec"}      # the specification team has a developer who writes the files
     for name in ("life", "business", "content", "decision"):
         assert "has no developer step" in goal_blocker(flow_definition(name))
     custom = {"mine": {"name": "Mine", "steps": [{"role": "SA"}, {"role": "RD"}, {"role": "REVIEW"}]}}

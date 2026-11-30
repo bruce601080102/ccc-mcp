@@ -52,11 +52,13 @@ window.cccTeam = function (ctx) {
     classic: { tag: "Small, clear changes", text: "Analyst, then one step that designs and builds, then a code review. The shortest software team: quick and cheap, with the least checking." },
     standard: { tag: "Most features and bug fixes", text: "Analyst, designer, developer, then a code review. Design and coding are separate steps. A good default for everyday software work." },
     full: { tag: "Risky or security-sensitive work", text: "Adds an adversarial review, a specification review, two security checks and a tester around the build. The most thorough, and the slowest and most expensive." },
+    spec: { tag: "Writing a specification or design document", text: "Analyst, designer, a developer who writes the document files into your repository, a specification reviewer, then a final review. Use it when the result is a document, not a feature." },
     life: { tag: "Trips, shopping, daily plans", text: "Assistant, researcher, analyst, planner and fact checker. For everyday planning, not software." },
     business: { tag: "Proposals and market research", text: "Assistant, researcher, analyst, consultant, writer and reviewer. For business plans, proposals and analysis, not software." },
     content: { tag: "Articles, posts and reports", text: "Assistant, researcher, writer, editor and fact checker. For writing work, not software." },
     decision: { tag: "Big choices and risk checks", text: "Assistant, researcher, analyst, consultant and a strict reviewer. For weighing a choice and its risks, not software." },
   };
+  window.cccFlowHelp = FLOW_HELP;          // the Tasks page shows these same scenario texts
   const flowTag = (flow) => (FLOW_HELP[flow.id] && flow.builtin ? UI.translate(FLOW_HELP[flow.id].tag) : "");
   const flowHelp = (flow) => {
     if (flow.builtin && FLOW_HELP[flow.id]) return UI.translate(FLOW_HELP[flow.id].text);
@@ -71,18 +73,23 @@ window.cccTeam = function (ctx) {
   };
 
   // ---- models and effort levels, read from the installed CLIs ------------------------------------------
-  // null: not asked yet; false: the console could not ask; otherwise {codex: {...}, claude: {...}}.
+  // null: not asked yet; false: the last try failed (the next dialog asks again); otherwise
+  // {codex: {...}, claude: {...}}.
   let catalog = null;
   let catalogRequest = null;
+  let catalogError = "";
   const CUSTOM = "__custom__";
   const providerInfo = (provider) => (catalog && catalog[provider]) || null;
 
   function loadModelCatalog() {
-    if (catalog !== null) return Promise.resolve();
+    if (catalog) return Promise.resolve();
     if (!catalogRequest) {
-      catalogRequest = api("/provider-models")
+      // Asking the CLIs can take far longer than reading a page (Codex may refresh its own list), and the
+      // server keeps the answer once it has it: wait longer, and try once more before saying it failed.
+      const ask = () => api("/provider-models", { timeout: 60000 });
+      catalogRequest = ask().catch(ask)
         .then((answer) => { catalog = answer.providers; })
-        .catch(() => { catalog = false; })
+        .catch((err) => { catalog = false; catalogError = err.message || String(err); })
         .finally(() => { catalogRequest = null; });
     }
     return catalogRequest;
@@ -134,7 +141,9 @@ window.cccTeam = function (ctx) {
     const models = (info && info.models) || [];
     if (!models.length) {
       return `<input type="text" data-field="model" value="${esc(value)}" placeholder="${esc(defaultModel(provider) || UI.translate("Provider default"))}" />`
-        + `<small class="team-model-note">${T(catalog === null ? "Reading the model list…" : "No model list available. Type a model name, or leave it on the default.")}</small>`;
+        + `<small class="team-model-note">${catalog === false
+          ? esc(UI.translate("The model list could not be read ({reason}). Close this and open it again to retry, or type a model name.").replace("{reason}", catalogError))
+          : T(catalog === null ? "Reading the model list…" : "No model list available. Type a model name, or leave it on the default.")}${info?.reason ? ` <span data-no-i18n>(${esc(info.reason)})</span>` : ""}</small>`;
     }
     const known = models.some((m) => m.id === value);
     const custom = Boolean(value) && !known;
@@ -604,6 +613,119 @@ window.cccTeam = function (ctx) {
     });
   }
 
+  // Switching a running goal's ChatGPT roles to tools on this computer: for which stages, and which tool,
+  // model and thinking level. `tool` is "codex", "claude" or "mixed" (each role picks); `roles` is
+  // [{id, name, thisStage}]; `intro` is markup. onSave gets what the console sends to the run.
+  const REVIEWING = new Set(["REVIEW", "SR", "AR", "SEC", "QA"]);
+  // `scoped` false: a plain change of tools for the rest of the run, each role starting from what it uses now.
+  function automateDialog({ title, intro, tool, tools, roles, availableProviders, canStage, scoped = true, confirmLabel = "Switch to full auto" }, onSave) {
+    const overview = { available_providers: availableProviders };
+    const mixed = tool === "mixed";
+    // A starting point for the mix: what builds on one tool, what reviews it on the other.
+    const suggested = (id) => roles.find((role) => role.id === id)?.suggest
+      || roles.find((role) => role.id === id)?.provider
+      || (REVIEWING.has(id) && tools.includes("claude") ? "claude" : tools[0]);
+    const scopeChoice = (value, label, note, checked, disabled) => `<label class="auto-scope-choice">
+      <input type="radio" name="auto-scope" value="${value}"${checked ? " checked" : ""}${disabled ? " disabled" : ""} />
+      <span><strong>${T(label)}</strong><small>${T(note)}</small></span></label>`;
+    const rowHtml = (role) => `<fieldset class="auto-row" data-role="${role ? esc(role.id) : ""}">
+      <legend data-no-i18n>${role ? esc(role.name) : esc(roles.map((item) => item.name).join("、"))}</legend>
+      ${mixed ? `<label class="field">${T("AI tool")}<select data-field="tool">${(role.tools || tools).map((name) =>
+        `<option value="${name}"${name === suggested(role.id) ? " selected" : ""} data-no-i18n>${esc(role.labels?.[name] || PROVIDER_LABEL[name])}</option>`).join("")}</select></label>` : ""}
+      <label class="field">${T("Model")}<div class="team-model-field"></div></label>
+      <label class="field">${T("Thinking level")}<select data-field="effort"></select></label>
+    </fieldset>`;
+    const scopeHtml = `<fieldset class="auto-scope"><legend>${T("Apply to")}</legend>
+        ${scopeChoice("stage", "Only this stage", "Later stages still use ChatGPT, and you can switch again then.", canStage, !canStage)}
+        ${scopeChoice("all", "All remaining stages", "No more pasting. The stop after each passed stage is switched off. You can change the tools again later.", !canStage, false)}
+      </fieldset>`;
+    const everyHtml = `<label class="field">${T("Change every role to")}<select data-every><option value="">${T("Choose per role")}</option>${tools.map((name) =>
+      `<option value="${name}" data-no-i18n>${esc(PROVIDER_LABEL[name])}</option>`).join("")}</select></label>`;
+    const overlay = dialog(title, `${intro}
+      ${scoped ? scopeHtml : everyHtml}
+      <p class="hint">${T("Model and thinking level are optional and apply only to the roles that switch. Choose Default to use the tool's own settings.")}</p>
+      <div class="auto-rows"><p role="status">${T("Reading the model list…")}</p></div>`,
+    async (modal) => {
+      const scope = scoped ? modal.querySelector("input[name=auto-scope]:checked").value : "all";
+      const chosen = (row) => ({
+        model: modelValue(row) || undefined,
+        effort: row.querySelector("[data-field=effort]").value || undefined,
+      });
+      if (!mixed) return onSave({ scope, tool, ...chosen(modal.querySelector(".auto-row")) });
+      const byRole = {};
+      modal.querySelectorAll(".auto-row:not([hidden])").forEach((row) => {
+        byRole[row.dataset.role] = { provider: row.querySelector("[data-field=tool]").value, ...chosen(row) };
+      });
+      return onSave({ scope, tool, roles: byRole });
+    }, confirmLabel);
+
+    const every = overlay.querySelector("[data-every]");
+    if (every) every.onchange = () => overlay.querySelectorAll(".auto-row [data-field=tool]").forEach((picker) => {
+      // A role that cannot use this tool (the Delivery PM and ChatGPT) keeps the one it has.
+      if (!every.value || ![...picker.options].some((option) => option.value === every.value)) return;
+      picker.value = every.value;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const confirm = overlay.querySelector("#modal-confirm");
+    confirm.disabled = true;
+    const showScope = () => {
+      if (!scoped) return;
+      const scope = overlay.querySelector("input[name=auto-scope]:checked").value;
+      // Only this stage: ask about the roles this stage has, nothing else.
+      overlay.querySelectorAll(".auto-row[data-role]").forEach((row) => {
+        const role = roles.find((item) => item.id === row.dataset.role);
+        row.hidden = Boolean(role) && scope === "stage" && !role.thisStage;
+      });
+      // One row for all of them: its heading names exactly the roles this choice switches.
+      const shared = overlay.querySelector('.auto-row[data-role=""] legend');
+      if (shared) shared.textContent = roles.filter((item) => scope === "all" || item.thisStage).map((item) => item.name).join("、");
+    };
+    overlay.querySelectorAll("input[name=auto-scope]").forEach((input) => { input.onchange = showScope; });
+    loadModelCatalog().then(() => {
+      if (!overlay.isConnected) return;
+      const box = overlay.querySelector(".auto-rows");
+      box.innerHTML = (mixed ? roles : [null]).map(rowHtml).join("");
+      box.querySelectorAll(".auto-row").forEach((row) => {
+        const field = row.querySelector(".team-model-field");
+        const effort = row.querySelector("[data-field=effort]");
+        const provider = () => (mixed ? row.querySelector("[data-field=tool]").value : tool);
+        // What this role already runs on is shown selected, never reset to Default.
+        const current = mixed ? roles.find((item) => item.id === row.dataset.role) : null;
+        const saved = () => (current && current.provider === provider() ? current : null);
+        const renderEffort = (preferred) => {
+          const kept = typeof preferred === "string" ? preferred : effort.value;
+          effort.innerHTML = effortOptions(overview, provider(), modelValue(row),
+            kept && (kept === saved()?.effort || effortsFor(overview, provider(), modelValue(row)).includes(kept)) ? kept : "");
+          UI.localize(effort);
+        };
+        const renderModel = () => {
+          field.innerHTML = modelField(overview, provider(), saved()?.model || "");
+          const model = field.querySelector("[data-field=model]");
+          const custom = field.querySelector("[data-field=model_custom]");
+          model.setAttribute("aria-label", UI.translate("Model"));
+          custom?.setAttribute("aria-label", UI.translate("Model name"));
+          model.onchange = () => {
+            if (custom) {
+              custom.hidden = model.value !== CUSTOM;
+              if (!custom.hidden) custom.focus();
+            }
+            renderEffort();
+          };
+          if (custom) custom.onchange = renderEffort;
+          renderEffort(saved()?.effort || "");
+          UI.localize(field);
+        };
+        const picker = row.querySelector("[data-field=tool]");
+        if (picker) picker.onchange = renderModel;
+        renderModel();
+      });
+      UI.localize(box);
+      showScope();
+      confirm.disabled = false;
+    });
+    return overlay;
+  }
+
   function roleOptions(overview, selected) {
     const builtin = Object.keys(ROLE_LABEL).filter((r) => (overview.editable.roles || {})[r]);
     const own = (overview.custom_roles || []).filter((r) => r.status === "active");
@@ -771,5 +893,5 @@ window.cccTeam = function (ctx) {
     }
   }
 
-  return { html, bind, editModelSettings, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
+  return { html, bind, prefetchModels: loadModelCatalog, editModelSettings, automateDialog, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
 };

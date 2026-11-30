@@ -28,6 +28,7 @@ from ..adapters.storage import decode, now
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
+from .flows import skips_code_test
 from .goal_repair import clip, coverage, failure_signature, protected_changes, same_command
 from .host_test_run import HostTestBusy, outcome_of
 
@@ -81,6 +82,27 @@ def tree_digest(root):
         if target.is_file():
             digest.update(hashlib.sha256(target.read_bytes()).digest())
     return {"head": head, "digest": digest.hexdigest()}
+
+
+_TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]*\.py$|_(?:test|spec)\.(?:py|go|rb|dart|exs)$"
+    r"|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.(?:java|kt|cs|php|swift|scala)$")
+
+
+def snapshot_of_tests(root):
+    """Every test file of the working tree, by name or folder, with a fingerprint of its content. Tests
+    written inside the source files themselves (as Rust can) are not seen."""
+    listed = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", check=False).stdout
+    found = {}
+    for raw in listed.split(b"\0"):
+        path = raw.decode("utf-8", "replace")
+        if (not path or path.startswith((".ccc-mcp/", ".agentbridge/")) or "__pycache__" in path
+                or not _TEST_PATH.search(path)):
+            continue
+        target = Path(root) / path
+        if target.is_file():
+            found[path] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return found
 
 
 # ---- the context package ----------------------------------------------------------------------------------
@@ -369,6 +391,10 @@ class GoalVerifyMixin:
         command = _json(run["test_command"], [])
         root = Path(self.project(project_id)["root"])
         access = self.get_project_access(project_id)
+        # A goal made only of document phases has no code for a code test to judge: its phases passed on
+        # their reviewers and on the person's confirmations, and the final criteria are the person's.
+        # One stage that lists a host test is enough to test the whole project here.
+        document_only = bool(plan["phases"]) and all(skips_code_test(phase) for phase in plan["phases"])
         if access["mode"] != "read-write":
             self._finish_verification(
                 verification_id, "INTERRUPTED", "not authorized", {"why": "project is not authorized"})
@@ -377,10 +403,11 @@ class GoalVerifyMixin:
                 detail={"why": "The project is no longer authorized for writes."}, resume_to="RUNNING")
             return {"status": "WAITING_USER", "acted": "not_authorized"}
         try:
-            with self.host_test_session(project_id, anchor, enforce_runnable=False) as outcome:
-                result = execute_test_command(
-                    self, project_id, anchor, command, access["identity"], root)
-                outcome[0] = outcome_of(result)
+            if not document_only:
+                with self.host_test_session(project_id, anchor, enforce_runnable=False) as outcome:
+                    result = execute_test_command(
+                        self, project_id, anchor, command, access["identity"], root)
+                    outcome[0] = outcome_of(result)
         except HostTestBusy as exc:
             self._finish_verification(
                 verification_id, "INTERRUPTED", "host test not safe to run",
@@ -389,8 +416,10 @@ class GoalVerifyMixin:
                 run["id"], "WAITING_USER", expect=("RUNNING", "VERIFYING"), reason="HOST_TEST_UNSAFE",
                 detail={"why": str(exc)[:500]}, resume_to="RUNNING")
             return {"status": "WAITING_USER", "acted": "host_test_unsafe"}
-        test = self._latest_test_result(project_id, anchor) or {}
+        test = {} if document_only else (self._latest_test_result(project_id, anchor) or {})
         checks = self._checks(run, plan, ledger, root)
+        if document_only:
+            checks = {**checks, "criteria": [{**item, "coverage": "needs_person"} for item in checks["criteria"]]}
         stdout, cut = clip(test.get("stdout", ""), 6000)
         stderr, _ = clip(test.get("stderr", ""), 2000)
         signature, lines = None, []
@@ -408,12 +437,14 @@ class GoalVerifyMixin:
         }
         evidence = {"host_test": host, "ledger_count": len(ledger), "plan_sha256": run["plan_sha256"],
                     "anchor_task_id": anchor, **checks}
-        green = bool(
+        green = document_only or bool(
             host["executed_by_host"] and host["passed"] is True and not host["no_tests_collected"]
             and not host["interrupted"] and not host["runtime_blocked"]
             and same_command(host["command"] or [], command))
         if green and not checks["problems"]:
-            status, outcome_text = "PASSED", "the configured test command passes on the whole project"
+            status, outcome_text = "PASSED", (
+                "every phase passed its reviewers and no code test applies to a document" if document_only
+                else "the configured test command passes on the whole project")
         elif green:
             status, outcome_text = "NEEDS_PERSON", "tests pass, but a person has to decide"
         elif host["runtime_blocked"] or host["interrupted"] or not host["executed_by_host"]:

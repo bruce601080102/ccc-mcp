@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..adapters.storage import (
+    CHAT_TABLES,
     GOAL_NO_DELETE_TRIGGERS,
     GOAL_TABLES,
     HOST_TEST_NO_DELETE_TRIGGERS,
@@ -19,6 +20,7 @@ from ..adapters.storage import (
     STEP_WORKFLOW_NO_DELETE_TRIGGERS,
     STEP_WORKFLOW_TABLES,
     now,
+    reads,
 )
 from ..infra.config import metadata_name
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
@@ -255,7 +257,7 @@ class ProjectAccessHub:
                         "agent_executions", "artifacts", "decisions",
                         "context_patches", "context_versions", "tasks", "workspace_batches",
                         "workspace_edits", "project_access_events", "project_settings",
-                        *ROLE_PROJECT_TABLES, *HOST_TEST_TABLES, *GOAL_TABLES,
+                        *ROLE_PROJECT_TABLES, *HOST_TEST_TABLES, *GOAL_TABLES, *CHAT_TABLES,
                     ):
                         conn.execute(f"DELETE FROM {table} WHERE project_id=?", (project_id,))
                     conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
@@ -297,6 +299,7 @@ class ProjectAccessHub:
                 **({"cleanup_error": cleanup_error, "remaining_path": remaining_paths[0], "remaining_paths": remaining_paths} if cleanup_error else {}),
             }
 
+    @reads
     def get_project_access(self, project_id):
         project = self.project(project_id)
         event = self.store.one(

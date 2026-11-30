@@ -39,6 +39,9 @@ FALLBACK = {
 
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
+# One question at a time per CLI: whoever arrives while it is being asked takes the same answer.
+_asking = {"codex": threading.Lock(), "claude": threading.Lock()}
+_renewals: list[threading.Thread] = []
 
 
 def _run(argv):
@@ -140,17 +143,22 @@ def _text(value):
 
 
 def configured_defaults(provider):
-    """What the CLI uses when ccc-mcp passes no --model / effort: {"model": ..., "effort": ...}.
+    """The model and thinking level the person set for the CLI, shown in the console as "Default":
+    {"model": ..., "effort": ...}.
 
     Read from the user's own CLI settings (Codex: ~/.codex/config.toml; Claude Code:
-    ~/.claude/settings.json). An empty string means the file does not say, so the CLI's built-in
-    default applies and only the CLI knows it. Read on every call: the files change without us.
+    ~/.claude/settings.json). ccc-mcp runs both without those files, so it passes these two itself
+    (own_defaults). An empty string means the file does not say, so the CLI's built-in default applies
+    and only the CLI knows it. A Codex model that belongs to another model provider is left out: that
+    provider's setup is not carried into a run. Read on every call: the files change without us.
     """
     home = Path.home()
     try:
         if provider == "codex":
             data = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
-            return {"model": _text(data.get("model")), "effort": _text(data.get("model_reasoning_effort"))}
+            own_provider = _text(data.get("model_provider")) in ("", "openai")
+            return {"model": _text(data.get("model")) if own_provider else "",
+                    "effort": _text(data.get("model_reasoning_effort"))}
         data = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         data = data if isinstance(data, dict) else {}
         return {"model": _text(data.get("model")), "effort": _text(data.get("effortLevel"))}
@@ -158,21 +166,76 @@ def configured_defaults(provider):
         return {"model": "", "effort": ""}
 
 
+def own_defaults(provider):
+    """The configured defaults that can be passed to the CLI when a role names none. Running without the
+    person's settings file would otherwise use the CLI's built-in default while the console shows theirs."""
+    found = configured_defaults(provider)
+    model = found["model"]
+    if len(model) > 160 or model.startswith("-") or any(char.isspace() for char in model):
+        model = ""
+    return {"model": model,
+            "effort": found["effort"] if found["effort"] in FALLBACK[provider]["efforts"] else ""}
+
+
+def _ask(provider, not_before):
+    """Ask the CLI and keep the answer, unless someone else got one at or after `not_before`."""
+    with _asking[provider]:
+        with _lock:
+            hit = _cache.get(provider)
+        if hit and hit[0] >= not_before:
+            return hit[1]
+        found = _discover(provider)
+        # A CLI that failed to answer this once does not take away the list it gave before.
+        if (hit and hit[1]["source"] == "cli" and found["source"] == "builtin"
+                and found["reason"] != "not_installed"):
+            found = hit[1]
+        with _lock:
+            _cache[provider] = (time.monotonic(), found)
+        return found
+
+
+def _in_background(provider):
+    thread = threading.Thread(target=_ask, args=(provider, time.monotonic()), daemon=True,
+                              name=f"model-list-{provider}")
+    with _lock:
+        _renewals[:] = [item for item in _renewals if item.is_alive()]
+        if any(item.name == thread.name for item in _renewals):
+            return
+        _renewals.append(thread)
+    thread.start()
+
+
+def wait_for_renewal(timeout=None):
+    """Wait for the questions running in the background (tests)."""
+    with _lock:
+        running = list(_renewals)
+    for thread in running:
+        thread.join(timeout)
+
+
+def warm():
+    """Ask both CLIs now, without waiting: called when the console starts, so the first dialog that offers
+    models already has them."""
+    for provider in ("codex", "claude"):
+        _in_background(provider)
+
+
 def provider_models(refresh=False):
     """{"codex": {...}, "claude": {...}}: models, effort levels and where they came from.
 
-    Asking a CLI takes a second or more, so an answer is kept for ten minutes; `refresh` asks again.
+    Asking a CLI can take seconds, so an answer is kept. After ten minutes the kept one is still given at
+    once while the CLI is asked again behind it; `refresh` asks and waits.
     """
     now = time.monotonic()
     result = {}
     for provider in ("codex", "claude"):
         with _lock:
             hit = _cache.get(provider)
-        if hit and not refresh and now - hit[0] < CACHE_SECONDS:
+        if hit and not refresh:
+            if now - hit[0] >= CACHE_SECONDS:
+                _in_background(provider)
             result[provider] = hit[1]
             continue
-        found = _discover(provider)
-        with _lock:
-            _cache[provider] = (time.monotonic(), found)
-        result[provider] = found
+        # With nothing kept, an answer another caller is getting right now is good enough.
+        result[provider] = _ask(provider, now if refresh else 0)
     return {name: {**found, "defaults": configured_defaults(name)} for name, found in result.items()}

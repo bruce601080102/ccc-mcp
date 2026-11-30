@@ -22,5 +22,6 @@
 15. [任務與目標：對 ChatGPT 說，在同一處觀看](15-goal-planner.md)
 16. [Phase 與它的自動修正迴圈](16-phase-runner.md)
 17. [執行整個 Goal：從核准的計畫到通過驗證的結果](17-goal-run.md)
+18. [對話分頁](18-chat.md)
 
 想快速判斷本專案是否適合你，先看[繁體中文 README](../../README_ZH.md)。英文版在 [docs/en](../en/README.md)。

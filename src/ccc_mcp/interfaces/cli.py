@@ -16,6 +16,7 @@ from typer.core import TyperGroup
 from ..adapters.agent_setup import setup_provider, uninstall_provider
 from ..adapters.agents.base import native_executable
 from ..adapters.environment import git_check, python_version
+from ..adapters.model_catalog import warm as warm_model_lists
 from ..adapters.skills import discover_skills, install_skill, list_skills, remove_skill
 from ..adapters.tunnel_client import (
     ensure_tunnel_client,
@@ -2463,6 +2464,7 @@ def ui(
 
     token = secrets.token_urlsafe(32)
     web_app = create_app(bridge(ctx).home, token=token, goal_watchdog=True)
+    warm_model_lists()
     url = f"http://{host}:{chosen}/#token={token}"
     typer.echo(
         t(

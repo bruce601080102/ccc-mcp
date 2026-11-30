@@ -1,0 +1,172 @@
+"""What a CLI turn used and what is left of the person's plan, as the CLIs themselves report it.
+
+Codex writes token counts and its rate limits into its own session file. Claude Code puts the tokens, and a
+notice about its limit, into its output stream. Nothing here asks a provider anything or reads what was said.
+Neither tool reports how many tokens a plan has left: Codex gives percentages of its two windows, Claude Code
+only whether it may be used and when the window resets.
+"""
+
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+_THREAD = re.compile(r"[A-Za-z0-9-]{1,80}")
+_TAIL = 256 * 1024          # enough to hold the last token record of a long session
+_RECENT_FILES = 5
+
+
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _number(value):
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+def _token_records(path, tail=None):
+    """(time, info, rate limits) for each token record of a Codex session file, oldest first."""
+    with open(path, "rb") as handle:
+        if tail:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - tail))
+        data = handle.read()
+    for line in data.splitlines():
+        if b'"token_count"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+            payload = item["payload"]
+            if payload.get("type") != "token_count":
+                continue
+            at = datetime.fromisoformat(str(item["timestamp"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        info = payload.get("info") if isinstance(payload.get("info"), dict) else None
+        limits = payload.get("rate_limits") if isinstance(payload.get("rate_limits"), dict) else None
+        yield at, info, limits
+
+
+def _codex_windows(limits, at):
+    windows = []
+    for key in ("primary", "secondary"):
+        window = limits.get(key)
+        if not isinstance(window, dict) or not isinstance(window.get("used_percent"), int | float):
+            continue
+        minutes = _number(window.get("window_minutes"))
+        resets = window.get("resets_at")
+        if not resets and window.get("resets_in_seconds"):
+            resets = at + _number(window["resets_in_seconds"])
+        windows.append({"kind": "five_hour" if 0 < minutes <= 360 else "weekly" if minutes >= 10_000 else "other",
+                        "used_percent": window["used_percent"], "resets_at": int(_number(resets)) or None})
+    return {"captured_at": at, "plan": str(limits.get("plan_type") or ""), "windows": windows} if windows else None
+
+
+def codex_turn(thread_id, since):
+    """What the turn that began at `since` used in this Codex session, or None when it cannot be told."""
+    if not thread_id or not _THREAD.fullmatch(str(thread_id)):
+        return None
+    found = sorted(codex_home().glob(f"sessions/*/*/*/rollout-*-{thread_id}.jsonl"))
+    if not found:
+        return None
+    try:
+        records = [record for record in _token_records(found[-1]) if record[1]]
+    except OSError:
+        return None
+    during = [record for record in records if record[0] >= since - 2]
+    if not during:
+        return None
+    earlier = [record for record in records if record[0] < since - 2]
+    before = (earlier[-1][1].get("total_token_usage") or {}) if earlier else {}
+    at, info, _ = during[-1]
+    total, last = info.get("total_token_usage") or {}, info.get("last_token_usage") or {}
+
+    def spent(key):
+        return max(0, int(_number(total.get(key)) - _number(before.get(key))))
+
+    limits = next((record[2] for record in reversed(during) if record[2]), None)
+    window = int(_number(info.get("model_context_window")))
+    return {
+        "turn": {"input": spent("input_tokens"), "cached": spent("cached_input_tokens"),
+                 "output": spent("output_tokens")},
+        "context": {"used": int(_number(last.get("input_tokens")) + _number(last.get("output_tokens"))),
+                    "window": window} if window else None,
+        "quota": _codex_windows(limits, at) if limits else None,
+    }
+
+
+def codex_quota():
+    """The newest rate limits any Codex session on this computer recorded, or None. Codex used outside
+    ccc-mcp counts too: the limit is the account's."""
+    sessions = codex_home() / "sessions"
+    files = []
+    try:
+        for day in sorted(sessions.glob("*/*/*"), reverse=True):
+            files += list(day.glob("rollout-*.jsonl"))
+            if len(files) >= _RECENT_FILES:
+                break
+        for path in sorted(files, key=lambda item: item.stat().st_mtime, reverse=True)[:_RECENT_FILES]:
+            last = None
+            for at, _, limits in _token_records(path, _TAIL):
+                if limits:
+                    last = _codex_windows(limits, at) or last
+            if last:
+                return last
+    except OSError:
+        return None
+    return None
+
+
+class ClaudeUsage:
+    """Collects, line by line, what one Claude Code turn says about tokens and its limit."""
+
+    def __init__(self):
+        self.last_call = None
+        self.total = None
+        self.window = 0
+        self.limits = {}
+
+    def feed(self, line):
+        try:
+            data = json.loads(line)
+            kind = data.get("type")
+        except (ValueError, AttributeError):
+            return
+        if kind == "assistant" and isinstance((data.get("message") or {}).get("usage"), dict):
+            self.last_call = data["message"]["usage"]
+        elif kind == "result":
+            if isinstance(data.get("usage"), dict):
+                self.total = data["usage"]
+            for model in (data.get("modelUsage") or {}).values():
+                if isinstance(model, dict):
+                    self.window = max(self.window, int(_number(model.get("contextWindow"))))
+        elif kind == "rate_limit_event" and isinstance(data.get("rate_limit_info"), dict):
+            info = data["rate_limit_info"]
+            name = str(info.get("rateLimitType") or "other")
+            share = info.get("utilization")
+            self.limits[name] = {
+                "kind": {"five_hour": "five_hour", "seven_day": "weekly"}.get(name, name),
+                # Only some notices carry a share of the limit; without one there is nothing to show.
+                "used_percent": round(share * 100, 1) if isinstance(share, int | float) else None,
+                "resets_at": int(_number(info.get("resetsAt"))) or None,
+                "status": str(info.get("status") or ""),
+            }
+
+    @staticmethod
+    def _input(usage):
+        return int(sum(_number(usage.get(key)) for key in
+                       ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")))
+
+    def result(self, at):
+        """Like codex_turn, or None when Claude Code said nothing about it."""
+        if not self.total and not self.limits:
+            return None
+        total, last = self.total or {}, self.last_call or {}
+        return {
+            "turn": {"input": self._input(total), "cached": int(_number(total.get("cache_read_input_tokens"))),
+                     "output": int(_number(total.get("output_tokens")))} if self.total else None,
+            "context": {"used": self._input(last) + int(_number(last.get("output_tokens"))),
+                        "window": self.window} if self.last_call and self.window else None,
+            "quota": {"captured_at": at, "plan": "", "windows": list(self.limits.values())} if self.limits else None,
+        }

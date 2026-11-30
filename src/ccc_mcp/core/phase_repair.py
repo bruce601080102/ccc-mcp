@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from ..adapters.agents import ADAPTERS, FakeAgentAdapter
-from ..adapters.storage import decode, now
+from ..adapters.storage import decode, now, reads
 from ..infra.errors import (
     AgentCancelled,
     AgentTimeout,
@@ -21,6 +21,7 @@ from ..infra.errors import (
 )
 from ..infra.security import canonical, redact
 from ..infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
+from .evidence import unchecked_comment_files
 from .flows import BUILDER_ROLES, bounce_index
 from .goal_repair import (
     DIFF_TEXT_MAX,
@@ -29,6 +30,7 @@ from .goal_repair import (
     build_bundle,
     clip,
     developer_instruction,
+    direct_instruction,
     evidence_text,
     failure_signature,
     protected_changes,
@@ -44,11 +46,18 @@ NOT_A_CODE_PROBLEM = {
     "host_test_not_run": "ENVIRONMENT_BLOCKED",
 }
 MESSAGE_MAX = 7500
+# What the history says when the person chose no analysis (the Delivery PM set to ChatGPT).
+DIRECT_REPAIR = {
+    "zh-TW": "沒有另外分析：審查意見和測試結果直接交給撰寫角色。",
+    "ch": "没有另外分析：审查意见和测试结果直接交给撰写角色。",
+    "en": "No separate analysis: the findings and test output went straight to the writer.",
+}
 _BUILDER_SQL = (
     "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND role IN ('RD','SD/RD') "
     "AND COALESCE(json_extract(options,'$.report_schema'),'agent_report')='agent_report' "
     "AND COALESCE(json_extract(options,'$.read_only'),0)=0 "
-    "AND json_extract(options,'$.fallback_from') IS NULL ORDER BY created, id"
+    "AND json_extract(options,'$.fallback_from') IS NULL "
+    "AND NOT (status='CANCELLED' AND COALESCE(error,'') LIKE 'Switched to %') ORDER BY created, id"
 )
 
 
@@ -84,12 +93,56 @@ class PhaseRepairMixin:
             redact(item["claim"])[:500] for item in gate.get("blocking", [])[:5] if item.get("claim")
         ]}
 
+    def _review_blocker_view(self, run):
+        """The review that stopped the phase, plus the role that would redo the work if it is sent back."""
+        review = self._preimplementation_review(run)
+        if not review:
+            return None
+        escalation = self.store.one(
+            "SELECT step_index FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+            "ORDER BY created DESC LIMIT 1", (run["project_id"], run["task_id"]))
+        flow = self._task_flow(run["project_id"], run["task_id"]) if escalation else None
+        target = bounce_index(flow["steps"], escalation["step_index"]) if flow else None
+        return {**review, "send_back_to": flow["steps"][target]["role"] if target is not None else None}
+
+    def _gate_facts(self, run):
+        """The reviewer's open verdict on this phase's task, in a few short redacted lines (or None)."""
+        row = self.store.one(
+            "SELECT role,detail FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+            "ORDER BY created DESC LIMIT 1", (run["project_id"], run["task_id"]))
+        if not row:
+            return None
+        detail = _json(row["detail"], {}) or {}
+        findings = [redact(str(item.get("claim")))[:300] for item in (detail.get("blocking") or [])[:3]
+                    if item.get("claim")]
+        if not findings and not detail.get("verdict"):
+            return None
+        return {"role": row["role"], "verdict": detail.get("verdict"), "findings": findings}
+
     def _phase_stop_reason(self, run):
         reason = run["reason"]
         if reason == "ENVIRONMENT_BLOCKED" and _json(run["detail"], {}).get("failure") == "host_test_not_run":
+            # Stops stored by builds that mistook a document team's review verdict for a blocked test.
+            flow = self._task_flow(run["project_id"], run["task_id"])
+            if self._untested_document_task(run["project_id"], run["task_id"], flow) and self._gate_facts(run):
+                return "REVIEW_NOT_PASSED"
+        if reason == "ENVIRONMENT_BLOCKED" and _json(run["detail"], {}).get("failure") == "host_test_not_run":
             if self._preimplementation_review(run):
                 return "PRE_IMPLEMENTATION_REVIEW"
+        if reason == "EXECUTION_ERROR" and self._latest_unchecked_files(run):
+            # Stops stored before "a person has to look at some files" existed called this a failed run.
+            return "COMMENT_REVIEW_NEEDED"
         return reason
+
+    def _latest_unchecked_files(self, run):
+        """Files the Task's last finished step changed that nobody could check, while the Task is
+        still BLOCKED because of them."""
+        if self.task(run["project_id"], run["task_id"])["state"] != "BLOCKED":
+            return []
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (run["project_id"], run["task_id"]))
+        return unchecked_comment_files(latest)
 
     def _artifact_text(self, project_id, path):
         row = self.store.one(
@@ -97,8 +150,12 @@ class PhaseRepairMixin:
         return row["content"] if row else ""
 
     @staticmethod
-    def _classify(test, detail):
+    def _classify(test, detail, document=False):
         """What kind of failure this is, from what the host observed and what the gate said."""
+        if document:
+            # A document team is judged by its reviewers, no code test exists to be missing or blocked:
+            # whatever stopped it is the reviewer's verdict.
+            return "review_not_passed"
         if test and test.get("runtime_blocked"):
             return "environment_blocked"
         if test and test.get("interrupted"):
@@ -125,7 +182,8 @@ class PhaseRepairMixin:
         diff_raw = self._artifact_text(project_id, saved["diff_reference"]) if saved.get(
             "diff_reference") else ""
         diff, diff_cut = clip(diff_raw, DIFF_TEXT_MAX, keep="head")
-        kind = self._classify(test, detail)
+        flow = self._task_flow(project_id, task_id)
+        kind = self._classify(test, detail, document=self._untested_document_task(project_id, task_id, flow))
         host = None
         signature, signature_lines, failing_lines = None, [], []
         if test is not None:
@@ -212,13 +270,44 @@ class PhaseRepairMixin:
 
     # ---- success -------------------------------------------------------------------------------
 
+    def _note_changed_tests(self, run):
+        """Record which tests differ from what they were when the host test first did not pass. Compared by
+        the host from the files themselves, not taken from what any step says it did."""
+        project_id, task_id = run["project_id"], run["task_id"]
+        before = None
+        for row in self.store.all(
+                "SELECT detail FROM flow_escalations WHERE project_id=? AND task_id=? ORDER BY created, rowid",
+                (project_id, task_id)):
+            before = (_json(row["detail"], {}) or {}).get("tests")
+            if before is not None:
+                break
+        builders = self._builder_rows(run)
+        after = self._test_snapshot(builders[-1]) if before is not None and builders else None
+        if after is None:
+            return
+        files = [{"path": path, "change": "removed" if path not in after else "changed"}
+                 for path, digest in sorted(before.items()) if after.get(path) != digest]
+        if not files:
+            return                      # only new tests: nothing that was checked before is checked less
+        files += [{"path": path, "change": "added"} for path in sorted(after) if path not in before]
+        with self.store.transaction() as conn:
+            if not conn.execute(
+                    "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_tests_changed' "
+                    "AND json_extract(detail,'$.run_id')=?", (project_id, run["goal_id"], run["id"])).fetchone():
+                self._event(conn, project_id, run["goal_id"], "phase_tests_changed", "system",
+                            {"run_id": run["id"], "phase_id": run["phase_id"], "files": files[:50]})
+
     def _conclude(self, run):
         """The Task finished through its own Review Gate. The phase passes only if the host also saw
         the tests pass, nothing protected was touched, and every criterion is accounted for."""
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
         configured = json.loads(run["test_command"])
-        test = self._latest_test_result(project_id, task_id)
-        supported = bool(
+        flow = self._task_flow(project_id, task_id)
+        document = self._untested_document_task(project_id, task_id, flow)
+        test = None if document else self._latest_test_result(project_id, task_id)
+        # A document team is not judged by a code test: its reviewers passed it (the Task completed
+        # through them) and the person confirms the stage.
+        supported = document or bool(
             test and test.get("executed_by_host") and test.get("passed") is True
             and not (test.get("no_tests_collected") or test.get("interrupted")
                      or test.get("runtime_blocked"))
@@ -244,11 +333,16 @@ class PhaseRepairMixin:
                 run, "FAILED", "protected_path", {"protected": touched, "kind": "protected_path"})
             self._stop_for_person(run_id, "PROTECTED_PATH", {"paths": touched[:20]})
             return {"status": "NEEDS_HUMAN", "acted": "protected_path"}
+        if not document:
+            self._note_changed_tests(run)
         criteria = json.loads(run["criteria"])
-        needs_person = [c for c in criteria if c["coverage"] != "host_test"]
+        # Nothing machine-verifies a document, so even a criterion written as a test is a person's to decide.
+        needs_person = [c for c in criteria if document or c["coverage"] != "host_test"]
         evidence = {
-            "kind": "passed", "test": {"command": test.get("command"), "passed": True,
-                                       "git_revision": test.get("git_revision")},
+            "kind": "passed",
+            "test": ({"command": None, "passed": None, "verified_by": "reviewers"} if document else
+                     {"command": test.get("command"), "passed": True,
+                      "git_revision": test.get("git_revision")}),
             "changed_files": (saved.get("changed_files") or [])[:60],
             "protected": [], "builder_execution": builders[-1]["id"] if builders else None,
         }
@@ -275,8 +369,35 @@ class PhaseRepairMixin:
 
     # ---- a step failed ---------------------------------------------------------------------------
 
+    def _review_waiting_only(self, run, escalation=None):
+        """The open stop that is only a reviewer's objection, as (escalation, flow), or None."""
+        if escalation is None:
+            escalation = self.store.one(
+                "SELECT * FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+                "ORDER BY created DESC LIMIT 1", (run["project_id"], run["task_id"]))
+        flow = self._task_flow(run["project_id"], run["task_id"]) if escalation else None
+        if not flow or not self._review_may_be_passed(
+                run["project_id"], run["task_id"], flow, escalation["step_index"],
+                _json(escalation["detail"], {}) or {}):
+            return None
+        return escalation, flow
+
     def _on_failure(self, run, task, escalation):
         run_id = run["id"]
+        # The person chose to let this reviewer's findings through (asked for from the console).
+        if (waiting := self._review_waiting_only(run, escalation)) and self.store.one(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_review_pass_requested' "
+                "AND json_extract(detail,'$.escalation_id')=?", (run["project_id"], run["goal_id"], escalation["id"])):
+            flow = waiting[1]
+            with self.store.transaction() as conn:
+                conn.execute(
+                    "UPDATE flow_escalations SET status='RESOLVED',decision='proceed',decision_note=?,"
+                    "decided=? WHERE id=?",
+                    ("The person let the review findings through", now(), escalation["id"]))
+            self._let_review_through(
+                run["project_id"], run["task_id"], flow, escalation["step_index"],
+                _json(escalation["detail"], {}) or {}, escalation["adapter"], escalation["fake_scenario"])
+            return {"status": "RUNNING", "acted": "review_let_through"}
         review = self._preimplementation_review(run, escalation)
         if review:
             self._close_open_attempt(run, "FAILED", "pre_implementation_review", {"review": review})
@@ -302,8 +423,8 @@ class PhaseRepairMixin:
             return {"status": "NEEDS_HUMAN", "acted": "protected_path"}
         budget = self.phase_budget(run)
         if budget["attempts"]["left"] < 1:
-            self._exhaust(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget, "last_failure": kind})
-            return {"status": "EXHAUSTED", "acted": "attempts_exhausted"}
+            self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget, "last_failure": kind})
+            return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
         if budget["dispatches"]["left"] < 2:
             self._exhaust(run_id, "DISPATCH_BUDGET", {"budget": budget, "last_failure": kind})
             return {"status": "EXHAUSTED", "acted": "dispatch_budget"}
@@ -357,8 +478,8 @@ class PhaseRepairMixin:
                        "coverage": c["coverage"]} for c in criteria],
             test_command=configured, attempts=history, repairs=earlier,
             budget={"attempts_left_after_this_one": max(0, budget["attempts"]["left"] - 1),
-                    "dispatches_left": budget["dispatches"]["left"],
-                    "minutes_left": budget["minutes"]["left"]},
+                    "dispatches_left": None if budget["dispatches"]["unlimited"] else budget["dispatches"]["left"],
+                    "minutes_left": None if budget["minutes"]["unlimited"] else budget["minutes"]["left"]},
             failure=failure, operator_note=self._operator_note(run),
         )
         seq = len(repairs) + 1
@@ -370,6 +491,10 @@ class PhaseRepairMixin:
                        (failure["host_test"] or {}).get("passed"))}
         from .phase_runner import BudgetExhausted
 
+        if self._phase_pm_settings(run).get("provider") == "chatgpt":
+            with self.store.transaction() as conn:      # no AI call here, so no dispatch is counted
+                self._record_analysis(conn, run, repair_id, seq, number, sha, summary, failure)
+            return self._direct_repair(run, escalation, criteria, configured, repair_id, bundle, budget, number)
         try:
             with self.store.transaction() as conn:
                 # The last unit of the goal's budget is taken here, in the same transaction that
@@ -382,6 +507,38 @@ class PhaseRepairMixin:
             return {"status": "EXHAUSTED", "acted": exc.code.lower()}
         return self._analyse_finish(
             run, task, escalation, criteria, configured, repair_id, bundle, budget, number)
+
+    def _phase_pm_settings(self, run):
+        """The Delivery PM's tool for this phase now (the person may have changed it for the goal run)."""
+        settings = json.loads(run["pm_settings"])
+        if run["goal_run_id"]:
+            settings = self.goal_pm_settings(run["project_id"], run["goal_id"], run["goal_run_id"], settings)
+        return settings
+
+    def _direct_repair(self, run, escalation, criteria, configured, repair_id, bundle, budget, number):
+        """The person chose ChatGPT for the Delivery PM. This program cannot call ChatGPT, so nothing
+        is analysed: the findings and the test output go to the writing role as they are. The same
+        limits on tries and on going nowhere still apply, and the gates still judge the result."""
+        run_id, project_id = run["id"], run["project_id"]
+        target = self._repair_target(self._task_flow(project_id, run["task_id"]), escalation["step_index"], False)
+        audit = {"provider": "chatgpt", "source": "direct", "cli_invoked": False}
+        if target is None:
+            self._finish_repair(repair_id, "FAILED", "INVALID_OUTPUT",
+                                "This workflow has no developer step a repair could go back to", invocation=audit)
+            self._stop_for_person(run_id, "PM_INVALID_OUTPUT", {"repair_id": repair_id})
+            return {"status": "NEEDS_HUMAN", "acted": "no_target"}
+        language = self.get_project_settings(project_id)["language"]
+        words = DIRECT_REPAIR.get(language, DIRECT_REPAIR["en"])
+        text = direct_instruction(
+            bundle["failure"], criteria=[{"id": c["id"], "statement": c["statement"]} for c in criteria],
+            test_command=configured, attempt_number=number + 1,
+            attempts_left=max(0, budget["attempts"]["left"] - 1), operator_note=bundle.get("operator_note"))[:MESSAGE_MAX]
+        spec = {"decision": "repair", "diagnosis": words, "root_causes": [], "change_scope": [],
+                "must_not_change": [], "needs_reanalysis": False, "instructions": words, "message": "",
+                "notes": []}
+        self._finish_repair(repair_id, "SUCCEEDED", None, None, spec=spec, decision="repair", message=text,
+                            restart_step=target, invocation=audit)
+        return self._dispatch_repair(self._phase_run(run_id), self._repair_by_id(repair_id))
 
     def _record_analysis(self, conn, run, repair_id, seq, number, sha, summary, failure):
         run_id, project_id = run["id"], run["project_id"]
@@ -526,9 +683,14 @@ class PhaseRepairMixin:
             "`hypothesis`. List what to change (change_scope: repository-relative paths only), what "
             "must not change, and one completion_condition per approved acceptance criterion, "
             "using the criterion's own id. rerun_tests must be exactly host_test_command. You cannot "
-            "change, weaken or drop an acceptance criterion, the tests, the test command, a "
-            "permission or the budget, and you must not touch .git, .ccc-mcp, CI files or test "
-            "configuration. Set needs_reanalysis=true only if the analysis or design itself was "
+            "change, weaken or drop an acceptance criterion, the test command, a permission or the "
+            "budget, and you must not touch .git, .ccc-mcp, CI files or test configuration. About the tests "
+            "follow context_package.content.test_rule: when a test is what is wrong, say which one and why, "
+            "and tell the developer how to correct it. Do not answer needs_human only because a test has to "
+            "change. "
+            "budget_remaining.attempts_left_after_this_one counts what is left after the repair you are "
+            "deciding on: 0 still means this repair runs, and is not a reason for needs_human. "
+            "Set needs_reanalysis=true only if the analysis or design itself was "
             "wrong, and say why. `instructions` is what the developer reads: concrete, short, "
             "verifiable. `message` is a few plain sentences for the user."
         )
@@ -537,7 +699,7 @@ class PhaseRepairMixin:
         """One read-only Delivery PM call through the same provider adapters as planning. Returns
         (answer, audit). The answer is only data until validate_repair accepts it."""
         project_id = run["project_id"]
-        settings = json.loads(run["pm_settings"])
+        settings = self._phase_pm_settings(run)
         provider = settings.get("provider")
         language = self.get_project_settings(project_id)["language"]
         audit = {
@@ -619,8 +781,8 @@ class PhaseRepairMixin:
             return {"status": "RUNNING", "acted": "repair_adopted"}
         budget = self.phase_budget(run)
         if budget["attempts"]["left"] < 1:
-            self._exhaust(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget})
-            return {"status": "EXHAUSTED", "acted": "attempts_exhausted"}
+            self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget})
+            return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
         if budget["dispatches"]["left"] < 1:
             self._exhaust(run_id, "DISPATCH_BUDGET", {"budget": budget})
             return {"status": "EXHAUSTED", "acted": "dispatch_budget"}
@@ -680,7 +842,8 @@ class PhaseRepairMixin:
              if item["execution_id"] == latest["id"]), None)
         if pending is None:
             return {"status": run["status"], "acted": None, "waiting_for": "engine"}
-        if (report.get("needs_revision") or not report.get("summary") or not report.get("next_action")
+        if ((report.get("needs_revision") and not self._person_took_step(latest))
+                or not report.get("summary") or not report.get("next_action")
                 or (report.get("simulated") and run["adapter"] != "fake")):
             self._stop_for_person(
                 run_id, "PLAN_REVIEW_NEEDED",
@@ -736,7 +899,12 @@ class PhaseRepairMixin:
         saved = (decode(latest, "result").get("result") or {}) if latest else {}
         error = (latest["error"] or "") if latest else ""
         kind = saved.get("failure_kind")
-        if kind == "QUOTA_EXHAUSTED":
+        unchecked = self._unchecked_comment_files(latest)
+        if unchecked:
+            # The run did not fail: its result was kept, and only Python comments can be checked, so
+            # changes to other existing files wait for a person.
+            code = "COMMENT_REVIEW_NEEDED"
+        elif kind == "QUOTA_EXHAUSTED":
             code = "QUOTA_EXHAUSTED"
         elif kind == "TIMEOUT":
             code = "PROVIDER_TIMEOUT"
@@ -755,8 +923,12 @@ class PhaseRepairMixin:
         self._stop_for_person(
             run_id, code,
             {"role": latest["role"] if latest else None, "execution_id": latest["id"] if latest else None,
-             "error": redact(error)[:500]})
+             "error": redact(error)[:500], **({"files": unchecked[:20]} if unchecked else {})})
         return {"status": "NEEDS_HUMAN", "acted": code.lower()}
+
+    @staticmethod
+    def _unchecked_comment_files(execution):
+        return unchecked_comment_files(execution)
 
     def _builder_is_attempt(self, run, execution):
         return any(row["id"] == execution["id"] for row in self._builder_rows(run))
@@ -784,13 +956,21 @@ class PhaseRepairMixin:
             self._exhaust(run_id, "DISPATCH_BUDGET", {"budget": budget})
             return
         if builder and budget["attempts"]["left"] < 1:
-            self._exhaust(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget})
+            self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget})
             return
         message = (
             "The previous run of this step did not finish "
             f"({redact(latest['error'] or 'no result')[:300]}). A person resumed the work: do the "
             "step again from the current state of the files."
         )
+        if unchecked := self._unchecked_comment_files(latest):
+            message = (
+                "Your previous result was kept, but it changed existing files that ccc-mcp cannot check for "
+                f"removed comments ({', '.join(unchecked[:10])}): only Python comments can be checked, so any other "
+                "changed file waits for a person. A person has looked at them and resumed the work. Do the step "
+                "again from the current state of the files, and do not change existing non-Python files again: "
+                "put new content in new files, and say in your report what you would have changed."
+            )
         if builder:
             self._open_attempt(run, "REPAIR", None)
         try:
@@ -839,6 +1019,7 @@ class PhaseRepairMixin:
 
     # ---- reading a run -----------------------------------------------------------------------------------
 
+    @reads
     def list_phase_runs(self, project_id, goal_id):
         return [
             self._run_summary(row) for row in self.store.all(
@@ -863,6 +1044,7 @@ class PhaseRepairMixin:
             "budget": budget, "goal_run_id": row["goal_run_id"], "kind": row["kind"] or "PLAN",
         }
 
+    @reads
     def get_phase_run(self, project_id, run_id):
         """Everything about one run, for a person to read: the story first, the technical evidence
         under it."""
@@ -871,10 +1053,15 @@ class PhaseRepairMixin:
             raise BridgeError("Phase run not found")
         summary = self._run_summary(row)
         task_id = row["task_id"]
+        sent_on = {_json(e["detail"], {}).get("execution_id") for e in self.store.all(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_step_continued'",
+            (project_id, row["goal_id"]))}
         executions = [
             {"id": e["id"], "role": e["role"], "agent": e["agent"], "status": e["status"],
              "created": e["created"], "finished": e["finished"], "error": e["error"],
              "flow_step": _json(e["options"], {}).get("flow_step"),
+             # Ended unfinished and was sent on by itself: part of the same try as the turn after it.
+             "sent_on": e["id"] in sent_on,
              "implementation": e["role"] in BUILDER_ROLES and not _json(e["options"], {}).get("read_only")
              and _json(e["options"], {}).get("report_schema", "agent_report") == "agent_report",
              "fallback_from": _json(e["options"], {}).get("fallback_from"),
@@ -885,7 +1072,11 @@ class PhaseRepairMixin:
                 "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created, id",
                 (project_id, task_id))
         ]
-        task = self.store.one("SELECT state FROM tasks WHERE project_id=? AND id=?", (project_id, task_id))
+        task = self.store.one(
+            "SELECT state FROM tasks WHERE project_id=? AND id=? AND NOT EXISTS (SELECT 1 FROM task_deletions d "
+            "WHERE d.project_id=tasks.project_id AND d.task_id=tasks.id)", (project_id, task_id))
+        # A task hidden from the console (older builds let a step's task be deleted by itself) must not
+        # make the goal's page unreadable: the run is shown without it.
         test = self._latest_test_result(project_id, task_id) if task else None
         host = None
         if test:
@@ -934,10 +1125,12 @@ class PhaseRepairMixin:
             "attempts": self._attempt_rows(row), "repairs": repairs, "executions": executions,
             "active_execution": active, "host_test": host, "events": events,
             "host_test_running": bool(control.get("host_test_running")),
-            "review_blocker": self._preimplementation_review(row) if row["status"] in ("NEEDS_HUMAN", "CANCELLED") else None,
+            "review_blocker": self._review_blocker_view(row) if row["status"] in ("NEEDS_HUMAN", "CANCELLED") else None,
             "gates": self.flow_gate_history(project_id, task_id) if task else [],
             "stalled": stalled, "idle_since": idle_since,
-            "pm": {k: v for k, v in _json(row["pm_settings"], {}).items() if k != "scenario"},
+            "pm": {k: v for k, v in (self.goal_pm_settings(
+                project_id, row["goal_id"], row["goal_run_id"], _json(row["pm_settings"], {}))
+                if row["goal_run_id"] else _json(row["pm_settings"], {})).items() if k != "scenario"},
             "stage": "Stage B: one phase only. The next phase is never started automatically.",
         }
 

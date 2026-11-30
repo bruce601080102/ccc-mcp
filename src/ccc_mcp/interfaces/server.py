@@ -1,4 +1,5 @@
 import asyncio
+import os
 from typing import Annotated, Any
 
 import jwt
@@ -11,6 +12,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from .. import __version__
+from ..core.chat import CHAT_ENV
 from ..core.models import (
     AgentReport,
     ClarificationRequest,
@@ -1046,6 +1048,23 @@ def create_server(
             To ask the person for acceptance of the final result, read get_goal's
             acceptance_request; only the person can accept."""
             return await call(bridge.control_goal, project_id, goal_id, action, reason, note)
+
+    if os.environ.get(CHAT_ENV):
+        # Only in the tool server a direct chat starts for itself, never for ChatGPT or other callers.
+        @server.tool(annotations=readonly)
+        async def list_deferred_issues(project_id: ProjectId) -> list[dict[str, Any]]:
+            """The problems the person put off to be solved later, in this project: id, text, urgency (4 is
+            highest), whether only another environment can settle it, and its state."""
+            items = await call(bridge.deferred_issues)
+            return [{key: item.get(key) for key in ("id", "text", "urgency", "environment", "state", "goal_id",
+                                                      "phase_id")}
+                    for item in items if item["project_id"] == project_id]
+
+        @server.tool(annotations=mutation)
+        async def mark_deferred_solved(project_id: ProjectId, ids: list[str], note: str) -> dict[str, Any]:
+            """Report that you dealt with problems that had been put off (ids from list_deferred_issues), with a
+            short note of what you did. Only for ones you really handled in this chat; nothing is verified."""
+            return await call(bridge.mark_deferred_solved, project_id, ids, note)
 
     return server
 

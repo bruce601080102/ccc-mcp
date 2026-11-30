@@ -1,0 +1,20 @@
+"""Rewrites one stopped stage in plain words in its own process (started by PlainHub), so the console is not
+kept waiting for the AI. It does one thing, once, and exits."""
+
+import argparse
+
+from .core.context import identifier
+from .service import CCCMCP
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--home", required=True)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--run", required=True)
+    args = parser.parse_args()
+    CCCMCP(args.home).write_plain(args.project, identifier(args.run))
+
+
+if __name__ == "__main__":
+    main()

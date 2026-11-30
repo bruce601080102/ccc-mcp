@@ -55,7 +55,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 
 ## 計畫包含什麼
 
-階段數由 Delivery PM 依需求決定，沒有固定範本，只有 12 個的防失控上限。每個階段有範圍、交付內容、相依的階段（不可循環）、建議的工作流與風險，以及驗收條件。只有 `host_test` 與 `host_command` 由主機執行指令判定；`reviewer_check` 只是建議，`manual` 一定等待人工。指令是參數陣列，不是 shell 字串；計畫不得提出 commit、push、發佈、網路工具或其他修改儲存庫的動作。
+階段數由 Delivery PM 依需求決定，沒有固定範本，只有 30 個的防失控上限。每個階段有範圍、交付內容、相依的階段（不可循環）、建議的工作流與風險，以及驗收條件。只有 `host_test` 與 `host_command` 由主機執行指令判定；`reviewer_check` 只是建議，`manual` 一定等待人工。指令是參數陣列，不是 shell 字串；計畫不得提出 commit、push、發佈、網路工具或其他修改儲存庫的動作。
 
 若階段未指定工作流，或寫成 `workflow: "default"`，會使用「**AI 團隊與工作流**」選定的團隊。每一版計畫會保存執行順序、服務設定、審查關卡和已信任的自訂角色版本。修改團隊設定後，新計畫和新任務才會使用新版。階段只能在含有開發者步驟（`RD` 或 `SD/RD`，見[第 14 章](14-ai-team-and-roles.md#6-哪些團隊能執行目標)）的工作流上執行，所以計畫若指定其他團隊，或在選用其中之一時寫 `default`，儲存時就會被拒絕並說明原因。規劃者會被告知哪些工作流是 `goal_ready`。
 
@@ -63,7 +63,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 
 ## Delivery PM
 
-Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃，總計最多 10 次。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `ccc-mcp goal import` 匯入在別處寫好的計畫。啟動真實 Agent 需要專案授權，或設定 `CCC_MCP_ENABLE_REAL_AGENTS=1`。
+Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃，總計最多 40 次。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `ccc-mcp goal import` 匯入在別處寫好的計畫。啟動真實 Agent 需要專案授權，或設定 `CCC_MCP_ENABLE_REAL_AGENTS=1`。
 
 ## 狀態
 

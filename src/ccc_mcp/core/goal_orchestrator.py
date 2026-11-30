@@ -34,6 +34,7 @@ What it will not do, whatever a model says or a caller asks:
   checks listed in core/goal_verify.py must also hold.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -46,19 +47,32 @@ from pathlib import Path
 
 import portalocker
 
-from ..adapters.storage import now
+from ..adapters.storage import decode, now, reads
+from ..adapters.usage import codex_quota
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
+from .flows import (
+    BUILDER_ROLES,
+    GATE_ROLES,
+    SEVERITY_RANK,
+    is_environment,
+    parse_findings,
+    skips_code_test,
+)
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
+from .goal_repair import failure_signature
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
+from .phase_runner import AUTO_CONTINUE_MAX, BudgetExhausted, asks_the_person, phase_requirement
 from .phase_runner import REASONS as PHASE_REASONS
-from .phase_runner import BudgetExhausted, phase_requirement
 
 ACTIVE = ("RUNNING", "VERIFYING")
 LIVE = ("RUNNING", "VERIFYING", "WAITING_USER", "PAUSED")
 TERMINAL = ("PASSED", "EXHAUSTED", "FAILED", "CANCELLED")
 PHASE_ACTIVE = ("STARTING", "RUNNING")
+# A phase stopped because an AI tool did not run, not because of what was built.
+TOOL_STOPS = ("PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED",
+              "PROVIDER_UNAVAILABLE")
 NOTE_MAX = 2000
 
 # reason code -> (what a person reads, can `resume` move it on)
@@ -66,6 +80,7 @@ GOAL_REASONS = {
     "CHATGPT_HANDOFF": PHASE_REASONS["CHATGPT_HANDOFF"],
     "PRE_IMPLEMENTATION_REVIEW": PHASE_REASONS["PRE_IMPLEMENTATION_REVIEW"],
     "PAUSED_BY_USER": ("Paused by a person.", True),
+    "PHASE_CHECKPOINT": ("A phase passed. Look at what it produced, then continue.", True),
     "PHASE_NEEDS_PERSON": ("A phase stopped and needs a person. Deal with it, then resume.", True),
     "PHASE_AWAITING_ACCEPTANCE": (
         "A phase passed its tests, and some of its criteria can only be judged by a person.", False),
@@ -112,6 +127,17 @@ def plan_budget(plan):
     """The budget a plan declares, capped. Frozen into the goal run when it starts."""
     budget = {key: plan.get("budget", {}).get(key, DEFAULT_BUDGET[key]) for key in DEFAULT_BUDGET}
     return {key: min(int(budget[key]), BUDGET_CAPS[key]) for key in DEFAULT_BUDGET}
+
+
+# What the card about changed tests says, in the project's language.
+_TEST_CHANGE_WORDS = {
+    "zh-TW": {"lead": "測試失敗後有變動，請確認沒有被放寬。", "changed": "改了：", "removed": "移除：",
+              "added": "新增：", "join": "；"},
+    "ch": {"lead": "测试失败后有变动，请确认没有被放宽。", "changed": "改了：", "removed": "移除：",
+           "added": "新增：", "join": "；"},
+    "en": {"lead": "Tests changed after they failed; check none was weakened. ", "changed": "Changed: ",
+           "removed": "Removed: ", "added": "Added: ", "join": "; "},
+}
 
 
 def _json(value, default=None):
@@ -215,6 +241,7 @@ class GoalRunHub(GoalVerifyMixin):
     def start_goal_run(
         self, project_id, goal_id, *, adapter=None, fake_scenario="success", pm_provider=None,
         pm_scenario="success", pm_timeout=300, allow_chatgpt=False, spawn=True,
+        confirm_each_phase=False,
     ):
         """Start the whole approved goal, on purpose. One call, one run: calling it again returns the
         run that exists and creates nothing. Everything that could stop it half way is checked first."""
@@ -255,6 +282,11 @@ class GoalRunHub(GoalVerifyMixin):
             raise BridgeError(
                 "A phase of this goal already ran under an older plan version. Start the goal run "
                 "only on the plan that run was approved under")
+        # What the request or the specification says about the language decides the project's runtime
+        # before anything is checked against it. Document-only goals run no code, so they leave it be.
+        runtime_auto = None
+        if not all(skips_code_test(phase) for phase in plan["phases"]):
+            runtime_auto = self.auto_configure_runtime(project_id, goal["requirement"], plan)
         access, test_command = None, None
         for phase in plan["phases"]:
             try:
@@ -283,20 +315,21 @@ class GoalRunHub(GoalVerifyMixin):
                 conn.execute(
                     "INSERT INTO goal_runs(id,project_id,goal_id,plan_version,plan_sha256,approval_id,"
                     "adapter,fake_scenario,pm_settings,pm_timeout,test_command,budget,base,status,"
-                    "creator,created,updated,role_overrides,allow_chatgpt) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?,?)",
+                    "creator,created,updated,role_overrides,allow_chatgpt,confirm_each) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?,?,?)",
                     (run_id, project_id, goal["id"], version["version"], version["sha256"],
                      approval["id"], adapter, fake_scenario if adapter == "fake" else None,
-                     canonical(pm), pm_timeout, canonical(list(test_command)), canonical(budget),
+                     canonical(pm), pm_timeout, canonical(list(test_command or [])), canonical(budget),
                      canonical(base), actor, stamp, stamp, canonical(overrides),
-                     "yes" if allow_chatgpt else None))
+                     "yes" if allow_chatgpt else None, "yes" if confirm_each_phase else None))
                 self._event(
                     conn, project_id, goal["id"], "goal_run_started", actor,
                     {"goal_run_id": run_id, "plan_version": version["version"],
                      "plan_sha256": version["sha256"], "approval_id": approval["id"],
-                     "budget": budget, "test_command": list(test_command),
+                     "budget": budget, "test_command": list(test_command or []),
                      "project_authorization": access["authorization_id"],
-                     "phases": [p["id"] for p in plan["phases"]], "base": base})
+                     "phases": [p["id"] for p in plan["phases"]], "base": base,
+                     **({"runtime_auto": runtime_auto} if runtime_auto and runtime_auto["status"] == "configured" else {})})
         except sqlite3.IntegrityError:
             winner = self.store.one(
                 "SELECT id FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
@@ -306,6 +339,313 @@ class GoalRunHub(GoalVerifyMixin):
         if spawn:
             self.wake_goal_run(run_id)
         return {**self.get_goal_run(project_id, run_id), "already_started": False}
+
+    def _open_phase_run(self, project_id, goal_id):
+        return self.store.one(
+            "SELECT * FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
+            "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN')", (project_id, goal_id))
+
+    def _chatgpt_roles(self, run, plan):
+        """The roles ChatGPT still plays in this run, in team order: {id, name, custom, this_stage}.
+        `this_stage` says the open stage's Task still has that role on ChatGPT."""
+        project_id = run["project_id"]
+        teams = self.goal_role_settings(
+            project_id, {"id": run["goal_id"], "plan": {"version": run["plan_version"], "plan": plan},
+                         "goal_run": run["id"]},          # it is running: no start checks apply
+            preflight=False)["phase_teams"]
+        passed = self._passed_phase_ids(project_id, run["goal_id"])
+        overrides = json.loads(run["role_overrides"] or "{}")
+        found = {}
+        for phase_id, team in teams.items():
+            if phase_id in passed:
+                continue
+            for member in team:
+                chosen = overrides.get(member["id"])
+                if (self.goal_tool_provider(chosen) if chosen else member["provider"]) == "chatgpt":
+                    found.setdefault(member["id"], {"id": member["id"], "name": member["name"],
+                                                    "custom": member["custom"], "this_stage": False})
+        open_phase = self._open_phase_run(project_id, run["goal_id"])
+        flow = self._task_flow(project_id, open_phase["task_id"]) if open_phase else None
+        for step in (flow or {}).get("steps", []):
+            key = step.get("role_ref") or step["role"]
+            runtime = step.get("runtime_override") or self.goal_step_runtime(project_id, step)[1]
+            if runtime["provider"] == "chatgpt":
+                found.setdefault(key, {"id": key, "name": key, "custom": True, "this_stage": False})
+                found[key]["this_stage"] = True
+        return list(found.values())
+
+    def _remaining_roles(self, run, plan):
+        """Every role still to run in this goal run with what it runs on now, in team order:
+        {id, name, custom, provider, model, effort, this_stage}. A model or level of None is the tool's default."""
+        project_id = run["project_id"]
+        teams = self.goal_role_settings(
+            project_id, {"id": run["goal_id"], "plan": {"version": run["plan_version"], "plan": plan},
+                         "goal_run": run["id"]}, preflight=False)["phase_teams"]
+        passed = self._passed_phase_ids(project_id, run["goal_id"])
+        overrides = json.loads(run["role_overrides"] or "{}")
+        found = {}
+        for phase_id, team in teams.items():
+            if phase_id in passed:
+                continue
+            for member in team:
+                chosen = overrides.get(member["id"])
+                provider = self.goal_tool_provider(chosen) if chosen else member["provider"]
+                kept = chosen if isinstance(chosen, dict) else member if provider == member["provider"] else {}
+                found.setdefault(member["id"], {
+                    "id": member["id"], "name": member["name"], "custom": member["custom"], "this_stage": False,
+                    "provider": provider, "model": kept.get("model"), "effort": kept.get("effort")})
+        open_phase = self._open_phase_run(project_id, run["goal_id"])
+        flow = self._task_flow(project_id, open_phase["task_id"]) if open_phase else None
+        for step in (flow or {}).get("steps", []):
+            key = step.get("role_ref") or step["role"]
+            runtime = step.get("runtime_override") or self.goal_step_runtime(project_id, step)[1]
+            entry = found.setdefault(key, {"id": key, "name": key, "custom": True})
+            entry.update(this_stage=True, provider=runtime["provider"], model=runtime.get("model"),
+                         effort=runtime.get("effort"))
+        return list(found.values())
+
+    def goal_pm_settings(self, project_id, goal_id, goal_run_id, saved):
+        """The tool the Delivery PM uses in a goal run: what the run started with, unless the person
+        has changed it since (the latest such change in the goal's history wins)."""
+        for row in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                "AND kind='goal_run_tools_switched' ORDER BY seq DESC", (project_id, goal_id)):
+            detail = _json(row["detail"], {})
+            if detail.get("goal_run_id") == goal_run_id and detail.get("pm"):
+                return {**saved, **detail["pm"]}
+        return saved
+
+    def switch_goal_run_tools(self, project_id, run_id, roles=None, pm=None, start=False):
+        """Change which AI tool (ChatGPT, Codex or Claude Code, with a model and thinking level) runs some
+        roles of a live goal run, from the open stage's next step onwards: a step that is already working
+        finishes with the tool it was sent with, and `running_role` names it. A person's decision (console
+        only, never a ChatGPT tool), written to the goal's history. What the run stopped for stays as it
+        is; the next step that runs uses the new tool. Saving starts nothing: only `start` (the person asking
+        to run a step that was waiting to be pasted into ChatGPT with its new tool) does. `pm` changes the
+        Delivery PM: Codex or Claude Code
+        analyse a failure; "chatgpt" means no analysis, the findings go straight to the writer."""
+        run = self._owned(project_id, run_id)
+        if run["status"] not in LIVE:
+            raise BridgeError("This goal run has already ended")
+        roles = {} if roles is None else roles
+        if (not isinstance(roles, dict) or not (roles or pm) or (pm and not isinstance(pm, dict))
+                or any(not isinstance(value, dict) for value in roles.values())):
+            raise BridgeError("Choose at least one role and the tool it should use")
+        if pm:
+            pm = self._validated_goal_tool(
+                {"model": None, "effort": None, **pm}, {"chatgpt", "codex", "claude"},
+                "Choose ChatGPT, Codex or Claude Code for the Delivery PM")
+            if (run["adapter"] != "fake" and pm["provider"] != "chatgpt"
+                    and not self._tool_installed(pm["provider"])):
+                raise BridgeError(f"{pm['provider']} is not installed on this computer")
+            pm = {**pm, "quota_fallback": None}
+        plan = json.loads(self.store.one(
+            "SELECT content FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+            (project_id, run["goal_id"], run["plan_version"]))["content"])
+        remaining = {role["id"]: role for role in self._remaining_roles(run, plan)}
+        if unknown := sorted(set(roles) - set(remaining)):
+            raise BridgeError("No remaining stage has these roles: " + ", ".join(unknown))
+        open_phase = self._open_phase_run(project_id, run["goal_id"])
+        # Roles take turns with hardly a gap, so a change made only between steps could not be made at all.
+        working = self.store.one(
+            "SELECT role,role_ref FROM agent_executions WHERE project_id=? AND task_id=? AND adapter<>'interactive' "
+            "AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1",
+            (project_id, open_phase["task_id"])) if open_phase else None
+        switched = {}
+        for key, value in roles.items():
+            checked = self._validated_goal_tool(
+                {"model": None, "effort": None, **value}, {"chatgpt", "codex", "claude"},
+                "Choose ChatGPT, Codex or Claude Code")
+            # A model or level sent as null means "back to the default"; left out, only the tool was chosen.
+            explicit = checked["model"] or checked["effort"] or {"model", "effort"} & value.keys()
+            switched[key] = checked if explicit else checked["provider"]
+        tools = {key: self.goal_tool_provider(value) for key, value in switched.items()}
+        for tool in sorted(set(tools.values()) - {"chatgpt"}):
+            if run["adapter"] != "fake" and not self._tool_installed(tool):
+                raise BridgeError(f"{tool} is not installed on this computer")
+        with_chatgpt = any(tools.get(key, role["provider"]) == "chatgpt" for key, role in remaining.items())
+        overrides = json.loads(run["role_overrides"] or "{}")
+        overrides.update(switched)
+        flow = self._task_flow(project_id, open_phase["task_id"]) if open_phase else None
+        changed = self._with_goal_role_overrides(project_id, flow, switched) if flow and switched else None
+        waiting = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND adapter='interactive' "
+            "AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1",
+            (project_id, open_phase["task_id"])) if open_phase else None
+        # A step waiting to be pasted into ChatGPT moves only if its own role leaves ChatGPT.
+        moved = start and waiting and tools.get(waiting["role_ref"] or waiting["role"], "chatgpt") != "chatgpt"
+        actor = self._goal_actor()
+        with self.store.transaction() as conn:
+            conn.execute("UPDATE goal_runs SET role_overrides=?,allow_chatgpt=?,updated=? WHERE id=?",
+                         (canonical(overrides), "yes" if with_chatgpt else None, now(), run_id))
+            if changed:
+                conn.execute("UPDATE task_flows SET snapshot=? WHERE project_id=? AND task_id=?",
+                             (canonical(changed), project_id, open_phase["task_id"]))
+            if moved:
+                conn.execute(
+                    "UPDATE agent_executions SET status='CANCELLED',cancel_requested=1,error=?,finished=? "
+                    "WHERE id=? AND status IN ('QUEUED','RUNNING')",
+                    ("The person changed the tool before ChatGPT took it", now(), waiting["id"]))
+            self._event(conn, project_id, run["goal_id"], "goal_run_tools_switched", actor,
+                        {"goal_run_id": run_id, "choices": switched, **({"pm": pm} if pm else {}),
+                         "phase_id": open_phase["phase_id"] if open_phase else None,
+                         "was": {"role_overrides": json.loads(run["role_overrides"] or "{}"),
+                                 "allow_chatgpt": run["allow_chatgpt"]}})
+        if moved:
+            if open_phase["status"] == "NEEDS_HUMAN" and open_phase["reason"] == "CHATGPT_HANDOFF":
+                self._set_status(open_phase["id"], "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed",
+                                 actor=actor, detail={"was": "CHATGPT_HANDOFF"})
+            if run["status"] == "WAITING_USER" and run["reason"] == "CHATGPT_HANDOFF":
+                self._set_goal_status(
+                    run_id, "RUNNING", expect=("WAITING_USER",), kind="goal_run_resumed", actor=actor,
+                    detail={"was": run["reason"], "by": "the tool was changed"})
+            step = json.loads(waiting["options"]).get("flow_step")
+            if step is not None:
+                self.restart_from_step(project_id, open_phase["task_id"], step,
+                                       "This step now runs automatically. Do it from the current state of the files.")
+            self.wake_phase_run(open_phase["id"])
+            self.wake_goal_run(run_id)
+        self._remember_team_tools(project_id, switched)
+        return {**self.get_goal_run(project_id, run_id),
+                "running_role": (working["role_ref"] or working["role"]) if working else None}
+
+    def _remember_team_tools(self, project_id, choices):
+        """What the person chose for a role is also kept as the project's team setting, so later work
+        starts with it instead of the defaults again. A custom role's tool is part of its own definition
+        and is not changed here."""
+        try:
+            with self.lock(project_id):
+                settings = self.get_project_settings(project_id)
+                changed = False
+                for role, value in choices.items():
+                    current = settings["roles"].get(role)
+                    if current is None:
+                        continue
+                    chosen = value if isinstance(value, dict) else {"provider": value}
+                    if not isinstance(value, dict) and current["provider"] == chosen["provider"]:
+                        continue                             # only the tool was named, and it is the same
+                    fallback = current.get("quota_fallback")
+                    updated = self._validated_role(
+                        role, chosen["provider"], chosen.get("model"), chosen.get("effort"),
+                        None if fallback == chosen["provider"] else fallback)
+                    changed |= updated != current
+                    settings["roles"][role] = updated
+                if changed:
+                    self._save_settings(project_id, settings)
+        except (BridgeError, PermissionDenied):
+            pass                    # the run itself already has the choice; only the memory for later is lost
+
+    def automate_goal_run(self, project_id, run_id, provider, model=None, effort=None, scope="all", roles=None):
+        """Stop needing copy and paste: roles that ChatGPT would have played are run by local CLIs.
+
+        ccc-mcp cannot drive a ChatGPT web conversation, so this is what "run it by itself" can mean. It
+        is a person's decision (console only, never a ChatGPT tool) and is written to the goal's history.
+
+        `provider` is "codex" or "claude" for all of them, or "mixed" with `roles` naming a tool (and
+        optionally a model and thinking level) for each one. `model` and `effort` apply to a single-tool
+        switch. Left out, the CLI's and the team's defaults are used; roles already on a local CLI keep
+        their own settings.
+
+        `scope` "stage" changes only the open stage's Task: later stages still use ChatGPT and the switch
+        can be offered again. `scope` "all" changes every stage still to come, switches off the optional
+        stop after each passed stage and cannot be taken back. What only a person can judge (a stage's
+        criteria, a failure, a file that needs a look) still stops the run either way."""
+        run = self._owned(project_id, run_id)
+        if provider not in ("codex", "claude", "mixed"):
+            raise BridgeError("Choose Codex, Claude Code, or a mix of the two")
+        if scope not in ("stage", "all"):
+            raise BridgeError("Choose this stage or all remaining stages")
+        if run["status"] not in LIVE or not run["allow_chatgpt"]:
+            raise BridgeError("This goal run does not use ChatGPT, or has already ended")
+        open_phase = self._open_phase_run(project_id, run["goal_id"])
+        if open_phase and (open_phase["status"] == "PAUSED" or (
+                open_phase["status"] == "NEEDS_HUMAN" and open_phase["reason"] != "CHATGPT_HANDOFF")):
+            raise BridgeError("Deal with what this stage stopped for first, then switch to automatic")
+        if scope == "stage" and not open_phase:
+            raise BridgeError("No stage is open right now; switch all remaining stages instead")
+        plan = json.loads(self.store.one(
+            "SELECT content FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+            (project_id, run["goal_id"], run["plan_version"]))["content"])
+        wanted = [r["id"] for r in self._chatgpt_roles(run, plan) if scope == "all" or r["this_stage"]]
+        if not wanted:
+            raise BridgeError("No remaining role is played by ChatGPT")
+
+        def choice(value):
+            # Validated like any other per-role choice (a known tool and effort, a plain model identifier).
+            checked = self._validated_goal_tool(value, {"codex", "claude"}, "Choose Codex or Claude Code")
+            return checked if checked["model"] or checked["effort"] else checked["provider"]
+
+        if provider == "mixed":
+            if not isinstance(roles, dict) or set(roles) != set(wanted):
+                raise BridgeError("Choose a tool for each of these roles: " + ", ".join(wanted))
+            if any(not isinstance(value, dict) for value in roles.values()):
+                raise BridgeError("Each role needs a tool, and optionally a model and thinking level")
+            switched = {key: choice({"model": None, "effort": None, **roles[key]}) for key in wanted}
+        else:
+            if roles:
+                raise BridgeError("Per-role choices are for the mixed switch")
+            one = choice({"provider": provider, "model": model or None, "effort": effort or None})
+            switched = {key: one for key in wanted}
+        tools = {self.goal_tool_provider(value) for value in switched.values()}
+        for tool in sorted(tools):
+            if run["adapter"] != "fake" and not self._tool_installed(tool):
+                raise BridgeError(f"{tool} is not installed on this computer")
+        flow = self._task_flow(project_id, open_phase["task_id"]) if open_phase else None
+        overrides = json.loads(run["role_overrides"] or "{}")
+        overrides.update(switched)
+        actor = self._goal_actor()
+        waiting = None
+        if open_phase:
+            waiting = self.store.one(
+                "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND adapter='interactive' "
+                "AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1",
+                (project_id, open_phase["task_id"]))
+        changed = self._with_goal_role_overrides(project_id, flow, switched) if flow else None
+        waiting_tool = None
+        if waiting:
+            key = waiting["role_ref"] or waiting["role"]
+            waiting_tool = self.goal_tool_provider(switched.get(key) or next(iter(switched.values())))
+        with self.store.transaction() as conn:
+            if scope == "all":
+                conn.execute(
+                    "UPDATE goal_runs SET role_overrides=?,allow_chatgpt=NULL,confirm_each=NULL,updated=? WHERE id=?",
+                    (canonical(overrides), now(), run_id))
+            if changed:
+                conn.execute("UPDATE task_flows SET snapshot=? WHERE project_id=? AND task_id=?",
+                             (canonical(changed), project_id, open_phase["task_id"]))
+            if waiting:
+                # It never ran: it was only waiting for someone to paste it into ChatGPT.
+                conn.execute(
+                    "UPDATE agent_executions SET status='CANCELLED',cancel_requested=1,error=?,finished=? "
+                    "WHERE id=? AND status IN ('QUEUED','RUNNING')",
+                    (f"Switched to {waiting_tool} before ChatGPT took it", now(), waiting["id"]))
+            self._event(conn, project_id, run["goal_id"], "goal_run_automated", actor,
+                        {"goal_run_id": run_id, "tool": provider, "scope": scope, "roles": sorted(switched),
+                         "choices": switched, "phase_id": open_phase["phase_id"] if open_phase else None,
+                         # What the run was started with, since a switch of all stages changes it.
+                         "was": {"role_overrides": json.loads(run["role_overrides"] or "{}"),
+                                 "confirm_each_phase": bool(run["confirm_each"])}})
+        if open_phase and open_phase["status"] == "NEEDS_HUMAN":
+            self._set_status(open_phase["id"], "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed",
+                             actor=actor, detail={"was": "CHATGPT_HANDOFF", "automated_with": provider})
+        # Only the waits that the switch answers are ended. A pause, or a decision that is the person's
+        # (a final acceptance, a revised plan), stays exactly where it was.
+        if run["status"] == "WAITING_USER" and run["reason"] in ("CHATGPT_HANDOFF", "PHASE_CHECKPOINT"):
+            self._set_goal_status(
+                run_id, "RUNNING", expect=("WAITING_USER",), kind="goal_run_resumed", actor=actor,
+                detail={"was": run["reason"], "by": "switched to automatic", "tool": provider})
+        if waiting:
+            step = json.loads(waiting["options"]).get("flow_step")
+            if step is not None:
+                self.restart_from_step(
+                    project_id, open_phase["task_id"], step,
+                    "This step now runs automatically. Do it from the current state of the files.")
+        if open_phase:
+            self.wake_phase_run(open_phase["id"])
+        self.wake_goal_run(run_id)
+        if scope == "all":
+            self._remember_team_tools(project_id, switched)
+        return self.get_goal_run(project_id, run_id)
 
     def prepare_goal_restart(self, project_id, goal_id):
         """Prepare a linked draft from a finished goal. Each goal retains its own run and approval."""
@@ -513,6 +853,10 @@ class GoalRunHub(GoalVerifyMixin):
         passed = {row["phase_id"] for row in runs if row["status"] == "PASSED"}
         started = {row["phase_id"] for row in runs}
         pending = [p for p in plan["phases"] if p["id"] not in started]
+        if pending and run["confirm_each"]:                        # 5a. the person asked to see each phase
+            checkpoint = self._checkpoint_wait(run, runs, passed, pending)
+            if checkpoint:
+                return checkpoint
         if not pending:                                            # 6. every phase passed: verify
             return self._verify(run, goal, plan)
         ready = [p for p in pending if all(d in passed for d in p["depends_on"])]
@@ -523,6 +867,42 @@ class GoalRunHub(GoalVerifyMixin):
                         "pending": [p["id"] for p in pending]}, kind="goal_run_failed")
             return {"status": "FAILED", "acted": "dependency_deadlock"}
         return self._start_next_phase(run, plan, ready[0])         # 5. dependencies satisfied
+
+    def _confirmed_phases(self, run):
+        confirmed = set()
+        for row in self.store.all(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND "
+            "kind='goal_checkpoint_confirmed' AND json_extract(detail,'$.goal_run_id')=?",
+            (run["project_id"], run["goal_id"], run["id"]),
+        ):
+            confirmed.update((_json(row["detail"], {}) or {}).get("phase_ids") or [])
+        return confirmed
+
+    def _checkpoint_wait(self, run, runs, passed, pending):
+        """A person asked to confirm each phase: when one passed and more work is left, stop here, say
+        what it produced, and wait. Resuming confirms it; the same phase never asks twice."""
+        confirmed = self._confirmed_phases(run)
+        # A phase the person already accepted by name (typed confirmation) is not asked about twice.
+        waiting = [r for r in runs if r["status"] == "PASSED" and (r["kind"] or "PLAN") == "PLAN"
+                   and r["phase_id"] not in confirmed and r["reason"] != "PASSED_WITH_ACCEPTANCE"]
+        if not waiting:
+            return None
+        row = waiting[-1]
+        record = next((x for x in self._ledger(run["id"]) if x["phase_id"] == row["phase_id"]), None)
+        evidence = (record or {}).get("evidence") or {}
+        files = evidence.get("files") or {}
+        ready = [p["id"] for p in pending if all(d in passed for d in p["depends_on"])]
+        self._set_goal_status(
+            run["id"], "WAITING_USER", expect=ACTIVE, reason="PHASE_CHECKPOINT",
+            detail={"message": reason_text("PHASE_CHECKPOINT"), "phase_id": row["phase_id"],
+                    "phase_ids": [r["phase_id"] for r in waiting], "phase_title": evidence.get("title"),
+                    "outputs": evidence.get("outputs") or [],
+                    "changed": (files.get("changed") or [])[:20],
+                    "created": (files.get("untracked") or [])[:20],
+                    "tests_passed": (evidence.get("test") or {}).get("passed"),
+                    "next": ready[:3], "remaining": len(pending)},
+            resume_to="RUNNING")
+        return {"status": "WAITING_USER", "acted": "checkpoint"}
 
     def _nudge_phase(self, row, recovering):
         """A phase run that is active but that nobody is stepping: wake it. Does nothing while an
@@ -563,10 +943,504 @@ class GoalRunHub(GoalVerifyMixin):
             base["plan_change_summary"] = detail.get("plan_change_summary")
         else:
             code = "PHASE_NEEDS_PERSON"
-        self._set_goal_status(
+            if reason in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
+                base.update(self._flagged_step(row))
+            elif reason == "PM_NEEDS_HUMAN":
+                base.update(self._pm_stop_facts(row))
+            elif reason == "ATTEMPTS_EXHAUSTED":
+                base.update(self._spent_tries_facts(row))
+            elif reason == "COMMENT_REVIEW_NEEDED":
+                files = detail.get("files") or self._latest_unchecked_files(row)
+                base["files"] = [redact(str(name))[:200] for name in files[:20]]
+        stopped = self._set_goal_status(
             run["id"], "WAITING_USER", expect=ACTIVE, reason=code,
             detail={"message": reason_text(code), **base}, resume_to="RUNNING")
+        if stopped and base.get("unfinished") and base.get("auto", 0) >= AUTO_CONTINUE_MAX:
+            self._split_unfinished(self._goal_run(run["id"]), row)
         return {"status": "WAITING_USER", "acted": code.lower()}
+
+    # ---- a stage too big for its developer -----------------------------------------------------------------
+
+    def _split_events(self, run):
+        return [event for event in (_json(row["detail"], {}) for row in self.store.all(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_phase_split' "
+            "ORDER BY seq", (run["project_id"], run["goal_id"]))) if event["goal_run_id"] == run["id"]]
+
+    def _is_split_piece(self, run, phase_id):
+        """A stage that did not exist when an earlier stage was split."""
+        return any(phase_id not in event["known"] for event in self._split_events(run))
+
+    def _split_for(self, run, phase):
+        """What the planner is asked when a developer was sent on by itself and still did not finish:
+        smaller stages, losing nothing. None for any other stop. Kept in the record, so asking again
+        after the planner failed asks for the same thing."""
+        if not phase:
+            return None
+        asked = next((e for e in self._split_events(run) if e["phase_run_id"] == phase["id"]), None)
+        if asked:
+            return asked["request"]
+        if self._phase_stop_reason(phase) != "TASK_NEEDS_DECISION":
+            return None
+        facts = self._flagged_step(phase)
+        if not (facts.get("unfinished") and facts.get("auto")):
+            return None
+        stage = phase["phase_id"]
+        left = "\n".join(f"- {item}" for item in [facts.get("next_action"), *facts.get("risks", [])[:5]] if item)
+        request = (
+            f"Stage {stage} is too big: its developer kept ending with the work unfinished. Replace {stage} with "
+            "2 to 5 small stages with new ids, one deliverable each, in the order they can be built, each small "
+            "enough to finish in one developer turn and each with its own acceptance criteria. Together they keep "
+            f"every output and acceptance criterion of {stage}: drop and weaken none. The files already written "
+            f"stay, so plan only what is still missing. Stages that depended on {stage} now depend on the last new "
+            "one. Leave every other stage exactly as it is.\n\nWhat the developer says remains:\n"
+        ) + left[:1600]
+        plan = json.loads(self._plan_version_row(run)["content"])
+        self._event_now(run, "goal_phase_split", {
+            "goal_run_id": run["id"], "phase_id": stage, "phase_run_id": phase["id"],
+            "task_id": phase["task_id"], "known": [item["id"] for item in plan["phases"]], "request": request},
+            actor=self._goal_actor())
+        return request
+
+    def _split_unfinished(self, run, phase):
+        """Instead of offering the same round again, ask for smaller stages. Only a draft: a person
+        approves it. A piece of an earlier split is not split again by itself, so this cannot go on for ever."""
+        if (phase["kind"] or "PLAN") != "PLAN" or self._is_split_piece(run, phase["phase_id"]):
+            return
+        from .goals import MAX_PLANNING_RUNS
+
+        project_id, goal_id = run["project_id"], run["goal_id"]
+        try:
+            # Everything that could refuse the request is checked before the open stage is ended.
+            goal = self.store.one(
+                "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal_id))
+            self._planning_settings(
+                project_id, self._revision_pm(run).get("provider"), run["adapter"],
+                override=_json(goal["role_settings"], {}).get("planner"))
+            planned = self.store.one(
+                "SELECT COALESCE(MAX(seq),0) AS used, SUM(status IN ('QUEUED','RUNNING')) AS live "
+                "FROM goal_plan_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
+            if planned["used"] >= MAX_PLANNING_RUNS or planned["live"]:
+                raise BridgeError("No further planning run can be started for this goal now")
+            self.draft_goal_revision(project_id, run["id"])
+        except (BridgeError, PermissionDenied) as exc:
+            self._event_now(run, "goal_phase_split_failed", {
+                "goal_run_id": run["id"], "phase_run_id": phase["id"], "error": redact(str(exc))[:300]})
+
+    def _revision_pm(self, run):
+        pm = self.goal_pm_settings(
+            run["project_id"], run["goal_id"], run["id"], _json(run["pm_settings"], {}))
+        if pm.get("provider") == "chatgpt":
+            pm = _json(run["pm_settings"], {})          # writing a plan still needs a tool on this computer
+        return pm
+
+    def _failing_lines(self, phase, evidence):
+        """What the latest host test printed when it did not pass (it may be newer than the last
+        attempt's record, which cannot be rewritten); otherwise what that record holds."""
+        test = self._latest_test_result(phase["project_id"], phase["task_id"])
+        if test and test.get("executed_by_host") and test.get("passed") is False:
+            return failure_signature(test.get("stdout", ""), test.get("stderr", ""))[2]
+        return evidence.get("failing_lines") or []
+
+    def _pm_stop_facts(self, phase):
+        """Why the Delivery PM gave up, and what the host test showed, in a few short lines."""
+        detail = _json(phase["detail"], {}) or {}
+        attempts = self._attempt_rows(phase)
+        evidence = attempts[-1]["evidence"] if attempts else {}
+        failing = [redact(str(line))[:200] for line in self._failing_lines(phase, evidence)[:3]]
+        return {"why": redact(str(detail.get("why") or ""))[:400], "failing_lines": failing,
+                "test_command": _json(phase["test_command"], [])}
+
+    def _spent_tries_facts(self, phase):
+        """Why a phase that used all its tries still does not pass, as far as the record says: how many
+        tries, what the host test printed, what the reviewer objected to and what the developer last said."""
+        attempts = self._attempt_rows(phase)
+        evidence = (attempts[-1]["evidence"] if attempts else {}) or {}
+        failing = [redact(str(line))[:200] for line in self._failing_lines(phase, evidence)[:4]]
+        gate = self._gate_facts(phase) or {}
+        said = self._flagged_step(phase)
+        return {"tries": len(attempts), "failing_lines": failing, "objections": gate.get("findings") or [],
+                "said": said.get("said", ""), "next_action": said.get("next_action", ""),
+                "risks": said.get("risks", [])}
+
+    def _changed_tests_card(self, run):
+        """One short text for a stage whose tests changed after they failed, or None."""
+        row = self.store.one(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_tests_changed' "
+            "AND json_extract(detail,'$.run_id')=?", (run["project_id"], run["goal_id"], run["id"]))
+        if not row:
+            return None
+        language = self.get_project_settings(run["project_id"])["language"]
+        words = _TEST_CHANGE_WORDS.get(language, _TEST_CHANGE_WORDS["en"])
+        files = (_json(row["detail"], {}) or {}).get("files") or []
+        parts = [words[kind] + ", ".join(names) for kind in ("changed", "removed", "added")
+                 if (names := [item["path"] for item in files if item["change"] == kind])]
+        return words["lead"] + words["join"].join(parts)
+
+    def _issues(self, runs, stopped=None, stop=None):
+        """What a person may still have to deal with, most urgent first: what a reviewer could not settle on
+        this machine ([env], never blocking), what can be fixed here and is not yet, either still being
+        worked on or let through by the person, and for the stage that is stopped, what its last step says is
+        missing and the failing test."""
+        found = []
+
+        def add(phase_id, role, claim, severity, environment, state, evidence=None, rated=True):
+            claim = redact(str(claim or "")).strip()[:600]
+            if not claim or any(i["phase_id"] == phase_id and i["text"] == claim for i in found):
+                return
+            found.append({
+                "id": self._issue_id(phase_id, role, claim),
+                "phase_id": phase_id, "role": role, "environment": environment, "state": state,
+                "rated": rated, "urgency": SEVERITY_RANK.get(severity, 3), "text": claim,
+                "evidence": redact(str(evidence or ""))[:300]})
+
+        for run in runs:
+            if run["status"] == "CANCELLED":
+                continue
+            latest = {}
+            for gate in self.flow_gate_history(run["project_id"], run["task_id"]):
+                latest[gate["role_ref"] or gate["role"]] = gate
+            changed = self._changed_tests_card(run)
+            if changed:
+                add(run["phase_id"], "test_change", changed, "major", False, "passed")
+            passed_over = {item["role"] for item in self.let_through(run)}
+            for key, gate in latest.items():
+                detail = gate["detail"]
+                for item in detail.get("environment") or []:
+                    add(run["phase_id"], key, item.get("claim"), item.get("severity"), True, "passed",
+                        item.get("evidence"))
+                if gate["verdict"] != "PASS":
+                    state = "let_through" if gate["role"] in passed_over else "open"
+                    for item in detail.get("blocking") or []:
+                        severity, claim, evidence = parse_findings([item.get("claim")])[0]
+                        add(run["phase_id"], key, claim, severity or item.get("severity"), False, state,
+                            evidence or item.get("evidence"))
+        if stopped:
+            facts = self._flagged_step(stopped)
+            role = facts.get("asked_role")
+            # A reviewer's own report is already listed from its verdict above.
+            if role and role not in {i["role"] for i in found if i["phase_id"] == stopped["phase_id"]}:
+                for risk in facts.get("risks") or []:
+                    severity, claim, evidence = parse_findings([risk])[0]
+                    add(stopped["phase_id"], role, claim, severity, is_environment(risk),
+                        "passed" if is_environment(risk) else "open", evidence, rated=bool(severity))
+            failing = (stop or {}).get("failing_lines") or []
+            attempts = self._attempt_rows(stopped)
+            # The same field carries a reviewer's words after a failed review; only a failed test is one.
+            if failing and attempts and attempts[-1]["outcome"] == "host_test_failed":
+                add(stopped["phase_id"], "host_test", "\n".join(failing), "blocker", False, "open")
+        found.sort(key=lambda item: (-item["urgency"], item["environment"]))
+        return found[:30]
+
+    # ---- put off now, solved later ---------------------------------------------------------------------------
+
+    def _defer_way(self, run, phase):
+        """How the stopped stage can go on with its current problems left for later: (way, why not)."""
+        if run["status"] != "WAITING_USER" or not phase or phase["status"] != "NEEDS_HUMAN":
+            return None, None
+        reason = self._phase_stop_reason(phase)
+        attempts = self._attempt_rows(phase)
+        if attempts and attempts[-1]["outcome"] == "host_test_failed":
+            return None, "The host test did not pass, so this cannot be put off."
+        if reason == "PRE_IMPLEMENTATION_REVIEW":
+            return None, None                      # nothing is built yet: it is answered, not skipped
+        if self._review_waiting_only(phase):
+            return "review", None
+        if reason in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
+            role = self._flagged_step(phase).get("asked_role")
+            if role not in BUILDER_ROLES and role != "SA":
+                return "answer", None
+            # Offered only when it will work: a press that fails would still have put the items on the list.
+            return ("as_is" if self._step_to_take(phase["project_id"], phase["task_id"])[1] else None), None
+        return None, None
+
+    def defer_goal_issues(self, project_id, run_id):
+        """The person lets the stopped stage go on and puts its current problems on the list to be solved
+        later. Nothing is verified by this: the host test still has to pass. Console only."""
+        run = self._owned(project_id, run_id)
+        view = self.get_goal_run(project_id, run_id)
+        detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        way, why = self._defer_way(run, phase)
+        items = [item for item in view["issues"] if phase and item["phase_id"] == phase["phase_id"]]
+        if not way or not items:
+            raise BridgeError(why or "There is nothing here that can be put off now")
+        lines = ["The person has put these off to be solved later. They are not part of this stage's remaining "
+                 "work and never block it; name them in risks:"]
+        room = (NOTE_MAX - len(lines[0])) // len(items) - 4
+        for item in items:
+            claim = " ".join(item["text"].split())
+            lines.append("- " + (claim if len(claim) <= room else claim[:max(room - 1, 20)] + "…"))
+        note = "\n".join(lines)[:NOTE_MAX]
+        # On the list first: if going on fails, nothing the person asked to keep is lost.
+        self._event_now(run, "goal_issues_deferred", {
+            "goal_run_id": run_id, "phase_id": phase["phase_id"],
+            "items": [{key: item[key] for key in ("id", "phase_id", "role", "text", "urgency", "rated",
+                                                  "environment", "evidence")} for item in items]},
+            actor=self._goal_actor())
+        with self.store.transaction() as conn:
+            self._record_intervention(conn, project_id, phase["task_id"], "user_message", note)
+        if way == "review":
+            self.resume_goal_run(project_id, run_id, "", "let-review-through")
+        elif way == "as_is":
+            self.resume_goal_run(project_id, run_id, "", "take-as-is")
+        else:
+            self.resume_goal_run(project_id, run_id, note)
+        return {**self.get_goal_run(project_id, run_id), "deferred": len(items)}
+
+    @reads
+    def deferred_issues(self):
+        """Everything put off, in every project: still waiting, being solved by a goal made for it, or solved."""
+        found = {}
+        rows = self.store.all(
+            "SELECT e.project_id,e.goal_id,e.kind,e.detail,e.created,g.title FROM goal_events e JOIN goals g "
+            "ON g.project_id=e.project_id AND g.id=e.goal_id WHERE e.kind IN "
+            "('goal_issues_deferred','goal_issues_taken_up','goal_issues_dismissed','goal_issues_solved_in_chat') "
+            "ORDER BY e.seq")
+        for row in rows:
+            detail = _json(row["detail"], {})
+            if row["kind"] == "goal_issues_deferred":
+                for item in detail["items"]:
+                    found[(row["project_id"], item["id"])] = {
+                        **item, "project_id": row["project_id"], "goal_id": row["goal_id"],
+                        "goal_title": row["title"], "since": row["created"], "solver": None}
+                continue
+            for item_id in detail["ids"]:
+                key = (row["project_id"], item_id)
+                if row["kind"] == "goal_issues_dismissed":
+                    found.pop(key, None)
+                elif row["kind"] == "goal_issues_solved_in_chat" and key in found:
+                    found[key]["chat"] = detail.get("note") or ""
+                    found[key]["solved_at"] = row["created"]
+                elif key in found:
+                    found[key]["solver"] = detail["goal_id"]
+        for item in found.values():
+            item["state"] = "solved" if "chat" in item else "waiting"
+            if item["solver"] and "chat" not in item:
+                solver = self.store.one(
+                    "SELECT g.cancelled, r.status, r.updated FROM goals g LEFT JOIN goal_runs r ON r.project_id=g.project_id "
+                    "AND r.goal_id=g.id WHERE g.project_id=? AND g.id=?", (item["project_id"], item["solver"]))
+                if solver and not solver["cancelled"] and solver["status"] != "CANCELLED":
+                    item["state"] = "solved" if solver["status"] == "PASSED" else "in_progress"
+                    item["solved_at"] = solver["updated"] if item["state"] == "solved" else None
+                else:
+                    item["solver"] = None
+        order = {"waiting": 0, "in_progress": 1, "solved": 2}
+        return sorted(found.values(), key=lambda i: (order[i["state"]], -i["urgency"], i["since"]))
+
+    def _waiting_deferred(self, project_id, ids):
+        waiting = {item["id"]: item for item in self.deferred_issues()
+                   if item["project_id"] == project_id and item["state"] == "waiting"}
+        if not isinstance(ids, list) or not ids or len(ids) > 30 or any(i not in waiting for i in ids):
+            raise BridgeError("Choose items that are still waiting")
+        return waiting
+
+    def solve_deferred_issues(self, project_id, answers):
+        """A new goal made of the items the person picked, each with how to deal with it. It is only created:
+        planning, approval and running happen as for any goal."""
+        if not isinstance(answers, list) or any(
+                not isinstance(a, dict) or a.get("mode") not in {"ai", "mine"} for a in answers):
+            raise BridgeError("Choose items and how to deal with each")
+        waiting = self._waiting_deferred(project_id, [a.get("id") for a in answers])
+        zh = self.get_project_settings(project_id)["language"] != "en"
+        lines = ["解決先前放行的問題。每一項照指定的做法處理：" if zh
+                 else "Solve these items that were put off earlier. Deal with each as chosen:"]
+        for number, answer in enumerate(answers, 1):
+            item = waiting[answer["id"]]
+            if answer["mode"] == "mine":
+                words = _note(answer.get("text"))
+                if not words:
+                    raise BridgeError("Write how to deal with each item you chose to answer yourself")
+                how = ("做法：" if zh else "Do it this way: ") + words
+            else:
+                how = ("由 AI 決定修法；這台機器做不到的列為風險。" if zh
+                       else "Decide the fix yourself; list in risks what cannot be done from this machine.")
+            source = f"{item['goal_id']} / {item['phase_id']}"
+            lines.append(f"\n{number}. [{source}] {item['text']}\n   {how}")
+        title = (f"解決先前放行的問題（{len(answers)}）" if zh else f"Solve put-off items ({len(answers)})")
+        goal = self.create_goal(project_id, "\n".join(lines), title=title)
+        self._mark_deferred(project_id, waiting, [a["id"] for a in answers], "goal_issues_taken_up",
+                            {"goal_id": goal["id"]})
+        return {"goal_id": goal["id"]}
+
+    def dismiss_deferred_issues(self, project_id, ids):
+        """The person decides these need no further work. Kept in the history."""
+        waiting = self._waiting_deferred(project_id, ids)
+        self._mark_deferred(project_id, waiting, ids, "goal_issues_dismissed", {})
+        return {"dismissed": len(ids)}
+
+    def _mark_deferred(self, project_id, waiting, ids, kind, extra):
+        actor = self._goal_actor()
+        for goal_id in {waiting[i]["goal_id"] for i in ids}:
+            with self.store.transaction() as conn:
+                self._event(conn, project_id, goal_id, kind, actor,
+                            {"ids": [i for i in ids if waiting[i]["goal_id"] == goal_id], **extra})
+
+    @staticmethod
+    def _issue_id(phase_id, role, claim):
+        return hashlib.sha256(f"{phase_id}|{role}|{claim}".encode()).hexdigest()[:12]
+
+    def _resolved(self, run, runs, still_open):
+        """What was a problem of this goal and no longer is, newest first, each with what shows it: a reviewer
+        that objected and later passed the work; items the person sent to be solved whose stage then passed; and
+        items put off that a later task finished, or a chat reports it handled (which nothing verified). Nothing
+        is called solved only because it stopped being mentioned."""
+        found = {}
+
+        def add(item, how, at, solver=None, note=""):
+            if item["id"] not in still_open and item["id"] not in found:
+                found[item["id"]] = {
+                    **{key: item.get(key) for key in ("id", "phase_id", "role", "text", "urgency", "rated",
+                                                      "environment")},
+                    "how": how, "at": at, "solver": solver, "note": note, "state": "solved"}
+
+        project_id, goal_id = run["project_id"], run["goal_id"]
+        for phase in runs:
+            if phase["status"] == "CANCELLED":
+                continue
+            gates = {}
+            for gate in self.flow_gate_history(project_id, phase["task_id"]):
+                gates.setdefault(gate["role_ref"] or gate["role"], []).append(gate)
+            for role, history in gates.items():
+                if history[-1]["verdict"] != "PASS":
+                    continue
+                for gate in history[:-1]:
+                    for item in (gate["detail"].get("blocking") or []) if gate["verdict"] != "PASS" else []:
+                        severity, claim, _ = parse_findings([item.get("claim")])[0]
+                        claim = redact(str(claim or "")).strip()[:600]
+                        if claim:
+                            add({"id": self._issue_id(phase["phase_id"], role, claim), "phase_id": phase["phase_id"],
+                                 "role": role, "text": claim, "environment": False, "rated": True,
+                                 "urgency": SEVERITY_RANK.get(severity or item.get("severity"), 3)},
+                                "review", history[-1]["created"])
+        passed = {phase["phase_id"]: phase for phase in runs if phase["status"] == "PASSED"}
+        for row in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_issues_sent' "
+                "ORDER BY seq", (project_id, goal_id)):
+            detail = _json(row["detail"], {})
+            for item in detail.get("items") or [] if detail.get("goal_run_id") == run["id"] else []:
+                if item["phase_id"] in passed:
+                    add(item, "sent", passed[item["phase_id"]]["updated"], note=item.get("answer") or "")
+        for item in self.deferred_issues():
+            if item["project_id"] == project_id and item["goal_id"] == goal_id and item["state"] == "solved":
+                if "chat" in item:
+                    add(item, "chat", item.get("solved_at"), note=item["chat"])
+                else:
+                    add(item, "task", item.get("solved_at"), solver=item["solver"])
+        return sorted(found.values(), key=lambda item: item["at"] or "", reverse=True)[:100]
+
+    def solve_goal_issues(self, project_id, run_id, answers):
+        """The person picked cards and said how each is to be dealt with: their own words, or "let the AI
+        decide". A stopped stage is sent back with them; with no stage to send back, a revised plan is asked
+        for, which the person approves. Console only."""
+        run = self._owned(project_id, run_id)
+        if run["status"] != "WAITING_USER":
+            raise BridgeError("The run is not waiting; send these when it has stopped")
+        view = self.get_goal_run(project_id, run_id)
+        issues = {item["id"]: item for item in view["issues"]}
+        if (not isinstance(answers, list) or not answers or len(answers) > 30
+                or any(not isinstance(a, dict) or a.get("id") not in issues
+                       or a.get("mode") not in {"ai", "mine"} for a in answers)):
+            raise BridgeError("Choose at least one of the listed items and how to deal with it")
+        words = {a["id"]: _note(a.get("text")) for a in answers if a["mode"] == "mine"}
+        if any(not text for text in words.values()):
+            raise BridgeError("Write how to deal with each item you chose to answer yourself")
+        head = "Deal with these items now. The person chose how:"
+        room = (NOTE_MAX - len(head) - sum(len(t) for t in words.values()) - 190 * len(answers)) // len(answers)
+        if room < 40:
+            raise BridgeError("Too much for one send: pick fewer items or write shorter answers")
+        lines = [head]
+        for number, answer in enumerate(answers, 1):
+            issue = issues[answer["id"]]
+            claim = " ".join(issue["text"].split())
+            claim = claim if len(claim) <= room else claim[:room - 1] + "…"
+            how = (f"Do it this way: {words[answer['id']]}" if answer["mode"] == "mine" else
+                   "Fix or work around what can be from this machine; list what cannot in risks." if issue["environment"]
+                   else "Decide the fix yourself and implement it; list in risks what cannot be done from this machine.")
+            lines.append(f"{number}. [{issue['phase_id']}] {claim}\n   -> {how}")
+        note = "\n".join(lines)[:NOTE_MAX]
+        detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        if "resume" in view["actions"] and phase and phase["status"] in ("NEEDS_HUMAN", "PAUSED"):
+            # Recorded as the person's words, so every later step of the stage is told, not only the analysis.
+            with self.store.transaction() as conn:
+                self._record_intervention(conn, project_id, phase["task_id"], "user_message", note)
+            self.resume_goal_run(project_id, run_id, note)
+            sent = "stage"
+        elif "revise" in view["actions"]:
+            self.draft_goal_revision(project_id, run_id, note)
+            sent = "plan"
+        else:
+            raise BridgeError("Nothing can take these items now")
+        # The items themselves are kept, so that once their stage passes they can be listed as solved.
+        self._event_now(run, "goal_issues_sent", {"goal_run_id": run_id, "sent": sent, "answers": [
+            {"id": a["id"], "mode": a["mode"]} for a in answers], "items": [
+            {**{key: issues[a["id"]].get(key) for key in ("id", "phase_id", "role", "text", "urgency", "rated",
+                                                          "environment")},
+             "answer": words.get(a["id"], "")} for a in answers]}, actor=self._goal_actor())
+        return {**self.get_goal_run(project_id, run_id), "sent": sent}
+
+    def _finished_facts(self, phase, plan):
+        """What a person about to accept a stage wants in one glance, from the record only: what the
+        approved plan said it delivers (its tests and reviews passed), who reviewed it, what the last
+        reviewer says is still unverified, and the criteria that are the person's to judge."""
+        spec = (_json(phase["synthetic"], None) if phase["synthetic"] else
+                next((item for item in plan["phases"] if item["id"] == phase["phase_id"]), None)) or {}
+        def short(value, limit):
+            text = redact(str(value or "")).strip()
+            return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+        reviewed = {}
+        for gate in self.flow_gate_history(phase["project_id"], phase["task_id"]):
+            reviewed[gate["role_ref"] or gate["role"]] = gate["verdict"]
+        unverified = []
+        for row in self.store.all(
+                "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND status='SUCCEEDED' "
+                "ORDER BY created DESC", (phase["project_id"], phase["task_id"])):
+            if row["role"] in GATE_ROLES:
+                report = (decode(row, "result").get("result") or {}).get("report") or {}
+                unverified = [short(item, 160) for item in (report.get("risks") or [])[:3] if str(item).strip()]
+                break
+        document = self._untested_document_task(
+            phase["project_id"], phase["task_id"], self._task_flow(phase["project_id"], phase["task_id"]))
+        return {
+            "title": short(spec.get("title"), 120),
+            "delivered": [short(item, 200) for item in (spec.get("outputs") or [])[:6]],
+            "reviewed": [role for role, verdict in reviewed.items() if verdict == "PASS"],
+            "unverified": unverified,
+            "yours": [short(item["statement"], 240) for item in _json(phase["criteria"], [])
+                      if document or item["coverage"] != "host_test"][:6],
+        }
+
+    def _flagged_step(self, phase):
+        """Which role stopped the phase with something to settle, and what it said: its summary, what is
+        still missing or at risk, the next step it proposes, and what it did (all short and redacted), so
+        a person can answer without going looking for the conversation."""
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (phase["project_id"], phase["task_id"]))
+        if not latest:
+            return {}
+        report = ((decode(latest, "result").get("result") or {}).get("report") or {})
+        def short(value, limit=600):
+            return redact(str(value or ""))[:limit]
+
+        def items(key):
+            return [short(item, 400) for item in (report.get(key) or [])[:8] if str(item).strip()]
+
+        # A developer that asked nothing has not finished; that is not "something it cannot decide".
+        asked = asks_the_person(report.get("next_action"))
+        times = 0
+        for row in self.store.all(
+                "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND role=? AND status='SUCCEEDED' "
+                "ORDER BY created DESC", (phase["project_id"], phase["task_id"], latest["role"])):
+            if not ((decode(row, "result").get("result") or {}).get("report") or {}).get("needs_revision"):
+                break
+            times += 1
+        return {"unfinished": latest["role"] in BUILDER_ROLES and not asked, "times": times,
+                "auto": len(self._auto_continues(phase)),
+                "asked_role": latest["role_ref"] or latest["role"], "said": short(report.get("summary")),
+                "risks": items("risks"), "next_action": short(report.get("next_action")),
+                "done": items("findings")}
 
     def _fail_for_cancelled_phase(self, run, phase):
         self._set_goal_status(
@@ -677,6 +1551,7 @@ class GoalRunHub(GoalVerifyMixin):
 
     def resume_goal_run(
         self, project_id, run_id, note="", acknowledge=None, operator_confirmed=False, spawn=True,
+        by_person=True,
     ):
         """Resume a paused goal run, or one that stopped for a person. What it stopped for is dealt
         with first; nothing that already ran is run again, and no budget is added. A second resume of
@@ -699,26 +1574,30 @@ class GoalRunHub(GoalVerifyMixin):
             return self.get_goal_run(project_id, run_id)
         if not revised and phase and phase["status"] == "CANCELLED":
             raise BridgeError("Approve a revised plan before resuming this goal.")
-        if not revised and phase and self._phase_stop_reason(phase) == "PRE_IMPLEMENTATION_REVIEW":
-            raise BridgeError(reason_text("PRE_IMPLEMENTATION_REVIEW"))
         if not revised and reason in GOAL_REASONS and not GOAL_REASONS[reason][1]:
             raise BridgeError(f"This goal run cannot be resumed: {GOAL_REASONS[reason][0]}")
         actor = self._goal_actor()
         target = run["resume_to"] if run["resume_to"] in ACTIVE else "RUNNING"
+        if reason == "PHASE_CHECKPOINT":
+            self._event_now(run, "goal_checkpoint_confirmed", {
+                "goal_run_id": run_id, "phase_ids": detail.get("phase_ids") or [detail.get("phase_id")],
+                "note": note or None}, actor=actor)
         if revised or reason in ("PLAN_CHANGED", "PLAN_REVISION_NEEDED"):
             self._adopt_plan(run, actor)
-        if reason in ("PHASE_NEEDS_PERSON", "PAUSED_BY_USER") and detail.get("phase_run_id"):
+        phase_resumed_here = False
+        if reason in ("PHASE_NEEDS_PERSON", "PAUSED_BY_USER", "PRE_IMPLEMENTATION_REVIEW") and detail.get("phase_run_id"):
             row = self.store.one("SELECT status FROM goal_phase_runs WHERE id=?", (detail["phase_run_id"],))
             if row and row["status"] in ("PAUSED", "NEEDS_HUMAN"):
                 self.resume_phase_run(
                     project_id, detail["phase_run_id"], note, acknowledge, operator_confirmed,
-                    spawn=spawn)
+                    spawn=spawn, by_person=by_person)
+                phase_resumed_here = True
         elif reason == "PAUSED_BY_USER":
             for row in self.store.all(
                 "SELECT id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status='PAUSED'",
                 (project_id, run["goal_id"])):
                 self.resume_phase_run(project_id, row["id"], note, acknowledge, operator_confirmed,
-                                      spawn=spawn)
+                                      spawn=spawn, by_person=by_person)
         elif reason in ("ENVIRONMENT_BLOCKED", "HOST_TEST_UNSAFE", "HOST_TEST_INTERRUPTED"):
             recovered = self.recover_workers(project_id, operator_confirmed)
             if recovered.get("host_tests_not_recovered"):
@@ -729,7 +1608,10 @@ class GoalRunHub(GoalVerifyMixin):
             run_id, target, expect=("PAUSED", "WAITING_USER"), kind="goal_run_resumed", actor=actor,
             detail={"was": reason, "note": note or None, "acknowledged": acknowledge},
         ):
-            raise BridgeError("This goal run was already resumed")
+            # The phase's own resume may already have moved the run on (its supervisor follows the
+            # phase): that is the same outcome, not a second resume.
+            if not (phase_resumed_here and self._goal_run(run_id)["status"] in ACTIVE):
+                raise BridgeError("This goal run was already resumed")
         if spawn:
             self.wake_goal_run(run_id)
         return self.get_goal_run(project_id, run_id)
@@ -828,6 +1710,7 @@ class GoalRunHub(GoalVerifyMixin):
         detail = _json(run["detail"], {}) or {}
         phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
         review = self._preimplementation_review(phase) if phase else None
+        own = str(change_request or "").strip()
         if change_request is None or not str(change_request).strip():
             parts = [detail.get("plan_change_summary"), detail.get("why"),
                      *(detail.get("failing") or [])[:5]]
@@ -842,11 +1725,35 @@ class GoalRunHub(GoalVerifyMixin):
                 f"Resolve these findings before implementation ({review['role']}):\n{findings}\n\n"
                 "Use a new phase ID for the stopped phase.\n\n" + change_request
             )[:3900]
+        # A reply to a draft that is already on the table: the planner is only shown that draft, so it is told
+        # what it said about it too. The reply comes first, where a cut-off cannot reach it.
+        latest = self.store.one(
+            "SELECT v.version, v.message FROM goals g JOIN goal_plan_versions v ON v.project_id=g.project_id "
+            "AND v.goal_id=g.id AND v.version=g.current_version WHERE g.project_id=? AND g.id=?",
+            (project_id, run["goal_id"]))
+        if latest and latest["version"] != run["plan_version"] and latest["message"]:
+            change_request = (
+                f"This replies to your draft plan, version {latest['version']}. Answer it in message; if it only "
+                f"asks a question, keep the plan as it is.\n\nThe person's reply:\n{change_request[:2000]}\n\n"
+                f"What you said about that draft:\n{latest['message'][:1000]}")
+        elif split := self._split_for(run, phase):
+            change_request = split + (
+                f"\n\nThe person's request (follow it where it differs):\n{own[:900]}" if own else "")
+        used = sorted({
+            row["phase_id"] for row in self.store.all(
+                "SELECT phase_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND "
+                "COALESCE(kind,'PLAN')='PLAN' AND status<>'PASSED'", (project_id, run["goal_id"]))})
+        if used:
+            change_request = (
+                change_request[:3500]
+                + f"\n\nThese phase ids already ran and cannot be used again: {', '.join(used)}. "
+                  "Give their work new phase ids (for example append a letter)."
+            )
         for row in self.store.all(
             "SELECT id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
             "('PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')", (project_id, run["goal_id"])):
             self.cancel_phase_run(project_id, row["id"], "Superseded by a revised plan", superseded=True)
-        pm = _json(run["pm_settings"], {})
+        pm = self._revision_pm(run)
         planned = self.request_goal_plan(
             project_id, run["goal_id"], change_request, provider=provider or pm.get("provider"),
             adapter=run["adapter"], fake_scenario=fake_scenario, timeout=timeout, spawn=spawn)
@@ -854,6 +1761,22 @@ class GoalRunHub(GoalVerifyMixin):
                         {"goal_run_id": run_id, "planning_run": planned["id"]},
                         actor=self._goal_actor())
         return planned
+
+    def _revision_problems(self, run, old, fresh):
+        """What stops a revised plan from continuing this run, as [{phase, code}] (empty when it can):
+        a phase that passed must be unchanged, and a phase that ended without passing cannot run again
+        under the same id."""
+        problems = []
+        for row in self.store.all(
+            "SELECT * FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND "
+            "COALESCE(kind,'PLAN')='PLAN'", (run["project_id"], run["goal_id"])):
+            pid = row["phase_id"]
+            if row["status"] == "PASSED":
+                if pid not in fresh or canonical(fresh[pid]) != canonical(old.get(pid)):
+                    problems.append({"phase": pid, "code": "PASSED_CHANGED"})
+            elif pid in fresh and pid in old:
+                problems.append({"phase": pid, "code": "REUSED_ID"})
+        return problems
 
     def _adopt_plan(self, run, actor):
         """Continue under a newer plan version, but only one a person approved, and only if it keeps
@@ -883,17 +1806,13 @@ class GoalRunHub(GoalVerifyMixin):
         new_plan = json.loads(new["content"])
         old = {p["id"]: p for p in old_plan["phases"]}
         fresh = {p["id"]: p for p in new_plan["phases"]}
-        problems = []
-        for row in self.store.all(
-            "SELECT * FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND "
-            "COALESCE(kind,'PLAN')='PLAN'", (run["project_id"], run["goal_id"])):
-            pid = row["phase_id"]
-            if row["status"] == "PASSED":
-                if pid not in fresh or canonical(fresh[pid]) != canonical(old.get(pid)):
-                    problems.append(f"phase {pid} already passed and must stay exactly as it was")
-            elif pid in fresh and pid in old:
-                problems.append(f"phase {pid} ended without passing and cannot run again; give the "
-                                "work a new phase id")
+        problems = [
+            (f"phase {item['phase']} already passed and must stay exactly as it was"
+             if item["code"] == "PASSED_CHANGED" else
+             f"phase {item['phase']} ended without passing and cannot run again; give the "
+             "work a new phase id")
+            for item in self._revision_problems(run, old, fresh)
+        ]
         if problems:
             raise PermissionDenied("The revised plan cannot continue this run: " + "; ".join(problems))
         with self.store.transaction() as conn:
@@ -969,11 +1888,51 @@ class GoalRunHub(GoalVerifyMixin):
             "created": row["created"], "updated": row["updated"], "finished": row["finished"],
         }
 
+    @reads
     def get_goal_run_for_goal(self, project_id, goal_id):
         row = self.store.one(
             "SELECT id FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
         return self.get_goal_run(project_id, row["id"]) if row else None
 
+    @reads
+    def goal_run_usage(self, project_id, run_id):
+        """What the AI steps of this goal have used, from each step's own record, and what is left of the
+        limits of the tools it runs on."""
+        row = self._owned(project_id, run_id)
+        goal_id = row["goal_id"]
+        fields = "json_extract({},'$.invocation.usage.canonical.fields')"
+        plain = "json_extract(invocation,'$.usage.canonical.fields')"
+        found = self.store.all(
+            f"SELECT e.agent AS agent,{fields.format('e.result')} AS used FROM agent_executions e "
+            "JOIN goal_phase_runs r ON r.project_id=e.project_id AND r.task_id=e.task_id "
+            "WHERE r.project_id=? AND r.goal_id=? AND e.status NOT IN ('QUEUED','RUNNING')", (project_id, goal_id))
+        # The Delivery PM's own calls (plans and repair analyses) cost too.
+        for table in ("goal_plan_runs", "goal_phase_repairs"):
+            found += self.store.all(
+                f"SELECT NULL AS agent,{plain} AS used FROM {table} WHERE project_id=? AND goal_id=? "
+                f"AND {plain} IS NOT NULL", (project_id, goal_id))
+        spent = {"steps": 0, "without": 0, "input": 0, "cached": 0, "output": 0}
+        for item in found:
+            used = _json(item["used"], None) if item["used"] else None
+            if not isinstance(used, dict):
+                spent["without"] += 1
+                continue
+
+            def count(key, used=used):
+                value = used.get(key)
+                return value if isinstance(value, int) else 0
+
+            spent["steps"] += 1
+            spent["input"] += count("input_uncached") + count("cache_read") + count("cache_write")
+            spent["cached"] += count("cache_read")
+            spent["output"] += count("output_visible") + count("reasoning")
+        pm = self.goal_pm_settings(project_id, goal_id, run_id, _json(row["pm_settings"], {}) or {})
+        tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude")}
+                       | ({pm.get("provider")} & {"codex", "claude"}))
+        return {"spent": spent, "tools": tools,
+                "quota": {"codex": codex_quota(), "claude": self._claude_quota()}}
+
+    @reads
     def get_goal_run(self, project_id, run_id):
         """Everything about a goal run for a person to read: where each phase stands, who is working,
         what the whole goal has used, what the final verification found, and what to do next."""
@@ -988,7 +1947,91 @@ class GoalRunHub(GoalVerifyMixin):
         blocked_review = bool(paused_phase and self._phase_stop_reason(paused_phase) == "PRE_IMPLEMENTATION_REVIEW")
         if blocked_review and row["status"] == "WAITING_USER":
             summary.update(reason="PRE_IMPLEMENTATION_REVIEW", reason_text=reason_text("PRE_IMPLEMENTATION_REVIEW"),
-                           resumable=False)
+                           resumable=True)
+        revision = None
+        if row["status"] in ("PAUSED", "WAITING_USER"):
+            current = self.store.one(
+                "SELECT current_version FROM goals WHERE project_id=? AND id=?",
+                (project_id, row["goal_id"]))
+            newer = self.store.one(
+                "SELECT version,content FROM goal_plan_versions WHERE project_id=? AND goal_id=? "
+                "AND version=?", (project_id, row["goal_id"], current["current_version"]))
+            if newer and newer["version"] != row["plan_version"]:
+                revision = {"version": newer["version"], "problems": self._revision_problems(
+                    row, {p["id"]: p for p in plan["phases"]},
+                    {p["id"]: p for p in json.loads(newer["content"])["phases"]})}
+        if row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("gate"):
+            facts = self._gate_facts(paused_phase)
+            if facts:
+                summary["detail"] = {**summary["detail"], "gate": facts,
+                                     "phase_reason": summary["detail"].get("phase_reason") or paused_phase["reason"]}
+        if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("test_command")
+                and paused_phase["reason"] == "PM_NEEDS_HUMAN"):
+            summary["detail"] = {**summary["detail"], "phase_reason": "PM_NEEDS_HUMAN",
+                                 **self._pm_stop_facts(paused_phase)}
+        if (row["status"] == "WAITING_USER" and paused_phase and "unfinished" not in summary["detail"]
+                and self._phase_stop_reason(paused_phase) in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED")):
+            # Runs stopped before the page learned to name the role: say who flagged what, now.
+            summary["detail"] = {**summary["detail"], "phase_reason": self._phase_stop_reason(paused_phase),
+                                 **self._flagged_step(paused_phase)}
+        if (row["status"] == "WAITING_USER" and paused_phase
+                and paused_phase["reason"] in TOOL_STOPS):
+            # An AI tool did not run: say which stop this is and what the tool itself reported.
+            summary["detail"] = {
+                **summary["detail"], "phase_reason": paused_phase["reason"],
+                "error": redact(str((_json(paused_phase["detail"], {}) or {}).get("error") or ""))[:400]}
+        if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("files")
+                and self._phase_stop_reason(paused_phase) == "COMMENT_REVIEW_NEEDED"):
+            # Stopped before the page learned to say it: not a failed run, files wait for a person.
+            summary["detail"] = {
+                **summary["detail"], "phase_reason": "COMMENT_REVIEW_NEEDED",
+                "phase_message": reason_text("COMMENT_REVIEW_NEEDED"),
+                "files": [redact(str(name))[:200] for name in self._latest_unchecked_files(paused_phase)[:20]]}
+        if row["status"] == "WAITING_USER" and summary["detail"].get("phase_run_id"):
+            # A developer that could not finish: was smaller stages asked for, and may it still be done by itself?
+            stopped = summary["detail"]["phase_run_id"]
+            if summary["detail"].get("unfinished"):
+                summary["detail"] = {**summary["detail"], "can_split": not self._is_split_piece(
+                    row, summary["detail"].get("phase_id"))}
+            asked = next((e for e in self._split_events(row) if e["phase_run_id"] == stopped), None)
+            failed = next((e for e in reversed([_json(item["detail"], {}) for item in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_phase_split_failed' "
+                "ORDER BY seq", (project_id, row["goal_id"]))]) if e["phase_run_id"] == stopped), None)
+            if asked or failed:
+                summary["split"] = {"phase_id": (asked or {}).get("phase_id") or summary["detail"].get("phase_id"),
+                                    "asked": bool(asked), "error": (failed or {}).get("error")}
+        if row["status"] == "WAITING_USER" and summary.get("reason") == "PHASE_AWAITING_ACCEPTANCE":
+            waiting = next((r for r in runs if r["id"] == summary["detail"].get("phase_run_id")), None)
+            if waiting is not None:
+                summary["detail"] = {**summary["detail"],
+                                     "tested": self._host_test_passed(project_id, waiting["task_id"]),
+                                     "finished": self._finished_facts(waiting, plan)}
+        if row["status"] == "WAITING_USER" and paused_phase and self._review_waiting_only(paused_phase):
+            summary["detail"] = {**summary["detail"], "review_can_go_on": True}
+        stop = summary["detail"] if row["status"] == "WAITING_USER" else {}
+        summary["issues"] = self._issues(runs, paused_phase if row["status"] == "WAITING_USER" else None, stop)
+        if (row["status"] == "WAITING_USER" and paused_phase
+                and summary["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED"):
+            latest = self.store.one(
+                "SELECT result FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+                (project_id, paused_phase["task_id"]))
+            saved = (decode(latest, "result").get("result") or {}) if latest else {}
+            gone = (saved.get("comment_check") or {}).get("removed") or {}
+            summary["detail"] = {**summary["detail"], "removed": [
+                f"{redact(str(path))[:200]}: {redact(str(text))[:200]}" for path, texts in gone.items()
+                for text in texts][:30]}
+        if row["status"] == "WAITING_USER" and paused_phase:
+            # Tools saved since this stop: the page then offers to try again with them. Nothing starts by itself.
+            summary["detail"] = {**summary["detail"], "tools_changed": bool(self.store.one(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_run_tools_switched' "
+                "AND created>? AND json_extract(detail,'$.goal_run_id')=?",
+                (project_id, row["goal_id"], paused_phase["updated"], row["id"])))}
+        summary["resolved"] = self._resolved(row, runs, {item["id"] for item in summary["issues"]})
+        way, why = self._defer_way(row, paused_phase)
+        count = sum(1 for item in summary["issues"] if paused_phase and item["phase_id"] == paused_phase["phase_id"])
+        summary["can_defer"] = {"ok": bool(way and count), "count": count, "reason": why}
+        # The same words for someone who is not a programmer, when they have been written (core/plain.py).
+        summary["plain"] = self.plain_state(project_id, summary)
         by_phase = {r["phase_id"]: r for r in runs}
         ledger = {r["phase_id"]: r for r in self._ledger(run_id)}
         passed = {pid for pid, r in by_phase.items() if r["status"] == "PASSED"}
@@ -1074,9 +2117,16 @@ class GoalRunHub(GoalVerifyMixin):
             "time_policy": "Counts the time phases are running and the final verification runs. "
                            "Waiting for a person and a pause do not count; a machine that sleeps "
                            "while a run is active does.",
+            "revision": revision, "confirm_each_phase": bool(row["confirm_each"]),
+            "chatgpt_roles": self._chatgpt_roles(row, plan) if row["allow_chatgpt"] and row["status"] in LIVE else [],
+            "run_roles": self._remaining_roles(row, plan) if row["status"] in LIVE else [],
+            "pm_tool": {key: value for key, value in self.goal_pm_settings(
+                project_id, row["goal_id"], row["id"], _json(row["pm_settings"], {})).items()
+                if key in ("provider", "model", "effort")},
             "actions": [action for action in self._actions(row, verifications)
-                        if action != "resume" or not (blocked_review or
-                                                      (paused_phase and paused_phase["status"] == "CANCELLED"))],
+                        if action != "resume" or not (
+                            (paused_phase and paused_phase["status"] == "CANCELLED")
+                            or (revision and revision["problems"]))],
         }
 
     def _acceptance_view(self, row, ledger, verifications):
@@ -1112,6 +2162,98 @@ class GoalRunHub(GoalVerifyMixin):
             actions.append("revise")
         if status in LIVE:
             actions.append("cancel")
+            actions.append("switch_tools")
         if status in ACTIVE:
             actions.append("recover")
+        # Offered only where it can work: while running, or at a stop the switch does not have to step over.
+        if row["allow_chatgpt"] and (status == "RUNNING" or (
+                status == "WAITING_USER" and reason in ("CHATGPT_HANDOFF", "PHASE_CHECKPOINT",
+                                                        "PHASE_AWAITING_ACCEPTANCE"))):
+            actions.append("automate")
+        if self._can_continue_rest(row):
+            actions.append("continue_rest")
         return actions
+
+    def _can_continue_rest(self, row):
+        """A finished run that is not a pass, with stages that passed and stages that did not, and no
+        restart prepared yet: the rest can go on in a new draft without doing the passed stages again."""
+        if row["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED"):
+            return False
+        if self.store.one("SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_restart_prepared'",
+                          (row["project_id"], row["goal_id"])):
+            return False
+        passed = self._passed_phase_ids(row["project_id"], row["goal_id"])
+        version = self.store.one(
+            "SELECT content FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+            (row["project_id"], row["goal_id"], row["plan_version"]))
+        phases = [p["id"] for p in (_json(version["content"], {}) or {}).get("phases", [])] if version else []
+        return bool(passed) and any(pid not in passed for pid in phases)
+
+    def _passed_phase_ids(self, project_id, goal_id):
+        return {r["phase_id"] for r in self.store.all(
+            "SELECT phase_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status='PASSED' "
+            "AND COALESCE(kind,'PLAN')='PLAN'", (project_id, goal_id))}
+
+    def prepare_goal_continuation(self, project_id, goal_id):
+        """A new draft that holds only the stages that did not pass, for a goal that stopped part way
+        (a spent budget, a stop, a failure). Stages that passed are not run again: their files stay in the
+        project and the new request says so. It is an ordinary draft: its plan has its own hash, a person
+        approves it once, and it runs without a limit on agent runs or minutes."""
+        from .goal_plan import NO_LIMIT, validate_plan
+
+        self.project(project_id)
+        actor = self._goal_actor()
+        with self.store.transaction() as conn:
+            source = self._goal(conn, project_id, goal_id)
+            run = conn.execute(
+                "SELECT * FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, source["id"])).fetchone()
+            if not run or run["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED"):
+                raise BridgeError("Only a goal that stopped before it passed can be continued.")
+            existing = conn.execute(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_restart_prepared' "
+                "ORDER BY seq DESC LIMIT 1", (project_id, source["id"])).fetchone()
+            if existing:
+                return {"id": _json(existing["detail"], {})["goal_id"], "created_now": False}
+            version = conn.execute(
+                "SELECT * FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+                (project_id, source["id"], run["plan_version"])).fetchone()
+            if not version:
+                raise BridgeError("The goal does not have a plan to continue from.")
+            passed = self._passed_phase_ids(project_id, source["id"])
+            plan = json.loads(version["content"])
+            left = [phase for phase in plan["phases"] if phase["id"] not in passed]
+            if not passed or not left:
+                raise BridgeError("There is no passed stage to keep and unfinished stage to continue with.")
+            for phase in left:
+                phase["depends_on"] = [dep for dep in phase["depends_on"] if dep not in passed]
+            plan["phases"] = left
+            budget = plan.get("budget") or {}
+            # The rest of the goal is not held to the numbers the first run was started with.
+            budget["max_agent_dispatches"] = NO_LIMIT
+            budget["max_wall_clock_minutes"] = NO_LIMIT
+            plan["budget"] = budget
+            model = validate_plan(plan, known_workflows={phase["workflow"] for phase in left})
+            done = ", ".join(sorted(passed))
+            requirement = (f"{source['requirement']}\n\n(Continuing {source['id']}: stage(s) {done} already passed and "
+                           "their files are in the project folder. Do not redo them; build on them.)")
+            new_id = self._next_goal_id(conn, project_id)
+            stamp = now()
+            title = source["display_title"] or source["title"]
+            conn.execute(
+                "INSERT INTO goals(project_id,id,title,requirement,creator,current_version,created,updated,role_settings) "
+                "VALUES(?,?,?,?,?,0,?,?,?)",
+                (project_id, new_id, title, requirement, actor, stamp, stamp, source["role_settings"]))
+            snapshots = {k: v for k, v in json.loads(version["team_snapshots"] or "{}").items()
+                         if k in {phase["workflow"] for phase in left}}
+            edited = {k: v for k, v in json.loads(version["phase_team_snapshots"] or "{}").items()
+                      if k in {phase["id"] for phase in left}}
+            self._commit_plan_version(
+                conn, project_id, new_id, model, source="manual",
+                author={"kind": "manual", "identity": actor}, based_on=0, expect_current=0,
+                snapshots=snapshots or None, phase_snapshots=edited)
+            self._event(conn, project_id, new_id, "goal_created", actor, {"title": title, "requirement": requirement})
+            self._event(conn, project_id, new_id, "goal_restarted_from", actor,
+                        {"goal_id": source["id"], "run_id": run["id"], "plan_version": run["plan_version"],
+                         "continued": True, "kept": sorted(passed), "left": [p["id"] for p in left]})
+            self._event(conn, project_id, source["id"], "goal_restart_prepared", actor, {"goal_id": new_id})
+        return {"id": new_id, "created_now": True, "kept": sorted(passed), "left": [p["id"] for p in left]}

@@ -123,7 +123,7 @@ def test_a_phase_fails_a_real_test_is_analysed_repaired_and_passes(slug, tmp_pat
     assert len(log_out) == 2                                                 # the fixture's two commits
 
 
-def test_three_attempts_that_never_pass_stop_and_the_fourth_never_happens(slug, tmp_path, monkeypatch):
+def test_three_attempts_that_never_pass_stop_and_the_fourth_waits_for_a_person(slug, tmp_path, monkeypatch):
     bridge, _ = slug
     variants = [
         {"file": "app.py", "content": BUGGY},
@@ -135,15 +135,19 @@ def test_three_attempts_that_never_pass_stop_and_the_fourth_never_happens(slug, 
     goal = make_ready_goal(bridge, PYTEST)
     done = drive(bridge, bridge.start_phase_run("demo", goal["id"], "P1")["id"])
 
-    assert done["status"] == "EXHAUSTED" and done["reason"] == "ATTEMPTS_EXHAUSTED", done
+    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "ATTEMPTS_EXHAUSTED", done
     developer = [c for c in cli_calls(log) if c["role"] == "RD"]
     assert len(developer) == 3                                              # the fourth never ran
     assert [a["status"] for a in done["attempts"]] == ["FAILED"] * 3
     assert len({a["evidence"]["signature"] for a in done["attempts"]}) == 3  # it kept changing, so no
-    assert bridge.task("demo", done["task_id"])["state"] == "CANCELLED"      # "no progress" stop
+    assert bridge.task("demo", done["task_id"])["state"] != "CANCELLED"      # the work is kept, not stopped
     n = len(cli_calls(log))
     drive(bridge, done["id"])
     assert len(cli_calls(log)) == n
+    bridge.resume_phase_run("demo", done["id"], "Lower-case and join with hyphens", spawn=False)
+    again = drive(bridge, done["id"])
+    assert again["status"] == "PASSED", again                                # the fourth try, asked for
+    assert len([c for c in cli_calls(log) if c["role"] == "RD"]) == 4
 
 
 def test_a_repair_that_edits_the_test_configuration_is_never_a_pass(slug, tmp_path, monkeypatch):
@@ -509,7 +513,7 @@ def test_the_attempt_budget_stops_a_real_cli_from_being_started(slug, tmp_path, 
     _, log = install_fake_cli(tmp_path, monkeypatch, variants=variants, pm_fix=FIX)
     goal = make_ready_goal(bridge, PYTEST, budget={"max_attempts_per_phase": 2})
     done = drive(bridge, bridge.start_phase_run("demo", goal["id"], "P1")["id"])
-    assert done["status"] == "EXHAUSTED" and done["reason"] == "ATTEMPTS_EXHAUSTED"
+    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "ATTEMPTS_EXHAUSTED"
     assert len([c for c in cli_calls(log) if c["role"] == "RD"]) == 2
 
 

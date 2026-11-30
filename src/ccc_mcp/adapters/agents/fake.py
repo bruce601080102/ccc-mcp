@@ -43,6 +43,10 @@ class FakeAgentAdapter(BaseAgentAdapter):
             return scripted_goal_plan(self.scenario, package)
         if report_schema == "goal_repair":
             return scripted_goal_repair(self.scenario, package)
+        if report_schema == "plain_note":
+            return {"summary": "Plain: something is not finished yet.", "items": [
+                {"level": "no_action", "title": "Cannot be done here", "effect": "Nothing changes.", "action": "None."},
+                {"level": "must", "title": "Part is missing", "effect": "It cannot finish.", "action": "Carry on."}]}
         if report_schema == "clarification_request":
             if self.scenario not in CLARIFICATION_REQUEST_SCENARIOS:
                 raise BridgeError(

@@ -55,7 +55,7 @@ Open a Goal from **Tasks** in the local console (`ccc-mcp ui`), or use `ccc-mcp 
 
 ## What a plan contains
 
-The Delivery PM decides how many phases the goal needs. There is no fixed template; the only limit is a runaway guard of 12. Each phase has a scope, what it delivers, the phases it depends on (no cycles), a suggested workflow and risk, and acceptance criteria. Only `host_test` and `host_command` criteria are decided by a command run by the host; `reviewer_check` is advice and `manual` always waits for a person. A command is an argument list, never a shell string, and plans may not propose commit, push, publishing, network tools or other changes to the repository.
+The Delivery PM decides how many phases the goal needs. There is no fixed template; the only limit is a runaway guard of 30. Each phase has a scope, what it delivers, the phases it depends on (no cycles), a suggested workflow and risk, and acceptance criteria. Only `host_test` and `host_command` criteria are decided by a command run by the host; `reviewer_check` is advice and `manual` always waits for a person. A command is an argument list, never a shell string, and plans may not propose commit, push, publishing, network tools or other changes to the repository.
 
 A phase with no workflow specified, or with `workflow: "default"`, uses the workflow selected in **AI team and workflow**. Saving a plan version captures the step order, provider settings, review gates and trusted custom role versions. Later edits in project settings apply to new plans and tasks. A phase can run only on a workflow with a developer step (`RD` or `SD/RD`; see [chapter 14](14-ai-team-and-roles.md#6-which-teams-can-run-a-goal)), so a plan that names any other team, or says `default` while one is selected, is refused when it is stored, with the reason. The planner is told which workflows are `goal_ready`.
 
@@ -63,7 +63,7 @@ Everything a model returns is **data**. It must pass strict validation (unique p
 
 ## The Delivery PM
 
-The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 10 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
+The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 40 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
 
 ## States
 

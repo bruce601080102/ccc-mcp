@@ -39,7 +39,7 @@ import portalocker
 
 from ..adapters.agents import ADAPTERS, FakeAgentAdapter
 from ..adapters.agents.base import native_executable
-from ..adapters.storage import now
+from ..adapters.storage import now, reads
 from ..infra.config import setting_env
 from ..infra.errors import (
     AgentCancelled,
@@ -52,7 +52,7 @@ from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
 from .configuration import EFFORTS
 from .context import identifier
-from .flows import goal_blocker, validated_steps
+from .flows import goal_blocker, is_document_flow, validated_steps
 from .goal_plan import (
     MAX_PHASES,
     DeliveryPMReport,
@@ -69,7 +69,7 @@ REQUIREMENT_MAX = 20_000
 TITLE_MAX = 120
 REQUEST_MAX = 4_000
 NOTE_MAX = 2_000
-MAX_PLANNING_RUNS = 10
+MAX_PLANNING_RUNS = 40
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 300, 5, 900
 # A queued run whose worker was spawned this long ago and never took its lock is dead.
 QUEUED_GRACE_SECONDS = 60
@@ -171,7 +171,9 @@ class GoalHub:
 
     def _goal(self, conn, project_id, goal_id):
         row = conn.execute(
-            "SELECT * FROM goals WHERE project_id=? AND id=?", (project_id, identifier(goal_id))
+            "SELECT * FROM goals WHERE project_id=? AND id=? AND NOT EXISTS (SELECT 1 FROM goal_deletions d "
+            "WHERE d.project_id=goals.project_id AND d.goal_id=goals.id)",
+            (project_id, identifier(goal_id))
         ).fetchone()
         if not row:
             raise BridgeError("Goal not found")
@@ -228,17 +230,59 @@ class GoalHub:
             "goal_run_id": goal_run["id"] if goal_run else None,
         }
 
+    @reads
     def list_goals(self, project_id):
         self.project(project_id)
         with self.store.connect() as conn:
             conn.execute("BEGIN")
             rows = conn.execute(
-                "SELECT * FROM goals WHERE project_id=? ORDER BY created, id", (project_id,)
+                "SELECT * FROM goals WHERE project_id=? AND NOT EXISTS (SELECT 1 FROM goal_deletions d "
+                "WHERE d.project_id=goals.project_id AND d.goal_id=goals.id) ORDER BY created, id",
+                (project_id,),
             ).fetchall()
             return [self._summary(conn, dict(row)) for row in rows]
 
-    def goal_role_settings(self, project_id, goal):
-        """Tools for this goal and the actual roles in its saved plan, for the console."""
+    def delete_goal(self, project_id, goal_id):
+        """Hide a goal that is not working, with the tasks of its steps. Nothing is erased: the goal,
+        its plans, runs and events stay for audit, and its ID is never reused."""
+        self.project(project_id)
+        with self.lock(project_id):
+            with self.store.transaction() as conn:
+                goal = self._goal(conn, project_id, goal_id)
+                busy = conn.execute(
+                    "SELECT 1 FROM goal_runs WHERE project_id=? AND goal_id=? AND status IN "
+                    "('RUNNING','VERIFYING','WAITING_USER','PAUSED') "
+                    "UNION ALL SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? AND status IN "
+                    "('QUEUED','RUNNING') "
+                    "UNION ALL SELECT 1 FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
+                    "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')",
+                    (project_id, goal["id"], project_id, goal["id"], project_id, goal["id"]),
+                ).fetchone()
+                if busy:
+                    raise BridgeError("Stop this work before deleting it")
+                identity = self._goal_actor()
+                stamp = now()
+                conn.execute(
+                    "INSERT INTO goal_deletions(id,project_id,goal_id,identity,created) VALUES(?,?,?,?,?)",
+                    (uuid.uuid4().hex, project_id, goal["id"], identity, stamp),
+                )
+                # The tasks of its steps go with it, so they do not linger as single tasks.
+                for row in conn.execute(
+                    "SELECT DISTINCT p.task_id FROM goal_phase_runs p WHERE p.project_id=? AND p.goal_id=? "
+                    "AND NOT EXISTS (SELECT 1 FROM task_deletions d WHERE d.project_id=p.project_id "
+                    "AND d.task_id=p.task_id) AND NOT EXISTS (SELECT 1 FROM agent_executions e "
+                    "WHERE e.project_id=p.project_id AND e.task_id=p.task_id AND e.status IN ('QUEUED','RUNNING'))",
+                    (project_id, goal["id"]),
+                ).fetchall():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO task_deletions(id,project_id,task_id,identity,created) "
+                        "VALUES(?,?,?,?,?)", (uuid.uuid4().hex, project_id, row["task_id"], identity, stamp),
+                    )
+        return {"deleted": goal["id"]}
+
+    def goal_role_settings(self, project_id, goal, *, preflight=True):
+        """Tools for this goal and the actual roles in its saved plan, for the console.
+        `start_problems` lists, in plain codes, what would stop the run from starting (read-only)."""
         row = self.store.one(
             "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"])
         )
@@ -246,6 +290,7 @@ class GoalHub:
         project = self.get_project_settings(project_id)
         plan = goal["plan"]
         workflows, phase_teams, orders = {}, {}, {}
+        version = None
         if plan:
             version = self.store.one(
                 "SELECT team_snapshots,phase_team_snapshots FROM goal_plan_versions WHERE project_id=? AND goal_id=? "
@@ -274,7 +319,10 @@ class GoalHub:
                     key = step.get("role_ref") or step["role"]
                     if key not in roles:
                         name, runtime = self.goal_step_runtime(project_id, step)
-                        roles[key] = {"id": key, "name": name or ROLE_CATALOG[step["role"]][1],
+                        # In a document team the final reviewer reads a document, not code.
+                        default = ("Document Reviewer" if step["role"] == "REVIEW" and is_document_flow({**flow, "id": flow_id})
+                                   else ROLE_CATALOG[step["role"]][1])
+                        roles[key] = {"id": key, "name": name or default,
                                       "custom": name is not None,
                                       **{field: runtime[field] for field in ("provider", "model", "effort")}}
                     order.append(roles[key])
@@ -284,8 +332,17 @@ class GoalHub:
                                     "roles": list(roles.values())}
                 phase_teams[phase_id] = order
                 orders[group] = order
+        # A fake adapter (tests) never starts a real CLI, so nothing is "missing" there.
+        fake = getattr(self, "goal_adapter_default", "real") == "fake"
+        tools = {provider: fake or self._tool_installed(provider) for provider in ("codex", "claude")}
+        problems = []
+        if preflight and not fake and plan and not goal["goal_run"] and goal.get("state") != "CANCELLED":
+            problems = self._goal_start_problems(
+                project_id, plan, version, saved, project, list(workflows.values()), tools,
+            )
         return {
             "planner": saved.get("planner"), "roles": saved.get("roles", {}),
+            "tools": tools, "start_problems": problems,
             "planner_default": project["roles"]["SA"]["provider"],
             "planner_runtime": {
                 field: project["roles"]["SA"][field] for field in ("provider", "model", "effort")
@@ -296,6 +353,43 @@ class GoalHub:
             "project_writable": self.get_project_access(project_id)["mode"] == "read-write",
             "git_baseline": self.goal_has_git_baseline(project_id) if plan and not goal["goal_run"] else None,
         }
+
+    @staticmethod
+    def _tool_installed(provider):
+        try:
+            native_executable(provider)
+        except BridgeError:
+            return False
+        return True
+
+    def _goal_start_problems(self, project_id, plan, version, saved, project, workflows, tools):
+        """What would make "Start execution" fail, as codes the console turns into plain words.
+        It only reads: it repeats the start's own checks for the tools and the workflows so a person
+        sees the reason and the fix before pressing the button, not after."""
+        def provider_of(value, default):
+            return (value.get("provider") if isinstance(value, dict) else value) or default
+
+        problems = []
+        planner = provider_of(saved.get("planner"), project["roles"]["SA"]["provider"])
+        if planner == "chatgpt":
+            problems.append({"code": "planner_chatgpt"})
+        elif planner in tools and not tools[planner]:
+            problems.append({"code": "planner_tool_missing", "tool": planner})
+        overrides = saved.get("roles", {})
+        for flow in workflows:
+            for role in flow["roles"]:
+                provider = provider_of(overrides.get(role["id"]), role["provider"])
+                if provider in tools and not tools[provider]:
+                    problems.append({"code": "role_tool_missing", "tool": provider, "role": role["id"]})
+        seen = set()
+        for phase in plan["plan"]["phases"]:
+            try:
+                self.phase_workflow_checked(project_id, phase, dict(version) if version else None)
+            except (BridgeError, PermissionDenied) as exc:
+                if str(exc) not in seen:
+                    seen.add(str(exc))
+                    problems.append({"code": "workflow", "phase": phase["id"], "message": str(exc)})
+        return problems
 
     def goal_has_git_baseline(self, project_id):
         """Implementation workers use HEAD to compare files before and after a phase."""
@@ -379,6 +473,7 @@ class GoalHub:
             )
         return None, step.get("runtime") or self.resolve_agent_settings(project_id, step["role"])
 
+    @reads
     def get_goal(self, project_id, goal_id):
         """Everything about one goal, read as one consistent snapshot."""
         self.project(project_id)
@@ -590,6 +685,24 @@ class GoalHub:
 
     # ---- plan versions ----------------------------------------------------------------------
 
+    def set_goal_workflow(self, project_id, goal_id, workflow):
+        """The team a person chose for this whole goal when starting it. The Delivery PM is told to use
+        it for every phase; it never changes what the project itself has selected."""
+        self.project(project_id)
+        flow = next((item for item in self.workflow_catalog(project_id)["workflows"]
+                     if item["id"] == workflow), None)
+        if flow is None:
+            raise BridgeError(f"Unknown team {workflow!r}")
+        blocker = goal_blocker(flow)
+        if blocker:
+            raise BridgeError(blocker)
+        with self.store.transaction() as conn:
+            goal = self._goal(conn, project_id, goal_id)
+            settings = json.loads(goal["role_settings"] or "{}")
+            settings["workflow"] = workflow
+            conn.execute("UPDATE goals SET role_settings=? WHERE project_id=? AND id=?",
+                         (canonical(settings), project_id, goal["id"]))
+
     def selected_workflow_for_plans(self, project_id):
         """The team selected by the local operator for phases with no explicit workflow."""
         return self.get_project_settings(project_id)["workflow"]
@@ -799,7 +912,7 @@ class GoalHub:
             "goal_id": goal["id"], "version": plan["version"], "sha256": plan["sha256"],
             "challenge": approval_challenge(goal["id"], plan["version"]),
             "description": self._approval_description(
-                goal, self._configured_test_command(project_id), self.goal_role_settings(project_id, goal)["phase_teams"],
+                goal, self._configured_test_command(project_id), self.goal_role_settings(project_id, goal, preflight=False)["phase_teams"],
             ),
         }
 
@@ -1125,11 +1238,17 @@ class GoalHub:
         language = settings["language"]
         content = {
             "goal": {"id": goal["id"], "title": goal["title"], "requirement": goal["requirement"]},
-            "workflows": workflows, "selected_workflow": self.selected_workflow_for_plans(project_id),
+            "workflows": workflows, "selected_workflow": self._goal_workflow_choice(project_id, goal),
             "base_plan": prior, "change_request": run["request"],
             "limits": {"max_phases": MAX_PHASES},
         }
         return content, language
+
+    def _goal_workflow_choice(self, project_id, goal):
+        row = self.store.one(
+            "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"]))
+        chosen = (json.loads(row["role_settings"] or "{}") if row else {}).get("workflow")
+        return chosen or self.selected_workflow_for_plans(project_id)
 
     @staticmethod
     def _planning_instruction(content, language):
@@ -1153,6 +1272,9 @@ class GoalHub:
             "string, no pipes or redirects, no git changes, no network or publishing tools) and "
             "optionally expect_exit_code. Use reviewer_check or manual, with a description, only for "
             "what no command can decide. Add final_acceptance for the goal as a whole.\n"
+            "A phase that lists a host_test criterion has the project's test command run on it, whatever "
+            "team does it. Give host_test only to a phase that writes or changes code; a phase that only "
+            "writes documents uses reviewer_check or manual.\n"
             "List decisions_needed for choices the user must make, plus assumptions and risks. Do not "
             "propose commit, push, release, deploy, raising permissions or a bigger budget.\n"
             + (
@@ -1267,6 +1389,28 @@ class GoalHub:
             return
         self._accept_planning_result(run, report, audit)
 
+    def _keep_passed_phases(self, project_id, goal_id, plan):
+        """A plan revised for a goal run must leave every passed phase exactly as it was, or it cannot be
+        run at all. A planner rewords them anyway, so their approved definitions are put back (and a
+        left-out one is put back at the front). Returns the plan and the ids that had to be restored."""
+        run = self.store.one(
+            "SELECT plan_version FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
+        if not run:
+            return plan, []
+        passed = {row["phase_id"] for row in self.store.all(
+            "SELECT phase_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status='PASSED' "
+            "AND COALESCE(kind,'PLAN')='PLAN'", (project_id, goal_id))}
+        if not passed:
+            return plan, []
+        approved = json.loads(self.store.one(
+            "SELECT content FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
+            (project_id, goal_id, run["plan_version"]))["content"])["phases"]
+        old = {phase["id"]: phase for phase in approved if phase["id"] in passed}
+        proposed = {phase["id"]: phase for phase in plan["phases"]}
+        restored = [pid for pid, phase in old.items() if canonical(proposed.get(pid)) != canonical(phase)]
+        missing = [phase for pid, phase in old.items() if pid not in proposed]
+        return {**plan, "phases": missing + [old.get(phase["id"], phase) for phase in plan["phases"]]}, restored
+
     def _accept_planning_result(self, run, report, audit):
         """Turn the model's answer into a stored plan version, or refuse it. The answer is data
         that must validate; it is never trusted because a provider returned it."""
@@ -1277,8 +1421,12 @@ class GoalHub:
             message = parsed.message.strip()
             if not message or len(message) > 2000:
                 raise GoalPlanInvalid(["message must be 1 to 2000 characters"])
-            model = self._checked_plan(
-                project_id, self._with_project_workflow(project_id, parsed.plan.model_dump()))
+            proposed = self._with_project_workflow(project_id, parsed.plan.model_dump())
+            proposed, kept = self._keep_passed_phases(project_id, run["goal_id"], proposed)
+            if kept:
+                note = f" (ccc-mcp kept the stages that already passed exactly as approved: {', '.join(kept)}.)"
+                message = message[:2000 - len(note)] + note
+            model = self._checked_plan(project_id, proposed)
         except GoalPlanInvalid as exc:
             self._finish_run(run_id, "FAILED", "INVALID_OUTPUT", str(exc)[:1500], raw,
                              invocation=audit)

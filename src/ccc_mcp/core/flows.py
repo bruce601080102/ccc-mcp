@@ -87,6 +87,17 @@ BUILTIN_FLOWS = {
             {"role": "QA"},
         ],
     },
+    "spec": {
+        "name": "Specification team",
+        "summary": "Analyst, designer, a developer who writes the document files, a specification "
+                   "reviewer, then a final review. For writing a specification or design document "
+                   "that lives in your repository.",
+        "legacy": False,
+        # The result is a document, not code: no code test judges it. Reviewers do, and a person
+        # confirms each stage. See is_document_flow.
+        "document": True,
+        "steps": [{"role": "SA"}, {"role": "SD"}, {"role": "RD"}, {"role": "SR"}, {"role": "REVIEW"}],
+    },
     "life": {
         "name": "Life planning team",
         "summary": "Trips, shopping comparisons, everyday decisions: assistant, researcher, analyst, planner, fact checker.",
@@ -241,6 +252,25 @@ def flow_definition(flow_id, custom=None):
     return {"id": flow_id, **flow, "steps": [dict(step) for step in flow["steps"]]}
 
 
+DOCUMENT_FLOW_IDS = frozenset(flow_id for flow_id, flow in BUILTIN_FLOWS.items() if flow.get("document"))
+
+
+def is_document_flow(flow):
+    """A team whose result is a document. The project's code test command does not apply to it: that
+    command checks code, and no code is being written. What judges the work instead is its reviewers
+    and the person who confirms each stage. A goal stage that itself lists a host test is the exception,
+    whatever team does it: see skips_code_test."""
+    return bool(flow and (flow.get("document") or flow.get("id") in DOCUMENT_FLOW_IDS))
+
+
+def skips_code_test(phase):
+    """Whether a stage of an approved plan runs no code test: a document team's stage that lists no host
+    test. A stage that does list one was approved to be tested, and a document team writing code is not
+    allowed to pass it untested."""
+    return phase["workflow"] in DOCUMENT_FLOW_IDS and not any(
+        item["verify"]["kind"] == "host_test" for item in phase["acceptance"])
+
+
 # What a task's text asks for, used by the "auto" selection mode.
 _SECURITY = re.compile(
     r"auth|login|log in|password|token|secret|permission|encrypt|payment|oauth|session|csrf|xss|"
@@ -257,6 +287,25 @@ _SMALL = re.compile(
     re.IGNORECASE,
 )
 
+
+# Asking for a written specification (not for code that follows one).
+_SPEC = re.compile(
+    r"規格書|規格文件|需求規格|系統規格|開發規格|設計文件|"
+    r"spec(ification)? (document|doc)\b|(write|draft|produce) (a |the )?(system |software )?spec(ification)?\b|"
+    r"\bsrs\b|\bprd\b|requirements? (document|doc)\b",
+    re.IGNORECASE,
+)
+
+# Building from a specification that already exists, as opposed to writing one.
+_IMPLEMENT = re.compile(
+    r"實作|實現|實做|開發出|依(?:照|據)|根據|按照|照著|implement|build (?:it|this|the|what)|according to|based on|"
+    r"from (?:the|this) spec",
+    re.IGNORECASE,
+)
+_WRITE_SPEC = re.compile(
+    r"(?:寫|撰寫|產出|產生|製作|編寫|草擬|整理|write|draft|produce|create)\s*(?:一份|份|個|a |the )?\s*.{0,12}?(?:規格|spec)",
+    re.IGNORECASE,
+)
 
 _CODE = re.compile(
     r"\bcode\b|\bbug\b|\bapi\b|function|repo|refactor|database|test(s|ing)?\b|deploy|程式|函式|程式碼|資料庫|部署|測試",
@@ -291,6 +340,9 @@ def choose_workflow(requirement, catalog, default_id):
     Among workflows that qualify the shortest wins, so a task never pays for review it
     does not need."""
     text = requirement or ""
+    builds_from_spec = _IMPLEMENT.search(text) and not _WRITE_SPEC.search(text)
+    if "spec" in catalog and _SPEC.search(text) and not builds_from_spec:
+        return "spec", "The request is to write a specification document"
     if not _CODE.search(text):
         for flow_id, pattern in _EVERYDAY.items():
             if flow_id in catalog and pattern.search(text):
@@ -348,11 +400,28 @@ _FINDING = re.compile(r"^\s*\[(blocker|major|minor|assumption)\]\s*(.+)$", re.IG
 _EVIDENCE = re.compile(r"evidence\s*[:：]\s*(\S.{6,})", re.IGNORECASE | re.DOTALL)
 
 
+# A finding tagged [env] cannot be fixed or checked from here (another system, network, account or tool):
+# it never holds the work, and the person is shown how urgent it is.
+_ENV_TAG = re.compile(r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(?:env|environment)\]\s*", re.IGNORECASE)
+
+
+def is_environment(text):
+    return bool(_ENV_TAG.match(text or ""))
+
+
+def environment_items(findings):
+    return [
+        {"severity": severity or "major", "claim": claim, "evidence": evidence}
+        for severity, claim, evidence in parse_findings([t for t in findings or [] if is_environment(t)])
+    ]
+
+
 def parse_findings(findings):
     """Split AR findings into (severity, claim, evidence-or-None) triples; anything not
     written as `[severity] claim | evidence: ...` is returned with severity None."""
     parsed = []
     for text in findings or []:
+        text = _ENV_TAG.sub(r"\1", text or "")
         match = _FINDING.match(text or "")
         if not match:
             parsed.append((None, (text or "").strip(), None))
@@ -369,7 +438,8 @@ def judge_adversarial(report, strictness):
     evidence and reach the strictness level's severity can block, so a hostile reviewer
     cannot hold the workflow up with unsupported claims. A [blocker] means the approach
     itself is unsound, which goes to the PM (REJECT) instead of back to the producer."""
-    parsed = parse_findings(report.get("findings"))
+    findings = report.get("findings") or []
+    parsed = parse_findings([text for text in findings if not is_environment(text)])
     threshold = BLOCKING_RANK[strictness]
     supported = [(s, c, e) for s, c, e in parsed if s and e]
     blocking = [item for item in supported if SEVERITY_RANK[item[0]] >= threshold]
@@ -385,6 +455,7 @@ def judge_adversarial(report, strictness):
         "blocking": [
             {"severity": s, "claim": c, "evidence": e} for s, c, e in blocking
         ],
+        "environment": environment_items(findings),
         "discarded_unsupported": discarded,
         "reported_revision": bool(report.get("needs_revision")),
     }
@@ -392,20 +463,23 @@ def judge_adversarial(report, strictness):
 
 def judge_gate(role, report, strictness):
     """Verdict for any gate role. AR is judged by evidence; every other gate trusts the
-    reviewer's own needs_revision flag."""
+    reviewer's own needs_revision flag, except when all it found is [env]."""
     if role == "AR":
         return judge_adversarial(report, strictness)
-    revise = bool(report.get("needs_revision"))
+    findings = report.get("findings") or []
+    fixable = [text for text in findings if not is_environment(text)]
+    revise = bool(report.get("needs_revision")) and not (findings and not fixable)
     return {
         "verdict": "NEEDS_REVISION" if revise else "PASS",
         "blocking": [
-            {"severity": "major", "claim": text, "evidence": None}
-            for text in (report.get("findings") or [])
+            {"severity": parse_findings([text])[0][0] or "major", "claim": text, "evidence": None}
+            for text in fixable
         ]
         if revise
         else [],
+        "environment": environment_items(findings),
         "discarded_unsupported": 0,
-        "reported_revision": revise,
+        "reported_revision": bool(report.get("needs_revision")),
     }
 
 
@@ -516,7 +590,7 @@ ROLE_BRIEFS = {
 
 
 def step_instruction_parts(
-    role, requirement, *, strictness="normal", max_rounds=None, feedback=None, brief=None
+    role, requirement, *, strictness="normal", max_rounds=None, feedback=None, brief=None, document=False
 ):
     """The pieces a flow step's instruction is made of, as (name, text) pairs in order.
 
@@ -534,6 +608,15 @@ def step_instruction_parts(
             parts.append(
                 ("gate_round_limit", f"This gate can send work back at most {max_rounds} time(s).")
             )
+    if document and role in GATE_ROLES:
+        parts.append((
+            "document_team",
+            "This team writes a document, not code. Review the document itself against the requirement "
+            "and its acceptance criteria. No code was written or run for this step, and the project's "
+            "programming language, runtime and test command do not apply to it: never block because "
+            "they are unset or missing. If the requirement names a language or toolchain, check that the "
+            "document states it clearly.",
+        ))
     if feedback:
         parts.append(
             ("feedback", "The previous round was sent back. Address these points:\n" + feedback)
@@ -548,12 +631,13 @@ def step_instruction_parts(
     return parts
 
 
-def step_instruction(role, requirement, *, strictness="normal", max_rounds=None, feedback=None):
+def step_instruction(role, requirement, *, strictness="normal", max_rounds=None, feedback=None, document=False):
     """The text a flow step sends its agent."""
     return "\n\n".join(
         text
         for _, text in step_instruction_parts(
-            role, requirement, strictness=strictness, max_rounds=max_rounds, feedback=feedback
+            role, requirement, strictness=strictness, max_rounds=max_rounds, feedback=feedback,
+            document=document,
         )
     )
 

@@ -22,5 +22,6 @@ Goals (chapters 15-17), which build on chapter 14:
 15. [Tasks and Goals: ask ChatGPT, watch it in one place](15-goal-planner.md)
 16. [A phase and its repair loop](16-phase-runner.md)
 17. [Running a whole goal: from the approved plan to a verified result](17-goal-run.md)
+18. [The Chat page](18-chat.md)
 
 For the short introduction and copy-paste path, return to the repository [README](../../README.md). Traditional Chinese documentation is in [docs/ch](../ch/README.md).

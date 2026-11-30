@@ -9,6 +9,7 @@ from ..adapters.agents import ADAPTERS, CodexAdapter
 from ..adapters.agents.base import native_executable, operator_policy
 from ..adapters.git import git
 from ..adapters.runtime import RUNTIMES, discover_runtimes, resolve_runtime, validate_runtime
+from ..adapters.storage import reads
 from ..infra.config import cli_language, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import atomic_write, canonical, redact, reject_secrets, safe_path
@@ -712,6 +713,7 @@ class ConfigurationHub:
             },
         }
 
+    @reads
     def provider_overview(self, project_id):
         """A beginner-friendly view that separates what you can edit (roles/language/
         test_command) from read-only system state (authorization), and lists every

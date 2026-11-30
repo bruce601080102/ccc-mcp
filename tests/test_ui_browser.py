@@ -8,9 +8,13 @@ home, exactly what ChatGPT's tools or a worker would do. No model is called. If 
 or Edge is installed these tests skip.
 """
 
+import base64
+import json
+import os
 import subprocess
 import threading
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +22,7 @@ import uvicorn
 
 pytest.importorskip("aiohttp", reason="the browser driver needs aiohttp (pip install -e '.[dev]')")
 from browser_driver import Browser, find_chrome, free_port  # noqa: E402
-from phase_support import drive_goal, plan_dict, scripted_test
+from phase_support import drive_goal, install_fake_cli, plan_dict, scripted_test
 from test_goal_planner import good_plan
 
 from ccc_mcp.infra.errors import BridgeError
@@ -57,7 +61,7 @@ def env(tmp_path_factory):
         time.sleep(0.05)
     browser = Browser(find_chrome())
     background = CCCMCP(home)          # a second process-like writer on the same database
-    yield {"base": f"http://127.0.0.1:{port}", "browser": browser, "bg": background, "repo": repo,
+    yield {"base": f"http://127.0.0.1:{port}", "browser": browser, "bg": background, "repo": repo, "app": app,
            "home": home, "repos": root}
     browser.close()
     server.should_exit = True
@@ -238,7 +242,7 @@ def test_approval_guides_the_user_through_setup_and_into_execution(env, monkeypa
         assert page.eval("return document.getElementById('modal-overlay').textContent.includes('ChatGPT');")
         page.eval("document.getElementById('modal-confirm').click();")
         page.wait_for("!document.getElementById('modal-overlay') && "
-                      "document.activeElement.id === 'goal-run-heading'")
+                      "document.activeElement.id === 'goal-next-title'")
         run = bg.get_goal(project, gid)["goal_run"]
         assert run["status"] == "RUNNING"
         bg.run_goal_worker(run["id"])
@@ -268,7 +272,7 @@ def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_pha
     monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
-    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="AR:revision", spawn=False)
+    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="AR:reject", spawn=False)
     bg.pause_goal_run(project, run["id"])
 
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
@@ -293,8 +297,8 @@ def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_pha
         assert drive_goal(bg, run["id"])["reason"] == "PRE_IMPLEMENTATION_REVIEW"
         page.wait_for("document.querySelector('.goal-run .run-review-finding')")
         text = page.eval("return document.querySelector('.goal-run .run-status-summary').textContent;")
-        assert "Scripted blocking problem" in text and "專案測試尚未執行" in text
-        assert page.eval("return !document.querySelector('[data-grun-act=resume], [data-phase-act=resume]');")
+        assert "Scripted fundamental flaw" in text and "專案測試尚未執行" in text
+        assert page.eval("return document.querySelector('.goal-next .btn.primary')?.textContent.includes('退回');")
         assert page.eval("return !document.querySelector('.phase-run .phase-history').open && "
                          "!document.querySelector('.phase-run .chat-post');")
         page.eval("document.querySelector('[data-phase-act=revise-plan]').click();")
@@ -307,16 +311,16 @@ def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_pha
         page.wait_for("!document.getElementById('modal-overlay')")
         bg.step_goal_run(run["id"])
         page.wait_for("document.querySelector('.goal-run .run-status-message')?.textContent.includes('P1 已停止')")
-        for index, target in enumerate(("goal-plan-heading", "goal-approval-record-heading", "goal-setup-record-heading", "goal-run-heading")):
+        for index, target in enumerate(("goal-plan-heading", "goal-approval-record-heading", "goal-phase-tools-summary", "goal-run-heading")):
             page.eval(f"""document.querySelector('[data-goal-step="{index}"]').click();""")
             assert page.eval(f"return document.activeElement.id === '{target}';")
         page.eval("document.getElementById('goal-restart-to-edit').click();")
-        assert page.eval("return document.querySelector('.modal h2').textContent === '重新開始';")
+        assert page.eval("return document.querySelector('.modal h2').textContent === '重試';")
         page.eval("document.getElementById('modal-confirm').click();")
         page.wait_for("document.getElementById('goal-review-heading')?.textContent.includes('檢查重跑計畫')")
-        assert page.eval("return document.querySelector('.goal-review .run-review-finding').textContent.includes('Scripted blocking problem');")
+        assert page.eval("return document.querySelector('.goal-review .run-review-finding').textContent.includes('Scripted fundamental flaw');")
         page.eval("document.getElementById('goal-open-revision').click();")
-        assert page.eval("return document.getElementById('goal-change').value.includes('Scripted blocking problem');")
+        assert page.eval("return document.getElementById('goal-change').value.includes('Scripted fundamental flaw');")
         new_id = bg.get_goal(project, gid)["restart_draft_id"]
         assert bg.get_goal(project, new_id)["approval"] is None
         page.eval("document.querySelector('[data-goal-edit-phase=P1]').click();")
@@ -337,6 +341,597 @@ def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_pha
                   "document.getElementById('modal-confirm').click();")
         page.wait_for("!document.getElementById('modal-overlay') && document.getElementById('goalrun-start')")
     finally:
+        page.close()
+
+
+def test_the_tasks_page_explains_itself_and_starts_work_on_the_chosen_team(env):
+    bg = env["bg"]
+    page = open_page(env, "#/p/demo/tasks")
+    try:
+        page.wait_for("document.querySelector('#work-team')")
+        assert page.eval("return document.querySelector('.work-intro').textContent.includes('每個階段');")
+        # only teams that can run stages are offered, each with the scene it is for
+        page.wait_for("[...document.querySelectorAll('#work-team option')].some((o) => o.value === 'spec')")
+        offered = page.eval("return [...document.querySelectorAll('#work-team option')].map((o) => o.value);")
+        assert offered[0] == "auto" and "spec" in offered and "life" not in offered
+        page.eval("const select = document.getElementById('work-team'); select.value = 'spec';"
+                  "select.dispatchEvent(new Event('change'));")
+        assert page.eval("return document.getElementById('work-team-help').textContent.includes('規格');")
+        before = {g["id"] for g in bg.list_goals("demo")}
+        page.eval("document.getElementById('work-text').value = 'Write the notification module spec, please';"
+                  "document.getElementById('work-start').click();")
+        page.wait_for("location.hash.startsWith('#/p/demo/tasks/GOAL-')")
+        created = [g for g in bg.list_goals("demo") if g["id"] not in before]
+        assert len(created) == 1
+        assert bg._goal_workflow_choice("demo", {"id": created[0]["id"]}) == "spec"
+        bg.cancel_goal("demo", created[0]["id"], "test over")
+    finally:
+        page.close()
+
+
+def test_a_finished_stage_asks_for_a_one_click_confirmation(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=2)
+    gid = bg.create_goal(project, "Two stages")["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", confirm_each_phase=True, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_CHECKPOINT"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('完成了')")
+        assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('沒有在執行');")
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('繼續');")
+        # continue, stop here, or change which AI does the next stages
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert labels == ["看起來沒問題，繼續", "到此為止", "更換 AI 工具"], labels
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.querySelector('.goal-next-state')?.classList.contains('is-running')")
+        assert drive_goal(bg, run["id"])["status"] == "PASSED"      # the second stage ran, no second stop
+    finally:
+        page.close()
+
+
+def test_a_delivery_pm_stop_shows_the_command_the_reason_and_asks_for_an_instruction(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "Tests cannot pass")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="needs_human", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('找不到安全的修法')")
+        text = page.eval("return document.querySelector('.goal-next').textContent;")
+        assert "測試指令" in text and "gate_test.py" in text            # the command that failed is named
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert any("告訴團隊" in label for label in labels) and any("修改測試指令" in label for label in labels), labels
+        # One thing to press, saying what it does; the rest is folded away.
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent;") == "讓團隊自己修"
+        assert "不用打字" in text
+        assert page.eval("return document.querySelectorAll('.goal-next > .goal-next-actions .btn, .goal-next-actions .btn').length;") == 2
+        assert page.eval("return document.querySelector('.goal-next-other').open;") is False
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('告訴團隊')).click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent === '告訴團隊該怎麼做'")
+        page.eval("document.getElementById('modal-confirm').click();")                       # nothing written
+        page.wait_for("document.querySelector('#modal-overlay')?.textContent.includes('請先寫下')")
+        page.eval("document.getElementById('modal-cancel').click();")
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('修改測試指令')).click();")
+        page.wait_for("location.hash === '#/p/demo/overview'")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_delivery_pm_whose_tool_failed_says_so_and_its_tool_can_be_changed_there(env, tmp_path, monkeypatch):
+    install_fake_cli(tmp_path, monkeypatch)                      # so Codex and Claude Code are "installed"
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "The PM cannot run")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="error", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('Delivery PM 沒有跑起來')")
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert labels == ["更換 AI 工具", "不更換，直接再試一次"], labels
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')")
+        pm = "document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')"
+        assert page.eval(f"return [...{pm}.options].map((o) => o.value);") == ["codex", "claude", "chatgpt"]
+        assert page.eval(f"return {pm}.value;") == "claude"       # the tool that failed is not preselected
+        page.eval(f"{pm}.value = 'codex'; {pm}.dispatchEvent(new Event('change', {{ bubbles: true }}));")
+        # "Change every role to ChatGPT" moves the Delivery PM too, and says what that means.
+        every = "const e = document.querySelector('[data-every]'); e.value = '{}'; e.onchange();"
+        page.eval(every.format("chatgpt"))
+        assert page.eval(f"return {pm}.value;") == "chatgpt"
+        assert "不另外分析" in page.eval(f"return {pm}.selectedOptions[0].textContent;")
+        page.eval(every.format("claude"))
+        assert page.eval(f"return {pm}.value;") == "claude"
+        page.wait_for("!document.getElementById('modal-confirm').disabled")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')", 20)
+        # Saving only saves: nothing runs until the person presses the next step.
+        seen = bg.get_goal_run(project, run["id"])
+        assert seen["pm_tool"]["provider"] == "claude" and seen["status"] == "WAITING_USER", seen
+        page.wait_for("document.querySelector('.goal-next .btn.primary')?.textContent === '用新設定再試一次'", 20)
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("!!document.getElementById('modal-overlay') || true")
+        if page.eval("return !!document.getElementById('modal-confirm');"):
+            page.eval("document.getElementById('modal-confirm').click();")
+        deadline = time.time() + 20
+        while bg.get_goal_run(project, run["id"])["status"] != "RUNNING":
+            assert time.time() < deadline, bg.get_goal_run(project, run["id"])
+            time.sleep(0.2)
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_model_list_that_could_not_be_read_is_read_again_and_says_why(env, tmp_path, monkeypatch):
+    """One failed read was remembered for the life of the tab: no model list, whatever the person did."""
+    install_fake_cli(tmp_path, monkeypatch)
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "Models cannot be read at first")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    for name in ("spawn_goal_worker", "spawn_phase_worker", "spawn_worker"):
+        monkeypatch.setattr(CCCMCP, name, lambda *args: None)
+    failing = [True]
+
+    def models(refresh=False):
+        if failing[0]:
+            raise BridgeError("codex did not answer")
+        return {name: {"source": "cli", "efforts": ["low", "high"], "reason": "", "defaults": {"model": "", "effort": ""},
+                       "models": [{"id": f"{name}-model", "label": f"{name}-model", "description": "", "efforts": [],
+                                   "effort_notes": {}, "default_effort": ""}]} for name in ("codex", "claude")}
+
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", models)
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="error", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    open_dialog = "document.querySelector('.goal-next .btn.primary').click();"
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('沒有跑起來')")
+        page.eval(open_dialog)
+        page.wait_for("document.querySelector('.auto-row .team-model-note')?.textContent.includes('讀不到模型清單')", 20)
+        page.eval("document.getElementById('modal-cancel').click();")
+        failing[0] = False
+        page.eval(open_dialog)
+        page.wait_for("document.querySelector('.auto-row select[data-field=model]')", 20)
+        assert "-model" in page.eval("return document.querySelector('.auto-row select[data-field=model]').textContent;")
+        page.eval("document.getElementById('modal-cancel').click();")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_tab_left_from_before_a_restart_says_it_no_longer_works(env):
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.querySelector('#sheet .content h1, #sheet .content h2')", 20)
+        assert not page.eval("return !!document.getElementById('session-expired');")
+        old = env["app"].state.ui_token
+        env["app"].state.ui_token = "a-restarted-console"           # what a restart does to this tab
+        try:
+            page.eval("location.hash = '#/'; return 1;")
+            page.wait_for("document.getElementById('session-expired')?.textContent.includes('已經失效')", 20)
+        finally:
+            env["app"].state.ui_token = old
+    finally:
+        page.close()
+
+
+def test_a_finished_document_stage_asks_for_confirmation_from_the_top_card(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])                   # a code test that would never pass
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=2)
+    for phase in plan["phases"]:
+        phase["workflow"] = "spec"
+        # a document: nothing here for a command to decide (a listed host_test would be run)
+        phase["acceptance"] = [{"id": item["id"], "statement": item["statement"],
+                                "verify": {"kind": "reviewer_check", "description": "Read it"}}
+                               for item in phase["acceptance"]]
+    gid = bg.create_goal(project, "Write the specification")["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_AWAITING_ACCEPTANCE"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('等你確認')")
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('驗收');")
+        assert "測試" not in page.eval("return document.querySelector('.goal-next-state').textContent;")
+        assert "沒有執行任何程式測試" in page.eval("return document.querySelector('.goal-next').textContent;")
+        done = page.eval("return document.querySelector('.goal-next-done').textContent;")
+        first = plan["phases"][0]                       # what it delivered, and what is the person's to judge
+        for words in ("完成了什麼", first["outputs"][0], "要你判斷的", first["acceptance"][0]["statement"], "審查通過"):
+            assert words in done, (words, done)
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.getElementById('modal-overlay')")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_finished_work_can_be_deleted_from_the_list_and_from_its_page_but_working_work_cannot(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+
+    def made(title, *, stop):
+        gid = bg.create_goal(project, title)["id"]
+        bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+        saved = bg.get_goal(project, gid)["plan"]
+        bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+        run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+        bg.step_goal_run(run["id"])
+        if stop:
+            bg.cancel_goal_run(project, run["id"], "no longer wanted")
+        return gid, run["id"]
+
+    stopped, _ = made("Stopped work", stop=True)
+    working, working_run = made("Working work", stop=False)
+    page = open_page(env, f"#/p/{project}/tasks")
+    try:
+        page.wait_for(f"document.querySelector('[data-key=\"goal:{working}\"]')")
+        assert page.eval(f"return !document.querySelector('[data-key=\"goal:{working}\"] [data-delete-goal]');")
+        page.eval(f"document.querySelector('[data-key=\"goal:{stopped}\"] [data-delete-goal]').click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('刪除')")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for(f"!document.querySelector('[data-key=\"goal:{stopped}\"]')")
+        assert stopped not in [g["id"] for g in bg.list_goals(project)]
+        # the working one: its page says to stop it first, and has no delete button
+        page.eval(f"location.hash = '#/p/{project}/tasks/{working}'; return 1;")
+        page.wait_for("document.querySelector('.goal-delete-row')")
+        assert page.eval("return !document.getElementById('goal-delete');")
+        bg.cancel_goal_run(project, working_run)
+        page.wait_for("document.getElementById('goal-delete')")
+        page.eval("document.getElementById('goal-delete').click();")
+        page.wait_for("document.querySelector('#modal-overlay')")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for(f"location.hash === '#/p/{project}/tasks'")
+        assert working not in [g["id"] for g in bg.list_goals(project)]
+    finally:
+        page.close()
+
+
+def test_a_run_nobody_is_working_on_says_so_and_a_chatgpt_handoff_shows_where_it_is_in_the_stage(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    gid = bg.create_goal(project, "Hand-offs")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.save_goal_role_settings(project, gid, {"roles": {"RD": "chatgpt"}})
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False, allow_chatgpt=True)
+    bg.step_goal_run(run["id"])
+    # the worker that was on it died: its execution is gone and nothing else is running
+    bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    monkeypatch.setattr(CCCMCP, "goal_stall_seconds", 0, raising=False)
+    monkeypatch.setattr(CCCMCP, "phase_stall_seconds", 0, raising=False)
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        # nobody is working on it: the top card says so instead of "working", and offers the way on
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('沒有任何東西在執行')")
+        assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('停住');")
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('重新接手');")
+        assert not page.eval("return document.querySelector('.goal-next time[data-since]');")
+        # the developer's turn is ChatGPT's: the card names the step and shows the team with where it is
+        phase = bg.get_goal_run(project, run["id"])["phases"][0]
+        bg.store.execute("UPDATE goal_phase_runs SET status='NEEDS_HUMAN',reason='CHATGPT_HANDOFF',detail=? WHERE id=?",
+                         (json.dumps({"execution_id": "EXEC-x", "role": "RD"}), phase["phase_run_id"]))
+        bg.store.execute("UPDATE goal_runs SET status='WAITING_USER',reason='CHATGPT_HANDOFF' WHERE id=?", (run["id"],))
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('ChatGPT')")
+        assert "開發者" in page.eval("return document.querySelector('.goal-next h2').textContent;")
+        members = page.eval("return [...document.querySelectorAll('.goal-next-team li')].map((li) => li.textContent);")
+        assert len(members) >= 4 and any("ChatGPT" in member for member in members), members
+        assert page.eval("return document.querySelector('.goal-next-team li.is-now').textContent.includes('開發者');")
+    finally:
+        bg.store.execute("UPDATE goal_runs SET status='RUNNING' WHERE id=?", (run["id"],))
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_reviewers_verdict_is_shown_with_its_findings_and_the_team_can_be_let_to_fix_it(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=2)
+    for phase in plan["phases"]:
+        phase["workflow"] = "spec"
+        # a document: nothing here for a command to decide (a listed host_test would be run)
+        phase["acceptance"] = [{"id": item["id"], "statement": item["statement"],
+                                "verify": {"kind": "reviewer_check", "description": "Read it"}}
+                               for item in phase["acceptance"]]
+    gid = bg.create_goal(project, "Reviewer asks for changes")["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="SR:revision,success", spawn=False)
+    with monkeypatch.context() as old_build:
+        old_build.setattr(CCCMCP, "_classify", staticmethod(lambda test, detail, document=False: "host_test_not_run"))
+        assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('要求修改')")
+        text = page.eval("return document.querySelector('.goal-next').textContent;")
+        assert "Scripted blocking problem" in text and "環境" not in text      # the reviewer's own words, no false cause
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert any("讓團隊自己修" in label for label in labels) and any("補充我的指示" in label for label in labels), labels
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('讓團隊自己修')).click();")
+        page.wait_for("!document.querySelector('.goal-next h2')?.textContent.includes('要求修改')")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_role_that_flagged_something_is_named_with_its_words_and_can_be_answered(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "Flagged by a role")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+    bg.step_goal_run(run["id"])
+    detail = {"message": "A phase stopped and needs a person.", "phase_id": "P1", "phase_reason": "TASK_NEEDS_DECISION",
+              "asked_role": "SD", "said": "The requirement text is cut off at line 347",
+              "risks": ["Section 8.1 was never received"], "next_action": "1. Please send the missing section",
+              "done": ["Wrote a draft design"]}
+    bg.store.execute("UPDATE goal_runs SET status='WAITING_USER',reason='PHASE_NEEDS_PERSON',detail=? WHERE id=?",
+                     (json.dumps(detail), run["id"]))
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('提出了')")
+        # how far it got, what is missing and what it asks for are all readable on the card itself
+        report = page.eval("return document.querySelector('.goal-next-report').textContent;")
+        for words in ("line 347", "Section 8.1 was never received", "Please send the missing section", "還缺什麼"):
+            assert words in report, (words, report)
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert any("回覆" in label for label in labels) and any("假設" in label for label in labels), labels
+        # What each button will do is written out, and the machine's tags are said in words.
+        assert "按了會怎樣" in page.eval("return document.querySelector('.goal-next-effects').textContent;")
+        assert "[major]" not in report and "[blocker]" not in report, report
+        assert page.eval("return !document.querySelector('.goalrun-handoff');")     # no stale ChatGPT card
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('回覆')")
+        said = page.eval("return document.querySelector('#modal-overlay .body, .modal .body').textContent;")
+        assert "假設" in said and "Please send the missing section" in said, said   # still in view while answering
+        # the answer is written in sentences: a roomy box, not a one-line field
+        box = page.eval("const b = document.querySelector('#modal-overlay #mf-0').getBoundingClientRect();"
+                        "return [document.querySelector('#modal-overlay #mf-0').tagName, b.width, b.height];")
+        assert box[0] == "TEXTAREA" and box[1] > 450 and box[2] >= 140, box
+        shot = __import__("os").environ.get("CCC_SHOT")
+        if shot:
+            open(shot, "wb").write(__import__("base64").b64decode(page.send("Page.captureScreenshot")["data"]))
+        # a developer that says "not done" can also be taken as it is, straight to test and review
+        bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?",
+                         (json.dumps({**detail, "asked_role": "RD"}), run["id"]))
+        page.eval("location.reload();")
+        page.wait_for("[...document.querySelectorAll('.goal-next .btn')].some((b) => b.textContent.includes('去測試和審查'))")
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('去測試和審查')).click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('去測試和審查')")
+        said = page.eval("return document.querySelector('#modal-overlay .body, .modal .body').textContent;")
+        assert "最後仍由你驗收" in said and "Section 8.1 was never received" in said, said
+        # the analyst asking before it plans: the questions are on the card, with both ways on
+        bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?", (json.dumps(
+            {**detail, "phase_reason": "PLAN_REVIEW_NEEDED", "asked_role": "SA"}), run["id"]))
+        page.eval("location.reload();")
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('才能規劃')")
+        assert "Please send the missing section" in page.eval(
+            "return document.querySelector('.goal-next-report').textContent;")
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert any("回覆" in label for label in labels) and any("不回答" in label for label in labels), labels
+        page.eval("document.querySelector('.goal-next .btn.quiet').click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('不回答')")
+        page.eval("document.getElementById('modal-cancel').click();")
+        # tests that did not pass: one press lets the team work it out, nothing to type and no permission
+        bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?", (json.dumps(
+            {**detail, "phase_reason": "PM_NEEDS_HUMAN", "failing_lines": ["--- FAIL: TestX (0.00s)"]}), run["id"]))
+        page.eval("location.reload();")
+        page.wait_for("document.querySelector('.goal-next .btn.primary')?.textContent === '讓團隊自己修'")
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert not any("測試寫錯了" in label for label in labels), labels
+        assert "TestX" in page.eval("return document.querySelector('.goal-next').textContent;")
+        # which AI does the work can be changed from the same card
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('更換 AI 工具')).click();")
+        page.wait_for("document.querySelector('.auto-row [data-field=tool]') && !document.getElementById('modal-confirm').disabled")
+        page.eval("const all = document.querySelector('[data-every]'); all.value = 'chatgpt';"
+                  "all.dispatchEvent(new Event('change', {bubbles: true}));")
+        picked = page.eval("return [...document.querySelectorAll('.auto-row [data-field=tool]')].map((s) => s.value);")
+        assert picked and set(picked) == {"chatgpt"}, picked
+        assert page.eval("return !document.querySelector('input[name=auto-scope]');")
+    finally:
+        bg.store.execute("UPDATE goal_runs SET status='RUNNING' WHERE id=?", (run["id"],))
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_rejection_before_development_is_answered_in_the_same_phase(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=1)
+    plan["phases"][0]["workflow"] = "full"
+    gid = bg.create_goal(project, "Answer the reviewer")["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="AR:reject", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next .btn.primary')?.textContent.includes('退回')")
+        assert page.eval("return document.querySelector('.goal-next h2').textContent.includes('退回');")
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent === '回覆審查員'")
+        page.eval("document.getElementById('mf-0').value = 'Keep the installer, add a read-only probe';"
+                  "document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')")
+        run_now = drive_goal(bg, run["id"])
+        task_id = run_now["phases"][0]["task_id"]
+        roles = [row["role"] for row in bg.store.all(
+            "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
+        assert roles == ["SA", "SD", "AR", "SD", "AR"] and run_now["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+        redo = bg.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='SD' "
+                            "ORDER BY created DESC", (task_id,))["instruction"]
+        assert "read-only probe" in redo
+    finally:
+        bg.cancel_goal_run(project, run["id"])           # one goal at a time works on the project
+        page.close()
+
+
+def test_asking_for_a_revised_plan_shows_what_happens_next_at_every_step(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    plan = plan_dict(command, phases=1)
+    plan["phases"][0]["workflow"] = "full"
+    gid = bg.create_goal(project, "Revise after the review gate")["id"]
+    bg.import_goal_plan(project, gid, plan, 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", fake_scenario="AR:reject", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('[data-grun-act=revise]')")
+        # before asking, the banner's one button is "ask for a revised plan"; nothing is being planned
+        assert page.eval("return document.querySelector('.goal-next .btn.primary')?.textContent.includes('退回') "
+                         "&& !document.querySelector('#goal-stop-plan');")
+        # asking ends the open stage for good, and the dialog says so before anything happens
+        page.eval("document.querySelector('[data-grun-act=revise]').click();")
+        page.wait_for("document.querySelector('#modal-overlay .body')?.textContent.includes('無法復原')")
+        page.eval("document.getElementById('modal-cancel').click();")
+        planned = bg.draft_goal_revision(project, run["id"], fake_scenario="phases:2", spawn=False)
+        # planning: the page says so, offers to stop it and no longer tells the person to ask again
+        page.wait_for("document.querySelector('.goal-revision-card #goal-stop-plan')")
+        assert page.eval("return !document.querySelector('[data-grun-act=revise]');")
+        assert "請要求修訂計畫" not in page.eval("return document.querySelector('.goal-run').textContent;")
+        # the running box stays in view while the page is scrolled, and shows a clock that moves
+        assert page.eval("return getComputedStyle(document.querySelector('.goal-next')).position === 'sticky';")
+        first = page.eval("return document.querySelector('.goal-next time[data-since]').textContent;")
+        assert first.endswith('秒')
+        page.wait_for(f"document.querySelector('.goal-next time[data-since]').textContent !== {first!r}", timeout=5)
+        assert page.eval("return [...document.querySelectorAll('.goalrun-phases .pill')].some((el) => el.textContent.includes('等待計畫修訂'));")
+        # the Delivery PM's draft reuses P1, a phase that already ran: the page says so, up front, and
+        # offers no approve and no resume for a plan this run cannot use
+        bg.execute_planning_run(planned["id"])
+        page.wait_for("document.querySelector('.goal-next')?.textContent.includes('無法接續')")
+        assert page.eval("return !document.querySelector('#goal-approve') && "
+                         "document.querySelector('.goal-next [data-next-click]')?.textContent.includes('再請');")
+        assert page.eval("return !document.querySelector('[data-grun-act=resume]');")
+        # the stop recorded before the new plan (here: waiting for acceptance) must not come back as a dead button
+        bg.store.execute("UPDATE goal_runs SET reason='PHASE_AWAITING_ACCEPTANCE' WHERE id=?", (run["id"],))
+        page.eval("location.reload();")
+        page.wait_for("document.querySelector('.goal-next')?.textContent.includes('無法接續')")
+        assert page.eval("return document.querySelector('.goal-next').textContent.includes('交付協調者的說明') "
+                         "&& !document.querySelector('.goal-next [data-next-click*=accept]');")
+        # a plan that gives the work a new phase id is the way on: read it, approve it here, then resume
+        fixed = plan_dict(command, phases=1)
+        fixed["phases"][0].update(id="P9", title="Phase 9")
+        fixed["phases"][0]["workflow"] = "full"
+        bg.import_goal_plan(project, gid, fixed, bg.get_goal(project, gid)["current_version"])
+        page.wait_for("document.querySelector('.goal-next #goal-approve')")
+        version = bg.get_goal(project, gid)["current_version"]
+        # a draft can be talked about before it is approved, and the stage's conversation is one click away
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('繼續討論')).click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('繼續討論')")
+        assert page.eval("return document.getElementById('mf-0').tagName;") == "TEXTAREA"
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("document.querySelector('#modal-overlay .modal-error:not([hidden])')?.textContent.includes('請先寫下')")
+        page.eval("document.getElementById('modal-cancel').click();")
+        assert page.eval("return document.querySelector('.goal-next-talk').getAttribute('href');") == (
+            f"#/p/{project}/tasks/{gid}-P1")
+        assert page.eval(f"return !!document.querySelector('.goalrun-phases a[href=\"#/p/{project}/tasks/{gid}-P1\"]');")
+        page.eval(f"document.getElementById('goal-approve').click();"
+                  f"document.getElementById('mf-0').value = 'APPROVE {gid} v{version}';"
+                  "document.getElementById('modal-confirm').click();")
+        page.wait_for("document.querySelector('.goal-next [data-next-click]')?.textContent.includes('恢復執行')")
+        # the page says, in words, that nothing is running yet
+        assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('沒有在執行');")
+        # Resume under the approved new plan continues the run; it must not offer to send anything back
+        page.eval("document.querySelector('.goal-next [data-next-click]').click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent === '恢復執行'")
+        assert page.eval("return !document.getElementById('modal-confirm').textContent.includes('退回');")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "document.querySelector('.goal-next-state')?.classList.contains('is-running')")
+        assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('執行中');")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
         page.close()
 
 
@@ -671,3 +1266,817 @@ def test_each_workflow_shows_its_own_roles_in_traditional_chinese_without_a_relo
     assert team()["names"] == ["個人助理", "研究員", "資料分析師", "規劃師", "事實查核員"]
     assert not_reloaded(page, token)
     page.close()
+
+
+def test_a_goal_that_stopped_part_way_offers_to_carry_on_with_what_is_left(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass", "pass"])
+    bg.configure_test_command(project, command)
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    gid = bg.create_goal(project, "Two stages")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=2, budget={"max_agent_dispatches": 4}), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+    done = drive_goal(bg, run["id"])
+    assert done["status"] == "EXHAUSTED" and "continue_rest" in done["actions"], done
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('中途')")
+        # the card's own button reaches a real control: pressing it must open the confirmation
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.getElementById('modal-overlay')")
+        assert page.eval("return document.querySelector('.modal h2').textContent.includes('剩下');")
+        assert page.eval("return document.getElementById('modal-overlay').textContent.includes('P1');")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')")
+        new_id = bg.get_goal(project, gid)["restart_draft_id"]
+        assert new_id and new_id != gid
+        assert [p["id"] for p in bg.get_goal(project, new_id)["plan"]["plan"]["phases"]] == ["P2"]
+    finally:
+        page.close()
+
+
+def test_the_chatgpt_turn_card_explains_the_pasting_and_can_switch_to_full_auto(env, tmp_path, monkeypatch):
+    from ccc_mcp.core.goals import GoalHub
+    from ccc_mcp.interfaces import web as web_module
+
+    # the picker's list is fixed here, so the test does not ask whatever CLI this computer has
+    monkeypatch.setattr(web_module, "provider_models", lambda refresh=False: {"codex": {
+        "source": "cli", "efforts": ["low", "medium", "high"], "defaults": {},
+        "models": [{"id": "gpt-test-model", "label": "GPT Test", "efforts": ["low", "high"]}]},
+        "claude": {"source": "cli", "efforts": ["low", "high", "max"], "defaults": {},
+                   "models": [{"id": "claude-test-model", "label": "Claude Test", "efforts": []}]}})
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    monkeypatch.setattr(GoalHub, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    gid = bg.create_goal(project, "Paste or not")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.save_goal_role_settings(project, gid, {"roles": {"SA": "chatgpt"}})
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False, allow_chatgpt=True, confirm_each_phase=True)
+    bg.step_goal_run(run["id"])
+    # the analyst's turn is ChatGPT's and nobody has pasted it yet
+    phase = bg.get_goal_run(project, run["id"])["phases"][0]
+    bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    bg.store.execute("UPDATE goal_phase_runs SET status='NEEDS_HUMAN',reason='CHATGPT_HANDOFF',detail=? WHERE id=?",
+                     (json.dumps({"execution_id": "EXEC-x", "role": "SA"}), phase["phase_run_id"]))
+    bg.store.execute("UPDATE goal_runs SET status='WAITING_USER',reason='CHATGPT_HANDOFF' WHERE id=?", (run["id"],))
+    assert "automate" in bg.get_goal_run(project, run["id"])["actions"]
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('ChatGPT')")
+        card = page.eval("return document.querySelector('.goal-next').textContent;")
+        assert "沒辦法代替你在 ChatGPT" in card and "全自動（改用 Codex）" in card and "全自動（改用 Claude Code）" in card
+        def press(label):
+            page.eval("[...document.querySelectorAll('.goal-next button')]"
+                      f".find((b) => b.textContent.includes('{label}')).click();")
+
+        ready_dialog = ("document.querySelector('.auto-row [data-field=effort]') && "
+                        "!document.getElementById('modal-confirm').disabled")
+        # the mix: every role that ChatGPT plays gets its own tool, model and thinking level
+        press("混合")
+        page.wait_for(ready_dialog)
+        rows = page.eval("return [...document.querySelectorAll('.auto-row')].map((r) => "
+                         "[r.dataset.role, r.querySelector('[data-field=tool]').value, r.hidden]);")
+        assert rows == [["SA", "codex", False]], rows
+        page.eval("""const tool = document.querySelector('.auto-row [data-field=tool]');
+          tool.value = 'claude'; tool.dispatchEvent(new Event('change', {bubbles: true}));""")
+        assert page.eval("return [...document.querySelectorAll('.auto-row [data-field=model] option')]"
+                         ".some((o) => o.value === 'claude-test-model');")
+        page.eval("document.getElementById('modal-cancel').click();")
+        press("改用 Codex")
+        page.wait_for(ready_dialog)
+        said = page.eval("return document.querySelector('.modal .team-dialog-body').textContent;")
+        assert "只有這個階段" in said and "所有剩下的階段" in said and "文件" not in said, said
+        assert page.eval("return document.querySelector('input[name=auto-scope]:checked').value;") == "stage"
+        page.eval("""
+          document.querySelector('input[name=auto-scope][value=all]').click();
+          const model = document.querySelector('.auto-row [data-field=model]');
+          model.value = 'gpt-test-model'; model.dispatchEvent(new Event('change', {bubbles: true}));
+          document.querySelector('.auto-row [data-field=effort]').value = 'high';
+          document.getElementById('modal-confirm').click();
+        """)
+        page.wait_for("!document.getElementById('modal-overlay')")
+        row = bg.store.one("SELECT allow_chatgpt,confirm_each,role_overrides FROM goal_runs WHERE id=?", (run["id"],))
+        assert row["allow_chatgpt"] is None and row["confirm_each"] is None
+        assert json.loads(row["role_overrides"])["SA"] == {"provider": "codex", "model": "gpt-test-model", "effort": "high"}
+        event = bg.store.one("SELECT detail FROM goal_events WHERE goal_id=? AND kind='goal_run_automated'", (gid,))
+        assert json.loads(event["detail"])["was"]["confirm_each_phase"] is True
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_stage_that_spent_its_tries_shows_why_and_asks_what_to_do(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "Out of tries")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+    bg.step_goal_run(run["id"])
+    detail = {"message": "A phase stopped and needs a person.", "phase_id": "P1", "phase_reason": "ATTEMPTS_EXHAUSTED",
+              "tries": 3, "failing_lines": ["FAILED test_app.py::test_words"], "objections": ["The retry is missing"],
+              "said": "Added a first version", "next_action": "1. Which shell should it use?", "risks": [],
+              "gate": {"role": "REVIEW", "findings": ["The retry is missing"]}}
+    bg.store.execute("UPDATE goal_runs SET status='WAITING_USER',reason='PHASE_NEEDS_PERSON',detail=? WHERE id=?",
+                     (json.dumps(detail), run["id"]))
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('3 次')")
+        card = page.eval("return document.querySelector('.goal-next').textContent;")
+        for words in ("test_words", "The retry is missing", "Which shell should it use?"):
+            assert words in card, (words, card)
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert any("告訴它怎麼做" in label for label in labels) and any("再試一次" in label for label in labels), labels
+        # The green button needs nothing typed; saying what to change is the one beside it.
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent;") == "讓它再試一次"
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('告訴它怎麼做')).click();")
+        page.wait_for("document.getElementById('modal-overlay')")
+        assert page.eval("return document.querySelector('.modal h2').textContent.includes('告訴它怎麼做');")
+        assert page.eval("return document.querySelector('.modal .body').textContent.includes('新的')"
+                         " || document.querySelector('.modal .body').textContent.includes('重新');")
+    finally:
+        bg.store.execute("UPDATE goal_runs SET status='RUNNING' WHERE id=?", (run["id"],))
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_stage_its_developer_cannot_finish_is_split_and_approving_the_split_carries_on(
+        env, tmp_path, monkeypatch):
+    """The card offered the same round again, for ever. A run already stopped that way offers smaller stages
+    instead, and one approval carries on."""
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    smaller = plan_dict(command, phases=2)
+    for number, item in enumerate(smaller["phases"]):
+        item.update(id=f"P1{'AB'[number]}", depends_on=["P1A"] if number else [])
+    install_fake_cli(tmp_path, monkeypatch, unfinished=2, replan=smaller)
+    gid = bg.create_goal(project, "Too much for one stage")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "_split_unfinished", lambda *args: None)     # a run stopped before this existed
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('還沒做完')")
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert labels == ["拆成小階段", "照目前成果去測試和審查", "更換 AI 工具", "回覆開發者"], labels
+        page.eval("document.querySelector('.goal-next .btn.primary').click();")
+        page.wait_for("document.getElementById('modal-confirm')?.textContent === '開始拆'")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("[...document.querySelectorAll('.goal-next .btn.primary')]"
+                      ".some((b) => b.textContent === '核准並繼續')", 60)
+        assert "已拆成幾個小階段" in page.eval("return document.querySelector('.goal-next').textContent;")
+        page.eval("document.getElementById('goal-approve').click();")
+        page.wait_for("document.querySelector('#modal-overlay input')")
+        version = bg.get_goal(project, gid)["current_version"]
+        page.eval("const i = document.querySelector('#modal-overlay input');"
+                  f"i.value = 'APPROVE {gid} v{version}'; i.dispatchEvent(new Event('input', {{ bubbles: true }}));")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')", 20)
+        seen = bg.get_goal_run(project, run["id"])
+        assert seen["status"] == "RUNNING" and [p["id"] for p in seen["phases"]] == ["P1A", "P1B"], seen
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_an_error_that_is_translated_twice_says_it_once(env):
+    page = open_page(env, "#/")
+    try:
+        once, twice = page.eval("const e = window.cccI18n.error; const a = e('Something odd happened here');"
+                                " return [a, e(a)];")
+        assert once.startswith("無法完成操作") and twice == once, (once, twice)
+    finally:
+        page.close()
+
+
+def test_open_issues_sit_beside_the_stage_as_cards_with_their_urgency(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "A reviewer that always finds more")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-issue.is-fix')")
+        assert "需要修" in page.eval("return document.querySelector('.goal-issue.is-fix').textContent;")
+        assert "急迫 3" in page.eval("return document.querySelector('.goal-issue.is-fix').textContent;")
+        env_card = page.eval("return document.querySelector('.goal-issue.is-environment').textContent;")
+        assert "急迫 4" in env_card and "環境問題" in env_card and "已先通過" in env_card, env_card
+        # Beside the stage on a wide window, most urgent first, and orange where the environment is the cause.
+        assert page.eval("return document.querySelector('.goal-issue').classList.contains('is-environment');")
+        assert page.eval("return getComputedStyle(document.querySelector('.goal-issue.is-environment'))"
+                         ".borderLeftColor;") == "rgb(217, 119, 6)"
+        shot = os.environ.get("ISSUES_SHOT")
+        if shot:
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        # Passing it for now is offered in the box, never as the main thing to press on the card.
+        # It is on the stage card itself as well as in the box; here a reviewer holds it, so never as the main thing.
+        card = "document.querySelector('.goal-next [data-solve-defer]')"
+        assert page.eval(f"return {card}.textContent;") == "放行這些問題，往下走（2）"
+        assert page.eval(f"return {card}.classList.contains('primary');") is False
+        label = "目前問題先放行（2）"
+        button = "document.querySelector('.goal-issues [data-solve-defer]')"
+        assert page.eval(f"return {button}.textContent;") == label
+        assert page.eval(f"return {button}.classList.contains('primary');") is False
+        page.eval(f"{button}.click();")
+        page.wait_for("document.getElementById('modal-confirm')?.textContent === '先放行'")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')", 30)
+        after = drive_goal(bg, run["id"])
+        assert after["reason"] == "VERIFICATION_NEEDS_PERSON", after
+        page.wait_for("document.querySelector('.goal-issue.is-fix')?.textContent.includes('已先放行')", 30)
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_the_change_tool_dialog_shows_what_each_role_already_runs_on(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, flags=["RD"])
+    gid = bg.create_goal(project, "Remember my model")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    bg.switch_goal_run_tools(project, run["id"], {"RD": {"provider": "codex", "model": "my-model", "effort": "high"}})
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        open_dialog = "document.querySelector('[data-grun-act=\"switch-tools\"]').click();"
+        row = "document.querySelector('.auto-row[data-role=\"RD\"]')"
+        model = (f"(() => {{ const s = {row}.querySelector('[data-field=model]');"
+                 f" return s.value === '__custom__' || {row}.querySelector('[data-field=model_custom]:not([hidden])')"
+                 f" ? {row}.querySelector('[data-field=model_custom]').value : s.value; }})()")
+        page.wait_for("document.querySelector('[data-grun-act=\"switch-tools\"]')")
+        page.eval(open_dialog)
+        page.wait_for(f"{row} && {row}.querySelector('[data-field=model]')", 30)
+        assert page.eval(f"return {model};") == "my-model"
+        assert page.eval(f"return {row}.querySelector('[data-field=effort]').value;") == "high"
+        # Changing every role to the tool it already has must not wipe it either.
+        page.eval("const e = document.querySelector('[data-every]'); e.value = 'codex'; e.onchange();")
+        assert page.eval(f"return {model};") == "my-model"
+        assert "選擇會存下來" in page.eval("return document.getElementById('modal-overlay').textContent;")
+        # Saving what is shown, with nothing changed, is not an error: it records it for later work.
+        page.wait_for("document.getElementById('modal-confirm').textContent === '儲存'")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')", 20)
+        kept = bg.get_project_settings(project)["roles"]["RD"]
+        assert (kept["model"], kept["effort"]) == ("my-model", "high"), kept
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_issue_cards_are_dragged_into_the_box_answered_and_solved_together(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "Cards to solve")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 2")
+        assert page.eval("return document.querySelector('[data-solve-send]').disabled;") is True
+        # A real drag and drop of the first card into the box.
+        page.eval("const data = new DataTransfer(); const card = document.querySelector('[data-issue]');"
+                  "const box = document.querySelector('[data-solve-drop]');"
+                  "card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }));"
+                  "box.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data }));"
+                  "box.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));")
+        page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 1")
+        # The second one with the button, for anyone who cannot drag.
+        page.eval("document.querySelector('[data-solve-add]').click();")
+        page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 2")
+        assert page.eval("return document.querySelector('[data-solve-send]').textContent;") == "解決問題（2）"
+        page.eval("const radio = [...document.querySelectorAll('[data-solve-mode]')].find((r) => r.value === 'mine');"
+                  "radio.click();")
+        page.wait_for("document.querySelector('[data-solve-text]')")
+        page.eval("const t = document.querySelector('[data-solve-text]'); t.focus();")
+        page.key("Retry three times")
+        time.sleep(3.5)                                   # the page refreshes itself; what was typed stays
+        assert page.eval("return document.querySelector('[data-solve-text]').value;") == "Retry three times"
+        shot = os.environ.get("SOLVE_SHOT")
+        if shot:
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('[data-solve-send]').click();")
+        deadline = time.time() + 30
+        while bg.get_goal_run(project, run["id"])["status"] != "RUNNING":
+            assert time.time() < deadline, bg.get_goal_run(project, run["id"])
+            time.sleep(0.2)
+        events = [e["kind"] for e in bg.store.all("SELECT kind FROM goal_events WHERE goal_id=?", (gid,))]
+        assert "goal_issues_sent" in events
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_problems_passed_for_now_wait_on_their_own_page_and_can_be_solved_from_there(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "Put off then solve")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    bg.defer_goal_issues(project, run["id"])
+    page = open_page(env, f"#/p/{project}/tasks")
+    try:
+        # The area is reached from the Tasks page, which says how many are waiting.
+        page.wait_for("/\\(\\d+\\)/.test(document.getElementById('backlog-count')?.textContent || '')")
+        page.eval("document.getElementById('open-backlog').click();")
+        mine = f".backlog[data-project='{project}']"
+        page.wait_for(f"document.querySelectorAll(\"{mine} .goal-issue-list [data-issue]\").length >= 2")
+        assert page.eval("return document.querySelector('.sidebar .nav-item.active').dataset.nav;") == "tasks"
+        before = page.eval(f"return document.querySelectorAll(\"{mine} [data-issue]\").length;")
+        page.eval(f"document.querySelector(\"{mine} [data-solve-add]\").click();")
+        page.wait_for(f"document.querySelector(\"{mine} .goal-solve .goal-issue\")")
+        shot = os.environ.get("BACKLOG_SHOT")
+        if shot:
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval(f"document.querySelector(\"{mine} [data-solve-send]\").click();")
+        page.wait_for("location.hash.includes('/tasks/GOAL-') && !location.hash.includes(" + f"'{gid}')", 30)
+        made = page.eval("return location.hash.split('/').pop();")
+        assert "解決先前放行的問題" in bg.get_goal(project, made)["title"]
+        items = [i for i in bg.deferred_issues() if i["project_id"] == project and i["goal_id"] == gid]
+        assert len(items) == before and sum(i["state"] == "in_progress" and i["solver"] == made for i in items) == 1
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_an_unfinished_developer_card_has_one_button_that_passes_its_problems(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, unfinished=99)
+    gid = bg.create_goal(project, "Pass what is left")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "_split_unfinished", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    row = bg.store.one("SELECT e.id,e.result FROM agent_executions e JOIN goal_phase_runs p ON p.task_id=e.task_id "
+                       "WHERE p.goal_id=? AND e.role='RD' ORDER BY e.created DESC LIMIT 1", (gid,))
+    result = json.loads(row["result"])
+    result["report"]["risks"] = ["The wiring is not written", "Not checked against the release"]
+    bg.store.execute("UPDATE agent_executions SET result=? WHERE id=?", (json.dumps(result), row["id"]))
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next [data-solve-defer]')")
+        labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
+        assert "放行這些問題，往下走（2）" in labels and "照目前成果去測試和審查" not in labels, labels
+        shot = os.environ.get("PASS_SHOT")
+        if shot:
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('.goal-next [data-solve-defer]').click();")
+        page.wait_for("document.getElementById('modal-confirm')?.textContent === '先放行'")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for("!document.getElementById('modal-overlay')", 30)
+        kept = [i["text"] for i in bg.deferred_issues() if i["goal_id"] == gid]
+        assert sorted(kept) == ["Not checked against the release", "The wiring is not written"], kept
+        assert bg.get_goal_run(project, run["id"])["status"] == "RUNNING"
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_the_chat_page_works_on_a_message_at_once_and_shows_what_it_did(env, tmp_path, monkeypatch):
+    from test_chat import install_chat_cli
+
+    install_chat_cli(tmp_path, monkeypatch)
+    listed = {"source": "cli", "reason": "", "efforts": ["low", "high"], "defaults": {"model": "m-mine", "effort": "high"},
+              "models": [{"id": "m-one", "label": "Model One", "description": "", "efforts": ["low", "high"],
+                          "effort_notes": {}, "default_effort": ""}]}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", lambda refresh=False: {"codex": listed, "claude": listed})
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    page = open_page(env, f"#/p/{project}/chat")
+    try:
+        page.wait_for("document.getElementById('chat-text') && !document.getElementById('chat-send').disabled", 20)
+        assert page.eval("return document.querySelector('.sidebar .nav-item.active').dataset.nav;") == "chat"
+        # The CLI's models can be picked, and "Default" says which one it is.
+        page.wait_for("document.getElementById('chat-model').options.length > 1", 20)
+        options = page.eval("return [...document.getElementById('chat-model').options].map((o) => [o.value, o.textContent]);")
+        assert options == [["", "預設 · m-mine"], ["m-one", "Model One"]], options
+        page.eval("const m = document.getElementById('chat-model'); m.value = 'm-one'; m.onchange({ target: m });")
+        page.eval("document.getElementById('chat-text').focus();")
+        page.key("write the file")
+        page.eval("document.getElementById('chat-send').click();")
+        page.wait_for("document.querySelector('.chat-answer')?.textContent === 'Done: write the file'", 30)
+        assert page.eval("return document.querySelector('.chat-bubble').textContent;") == "write the file"
+        assert "$ ls" in page.eval("return document.getElementById('chat-log').textContent;")
+        page.wait_for("document.querySelector('.chat-changed')?.textContent.includes('made_by_chat.py')", 20)
+        assert page.eval("return document.getElementById('chat-model').value;") == "m-one"
+        # What is being typed survives the page updating itself.
+        page.eval("document.getElementById('chat-text').focus();")
+        page.key("and next")
+        time.sleep(3)
+        assert page.eval("return document.getElementById('chat-text').value;") == "and next"
+        shot = os.environ.get("CHAT_SHOT")
+        if shot:
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+    finally:
+        (env["repo"] / "made_by_chat.py").unlink(missing_ok=True)
+        page.close()
+
+
+def test_typing_a_slash_in_the_chat_offers_the_skills(env, tmp_path, monkeypatch):
+    from test_chat import install_chat_cli, make_skill
+
+    install_chat_cli(tmp_path, monkeypatch)
+    make_skill(env["repo"] / ".claude" / "skills", "zz-rhyme")
+    make_skill(env["repo"] / ".claude" / "skills", "zz-review")
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    page = open_page(env, f"#/p/{project}/chat")
+    try:
+        page.wait_for("document.getElementById('chat-text')")
+        page.eval("document.getElementById('chat-text').focus();")
+        page.key("/zz-r")
+        page.wait_for("document.querySelectorAll('.chat-skills [data-skill]').length === 2")
+        press = ("document.getElementById('chat-text').dispatchEvent("
+                 "new KeyboardEvent('keydown', {{ key: '{}', bubbles: true, cancelable: true }}));")
+        page.eval(press.format("ArrowDown"))
+        page.wait_for("document.querySelector('.chat-skills [aria-selected=true]')?.dataset.skill === 'zz-rhyme'"
+                      " || document.querySelector('.chat-skills [aria-selected=true]')?.dataset.skill === 'zz-review'")
+        chosen = page.eval("return document.querySelector('.chat-skills [aria-selected=true]').dataset.skill;")
+        page.eval(press.format("Enter"))                  # completes the name; it does not send
+        assert page.eval("return document.getElementById('chat-text').value;") == f"/{chosen} "
+        assert page.eval("return document.querySelector('.chat-skills');") is None
+        assert page.eval("return document.querySelectorAll('.chat-bubble').length;") == 0
+    finally:
+        import shutil
+
+        shutil.rmtree(env["repo"] / ".claude", ignore_errors=True)
+        page.close()
+
+
+def test_solved_problems_sit_closed_under_the_open_ones(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, flags=["REVIEW"])
+    gid = bg.create_goal(project, "Keep what was solved")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    drive_goal(bg, run["id"])
+    assert len(bg.get_goal_run(project, run["id"])["resolved"]) == 1, bg.get_goal_run(project, run["id"])
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-solved')")
+        assert page.eval("return document.querySelector('.goal-solved').open;") is False          # out of the way
+        assert page.eval("return document.querySelector('.goal-solved > summary').textContent;") == "已解決（1）"
+        page.eval("document.querySelector('.goal-solved > summary').click();")
+        text = page.eval("return document.querySelector('.goal-solved').textContent;")
+        assert "The retry is missing" in text and "審查員已通過" in text, text
+        time.sleep(3)                                          # it stays open while the page updates itself
+        assert page.eval("return document.querySelector('.goal-solved').open;") is True
+        shot = os.environ.get("SOLVED_SHOT")
+        if shot:
+            page.eval("document.querySelector('.goal-solved').scrollIntoView({ block: 'center' });")
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_text_box_made_bigger_stays_bigger_stays_inside_its_card_and_cuts_nothing(env, tmp_path, monkeypatch):
+    """The page repaints itself: the dragged size was thrown away, a wide box broke out of its card, and a long
+    paste was cut off without a word."""
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "A long answer")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('[data-solve-add]')")
+        page.eval("document.querySelector('[data-solve-add]').click();")
+        page.wait_for("document.querySelector('[data-solve-mode]')")
+        page.eval("[...document.querySelectorAll('[data-solve-mode]')].find((r) => r.value === 'mine').click();")
+        page.wait_for("document.querySelector('[data-solve-text]')")
+        long = "x" * 2000
+        page.eval("const t = document.querySelector('[data-solve-text]'); t.value = '" + long + "';"
+                  " t.dispatchEvent(new Event('input', { bubbles: true }));"
+                  " t.style.height = '320px'; t.style.width = '1200px';")        # what dragging the corner does
+        assert page.eval("return document.querySelector('.goal-solve-count').textContent;") == "2000 / 1500"
+        assert page.eval("return document.querySelector('.goal-solve-count').classList.contains('is-over');") is True
+        # A repaint (adding the other card) keeps the size, the text and the layout.
+        page.eval("document.querySelector('[data-solve-add]').click();")
+        page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 2")
+        kept = page.eval("const t = document.querySelector('[data-solve-text]');"
+                         " return [t.style.height, t.value.length, t.getBoundingClientRect().width];")
+        assert kept[0] == "320px" and kept[1] == 2000, kept
+        inside = page.eval("const t = document.querySelector('[data-solve-text]'), c = t.closest('.goal-issue');"
+                           " const list = document.querySelector('.goal-solve > ul');"
+                           " return [t.getBoundingClientRect().right <= c.getBoundingClientRect().right + 1,"
+                           " list.scrollWidth <= list.clientWidth + 1, list.scrollHeight <= list.clientHeight + 1];")
+        assert inside == [True, True, True], inside
+        shot = os.environ.get("BOX_SHOT")
+        if shot:
+            page.eval("document.querySelector('[data-solve-text]').scrollIntoView({ block: 'center' });")
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('[data-solve-send]').click();")
+        page.wait_for("document.body.textContent.includes('有一則回覆太長')")
+        assert bg.get_goal_run(project, run["id"])["status"] == "WAITING_USER"
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_the_model_lists_are_read_when_the_console_opens_not_when_a_dialog_does(env):
+    page = open_page(env, "#/")
+    try:
+        page.wait_for("performance.getEntriesByType('resource').some((e) => e.name.includes('/provider-models'))")
+    finally:
+        page.close()
+
+
+def test_a_stop_is_said_in_plain_words_with_the_original_folded_beneath(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "Say it simply")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    # the page asks by itself; here the rewrite happens right away instead of in a new process
+    monkeypatch.setattr(CCCMCP, "spawn_plain_worker", lambda self, p, r: self.write_plain(p, r))
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="needs_human", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-plain-summary')", 30)
+        text = page.eval("return document.querySelector('.goal-plain').textContent;")
+        assert "會怎樣" in text and "怎麼辦" in text and "Part is missing" in text, text
+        said = page.eval("return document.querySelector('.goal-next-recommend').textContent;")
+        green = page.eval("return document.querySelector('.goal-next-actions .btn.primary').textContent;")
+        assert "綠色" in said and green in said, (said, green)
+        below = page.eval("return document.querySelector('.goal-next-actions').getBoundingClientRect().top"
+                          " >= document.querySelector('.goal-next-main').getBoundingClientRect().bottom;")
+        assert below, "the buttons sit under what they are about, not beside it"
+        assert page.eval("return document.querySelector('.goal-plain-original').open;") is False
+        original = page.eval("return document.querySelector('.goal-plain-original').textContent;")
+        assert "工程師版原文" in original and "gate_test.py" in original, original
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_button_just_pressed_does_not_stay_behind_when_the_card_changes(env):
+    """The card of an accepted stage became the "working" card, and the pressed accept button stayed on it."""
+    page = open_page(env, "#/")
+    try:
+        page.wait_for("window.cccMorph")
+        left = page.eval(
+            "const box = document.createElement('div'); document.body.appendChild(box);"
+            "box.innerHTML = '<div><p>pick one</p><button>review and accept</button></div>';"
+            "box.querySelector('button').focus();"
+            "cccMorph.morph(box, '<div><button>pause</button><button>change tool</button></div>');"
+            "const found = [...box.querySelectorAll('button')].map((b) => b.textContent); box.remove(); return found;")
+        assert left == ["pause", "change tool"], left
+        # what a person is typing in is still never taken away
+        kept = page.eval(
+            "const box = document.createElement('div'); document.body.appendChild(box);"
+            "box.innerHTML = '<div><textarea></textarea></div>';"
+            "const field = box.querySelector('textarea'); field.focus(); field.value = 'half a sentence';"
+            "cccMorph.morph(box, '<p>something else</p>');"
+            "const found = box.querySelector('textarea')?.value || null; box.remove(); return found;")
+        assert kept == "half a sentence", kept
+    finally:
+        page.close()
+
+
+def test_a_chat_is_deleted_from_the_list_after_a_yes(env):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    old = bg.create_chat("demo", "codex")["id"]
+    keep = bg.create_chat("demo", "codex")["id"]
+    page = open_page(env, f"#/p/demo/chat/{old}")
+    try:
+        button = f"document.querySelector('[data-chat-delete=\"{old}\"]')"
+        page.wait_for(button)
+        page.eval(f"{button}.click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('刪除這個對話')")
+        page.eval("document.getElementById('modal-cancel').click();")                     # a no keeps it
+        assert page.eval(f"return Boolean({button});")
+        page.eval(f"{button}.click();")
+        page.wait_for("document.getElementById('modal-confirm')")
+        page.eval("document.getElementById('modal-confirm').click();")
+        page.wait_for(f"!{button} && document.querySelector('[data-chat-delete=\"{keep}\"]')")
+        page.wait_for("location.hash === '#/p/demo/chat'")           # the open one went: a new chat is shown
+    finally:
+        page.close()
+    left = [item["id"] for item in bg.list_chats("demo")]       # the browser tests share the project
+    assert keep in left and old not in left, left
+
+
+MARKDOWN_CASE = """# Progress
+**11 of 15** stages passed, see `go test ./...` and src/**/*.go stays as it is.
+
+- **passed**: core and CLI
+- blocked:
+  - Windows `**not bold**`
+1. first
+2. second
+
+```
+**raw** <b>tag</b>
+```
+<img src=x onerror="window.__owned=1"> [bad](javascript:alert(1)) [docs](https://example.com/a?b=1&c=2)
+[file](/Users/me/app.go:7) [sneaky](https://e.com/"onmouseover="window.__owned=1)"""
+
+
+def test_an_answer_shows_bold_and_lists_and_nothing_in_it_becomes_live_html(env):
+    page = open_page(env, "#/")
+    try:
+        page.wait_for("window.cccMarkdown")
+        seen = page.eval(
+            "const esc = (v) => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"
+            ".replace(/\"/g,'&quot;').replace(/'/g,'&#39;');"
+            f"const box = document.createElement('div'); box.innerHTML = cccMarkdown({json.dumps(MARKDOWN_CASE)}, esc);"
+            "document.body.appendChild(box);"
+            "const all = (q) => [...box.querySelectorAll(q)].map((e) => e.textContent);"
+            "const result = {text: box.textContent, strong: all('strong'), code: all('code'), pre: all('pre'),"
+            " ul: all('ul > li'), ol: all('ol > li'), links: [...box.querySelectorAll('a')].map((a) => [a.textContent,"
+            " a.getAttribute('href'), a.getAttribute('rel'), a.attributes.length]),"
+            " live: box.querySelectorAll('img, script, b, [onerror], [onmouseover]').length};"
+            "box.remove(); return result;")
+        assert seen["strong"][:3] == ["Progress", "11 of 15", "passed"], seen["strong"]
+        assert "**" not in " ".join(seen["strong"]) and "src/**/*.go" in seen["text"], seen["text"]
+        assert "go test ./..." in seen["code"] and "**not bold**" in seen["code"], seen["code"]
+        assert any("passed: core and CLI" in item for item in seen["ul"]), seen["ul"]
+        assert seen["ol"] == ["first", "second"], seen["ol"]
+        assert seen["pre"] == ["**raw** <b>tag</b>"], seen["pre"]
+        # nothing written in an answer becomes an element, a handler or a script link
+        assert seen["live"] == 0 and page.eval("return window.__owned === undefined;")
+        assert '<img src=x onerror="window.__owned=1">' in seen["text"]
+        assert all(href.startswith("https://") and rel == "noopener noreferrer" and count == 3
+                   for _, href, rel, count in seen["links"]), seen["links"]
+        assert ["docs", "https://example.com/a?b=1&c=2", "noopener noreferrer", 3] in seen["links"], seen["links"]
+        assert "javascript:alert(1)" in seen["text"] and "/Users/me/app.go:7" in seen["code"], seen["text"]
+    finally:
+        page.close()
+
+
+def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
+    folder.mkdir(parents=True)
+    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
+        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
+        "rate_limits": {"primary": {"used_percent": 1.0, "window_minutes": 300, "resets_at": 4_000_000_000},
+                        "secondary": {"used_percent": 92.0, "window_minutes": 10080, "resets_at": 4_000_000_000}}}}) + "\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    chat = bg.create_chat("demo", "codex")["id"]
+    with bg.store.transaction() as conn:
+        bg._chat_event(conn, "demo", chat, "turn-1", "usage", json.dumps({
+            "turn": {"input": 303954, "cached": 261632, "output": 1313},
+            "context": {"used": 54700, "window": 475000}, "quota": None}))
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.chat-quota') && document.querySelector('.chat-item.is-usage')")
+        quota = page.eval("return document.querySelector('.chat-quota').textContent;")
+        assert "5 小時額度" in quota and "剩 99%" in quota and "每週額度" in quota and "剩 8%" in quota, quota
+        assert "重置" in quota and "沒有剩餘 token 數" in quota, quota
+        assert page.eval("return document.querySelectorAll('.chat-quota-bar.is-low').length;") == 1
+        line = page.eval("return document.querySelector('.chat-item.is-usage').textContent;")
+        assert "304.0k" in line and "1.3k" in line and "475.0k" in line and "12%" in line, line
+        assert not page.eval("return !!document.querySelector('.chat-item.is-error');")
+    finally:
+        page.close()
+
+
+def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "How much did it take")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_plain_worker", lambda *args: None)
+    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
+    folder.mkdir(parents=True)
+    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
+        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
+        "rate_limits": {"primary": {"used_percent": 40.0, "window_minutes": 300, "resets_at": 4_000_000_000}}}}) + "\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="needs_human", spawn=False)
+    drive_goal(bg, run["id"])
+    task = bg.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (gid,))["task_id"]
+    bg.store.execute("UPDATE agent_executions SET result=? WHERE task_id=?", (json.dumps({"invocation": {"usage": {
+        "canonical": {"fields": {"input_uncached": 1_000_000, "cache_read": 0, "output_visible": 2000}}}}}), task))
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-usage .chat-quota')", 20)
+        shown = page.eval("return document.querySelector('.goal-usage').textContent;")
+        assert "剩 60%" in shown and "這個目標累計" in shown and "M" in shown, shown
+        # a background update of the page does not wipe it
+        page.eval("location.hash = location.hash; return 1;")
+        time.sleep(3)
+        assert "這個目標累計" in page.eval("return document.querySelector('.goal-usage').textContent;")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
