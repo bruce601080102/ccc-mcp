@@ -18,6 +18,7 @@ import asyncio
 import collections
 import hmac
 import secrets
+import tempfile
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -32,6 +33,7 @@ from ..adapters import mcp_servers as mcp_registry
 from ..adapters.agent_setup import LOGIN_ARGS, ensure_installed, uninstall_provider
 from ..adapters.agents.base import native_executable
 from ..adapters.model_catalog import provider_models
+from ..adapters.skill_catalog import InstallJob
 from ..adapters.tunnel_client import (
     connection_profiles,
     forget_connection_profile,
@@ -466,12 +468,120 @@ async def list_skills(request: Request):
 
 
 @endpoint
+async def builtin_skills(request: Request):
+    from ..adapters.skill_catalog import status
+
+    bridge = bridge_of(request)
+    found = await run(status, bridge.home)
+    return JSONResponse({**found, "job": request.app.state.skill_install.view()})
+
+
+@endpoint
+async def builtin_skill_install(request: Request):
+    """The one place a skill is fetched from the internet: a person's press in the console, for a listed skill."""
+    body = await _body(request)
+    bridge = bridge_of(request)
+    return JSONResponse(request.app.state.skill_install.start(
+        bridge.home, request.path_params["skill_id"], body.get("tools"), body.get("replace") is True,
+        body.get("repo"), body.get("packages") if isinstance(body.get("packages"), bool) else None))
+
+
+def _harness_upload(request):
+    return Path(bridge_of(request).home) / "harness-incoming.zip"
+
+
+@endpoint
+async def harness_contents(request: Request):
+    bridge = bridge_of(request)
+    found = await run(bridge.harness_contents)
+    return JSONResponse({**found, "template": await run(bridge.team_template),
+                         "job": request.app.state.harness_job.view()})
+
+
+@endpoint
+async def harness_export(request: Request):
+    bridge = bridge_of(request)
+    body = await _body(request)
+    with tempfile.TemporaryDirectory(prefix="ccc-harness-") as folder:
+        path = Path(folder) / "harness.zip"
+        summary = await run(bridge.export_harness, body.get("selection"), path)
+        data = path.read_bytes()
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="ccc-mcp-harness.zip"', "Cache-Control": "no-store",
+        "X-CCC-Harness-Left-Out": str(len(summary["left_out"]))})
+
+
+@endpoint
+async def harness_inspect(request: Request):
+    """Take an uploaded harness file and say what is in it. Nothing is changed yet."""
+    from ..core.harness import MAX_TOTAL
+
+    if int(request.headers.get("content-length", "0")) > MAX_TOTAL:
+        raise BridgeError("The harness file is too large")
+    path = _harness_upload(request)
+    size = 0
+    with path.open("wb") as handle:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_TOTAL:
+                raise BridgeError("The harness file is too large")
+            handle.write(chunk)
+    return JSONResponse(await run(bridge_of(request).inspect_harness, path))
+
+
+@endpoint
+async def harness_import(request: Request):
+    bridge = bridge_of(request)
+    body = await _body(request)
+    path = _harness_upload(request)
+    if not path.is_file():
+        raise BridgeError("Choose the harness file again")
+    await run(bridge.inspect_harness, path)
+    selection = body.get("selection")
+    return JSONResponse(request.app.state.harness_job.run(
+        "harness", lambda log: bridge.import_harness(path, selection, log)))
+
+
+@endpoint
+async def harness_apply_team(request: Request):
+    body = await _body(request)
+    return JSONResponse(await run(bridge_of(request).apply_team_template, body.get("project_id")))
+
+
+@endpoint
+async def skill_search(request: Request):
+    from ..adapters.skill_catalog import search
+
+    return JSONResponse(await run(search, request.query_params.get("q", "")))
+
+
+@endpoint
+async def builtin_skill_remove(request: Request):
+    from ..adapters.skill_catalog import remove
+
+    body = await _body(request)
+    bridge = bridge_of(request)
+    return JSONResponse(await run(remove, bridge.home, request.path_params["skill_id"], body.get("tools")))
+
+
+@endpoint
 async def discover_skills(request: Request):
     from ..adapters.skills import discover_skills as _discover_skills
 
     bridge = bridge_of(request)
     result = await run(_discover_skills, bridge.home)
-    return JSONResponse(result)
+    access = await run(bridge.skill_access)
+    # whether ChatGPT may have each one run, and by which tool
+    return JSONResponse([{**item, "chatgpt": access.get(item["path"].rstrip("/").rsplit("/", 1)[-1])} for item in result])
+
+
+@endpoint
+async def skill_chatgpt_access(request: Request):
+    """Console only: allow or stop allowing ChatGPT to have a skill run by the local AI."""
+    body = _only(await _body(request), "allowed", "tool")
+    return JSONResponse(await run(
+        bridge_of(request).set_skill_access, request.path_params["name"], body.get("allowed") is True,
+        body.get("tool") or "claude"))
 
 
 def _discovered_skill(bridge: CCCMCP, body: dict) -> dict:
@@ -838,6 +948,32 @@ async def task_handoff(request: Request):
         bridge.task_handoff, request.path_params["project_id"], request.path_params["task_id"]
     )
     return JSONResponse(result)
+
+
+@endpoint
+async def task_change_tool(request: Request):
+    bridge = bridge_of(request)
+    body = await _body(request)
+    return JSONResponse(await run(
+        bridge.change_task_tool, request.path_params["project_id"], request.path_params["task_id"],
+        body.get("role"), body.get("tool"), body.get("redo_now") is True, str(body.get("note") or "")[:2000]))
+
+
+@endpoint
+async def task_rename(request: Request):
+    bridge = bridge_of(request)
+    body = await _body(request)
+    return JSONResponse(await run(
+        bridge.rename_task, request.path_params["project_id"], request.path_params["task_id"],
+        body.get("title", "")))
+
+
+@endpoint
+async def task_liveness(request: Request):
+    """Whether the step the record calls working really is: looked at on the computer, not read from the record."""
+    bridge = bridge_of(request)
+    return JSONResponse(await run(
+        bridge.task_liveness, request.path_params["project_id"], request.path_params["task_id"]))
 
 
 @endpoint
@@ -1708,10 +1844,41 @@ async def chat_settings_update(request: Request):
 
 @endpoint
 async def chat_send(request: Request):
-    body = _only(await _body(request), "text")
+    body = _only(await _body(request), "text", "attachments")
+    attached = body.get("attachments")
     return JSONResponse(await run(
         bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
-        body.get("text")))
+        body.get("text"), True, attached if isinstance(attached, list) else None))
+
+
+@endpoint
+async def chat_attach(request: Request):
+    """A file the person picked, dropped or pasted, kept until a message sends it."""
+    from ..core.chat import ATTACH_MAX_FILE
+
+    if int(request.headers.get("content-length", "0")) > ATTACH_MAX_FILE:
+        raise BridgeError(f"A file can be at most {ATTACH_MAX_FILE // 1024 // 1024} MB")
+    bridge = bridge_of(request)
+    project_id = request.path_params["project_id"]
+    with tempfile.NamedTemporaryFile(prefix="ccc-attach-", delete=False) as handle:
+        size = 0
+        try:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > ATTACH_MAX_FILE:
+                    raise BridgeError(f"A file can be at most {ATTACH_MAX_FILE // 1024 // 1024} MB")
+                handle.write(chunk)
+            handle.flush()
+            return JSONResponse(await run(bridge.add_chat_attachment, project_id, request.query_params.get("name"), handle.name))
+        finally:
+            Path(handle.name).unlink(missing_ok=True)
+
+
+@endpoint
+async def chat_unattach(request: Request):
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge_of(request).drop_chat_attachment, request.path_params["project_id"], request.path_params["attachment_id"]))
 
 
 @endpoint
@@ -1754,6 +1921,16 @@ ROUTES = [
     ),
     Route("/api/skills", list_skills, methods=["GET"]),
     Route("/api/skills/discover", discover_skills, methods=["GET"]),
+    Route("/api/harness", harness_contents, methods=["GET"]),
+    Route("/api/harness/export", harness_export, methods=["POST"]),
+    Route("/api/harness/inspect", harness_inspect, methods=["POST"]),
+    Route("/api/harness/import", harness_import, methods=["POST"]),
+    Route("/api/harness/apply-team", harness_apply_team, methods=["POST"]),
+    Route("/api/skills/access/{name}", skill_chatgpt_access, methods=["POST"]),
+    Route("/api/skills/search", skill_search, methods=["GET"]),
+    Route("/api/skills/builtin", builtin_skills, methods=["GET"]),
+    Route("/api/skills/builtin/{skill_id}/install", builtin_skill_install, methods=["POST"]),
+    Route("/api/skills/builtin/{skill_id}/remove", builtin_skill_remove, methods=["POST"]),
     Route("/api/skills/install-discovered", install_discovered_skill, methods=["POST"]),
     Route("/api/skills/{skill_id}/remove", remove_global_skill, methods=["POST"]),
     Route("/api/mcp/calls", mcp_calls, methods=["GET"]),
@@ -1797,6 +1974,9 @@ ROUTES = [
     Route("/api/projects/{project_id}/tasks/{task_id}", task_status, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/result", task_result, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/handoff", task_handoff, methods=["GET"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/liveness", task_liveness, methods=["GET"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/rename", task_rename, methods=["POST"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/tool", task_change_tool, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/continuation", task_continuation, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/timeline", task_timeline, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/artifacts", task_artifacts, methods=["GET"]),
@@ -1868,6 +2048,8 @@ ROUTES = [
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_settings_update, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/messages", chat_send, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/stop", chat_stop, methods=["POST"]),
+    Route("/api/projects/{project_id}/chat-attachments", chat_attach, methods=["POST"]),
+    Route("/api/projects/{project_id}/chat-attachments/{attachment_id}/drop", chat_unattach, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/delete", chat_delete, methods=["POST"]),
     Route("/api/projects/{project_id}/deferred-issues/solve", deferred_solve, methods=["POST"]),
     Route("/api/projects/{project_id}/deferred-issues/dismiss", deferred_dismiss, methods=["POST"]),
@@ -1949,6 +2131,8 @@ def create_app(home=None, token=None, goal_watchdog=False):
         app.state.goal_watchdog_stop = stop
     app.state.ui_token = token or secrets.token_urlsafe(32)
     app.state.connection_manager = ConnectionManager()
+    app.state.skill_install = InstallJob()
+    app.state.harness_job = InstallJob()
     app.state.provider_login_managers = {
         "codex": ProviderLoginManager("codex"),
         "claude": ProviderLoginManager("claude"),

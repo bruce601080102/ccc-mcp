@@ -87,3 +87,24 @@ What this changes, and what it does not:
 [`examples/skills/demo-mcp-skill`](../../examples/skills/demo-mcp-skill/SKILL.md) is a canary: ask for "mcp canary"; an agent with the MCP reports a real project name, one without it must report `MCP-UNAVAILABLE` and its actual tool list.
 
 What it looks like in practice: a real ChatGPT conversation using an installed MCP through ccc-mcp: [shared conversation](https://chatgpt.com/share/6adb5730-df44-83e8-aa53-78a5e9504920). Even in a conversation like that, confirm the calls really happened with `ccc-mcp mcp calls`.
+
+## Built-in skills
+
+The **Skills & MCP** page has a short list of skills ccc-mcp can install for you into Claude Code (`~/.claude/skills/`) and Codex (`~/.agents/skills/`), the places `npx skills add <repo> --skill <name> -a claude-code|codex -g -y` uses. The first one is [ppt-master](https://github.com/hugohe3/ppt-master), which makes editable PowerPoint decks.
+
+- With Node 22.20 or later, that `npx skills` command is what runs, with its usage reporting turned off. With an older Node, ccc-mcp fetches only the skill's folder from GitHub with git and copies it into the same places; `npx skills update` does not know about a copy made this way.
+- A skill that needs Python packages gets its own environment in `skill-env/` under the ccc-mcp home. Your own Python is not changed. ccc-mcp adds a note to the installed `SKILL.md` saying which Python to run its scripts with.
+- Installing downloads third-party software and runs it, so it asks first and shows what will happen. Only you can do it, from the console; no AI tool can. Only listed skills can be installed.
+- Reinstalling or removing moves the old folder to `skill-backups/` under the ccc-mcp home; nothing is deleted.
+- Use an installed skill from the **Chat** page by typing `/ppt-master`, or in Claude Code and Codex themselves. The workflow team's roles cannot run a skill's scripts. In Chat, Codex runs without network access.
+
+**Search.** The same section has a search box. It asks the public [skills.sh](https://skills.sh) directory (what `npx skills find` uses), sends only the words you type, and lists up to 10 results with their repository and install count. Pick one and press **Install**; the dialog shows where it will go. Anyone can publish to that directory: read about a skill before installing it. Python packages of a searched skill are installed only if you tick it. A skill of the same name is never replaced without asking, and its old copy is kept in the backups.
+
+## Letting ChatGPT use a skill
+
+ChatGPT runs in a web page and cannot run a skill's scripts. On **Skills & MCP**, tick **ChatGPT may have this run on this computer** for a skill and choose which AI runs it (Claude Code, or Codex without network). ChatGPT then sees it in `bootstrap_project` (`runnable_skills`) and can call `run_skill` with the skill and a request in plain words. The run is an ordinary chat of the Chat page, so you can watch and stop it; it happens in a project folder that has write access, one at a time, with the same limits as a chat (no `git push`, no ccc-mcp command line). It reads the outcome by calling `run_skill` again with the run's `chat_id`: the answer and the files changed. While it works, the **Tasks** page lists the run with a clock, the number of steps and the latest step, and a button that opens it on the Chat page; the same `progress` comes back from `run_skill`, so ChatGPT can tell you how far it is. A run that ended stays listed for two hours.
+
+- **It is your decision, per skill.** Nothing is allowed by default, and only the console can allow or stop. After you allow a skill, ChatGPT can use it **without asking you each time**, so allow only skills you trust. Claude Code has no sandbox here, and what ChatGPT asks may come from pages or documents nobody checked.
+- The skill that runs is the one you allowed; a project folder holding a skill of the same name does not take its place.
+- ChatGPT must refresh the connection's tools (restart `ccc-mcp connect`, then refresh in ChatGPT) before it sees the new tools.
+- ChatGPT cannot attach files to a run: it puts the data in the request. For files, use the Chat page's attachment button.

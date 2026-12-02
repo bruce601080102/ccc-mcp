@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS context_versions (
 CREATE TABLE IF NOT EXISTS context_patches (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
  payload TEXT NOT NULL, committed_version INTEGER);
+CREATE TABLE IF NOT EXISTS task_titles (
+ project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL,
+ title TEXT NOT NULL, source TEXT NOT NULL, updated TEXT NOT NULL,
+ PRIMARY KEY(project_id,task_id));
 CREATE TABLE IF NOT EXISTS tasks (
  id TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id),
  requirement TEXT NOT NULL, acceptance TEXT NOT NULL, state TEXT NOT NULL,
@@ -665,6 +669,8 @@ ROLE_TASK_NO_DELETE_TRIGGERS = (
 # Columns added to existing tables. All are nullable: NULL means "a built-in role, no step
 # identity", which is exactly what every row written before they existed is.
 ADDED_COLUMNS = {
+    "chat_turns": ("attachments", "skill_path"),
+    "chats": ("origin",),
     "agent_executions": ("role_ref", "role_snapshot", "step_id"),
     "pending_dispatch": ("role_ref", "role_snapshot", "step_id"),
     "flow_gate_results": ("role_ref", "step_id"),
@@ -851,12 +857,16 @@ def event(conn, project, task, old, new, reason):
     )
 
 
-def artifact(conn, project, path, content, ai_output=False):
+def artifact(conn, project, path, content, ai_output=False, replace=False):
+    """Store a document. `replace` is for one that grows over time (a chat's record): the next turn's text takes
+    the old text's place instead of failing on the same path."""
     from ..infra.security import digest, reject_credentials, reject_secrets
 
     (reject_credentials if ai_output else reject_secrets)(content)
     conn.execute(
-        "INSERT INTO artifacts VALUES(?,?,?,?,?)",
+        "INSERT INTO artifacts VALUES(?,?,?,?,?)"
+        + (" ON CONFLICT(project_id,path) DO UPDATE SET content=excluded.content,sha256=excluded.sha256,"
+           "created=excluded.created" if replace else ""),
         (project, path, content, digest(content.encode()), now()),
     )
 

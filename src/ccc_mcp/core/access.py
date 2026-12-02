@@ -255,7 +255,7 @@ class ProjectAccessHub:
                         "pending_dispatch", "meeting_clarifications", "approvals", "plans",
                         "task_events", "task_interventions", "task_controls",
                         "agent_executions", "artifacts", "decisions",
-                        "context_patches", "context_versions", "tasks", "workspace_batches",
+                        "context_patches", "context_versions", "tasks", "task_titles", "workspace_batches",
                         "workspace_edits", "project_access_events", "project_settings",
                         *ROLE_PROJECT_TABLES, *HOST_TEST_TABLES, *GOAL_TABLES, *CHAT_TABLES,
                     ):

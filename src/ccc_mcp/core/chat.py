@@ -10,6 +10,8 @@ import json
 import os
 import queue
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,13 @@ from .context import identifier
 
 CHAT_TOOLS = ("codex", "claude")
 MESSAGE_MAX = 20000
+ATTACH_MAX_FILE = 25 * 1024 * 1024
+ATTACH_MAX_COUNT = 10
+ATTACH_MAX_CHAT = 300 * 1024 * 1024
+ATTACH_ID = re.compile(r"ATT-[0-9a-f]{12}")
+# Files an AI could be tricked into running: an attachment is something to read, never to start.
+ATTACH_BLOCKED = {".exe", ".dll", ".msi", ".scr", ".com", ".app", ".dmg", ".pkg", ".so", ".dylib", ".bat", ".cmd"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 EVENT_MAX = 6000
 TURN_TIMEOUT = 3600
 # What a chat may ask ccc-mcp's own tool server for: reading, and the list of problems put off. Nothing that
@@ -170,11 +179,16 @@ class ChatHub:
                 add(Path(item["path"]).name, item.get("description"), item["provider"], item["path"])
         return sorted(found.values(), key=lambda item: item["name"].lower())
 
-    def _called_skill(self, project_id, text):
-        """(skill, what is asked of it) when the message starts with /name, else (None, text)."""
+    def _called_skill(self, project_id, text, forced=None):
+        """(skill, what is asked of it) when the message starts with /name, else (None, text). `forced` is the
+        folder of the skill that must run, whatever else carries the same name."""
         match = SKILL_COMMAND.match(text)
         if not match:
             return None, text
+        if forced:
+            if not (Path(forced) / "SKILL.md").is_file() or Path(forced).name != match[1]:
+                raise BridgeError(f"The skill /{match[1]} is no longer where it was allowed")
+            return {"name": match[1], "source": "allowed for ChatGPT", "path": str(forced)}, text[match.end():].strip()
         skill = next((item for item in self.chat_skills(project_id) if item["name"] == match[1]), None)
         if not skill:
             raise BridgeError(f"No skill named /{match[1]}. Type / to see the list.")
@@ -257,13 +271,97 @@ class ChatHub:
             return "A task is working in this project right now. Wait for it, or pause it."
         return None
 
-    def send_chat_message(self, project_id, chat_id, text, spawn=True):
+    # ---- files attached to a message --------------------------------------------------------------------
+
+    def _attach_root(self):
+        return Path(self.home) / "chat-files"
+
+    def _staging(self, project_id):
+        return self._attach_root() / identifier(project_id) / "staging"
+
+    @staticmethod
+    def _safe_file_name(name):
+        base = Path(str(name or "").replace("\\", "/")).name.strip()
+        base = re.sub(r"[^\w .()+\-]", "_", base, flags=re.UNICODE).lstrip(". ")[:100].strip()
+        if not base:
+            raise BridgeError("The file needs a name")
+        if Path(base).suffix.lower() in ATTACH_BLOCKED:
+            raise BridgeError("Programs cannot be attached: attach what the AI should read, not something to run")
+        return base
+
+    def add_chat_attachment(self, project_id, name, source):
+        """Take an uploaded file (already written at `source`) into this project's waiting area. It belongs to
+        no chat until a message sends it."""
+        self.project(project_id)
+        safe = self._safe_file_name(name)
+        size = Path(source).stat().st_size
+        if size == 0:
+            raise BridgeError("The file is empty")
+        if size > ATTACH_MAX_FILE:
+            raise BridgeError(f"A file can be at most {ATTACH_MAX_FILE // 1024 // 1024} MB")
+        folder = self._staging(project_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - 24 * 3600
+        for old in folder.iterdir():                     # what was added and never sent is not kept for ever
+            if old.is_file() and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
+        attachment_id = "ATT-" + uuid.uuid4().hex[:12]
+        shutil.move(str(source), folder / f"{attachment_id}-{safe}")
+        return {"id": attachment_id, "name": safe, "size": size}
+
+    def drop_chat_attachment(self, project_id, attachment_id):
+        found = self._find_staged(project_id, attachment_id)
+        if found:
+            found.unlink(missing_ok=True)
+        return {"dropped": bool(found)}
+
+    def _find_staged(self, project_id, attachment_id):
+        if not isinstance(attachment_id, str) or not ATTACH_ID.fullmatch(attachment_id):
+            raise BridgeError("That is not an attachment")
+        folder = self._staging(project_id)
+        return next((path for path in folder.glob(f"{attachment_id}-*") if path.is_file()), None) if folder.is_dir() else None
+
+    def _take_attachments(self, project_id, chat_id, ids):
+        """Move the named waiting files into the chat's own folder. Returns [{name, size, path}]."""
+        ids = list(dict.fromkeys(ids or []))
+        if len(ids) > ATTACH_MAX_COUNT:
+            raise BridgeError(f"At most {ATTACH_MAX_COUNT} files go with one message")
+        found = []
+        for attachment_id in ids:
+            path = self._find_staged(project_id, attachment_id)
+            if not path:
+                raise BridgeError("An attached file is gone: attach it again")
+            found.append((attachment_id, path))
+        folder = self._attach_root() / identifier(chat_id)
+        used = sum(item.stat().st_size for item in folder.glob("*") if item.is_file()) if folder.is_dir() else 0
+        if used + sum(path.stat().st_size for _, path in found) > ATTACH_MAX_CHAT:
+            raise BridgeError("This chat already holds a lot of files. Start a new chat for more.")
+        folder.mkdir(parents=True, exist_ok=True)
+        taken = []
+        for attachment_id, path in found:
+            target = folder / path.name
+            shutil.move(str(path), target)
+            taken.append({"name": path.name[len(attachment_id) + 1:], "size": target.stat().st_size, "path": str(target)})
+        return taken
+
+    @staticmethod
+    def _attachment_prompt(attachments):
+        if not attachments:
+            return ""
+        lines = "\n".join(f"- {item['name']} ({item['size']} bytes): {item['path']}" for item in attachments)
+        return ("\n\nThe person attached these files. They are copies kept outside the project folder: read them "
+                "with your file tools, and do not run them. Put anything you make in the project.\n" + lines)
+
+    def send_chat_message(self, project_id, chat_id, text, spawn=True, attachments=None, skill_path=None):
         chat = self._chat(project_id, chat_id)
+        text = text.strip() if isinstance(text, str) else text
+        if attachments and not text:
+            text = "(Only files are attached. Read them and ask what is needed.)"
         if not isinstance(text, str) or not text.strip() or len(text) > MESSAGE_MAX:
             raise BridgeError(f"Write a message of at most {MESSAGE_MAX} characters")
         text = text.strip()
         reject_secrets(text)
-        skill, _ = self._called_skill(project_id, text)
+        skill, _ = self._called_skill(project_id, text, skill_path)
         if self.get_project_access(project_id)["mode"] != "read-write":
             raise PermissionDenied("Turn on write access for this project first")
         if not self._tool_installed(chat["tool"]):
@@ -274,12 +372,17 @@ class ChatHub:
             blocker = self._chat_blocker(project_id)
             if blocker:
                 raise BridgeError(blocker)
+            taken = self._take_attachments(project_id, chat_id, attachments)
             with self.store.transaction() as conn:
                 stamp = now()
                 conn.execute(
-                    "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created) "
-                    "VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?)", (turn_id, chat_id, project_id, text, stamp))
+                    "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created,"
+                    "attachments,skill_path) VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?)",
+                    (turn_id, chat_id, project_id, text, stamp, json.dumps(taken) if taken else None, skill_path))
                 self._chat_event(conn, project_id, chat_id, turn_id, "user", text)
+                for item in taken:
+                    self._chat_event(conn, project_id, chat_id, turn_id, "attachment",
+                                     json.dumps({"name": item["name"], "size": item["size"]}))
                 if skill:
                     self._chat_event(conn, project_id, chat_id, turn_id, "tool",
                                      f"skill {skill['name']} ({skill['source']})")
@@ -308,15 +411,36 @@ class ChatHub:
                     raise BridgeError("Stop the reply this chat is working on before deleting it")
                 for table, column in (("chat_events", "chat_id"), ("chat_turns", "chat_id"), ("chats", "id")):
                     conn.execute(f"DELETE FROM {table} WHERE {column}=? AND project_id=?", (chat_id, project_id))
+        shutil.rmtree(self._attach_root() / identifier(chat_id), ignore_errors=True)    # its attached copies go too
         return {"deleted": chat_id}
 
+    def _chat_worker_log(self, turn_id):
+        return self.home / "logs" / f"{identifier(turn_id)}.log"
+
     def spawn_chat_worker(self, turn_id):
-        process = subprocess.Popen(
-            [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(self.home), "--turn", turn_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=os.name != "nt",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        # What the worker prints when it dies is kept, so "ended unexpectedly" can say why.
+        log_path = self._chat_worker_log(turn_id)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(self.home), "--turn", turn_id],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=os.name != "nt",
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        finally:
+            os.close(log)
         self._remember_chat_worker(turn_id, process.pid)
+
+    def _chat_worker_death(self, turn_id):
+        """Why a worker is gone: the last lines it printed, with anything secret-looking removed."""
+        try:
+            lines = self._chat_worker_log(turn_id).read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        except OSError:
+            return "The chat process ended unexpectedly."
+        if not lines:
+            return "The chat process ended unexpectedly and left no message."
+        return "The chat process ended unexpectedly: " + redact(" | ".join(lines[-4:]))[:600]
 
     def _remember_chat_worker(self, turn_id, pid):
         try:
@@ -340,7 +464,7 @@ class ChatHub:
                 alive = False
             if not alive:
                 self._finish_chat_turn(project_id, turn["chat_id"], turn["id"], "FAILED",
-                                       "The chat process ended unexpectedly.")
+                                       self._chat_worker_death(turn["id"]))
 
     def _chat_event(self, conn, project_id, chat_id, turn_id, kind, text):
         text = redact(str(text))
@@ -380,12 +504,14 @@ class ChatHub:
             status, error, answer = self._run_chat_cli(chat, turn, root)
         except (BridgeError, PermissionDenied, OSError, subprocess.SubprocessError) as exc:
             status, error = "FAILED", str(exc)
+        except Exception as exc:    # a bug must show as this turn's error, not as a worker that vanished
+            status, error = "FAILED", f"The chat stopped on an internal error: {type(exc).__name__}: {exc}"
         after = self._chat_snapshot(root)
         files = sorted(p for p in {*before, *after} if before.get(p) != after.get(p))
         if files:
             try:
                 self.record_chat_work(project_id, chat_id, turn_id, files, after, answer)
-            except (BridgeError, PermissionDenied, OSError) as exc:
+            except (BridgeError, PermissionDenied, OSError, sqlite3.Error) as exc:
                 self._add_chat_event(project_id, chat_id, turn_id, "error",
                                      f"The files changed, but the shared record could not be updated: {exc}")
         self._finish_chat_turn(project_id, chat_id, turn_id, status, error, files)
@@ -427,6 +553,8 @@ class ChatHub:
                 argv += ["--model", model]
             if effort:
                 argv += ["-c", "model_reasoning_effort=" + effort]
+            # Pictures are given to Codex as pictures; one `--image=` each so the prompt marker is not taken as one.
+            argv += [f"--image={path}" for path in chat.get("images", [])]
             for name, spec in servers.items():
                 argv += codex_mcp_flags(name, spec)
             argv += ["-c", f'mcp_servers.ccc-mcp.env={{{CHAT_ENV}={json.dumps(chat["id"])}}}']
@@ -447,6 +575,8 @@ class ChatHub:
             argv += ["--effort", effort]
         if chat.get("skill_dir"):
             argv += ["--add-dir", chat["skill_dir"]]          # so Claude Code may read the skill's own files
+        if chat.get("attach_dir"):
+            argv += ["--add-dir", chat["attach_dir"]]         # and the files attached to this chat
         return argv + (["--resume", session] if session else [])
 
     def chat_preamble(self, chat):
@@ -480,12 +610,17 @@ class ChatHub:
 
     def _run_chat_cli(self, chat, turn, root):
         project_id, chat_id, turn_id = chat["project_id"], chat["id"], turn["id"]
-        skill, asked = self._called_skill(project_id, turn["prompt"])
+        skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
             last_message = Path(folder) / "last.txt"
-            argv = self.chat_command({**chat, "skill_dir": skill["path"] if skill else None}, root, last_message)
+            attached = json.loads(turn.get("attachments") or "[]")
+            argv = self.chat_command({
+                **chat, "skill_dir": skill["path"] if skill else None,
+                "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
+                "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]},
+                root, last_message)
             prompt = ("" if chat["session_id"] else self.chat_preamble(chat)) + (
-                self._skill_prompt(skill, asked) if skill else turn["prompt"])
+                self._skill_prompt(skill, asked) if skill else turn["prompt"]) + self._attachment_prompt(attached)
             claude_usage = ClaudeUsage() if chat["tool"] == "claude" else None
             began = time.time()
             with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
@@ -631,7 +766,7 @@ class ChatHub:
                 "author_role": "SYSTEM", "git_revision": self.git_revision(root), "timestamp": now(),
             }
             with self.store.transaction() as conn:
-                artifact(conn, project_id, path, document, ai_output=True)
+                artifact(conn, project_id, path, document, ai_output=True, replace=True)
                 conn.execute("INSERT INTO context_versions VALUES(?,?,?,?,?)",
                              (project_id, version, canonical(state), canonical(metadata), now()))
         self.sync_documents(project_id)

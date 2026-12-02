@@ -90,3 +90,5 @@ Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會�
 Goal 只存在 SQLite（`goals`、`goal_plan_versions`、`goal_plan_phases`、`goal_approvals`、`goal_events`、`goal_plan_runs`），只增不改，不寫入共用 Context。移除專案會一併移除其 Goal；清除任務歷史則不會。含有 Goal 的專案打包目前會被明確拒絕，而不是默默漏掉。
 
 承接自 Host Test 修復的限制（執行 Phase 時會有影響）：沒有常駐執行器；被強制終止的測試子行程可能需要人工處理；Windows 尚未實測；網路檔案系統與兩台機器共用同一個目錄未涵蓋；舊版 ccc-mcp 混用時不受新租約完整保護。
+
+**任務名稱。** 單次任務用一行標題列出，像 commit 的主旨。ChatGPT 開始修改時會寫（`start_project_request` 的 `title`）；沒有的任務取需求的第一句。任務頁的**重新命名**可以改，每一輪新工作會換新標題。需求內容本身不會被改。

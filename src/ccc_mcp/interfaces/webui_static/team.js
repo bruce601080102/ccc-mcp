@@ -248,7 +248,7 @@ window.cccTeam = function (ctx) {
     const opt = (value, label, current) => `<option value="${value}"${value === current ? " selected" : ""}>${esc(UI.translate(label))}</option>`;
     return `<section class="settings-card team-card" id="team-card" data-key="team-card">
       <header class="settings-card-head"><div><h2>${T("AI team and workflow")}</h2>
-        <p>${T("Choose the team for new work. Roles run in the order shown.")}</p></div></header>
+        <p>${T("Choose the team for new work. Roles run in the order shown. A task already started keeps its tools: change those on the task's page.")}</p></div></header>
       <div class="settings-card-body">
         <div class="team-flow-row">
           <label class="team-flow-label" for="team-workflow">${T("Workflow")}</label>
@@ -358,6 +358,8 @@ window.cccTeam = function (ctx) {
           if (field === "model_custom") return;
           entry[field] = field === "model" ? modelValue(li) : el.value.trim();
         });
+        // ChatGPT picks its own model and has no thinking level: nothing is saved for it.
+        if (entry.provider === "chatgpt") { entry.model = ""; entry.effort = ""; }
       });
       working.selection = card.querySelector("#team-selection").value;
       working.gate = {
@@ -418,7 +420,10 @@ window.cccTeam = function (ctx) {
         row.querySelector(".team-model-field").innerHTML = modelField(overview, target.value, model);
         UI.localize(row.querySelector(".team-model-field"));
         const effort = row.querySelector("[data-field=effort]");
-        effort.innerHTML = effortOptions(overview, target.value, model, role.effort);
+        // The level chosen for the old tool is kept only where the new tool has it: ChatGPT has no levels at
+        // all, and saving one for it is refused.
+        const kept = effortsFor(overview, target.value, model).includes(effort.value) ? effort.value : "";
+        effort.innerHTML = effortOptions(overview, target.value, model, kept);
         effort.disabled = target.value === "chatgpt";
         UI.localize(effort);
         readFields();

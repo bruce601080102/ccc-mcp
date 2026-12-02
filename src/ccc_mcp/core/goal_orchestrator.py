@@ -51,6 +51,7 @@ from ..adapters.storage import decode, now, reads
 from ..adapters.usage import codex_quota
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
+from ..infra.telemetry import sign_in_tool
 from .context import identifier
 from .flows import (
     BUILDER_ROLES,
@@ -1914,7 +1915,9 @@ class GoalRunHub(GoalVerifyMixin):
         spent = {"steps": 0, "without": 0, "input": 0, "cached": 0, "output": 0}
         for item in found:
             used = _json(item["used"], None) if item["used"] else None
-            if not isinstance(used, dict):
+            # A record whose figures are all empty (the tool reported nothing) is no figure, not zero.
+            if not isinstance(used, dict) or not any(
+                    isinstance(value, int) and not isinstance(value, bool) for value in used.values()):
                 spent["without"] += 1
                 continue
 
@@ -1980,6 +1983,18 @@ class GoalRunHub(GoalVerifyMixin):
             summary["detail"] = {
                 **summary["detail"], "phase_reason": paused_phase["reason"],
                 "error": redact(str((_json(paused_phase["detail"], {}) or {}).get("error") or ""))[:400]}
+        if row["status"] == "WAITING_USER" and paused_phase and paused_phase["reason"] in (*TOOL_STOPS, "EXECUTION_ERROR"):
+            # The step did not run because the tool's sign-in is gone: the page tells the person to sign in
+            # again instead of showing the tool's own words.
+            stop = _json(paused_phase["detail"], {}) or {}
+            execution = (self.store.one("SELECT agent FROM agent_executions WHERE id=?", (stop["execution_id"],))
+                         if stop.get("execution_id") else None)
+            agent = execution["agent"] if execution else (
+                self.goal_pm_settings(project_id, row["goal_id"], run_id, _json(row["pm_settings"], {}) or {}).get("provider")
+                if str(paused_phase["reason"]).startswith("PM_") else None)
+            tool = sign_in_tool(stop.get("error"), agent)
+            if tool:
+                summary["detail"] = {**summary["detail"], "sign_in": tool, "sign_in_role": stop.get("role")}
         if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("files")
                 and self._phase_stop_reason(paused_phase) == "COMMENT_REVIEW_NEEDED"):
             # Stopped before the page learned to say it: not a failed run, files wait for a person.

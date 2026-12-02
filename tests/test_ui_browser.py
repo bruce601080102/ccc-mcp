@@ -11,12 +11,17 @@ or Edge is installed these tests skip.
 import base64
 import json
 import os
+import shutil
 import subprocess
+import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import portalocker
+import psutil
 import pytest
 import uvicorn
 
@@ -2079,4 +2084,438 @@ def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, 
         assert "這個目標累計" in page.eval("return document.querySelector('.goal-usage').textContent;")
     finally:
         bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_a_step_stopped_by_an_expired_sign_in_says_so_and_offers_the_button_that_fits(env, monkeypatch):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    bg.authorize_project_web("demo", "demo")
+    chosen = bg.get_project_settings("demo")["workflow"]
+    bg.configure_workflow("demo", "standard")        # a task on the step engine: it has steps that can be redone
+    started = bg.start_project_request("demo", "Add the export button", adapter="fake")
+    task = started["workstream"]["id"]
+    bg.store.execute("UPDATE agent_executions SET status='FAILED', agent='claude', finished=?, error=? WHERE task_id=?", (
+        "2030-01-01T00:00:00Z", "BridgeError: Claude exited 1: Failed to authenticate: OAuth session expired "
+        "and could not be refreshed", task))
+    signed_in = {"claude": False}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: {
+        "claude": {"installed": True, "logged_in": signed_in["claude"], "hint": None},
+        "codex": {"installed": True, "logged_in": True, "hint": None}})
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('.task-next.sign-in')", 20)
+        card = "document.querySelector('.task-next.sign-in')"
+        shown = lambda selector: page.eval(f"const e = {card}.querySelector({selector!r}); return !!e && !e.hidden;")  # noqa: E731
+        page.wait_for(f"{card}.querySelector('[data-signin-when=no]') && !{card}.querySelector('[data-signin-when=no]').hidden", 20)
+        assert shown("a[href='#/settings']") is True        # not signed in: the way to sign in
+        assert shown("#task-signin-redo") is False          # and nothing that would only fail again
+        assert "claude auth login" in page.eval(f"return {card}.textContent;")
+        assert "查看技術紀錄" not in page.eval("return document.querySelector('.task-next-slot').textContent;")
+
+        signed_in["claude"] = True                           # the person signs in; the card notices by itself
+        page.wait_for(f"{card}.querySelector('#task-signin-redo') && !{card}.querySelector('#task-signin-redo').hidden", 30)
+        assert shown("a[href='#/settings']") is False
+
+        before = bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"]
+        page.eval("document.getElementById('task-signin-redo').click(); return 1;")
+        deadline = time.time() + 20
+        while time.time() < deadline and bg.store.one(
+                "SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"] <= before:
+            time.sleep(0.2)
+        assert bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"] > before
+    finally:
+        page.close()
+        # the step the button started must not stay active for the next test's request
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? "
+                         "AND status IN ('QUEUED', 'RUNNING')", (task,))
+        bg.configure_workflow("demo", chosen)
+
+
+def test_a_role_can_be_moved_to_chatgpt_after_a_thinking_level_was_chosen_for_its_old_tool(env):
+    bg = env["bg"]
+    before = bg.get_project_settings("demo")
+    bg.configure_workflow("demo", "standard")
+    bg.configure_role("demo", "RD", "claude", effort="medium")
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.querySelector('#team-card [data-step=\"2\"] [data-field=provider]')", 20)
+        page.eval("const tool = document.querySelector('#team-card [data-step=\"2\"] [data-field=provider]');"
+                  "tool.value = 'chatgpt'; tool.dispatchEvent(new Event('change', {bubbles: true})); return 1;")
+        # nothing is left over from the old tool in the fields
+        assert page.eval("return document.querySelector('#team-card [data-step=\"2\"] [data-field=effort]').value;") == ""
+        page.eval("document.getElementById('team-save').click(); return 1;")
+        deadline = time.time() + 15
+        while time.time() < deadline and bg.get_project_settings("demo")["roles"]["RD"]["provider"] != "chatgpt":
+            time.sleep(0.2)
+        saved = bg.get_project_settings("demo")["roles"]["RD"]
+        assert saved["provider"] == "chatgpt" and saved["effort"] is None and saved["model"] is None
+    finally:
+        page.close()
+        bg.configure_workflow("demo", before["workflow"])
+        old = before["roles"]["RD"]
+        bg.configure_role("demo", "RD", old["provider"], old.get("model"), old.get("effort"), old.get("quota_fallback"))
+
+
+def test_a_working_step_shows_that_it_is_really_running_and_notices_when_it_is_not(env, monkeypatch, tmp_path):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    bg.authorize_project_web("demo", "demo")
+    chosen = bg.get_project_settings("demo")["workflow"]
+    bg.configure_workflow("demo", "standard")
+    started = bg.start_project_request("demo", "Add the import button", adapter="fake")
+    task, execution = started["workstream"]["id"], started["first_execution"]["execution_id"]
+    tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    options = json.loads(bg.store.one("SELECT options FROM agent_executions WHERE id=?", (execution,))["options"])
+    options.update(worker_spawned_at=(datetime.now(UTC) - timedelta(minutes=2)).isoformat(),
+                   child={"pid": tool.pid, "create_time": psutil.Process(tool.pid).create_time()})
+    bg.store.execute("UPDATE agent_executions SET status='RUNNING', agent='claude', options=? WHERE id=?",
+                     (json.dumps(options), execution))
+    lockfile = bg.home / "locks" / f"{execution}.lock"
+    lockfile.parent.mkdir(exist_ok=True)
+    lock = portalocker.Lock(lockfile, timeout=0)
+    lock.acquire()
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('.alive-line:not([hidden]) .alive-dot.is-ok')", 30)
+        assert str(tool.pid) in page.eval("return document.querySelector('.alive-line').textContent;")
+        checked = "[...document.querySelectorAll('.alive-line small')].at(-1).textContent"
+        first = page.eval(f"return {checked};")
+        # the line is looked at again by itself: the time it was checked moves on
+        page.wait_for(f"{checked} !== {first!r}", 30)
+
+        lock.release()                                  # the worker dies; its record still says RUNNING
+        tool.kill()
+        tool.wait()
+        page.wait_for("document.querySelector('.alive-line .alive-dot.is-gone')", 30)
+    finally:
+        page.close()
+        try:
+            lock.release()
+        except Exception:
+            pass
+        tool.kill()
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? "
+                         "AND status IN ('QUEUED', 'RUNNING')", (task,))
+        bg.configure_workflow("demo", chosen)
+
+
+def test_a_chatgpt_step_says_it_waits_for_chatgpt_and_a_task_is_listed_and_renamed_by_one_line(env, monkeypatch):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    bg.authorize_project_web("demo", "demo")
+    chosen = bg.get_project_settings("demo")["workflow"]
+    bg.configure_workflow("demo", "standard")
+    started = bg.start_project_request("demo", "Long background text that nobody wants as a name. More.",
+                                       adapter="fake", title="Add the share button")
+    task, execution = started["workstream"]["id"], started["first_execution"]["execution_id"]
+    options = json.loads(bg.store.one("SELECT options FROM agent_executions WHERE id=?", (execution,))["options"])
+    bg.store.execute("UPDATE agent_executions SET status='RUNNING', agent='chatgpt', adapter='interactive', options=? "
+                     "WHERE id=?", (json.dumps({**options, "interactive": True}), execution))
+    page = open_page(env, "#/p/demo/tasks")
+    try:
+        row = f"document.querySelector('[data-key=\"task:{task}\"]')"
+        page.wait_for(f"{row} && {row}.textContent.includes('Add the share button')", 20)
+        assert "Long background text" not in page.eval(f"return {row}.textContent;")
+        assert "等你回 ChatGPT 繼續" in page.eval(f"return {row}.textContent;")
+
+        page.eval(f"{row}.querySelector('[data-rename-task]').click(); return 1;")
+        page.wait_for("document.querySelector('#mf-0')")
+        page.eval("document.querySelector('#mf-0').value = '分享按鈕'; document.querySelector('#modal-confirm').click(); return 1;")
+        page.wait_for(f"{row}.textContent.includes('分享按鈕')", 20)
+
+        page.eval(f"location.hash = '#/p/demo/tasks/{task}'; return 1;")
+        page.wait_for("document.querySelector('.chat-post.is-waiting')", 20)
+        assert page.eval("return document.querySelector('.chat-post.is-typing');") is None
+        assert page.eval("return document.querySelector('.task-title').textContent;") == "分享按鈕"
+        assert "打「繼續」" in page.eval("return document.querySelector('.task-next-slot').textContent;")
+    finally:
+        page.close()
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? AND status IN ('QUEUED','RUNNING')", (task,))
+        bg.configure_workflow("demo", chosen)
+
+
+def test_a_review_gate_puts_the_choices_first_with_the_usual_one_green(env, monkeypatch):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    bg.authorize_project_web("demo", "demo")
+    chosen = bg.get_project_settings("demo")["workflow"]
+    bg.configure_workflow("demo", "standard")
+    started = bg.start_project_request("demo", "Add the print button", adapter="fake")
+    task = started["workstream"]["id"]
+    bg.store.execute("UPDATE agent_executions SET status='SUCCEEDED' WHERE task_id=?", (task,))
+    findings = [{"severity": "blocker", "claim": f"Problem number {n} " * 20} for n in range(7)]
+    bg.store.execute(
+        "INSERT INTO flow_escalations(id,project_id,task_id,step_index,role,reason,detail,adapter,fake_scenario,"
+        "escalation,status,created) VALUES('ESC-ui','demo',?,3,'REVIEW','REVIEW still found blocking problems', ?,"
+        "'fake','success','ask_user','OPEN','2030-01-01T00:00:00+00:00')", (task, json.dumps({"blocking": findings})))
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('.gate-decision')", 20)
+        buttons = page.eval("return [...document.querySelectorAll('.gate-decision [data-gate-decision]')]"
+                            ".map(b => [b.dataset.gateDecision, b.classList.contains('primary')]);")
+        assert buttons == [["retry", True], ["proceed", False], ["stop", False]]
+        # the buttons are in view without scrolling inside the card, however long the findings are
+        assert page.eval("const card = document.querySelector('.gate-decision'); const b = card.querySelector('button');"
+                         "return b.getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom;") is True
+        assert page.eval("return document.querySelector('.gate-points').open;") is False
+        assert "ChatGPT" in page.eval("return document.querySelector('.gate-decision').textContent;")
+        # it says which tool will do the fixing, from the task's own start, not today's team setting
+        started_with = bg._task_agent_settings("demo", task, "RD")["provider"]
+        note = page.eval("return document.querySelector('.gate-fixer').textContent;")
+        assert {"claude": "Claude Code", "codex": "Codex", "chatgpt": "ChatGPT"}[started_with] in note, note
+        # ChatGPT is told what to say when it has no tool for this
+        assert "控制台" in bg.task_handoff("demo", task)["next_action"] or "console" in bg.task_handoff("demo", task)["next_action"]
+    finally:
+        page.close()
+        bg.store.execute("UPDATE flow_escalations SET status='RESOLVED' WHERE id='ESC-ui'")
+        bg.configure_workflow("demo", chosen)
+
+
+def test_a_task_shows_its_own_ai_tools_and_one_role_can_be_moved_to_chatgpt(env, monkeypatch):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    bg.authorize_project_web("demo", "demo")
+    before = bg.get_project_settings("demo")
+    bg.configure_workflow("demo", "standard")
+    bg.configure_role("demo", "RD", "claude")
+    started = bg.start_project_request("demo", "Add the archive button", adapter="fake")
+    task = started["workstream"]["id"]
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('#task-change-tool')", 20)
+        assert "Claude Code" in page.eval("return document.querySelector('.task-tools').textContent;")
+        # the same button is in the card of the step under way, where the person is looking
+        page.wait_for("document.querySelector('.task-next [data-change-tool]')", 20)
+        page.eval("document.querySelector('.task-next [data-change-tool]').click(); return 1;")
+        page.wait_for("document.querySelector('#mf-1')")
+        page.eval("document.getElementById('modal-cancel').click(); return 1;")
+        page.wait_for("!document.querySelector('#mf-1')")
+        page.eval("document.getElementById('task-change-tool').click(); return 1;")
+        page.wait_for("document.querySelector('#mf-0')")
+        page.eval("document.getElementById('mf-0').value = 'RD'; document.getElementById('mf-1').value = 'chatgpt';"
+                  "document.getElementById('mf-2').checked = false; document.getElementById('modal-confirm').click(); return 1;")
+        deadline = time.time() + 15
+        while time.time() < deadline and bg._task_agent_settings("demo", task, "RD")["provider"] != "chatgpt":
+            time.sleep(0.2)
+        assert bg._task_agent_settings("demo", task, "RD")["provider"] == "chatgpt"
+        page.wait_for("document.querySelector('.task-tools').textContent.includes('開發者 · ChatGPT')", 30)
+    finally:
+        page.close()
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? AND status IN ('QUEUED','RUNNING')", (task,))
+        bg.configure_workflow("demo", before["workflow"])
+        old = before["roles"]["RD"]
+        bg.configure_role("demo", "RD", old["provider"], old.get("model"), old.get("effort"), old.get("quota_fallback"))
+
+
+def test_a_skill_can_be_searched_for_picked_and_installed(env, monkeypatch):
+    from ccc_mcp.adapters import skill_catalog
+
+    asked = []
+    monkeypatch.setattr(skill_catalog, "search", lambda words: {"query": words, "results": [
+        {"name": "report-writer", "repo": "someone/tools", "installs": 12, "page": "",
+         "installed": {"claude-code": False, "codex": False}},
+        {"name": "<img src=x>", "repo": "a/b", "installs": 1, "page": "", "installed": {}}]})
+    monkeypatch.setattr(skill_catalog, "install", lambda home, skill, tools, replace, log, repo=None, packages=None: (
+        asked.append((skill, repo, tools, replace, packages)), {"id": skill, "packages": None})[-1])
+    page = open_page(env, "#/skills")
+    try:
+        page.wait_for("document.getElementById('skill-search-form')", 20)
+        page.eval("document.getElementById('skill-search-text').value = 'report';"
+                  "document.getElementById('skill-search-form').requestSubmit(); return 1;")
+        page.wait_for("document.querySelector('[data-found-install]')", 20)
+        assert page.eval("return document.querySelector('#skill-search-results img');") is None   # text, not markup
+        assert page.eval("return document.querySelector('.skill-search button').textContent.trim();") == "搜尋"
+        page.eval("document.querySelector('[data-found-install]').click(); return 1;")
+        page.wait_for("document.querySelector('#mf-2')")
+        body = page.eval("return document.querySelector('.modal .body').textContent;")
+        assert "github.com/someone/tools" in body and "~/.claude/skills/report-writer" in body
+        assert page.eval("return document.querySelector('#mf-2').checked;") is False   # packages only when asked
+        page.eval("document.getElementById('mf-1').checked = false; document.getElementById('modal-confirm').click(); return 1;")
+        deadline = time.time() + 15
+        while time.time() < deadline and not asked:
+            time.sleep(0.2)
+        assert asked == [("report-writer", "someone/tools", ["claude-code"], False, False)]
+    finally:
+        page.close()
+
+
+def test_the_settings_page_exports_a_harness_and_imports_one_back(env, monkeypatch, tmp_path):
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
+    mine = user / ".claude" / "skills" / "ui-harness-demo"
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("---\nname: ui-harness-demo\n---\nDo it.\n", encoding="utf-8")
+    pack = tmp_path / "pack.zip"
+    env["bg"].export_harness({"global_skills": ["claude-code/ui-harness-demo"]}, pack)
+    shutil.rmtree(mine)                                              # "another computer" without it
+
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.getElementById('harness-export')", 20)
+        card = page.eval("return document.getElementById('harness-card').textContent;")
+        assert "你的個人化 harness" in card and "API 金鑰" in card
+        page.eval("document.getElementById('harness-export').click(); return 1;")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert "勾選要放進檔案的項目" in page.eval("return document.querySelector('.modal').textContent;")
+        page.eval("document.getElementById('modal-cancel').click(); return 1;")
+
+        root = page.send("DOM.getDocument")["root"]["nodeId"]
+        node = page.send("DOM.querySelector", nodeId=root, selector="#harness-file")["nodeId"]
+        page.send("DOM.setFileInputFiles", files=[str(pack)], nodeId=node)
+        page.wait_for("document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('ui-harness-demo')", 20)
+        assert page.eval("return document.getElementById('mf-0').checked;") is True      # new here: ticked
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        deadline = time.time() + 20
+        while time.time() < deadline and not (mine / "SKILL.md").is_file():
+            time.sleep(0.2)
+        assert (mine / "SKILL.md").is_file()
+        page.wait_for("document.getElementById('harness-job').textContent.includes('匯入完成')", 20)
+    finally:
+        page.close()
+
+
+def test_a_file_is_attached_to_a_chat_message_from_the_picker_and_by_paste(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    notes = tmp_path / "board-notes.txt"
+    notes.write_text("numbers", encoding="utf-8")
+    chat = bg.create_chat("demo", "codex")["id"]
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.getElementById('chat-attach') && !document.getElementById('chat-attach').disabled", 20)
+        root = page.send("DOM.getDocument")["root"]["nodeId"]
+        node = page.send("DOM.querySelector", nodeId=root, selector="#chat-files")["nodeId"]
+        page.send("DOM.setFileInputFiles", files=[str(notes)], nodeId=node)
+        page.wait_for("document.querySelector('.chat-chip') && document.querySelector('.chat-chip').textContent.includes('board-notes.txt')"
+                      " && document.querySelector('.chat-chip small').textContent.includes('KB')", 20)
+
+        # a pasted picture becomes a second chip
+        page.eval("""const data = new DataTransfer();
+            data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'pasted.png', {type: 'image/png'}));
+            document.getElementById('chat-text').dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+            return 1;""")
+        page.wait_for("document.querySelectorAll('.chat-chip').length === 2", 20)
+
+        # removing one takes it from the page and from the waiting area
+        page.eval("document.querySelector('[data-unattach=\"1\"]').click(); return 1;")
+        page.wait_for("document.querySelectorAll('.chat-chip').length === 1", 20)
+
+        page.eval("const t = document.getElementById('chat-text'); t.value = 'read this'; t.dispatchEvent(new Event('input', {bubbles: true}));"
+                  "document.getElementById('chat-send').click(); return 1;")
+        deadline = time.time() + 20
+        while time.time() < deadline and not bg.store.one("SELECT 1 FROM chat_turns WHERE chat_id=?", (chat,)):
+            time.sleep(0.2)
+        turn = bg.store.one("SELECT attachments FROM chat_turns WHERE chat_id=?", (chat,))
+        assert [item["name"] for item in json.loads(turn["attachments"])] == ["board-notes.txt"]
+        page.wait_for("document.querySelector('.chat-item.is-attachment') && "
+                      "document.querySelector('.chat-item.is-attachment').textContent.includes('board-notes.txt')", 20)
+        assert page.eval("return document.querySelectorAll('.chat-chip').length;") == 0     # the waiting list was emptied
+    finally:
+        page.close()
+
+
+def test_a_skill_is_allowed_for_chatgpt_only_after_saying_yes_in_the_dialog(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import skills as skill_registry
+
+    folder = tmp_path / "global" / "deck-maker"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: deck-maker\ndescription: Makes decks.\n---\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(skill_registry, "_provider_skill_roots", lambda: [("Claude Code", tmp_path / "global")])
+    from ccc_mcp.service import CCCMCP as Service
+
+    monkeypatch.setattr(Service, "_tool_installed", staticmethod(lambda provider: True))
+    page = open_page(env, "#/skills")
+    try:
+        page.wait_for("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]')", 30)
+        page.eval("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').click(); return 1;")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert "沒有沙盒" in page.eval("return document.querySelector('.modal').textContent;")
+        assert env["bg"].skill_access() == {}, "nothing is allowed until the dialog is confirmed"
+        assert page.eval("return document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').checked;") is False
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        deadline = time.time() + 15
+        while time.time() < deadline and "deck-maker" not in env["bg"].skill_access():
+            time.sleep(0.2)
+        assert env["bg"].skill_access()["deck-maker"]["tool"] == "claude"
+        page.wait_for("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]') && document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').checked", 20)
+        page.eval("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').click(); return 1;")      # turning off needs no dialog
+        deadline = time.time() + 15
+        while time.time() < deadline and env["bg"].skill_access():
+            time.sleep(0.2)
+        assert env["bg"].skill_access() == {}
+    finally:
+        page.close()
+        env["bg"].set_skill_access  # the allow list lives in this test's home only
+
+
+def test_an_installed_listed_skill_shows_it_is_allowed_for_chatgpt_and_which_ai_runs_it(env, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
+    folder = user / ".claude" / "skills" / "ppt-master"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: ppt-master\ndescription: Makes decks.\n---\nbody\n", encoding="utf-8")
+    from ccc_mcp.service import CCCMCP as Service
+
+    monkeypatch.setattr(Service, "_tool_installed", staticmethod(lambda provider: True))
+    env["bg"].set_skill_access("ppt-master", True, "codex")
+    page = open_page(env, "#/skills")
+    card = "document.querySelector('[data-builtin=\"ppt-master\"] [data-chatgpt-skill]')"
+    try:
+        page.wait_for(card, 30)
+        assert page.eval(f"return {card}.checked;") is True, "an allowed skill must show as ticked"
+        label = page.eval(f"return {card}.closest('label').textContent;")
+        assert "Codex" in label and "由這個 AI 執行" in label
+    finally:
+        page.close()
+
+
+def test_the_tasks_page_shows_a_skill_run_that_chatgpt_started_with_its_clock_and_latest_step(env):
+    bg = env["bg"]
+    project = "demo"
+    chat = bg.create_chat(project, "claude")["id"]
+    bg.store.execute("UPDATE chats SET origin='chatgpt', title='ChatGPT · deck-maker' WHERE id=?", (chat,))
+    turn = "TURN-aaaaaaaaaaaa"
+    stamp = "2026-01-01T00:00:00+00:00"
+    from ccc_mcp.adapters.storage import now
+
+    started = now()
+    bg.store.execute(
+        "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created) "
+        "VALUES(?,?,?,'RUNNING','x','[]',?,0,?)", (turn, chat, project, json.dumps({"pid": os.getpid(), "create_time": psutil.Process().create_time()}), started))
+    bg.store.execute("INSERT INTO chat_events(project_id,chat_id,turn_id,kind,text,created) VALUES(?,?,?,'tool',?,?)",
+                     (project, chat, turn, "Read slide-outline.md", started))
+    page = open_page(env, f"#/p/{project}/tasks")
+    try:
+        page.wait_for("document.querySelector('.skill-run')", 30)
+        text = page.eval("return document.querySelector('.skill-run').textContent;")
+        assert "deck-maker" in text and "Claude Code" in text and "Read slide-outline.md" in text and "1" in text
+        assert page.eval("return !!document.querySelector('.skill-run [data-elapsed]');") is True
+        assert page.eval("return document.querySelector('.skill-run a.btn').getAttribute('href');").endswith(f"/chat/{chat}")
+    finally:
+        bg.store.execute("UPDATE chat_turns SET status='FAILED', finished=? WHERE id=?", (stamp, turn))
+        page.close()
+
+
+def test_the_chat_page_offers_thinking_levels_for_a_model_that_lists_none_of_its_own(env, tmp_path, monkeypatch):
+    from ccc_mcp.interfaces import web as web_module
+
+    # the Claude CLI lists no levels per model: the picker must then offer the tool's own levels, not just "default"
+    monkeypatch.setattr(web_module, "provider_models", lambda refresh=False: {
+        "codex": {"source": "cli", "efforts": ["low", "high"], "defaults": {}, "models": []},
+        "claude": {"source": "cli", "efforts": ["low", "high", "max"], "defaults": {},
+                   "models": [{"id": "sonnet", "label": "Sonnet (latest)", "efforts": []}]}})
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    page = open_page(env, "#/p/demo/chat")
+    try:
+        page.wait_for("document.getElementById('chat-tool')", 30)
+        page.eval("const t = document.getElementById('chat-tool'); t.value = 'claude'; t.dispatchEvent(new Event('change', {bubbles: true})); return 1;")
+        page.wait_for("document.getElementById('chat-model') && [...document.getElementById('chat-model').options].some((o) => o.value === 'sonnet')", 20)
+        page.eval("const m = document.getElementById('chat-model'); m.value = 'sonnet'; m.dispatchEvent(new Event('change', {bubbles: true})); return 1;")
+        page.wait_for("[...document.getElementById('chat-effort').options].length > 1", 20)
+        assert page.eval("return [...document.getElementById('chat-effort').options].map((o) => o.value);") == ["", "low", "high", "max"]
+    finally:
         page.close()

@@ -590,6 +590,29 @@ def process_finished(returncode):
         audit.update(finished_at=now(), exit_code=returncode)
 
 
+# What Codex and Claude Code say when the person's sign-in has expired or was never made.
+_SIGN_IN = re.compile(
+    r"failed to authenticate|not logged in|please run /login|authentication_error|invalid api key|"
+    r"(?:log|sign)[ -]?in again|401 unauthorized|"
+    r"oauth (?:session|token)\b[^\n]{0,40}expired|"
+    r"(?:access|refresh) token\b[^\n]{0,80}(?:expired|could not be refreshed|already used|reused|revoked)",
+    re.IGNORECASE,
+)
+
+
+def sign_in_tool(error, agent=None):
+    """The AI tool ("claude" or "codex") whose sign-in this error says is gone, or None when it says
+    nothing of the kind (or the tool cannot be told). `agent` is what the record knows; without it the
+    tool is read from the message, which names Claude but not always Codex."""
+    text = str(error or "")
+    if not _SIGN_IN.search(text):
+        return None
+    if agent in ("codex", "claude"):
+        return agent
+    named = re.search(r"\b(claude|codex)\b", text, re.IGNORECASE)
+    return named.group(1).lower() if named else None
+
+
 def is_quota_error(message):
     message = message.lower()
     return any(

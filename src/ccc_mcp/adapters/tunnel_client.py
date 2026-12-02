@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ..infra.config import setting_env
 from ..infra.errors import BridgeError
+from ..infra.net import tls_context
 from ..infra.security import atomic_write
 from .storage import now
 
@@ -64,12 +65,12 @@ def _safe_extractall(zf, destination):
 
 def _fetch_json(url):
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=30, context=tls_context()) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
 def _download(url):
-    with urllib.request.urlopen(url, timeout=120) as response:
+    with urllib.request.urlopen(url, timeout=120, context=tls_context()) as response:
         return response.read()
 
 

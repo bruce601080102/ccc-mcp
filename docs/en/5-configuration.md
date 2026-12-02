@@ -106,3 +106,7 @@ ccc-mcp --project hello-demo config test-command --clear
 ```
 
 Project authorization enables automatic host-side testing before review. Python projects use a project-specific virtual environment; dependency files may be installed before testing, which means their install scripts are inside the authorization boundary.
+
+## Your harness: export and import
+
+**Settings → Your harness** writes one zip holding what you ticked: ccc-mcp skills, directory skills (name and source), hand-installed Claude Code and Codex skills (unticked by default), global MCP servers (command name and arguments, never their environment), and one project's team as a template. Projects, history, sign-ins, API keys, tunnel connections, `.env` and key files are never packed; a file that looks like it holds a key is left out. On another computer, **Import** shows what is inside before anything changes; replaced skills are moved to `skill-backups/`. Directory skills are downloaded again, and an MCP server is installed only if its program is already there. The team template is applied to a project you choose: custom roles arrive unconfirmed, and the project's folder, test command and running tasks are not touched. At most 500 MB.

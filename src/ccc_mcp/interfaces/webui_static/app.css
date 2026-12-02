@@ -1594,3 +1594,74 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .modal .body { max-height: 46vh; overflow: auto; }
 /* A dialog you write in: the quoted report gives way so the box and its buttons stay in view. */
 .modal .body:has(~ .fields textarea.prose) { max-height: 34vh; }
+
+/* An AI tool whose sign-in expired (signin.js): what to do, the live state, the terminal way. */
+[data-signin-when][hidden] { display: none !important; }
+.signin-box { margin: 8px 0 4px; }
+.signin-steps { margin: 6px 0; padding-left: 20px; display: grid; gap: 4px; font-size: 13px; }
+.signin-box p { white-space: normal; }
+.signin-command, .signin-state { margin: 6px 0 0; font-size: 13px; }
+.signin-state { font-weight: 600; }
+.signin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.task-next.sign-in { border-top-color: var(--negative, #d9534f); }
+
+/* "Is it really running?" (alive.js) */
+.alive-line { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; font-size: 13px; }
+.alive-line[hidden] { display: none; }
+.alive-line small { font-size: 12px; }
+.alive-dot { flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--text-muted, #888); }
+.alive-dot.is-ok { background: var(--positive, #3ecf8e); animation: alive-pulse 1.6s ease-in-out infinite; }
+.alive-dot.is-wait { background: var(--warning, #d9a441); }
+.alive-dot.is-gone { background: var(--negative, #d9534f); }
+@keyframes alive-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(62, 207, 142, 0.55); } 50% { box-shadow: 0 0 0 6px rgba(62, 207, 142, 0); } }
+@media (prefers-reduced-motion: reduce) { .alive-dot.is-ok { animation: none; } }
+
+/* The one-line name of a task, under the page heading. */
+.task-title { margin: 2px 0 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+
+/* The review-gate card: choices first, what each does, then the points folded. */
+.gate-effects { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 3px; }
+.gate-points summary { cursor: pointer; margin-top: 8px; font-size: 13px; }
+.gate-fixer { margin: 8px 0 0; font-size: 13px; font-weight: 600; }
+
+/* Which AI each role of this task uses, and the way to change it. */
+.task-tools { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 6px 0 0; font-size: 13px; }
+.task-next [data-change-tool] { margin-top: 8px; }
+
+/* Built-in skills on the Skills & MCP page. */
+.builtin-skill { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: grid; gap: 6px; }
+.builtin-skill + .builtin-skill { margin-top: 10px; }
+.builtin-skill p { margin: 0; font-size: 13px; }
+.builtin-head { display: flex; gap: 8px; align-items: baseline; }
+.builtin-tools, .builtin-actions { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.builtin-note.is-good { color: var(--positive); font-weight: 600; }
+.builtin-note.is-bad { color: var(--negative, #d9534f); font-weight: 600; }
+.builtin-log { max-height: 200px; overflow: auto; font-size: 12px; white-space: pre-wrap; margin: 0; }
+/* long paths and commands in a dialog wrap instead of scrolling sideways */
+.modal .body { overflow-wrap: anywhere; }
+.skill-search { display: flex; gap: 8px; }
+.skill-search input { flex: 1; min-width: 0; }
+.skill-subhead { margin: 16px 0 8px; font-size: 13px; }
+.skill-results .server-main { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.skill-links { display: inline-flex; gap: 10px; font-size: 12px; }
+
+/* Your harness: export and import (harness.js). */
+.harness-actions, .harness-team { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.harness-team { margin-top: 12px; font-size: 13px; }
+.harness-failed { margin: 4px 0 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+/* a dialog with many choices scrolls inside the window instead of running off it */
+.modal { max-height: 88vh; overflow: auto; }
+
+/* Files attached to a chat message. */
+.chat-clip { padding: 0 12px; }
+.chat-composer.is-drop { outline: 2px dashed var(--accent, #3ecf8e); outline-offset: 4px; border-radius: 10px; }
+.chat-chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 8px 0 0; padding: 0; }
+.chat-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 12px; max-width: 100%; }
+.chat-chip.is-bad { border-color: var(--negative, #d9534f); }
+.chat-chip-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 4px; }
+.chat-item.is-attachment .chat-file { display: inline-flex; gap: 6px; align-items: baseline; font-size: 13px; justify-content: flex-end; }
+.chatgpt-allow { margin-top: 6px; font-size: 13px; }
+
+.skill-run { border-left: 3px solid var(--accent); }
+.skill-run .mono { font-size: 12px; overflow-wrap: anywhere; }
+.work-group-line.is-warn { color: var(--warning, #b7791f); }

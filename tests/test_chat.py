@@ -33,6 +33,8 @@ if said.startswith("slow"):
     time.sleep(30)
 if "write" in said:
     open("made_by_chat.py", "w").write("VALUE = 1\n")
+if "rewrite" in said:
+    open("made_by_chat.py", "w").write("VALUE = 2\n")
 if os.path.basename(sys.argv[0]) == "codex":
     say({{"type": "thread.started", "thread_id": "thread-1"}})
     if said.startswith("fail"):
@@ -320,3 +322,18 @@ def test_what_claude_says_about_its_limit_is_kept_for_the_page(client, tmp_path,
     (window,) = options["usage"]["claude"]["windows"]
     assert window["kind"] == "five_hour" and window["status"] == "allowed" and window["used_percent"] is None
     assert options["usage"]["codex"] is None
+
+
+def test_a_second_message_that_changes_files_is_recorded_too_and_the_turn_still_finishes(client, tmp_path, monkeypatch):
+    """The chat's record is one document that grows: the second turn used to fail on writing it again, after
+    the AI had already done the work."""
+    install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    chat = new_chat(client, "claude")
+    first = say(client, chat, "write the file")
+    second = say(client, chat, "rewrite the file")
+    assert first["turns"][-1]["status"] == "DONE" and second["turns"][-1]["status"] == "DONE", second["turns"]
+    assert second["turns"][-1]["files"] == ["made_by_chat.py"]
+    document = bridge.store.one("SELECT content FROM artifacts WHERE path LIKE ?", (f"%/chats/{chat}/CHAT.md",))["content"]
+    assert "write the file" in document and "rewrite the file" in document

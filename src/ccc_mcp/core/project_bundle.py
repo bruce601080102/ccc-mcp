@@ -45,6 +45,7 @@ TABLES = (
     "context_versions",
     "context_patches",
     "tasks",
+    "task_titles",
     "task_events",
     "task_controls",
     "task_interventions",
@@ -172,6 +173,9 @@ class ProjectBundleHub:
                 role_tables, omitted = export_role_tables(conn, project_id)
         # Role tables are written only when they hold something, so a project that never used
         # them produces exactly the bundle earlier versions did.
+        # Written only when there is something, so a project without task names produces the earlier format.
+        if not tables.get("task_titles"):
+            tables.pop("task_titles", None)
         with_roles = any(role_tables.values())
         if with_roles:
             tables.update({table: rows for table, rows in role_tables.items() if rows})

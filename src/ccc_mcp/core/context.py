@@ -478,6 +478,7 @@ class ContextHub:
                         "context_patches",
                         "context_versions",
                         "tasks",
+                        "task_titles",
                         *ROLE_TASK_TABLES,
                         *HOST_TEST_TABLES,
                     ):
@@ -1370,6 +1371,8 @@ class ContextHub:
             )
             execution_settings = self.public_project_settings(project_id)
             return {
+                # skills the person allowed ChatGPT to have run by the AI on their computer (see run_skill)
+                "runnable_skills": self.runnable_skills(),
                 "protocol_version": PROTOCOL_VERSION,
                 "project_summary": snapshot["purpose"],
                 "context_version": latest["version"],

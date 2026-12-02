@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 from ..infra.errors import BridgeError
+from ..infra.net import tls_context
 from ..infra.security import safe_path
 
 FRONTMATTER = re.compile(r"\A---\s*\n(.*?\n)---\s*\n?", re.DOTALL)
@@ -30,11 +31,18 @@ def _parse_skill_md(text: str) -> tuple[dict, str]:
     match = FRONTMATTER.match(text)
     if not match:
         return {}, text.strip()
-    meta = {}
+    meta, folded = {}, None
     for line in match.group(1).splitlines():
-        if ":" in line:
+        if folded and (not line.strip() or line[:1] in " \t"):
+            # the lines of a `key: >` or `key: |` block, joined into one line
+            meta[folded] = f"{meta[folded]} {line.strip()}".strip()
+        elif ":" in line:
             key, _, value = line.partition(":")
-            meta[key.strip()] = value.strip()
+            key, value = key.strip(), value.strip()
+            folded = key if value[:1] in (">", "|") and len(value) <= 2 else None
+            meta[key] = "" if folded else value
+        else:
+            folded = None
     return meta, text[match.end():].strip()
 
 
@@ -76,7 +84,7 @@ def _install_from_path(home: Path, source: Path) -> dict:
 
 
 def _download(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:
+    with urllib.request.urlopen(url, timeout=120, context=tls_context()) as response:
         return response.read()
 
 
@@ -154,13 +162,15 @@ def available_skills(home: Path) -> list[dict]:
 
 def _provider_skill_roots() -> list[tuple[str, Path]]:
     """Global skill directories other tools install into: `~/.claude/skills/<id>/SKILL.md`
-    for Claude Code, `~/.codex/skills/<id>/SKILL.md` for Codex. Both follow the same Agent
+    for Claude Code, `~/.codex/skills/<id>/SKILL.md` and `~/.agents/skills/<id>/SKILL.md` for Codex (the
+    latter is where `npx skills add -a codex -g` puts them). All follow the same Agent
     Skills convention ccc-mcp's own store uses, so a discovered skill's SKILL.md can be
     installed into ccc-mcp unchanged via `install_skill(home, <its directory>)`."""
     home = Path.home()
     return [
         ("Claude Code", home / ".claude" / "skills"),
         ("Codex", home / ".codex" / "skills"),
+        ("Codex", home / ".agents" / "skills"),
     ]
 
 

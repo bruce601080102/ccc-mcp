@@ -8,11 +8,14 @@ snapshot), so a crash or a retried resume reaches the same decision.
 """
 
 import json
+import time
 import uuid
+
+import portalocker
 
 from ..adapters.storage import event, now, reads
 from ..infra.errors import BridgeError, PermissionDenied
-from ..infra.security import redact, reject_secrets
+from ..infra.security import canonical, redact, reject_secrets
 from .flows import (
     BUILDER_ROLES,
     BUILTIN_FLOWS,
@@ -619,6 +622,89 @@ class FlowHub:
             "escalation": row["escalation"],
             "options": sorted(_DECISIONS),
         }
+
+    def change_task_tool(self, project_id, task_id, role, provider, redo_now=False, note=""):
+        """The person moves one role of THIS task to another AI tool.
+
+        A task keeps the tools it started with, so changing the project's team does not reach it; this does.
+        Every step of that role in the task is moved. With `redo_now`, a step of that role that is running or
+        waiting is ended and done again with the new tool; otherwise the new tool is used the next time that
+        role runs, and a step under way finishes with the old one. Console only: nothing an AI can call."""
+        if provider not in ("chatgpt", "codex", "claude"):
+            raise BridgeError("Choose ChatGPT, Codex or Claude Code")
+        flow = self._task_flow(project_id, task_id)
+        if flow is None:
+            raise BridgeError("Only a task that runs a step workflow keeps its own tools")
+        if self.store.one("SELECT 1 FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task_id)):
+            raise BridgeError("This task is a stage of a goal: change the AI tool from the goal page")
+        found = [i for i, step in enumerate(flow["steps"]) if (step.get("role_ref") or step["role"]) == role]
+        if not found:
+            raise BridgeError("This task has no step with that role")
+        if provider != "chatgpt" and not self._tool_installed(provider):
+            raise BridgeError(f"{provider} is not installed on this computer")
+        with self.lock(project_id):
+            task = self.task(project_id, task_id)
+            if task["state"] in {"CANCELLED", "REJECTED", "COMPLETED"} or self.task_control(project_id, task_id)["stop_requested"]:
+                raise PermissionDenied("This task has ended, so its tools cannot be changed")
+            steps = [dict(step) for step in flow["steps"]]
+            for index in found:
+                step = steps[index]
+                configured = step.get("runtime_override") or (
+                    self.goal_step_runtime(project_id, step)[1] if step.get("role_ref") else step.get("runtime")
+                    or self.resolve_agent_settings(project_id, step["role"], "auto", None, None))
+                steps[index] = {**step, "runtime_override": self.goal_tool_runtime(configured, provider)}
+            full = self._task_flow(project_id, task_id, include_legacy=True)
+            with self.store.transaction() as conn:
+                conn.execute("UPDATE task_flows SET snapshot=? WHERE project_id=? AND task_id=?",
+                             (canonical({**full, "steps": steps}), project_id, task_id))
+        result = {"task_id": task_id, "role": role, "provider": provider, "redone": False}
+        if not redo_now:
+            return result
+        active = self.store.one(
+            "SELECT id,role,role_ref,adapter FROM agent_executions WHERE project_id=? AND task_id=? "
+            "AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        if not active or (active["role_ref"] or active["role"]) != role:
+            return result
+        if active["adapter"] != "interactive":
+            self._end_step_to_change_tool(project_id, active["id"])
+        started = self.restart_from_step(
+            project_id, task_id, found[0] if len(found) == 1 else self._current_step_of(project_id, task_id, found),
+            note or "The AI tool for this step was changed. Do it again, carrying on from the files as they are.")
+        return {**result, "redone": True, "execution_id": started.get("execution_id")}
+
+    def _current_step_of(self, project_id, task_id, found):
+        """Which of a role's several steps is the one under way."""
+        row = self.store.one(
+            "SELECT json_extract(options,'$.flow_step') AS step FROM agent_executions WHERE project_id=? "
+            "AND task_id=? ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        return row["step"] if row and row["step"] in found else found[0]
+
+    def _end_step_to_change_tool(self, project_id, execution_id, wait_seconds=30):
+        """End one running step without stopping its task, and wait until its process has let go.
+
+        The row is closed first: the worker then sees the cancel request, ends its AI tool, and finds there is
+        nothing left for it to record. Two tools must never write the same files at once, so nothing new is
+        started until the worker has released its lock."""
+        with self.lock(project_id):
+            self.store.execute(
+                "UPDATE agent_executions SET status='CANCELLED',cancel_requested=1,error=?,finished=? "
+                "WHERE id=? AND status IN ('QUEUED','RUNNING')",
+                ("The person changed the AI tool for this step", now(), execution_id))
+        lockfile = self.home / "locks" / f"{execution_id}.lock"
+        lockfile.parent.mkdir(exist_ok=True)
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            with self._inprocess_worker_lock:
+                busy = execution_id in self._inprocess_worker_ids
+            if not busy:
+                try:
+                    with portalocker.Lock(lockfile, timeout=0):
+                        return
+                except portalocker.exceptions.LockException:
+                    pass
+            if time.monotonic() > deadline:
+                raise BridgeError("The step is still stopping. The new tool is saved: wait a moment, then ask that role to redo it.")
+            time.sleep(0.3)
 
     def resolve_flow_gate(self, project_id, task_id, decision, note=""):
         """The PM's call on a gate that ran out of rounds or rejected the approach:

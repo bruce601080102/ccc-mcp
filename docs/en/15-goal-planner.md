@@ -90,3 +90,5 @@ A plan declares limits (3 tries per phase, 20 agent runs, 60 minutes). Planning 
 Goals live only in SQLite (`goals`, `goal_plan_versions`, `goal_plan_phases`, `goal_approvals`, `goal_events`, `goal_plan_runs`), append-only. Nothing is written to the shared Context. Removing a project removes its goals; clearing task history does not (and is refused while the project has phase runs). A project bundle that contains goals is refused for now rather than silently dropping them.
 
 Limits inherited from the host-test work (they apply to phase runs): there is no resident executor; a test process left by a killed run can need manual care; Windows is not verified; network file systems and two machines sharing one home are not covered; an older ccc-mcp sharing the same home is not covered by the host-test lease.
+
+**Task names.** A single task is listed under one line, like a commit subject. ChatGPT writes it when it starts the change (the `title` of `start_project_request`); a task without one takes the first sentence of its request. **Rename** on the Tasks page changes it, and each new work round gets a new one. The request itself is never changed.

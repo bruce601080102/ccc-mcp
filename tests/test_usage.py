@@ -141,3 +141,10 @@ def test_a_goal_says_what_its_steps_used_and_what_is_left(bridge, human, codex, 
     url = f"/api/projects/demo/goal-runs/{run['id']}/usage"
     assert client.get(url).status_code == 401
     assert client.get(url, headers={"X-CCC-UI-Token": "t"}).json()["spent"] == got["spent"]
+
+    # A tool that reported nothing is "no figure", not a step that used 0
+    empty = json.dumps({"invocation": {"usage": {"canonical": {"fields": {
+        "input_uncached": None, "cache_read": None, "cache_write": None, "output_visible": None, "reasoning": None}}}}})
+    bridge.store.execute("UPDATE agent_executions SET result=?", (empty,))
+    nothing = bridge.goal_run_usage("demo", run["id"])["spent"]
+    assert nothing == {"steps": 0, "without": len(steps), "input": 0, "cached": 0, "output": 0}

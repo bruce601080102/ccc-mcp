@@ -50,6 +50,8 @@ window.cccTasks = function (ctx) {
     if (!working) return "";
     const role = UI.translate(WORKER[working.role] || working.role);
     const agent = AGENT[working.agent] || working.agent || "";
+    // A ChatGPT step is not running by itself: say that it waits for the person to carry on there.
+    if (working.waiting_for_chatgpt) return UI.translate("Waiting for ChatGPT: {role}").replace("{role}", role);
     return `${role}${agent ? ` (${agent})` : ""}`;
   }
 
@@ -113,7 +115,10 @@ window.cccTasks = function (ctx) {
     const worker = task.working ? `<span class="work-worker"><span class="status-dot pending" aria-hidden="true"></span> ${esc(workerText(task.working))}</span>` : "";
     return `<div class="work-single" data-key="task:${esc(task.id)}">
       <div class="work-group-main">
-        <a class="work-group-title" href="${link}" data-no-i18n>${esc(task.title || task.id)}</a>
+        <div class="work-group-titleline">
+          <a class="work-group-title" href="${link}" title="${esc(task.title || task.id)}" data-no-i18n>${esc(task.title || task.id)}</a>
+          <button type="button" class="btn small quiet" data-rename-task="${esc(task.id)}" data-title="${esc(task.title || "")}">${T("Rename")}</button>
+        </div>
         <div class="muted"><span class="mono">${esc(task.id)}</span> · ${whenHtml(task.created)}</div>
         ${worker}
       </div>
@@ -127,14 +132,42 @@ window.cccTasks = function (ctx) {
 
   function listHtml(data) {
     const { project_id: project, groups, singles, needs_you: needs } = data;
-    if (!groups.length && !singles.length) {
+    if (!groups.length && !singles.length && !(data.skill_runs || []).length) {
       return `<div class="empty" data-key="empty">${T("Nothing here yet. Tell ChatGPT what you want built, or describe it above.")}</div>`;
     }
     const ordered = [...groups].sort((a, b) => Number(Boolean(b.needs_user)) - Number(Boolean(a.needs_user)) || Number(a.finished) - Number(b.finished) || String(b.updated).localeCompare(String(a.updated)));
-    return `${needs ? `<div class="work-needs" data-key="needs"><span class="pill warning">${needs}</span> ${T("waiting for you")}</div>` : ""}
+    return `${(data.skill_runs || []).length ? `<div class="work-singles" data-key="skill-runs">${runsHtml(project, data.skill_runs)}</div>` : ""}
+      ${needs ? `<div class="work-needs" data-key="needs"><span class="pill warning">${needs}</span> ${T("waiting for you")}</div>` : ""}
       <div class="work-groups" data-key="groups">${ordered.map((g) => groupHtml(project, g)).join("")}</div>
       ${singles.length ? `<h2 class="work-subhead" data-key="singles-head">${T("Single tasks")}</h2>
         <div class="work-singles" data-key="singles">${[...singles].reverse().map((t) => singleHtml(project, t)).join("")}</div>` : ""}`;
+  }
+
+  // ---- skills ChatGPT has the AI on this computer run: is it working, for how long, and what it did last ----
+  const clock = (seconds) => {
+    const s = Math.max(0, Math.round(seconds));
+    return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+  };
+  const since = (stamp) => (Date.now() - Date.parse(stamp)) / 1000;
+  function runsHtml(project, runs) {
+    return (runs || []).map((run) => {
+      const tool = { claude: "Claude Code", codex: "Codex" }[run.tool] || run.tool;
+      const working = run.status === "RUNNING";
+      const state = working ? ["accent", "Working"] : run.status === "DONE" ? ["positive", "Finished"] : ["negative", "Did not finish"];
+      return `<div class="work-single skill-run" data-key="run:${esc(run.chat_id)}">
+        <div class="work-group-main">
+          <div class="work-group-titleline"><span class="work-group-title" data-no-i18n>${esc(run.skill)}</span>
+            <span class="pill ${state[0]}">${T(state[1])}</span></div>
+          <div class="work-group-line">${T("ChatGPT asked")} <span data-no-i18n>${esc(tool)}</span> ${T("to run this skill.")}
+            ${working ? `<span class="muted" data-no-i18n>· <span data-elapsed="${esc(run.started)}">${esc(clock(since(run.started)))}</span></span>` : ""}
+            <span class="muted">· ${esc(String(run.steps))} ${T("steps")}${run.files ? ` · ${esc(String(run.files))} ${T("files changed")}` : ""}</span></div>
+          ${run.last_step ? `<div class="work-group-line muted mono" data-no-i18n>${esc(run.last_step)}</div>` : ""}
+          ${working ? `<div class="work-group-line is-warn" data-quiet-since="${esc(run.last_step_at || run.started)}" hidden>${T("Nothing new for a few minutes. It may be thinking or waiting on a long command; you can stop it on the Chat page.")}</div>` : ""}
+          ${run.error ? `<div class="work-group-line is-warn" data-no-i18n>${esc(run.error)}</div>` : ""}
+        </div>
+        <div class="work-group-side"><a class="btn small" href="#/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(run.chat_id)}">${T("Watch it")}</a></div>
+      </div>`;
+    }).join("");
   }
 
   function paintBadge(needs) {
@@ -212,6 +245,12 @@ window.cccTasks = function (ctx) {
     UI.localize(list);
     paintBadge(data.needs_you);
 
+    // the clock and the "quiet for a while" note move on their own between server changes
+    livePoll(gen, async () => {
+      list.querySelectorAll("[data-elapsed]").forEach((node) => { node.textContent = clock(since(node.dataset.elapsed)); });
+      list.querySelectorAll("[data-quiet-since]").forEach((node) => { node.hidden = since(node.dataset.quietSince) <= 180; });
+    }, 1000);
+
     let revision = data.revision;
     const paint = (fresh) => {
       data = fresh;
@@ -253,6 +292,20 @@ window.cccTasks = function (ctx) {
           confirmLabel: "Rename",
           onSubmit: async ([title]) => {
             await api(`${base}/goals/${encodeURIComponent(rename.dataset.rename)}/rename`, { method: "POST", body: { title } });
+            await refresh();
+          },
+        });
+        return;
+      }
+      const renameTask = event.target.closest("[data-rename-task]");
+      if (renameTask) {
+        showModal({
+          title: "Rename this task",
+          body: "Only the name changes. The request and the history stay as they were.",
+          fields: [{ label: UI.translate("Name"), value: renameTask.dataset.title }],
+          confirmLabel: "Rename",
+          onSubmit: async ([title]) => {
+            await api(`${base}/tasks/${encodeURIComponent(renameTask.dataset.renameTask)}/rename`, { method: "POST", body: { title } });
             await refresh();
           },
         });

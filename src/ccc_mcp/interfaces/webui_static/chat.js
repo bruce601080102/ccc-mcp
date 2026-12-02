@@ -80,6 +80,8 @@ window.cccChat = function (ctx) {
   const T = (text) => esc(UI.translate(text));
   const NAMES = { codex: "Codex", claude: "Claude Code" };
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
+  const attached = new Map();            // the same key -> files waiting to go with the next message
+  const sizeText = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
   async function renderHome() {
     const gen = getGen();
@@ -139,6 +141,11 @@ window.cccChat = function (ctx) {
       const wrap = (cls, body) => `<div class="chat-item ${cls}" data-key="ev-${item.seq}">${body}</div>`;
       const first = item.text.split("\n")[0];
       if (item.kind === "user") return wrap("is-user", `<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
+      if (item.kind === "attachment") {
+        let file = {};
+        try { file = JSON.parse(item.text); } catch (_) { /* shown as nothing */ }
+        return wrap("is-attachment", `<span class="chat-file">📎 <span data-no-i18n>${esc(file.name || "")}</span> <small class="muted">${esc(sizeText(file.size || 0))}</small></span>`);
+      }
       if (item.kind === "text") return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${window.cccMarkdown(item.text, esc)}</div>`);
       if (item.kind === "command") return wrap("is-step", `<code data-no-i18n>${esc(item.text)}</code>`);
       if (item.kind === "usage") return wrap("is-usage", usageHtml(item.text));
@@ -170,7 +177,9 @@ window.cccChat = function (ctx) {
       const standard = info.defaults || {};
       const fallback = (value) => `${UI.translate("Default")}${value ? ` · ${value}` : ""}`;
       const known = list.some((m) => m.id === picked.model);
-      const efforts = list.find((m) => m.id === picked.model)?.efforts || info.efforts || ["low", "medium", "high"];
+      // a model that lists no levels of its own (the Claude CLI does not) offers the tool's levels, not none
+      const own = list.find((m) => m.id === picked.model)?.efforts;
+      const efforts = own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running ? " disabled" : "";
       return `<div class="chat-controls">
         <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
@@ -211,7 +220,10 @@ window.cccChat = function (ctx) {
             ${changed.length ? `<details class="chat-changed"><summary>${esc(UI.translate("Files changed in this chat ({n}), recorded for other work").replace("{n}", new Set(changed).size))}</summary>
               <ul class="mono" data-no-i18n>${[...new Set(changed)].slice(0, 50).map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>` : ""}
             ${menuHtml()}
+            ${chipsHtml()}
             <form class="chat-composer" id="chat-form">
+              <button type="button" class="btn chat-clip" id="chat-attach" title="${T("Attach files (you can also drop or paste them)")}" aria-label="${T("Attach files")}"${why ? " disabled" : ""}>📎</button>
+              <input type="file" id="chat-files" multiple hidden />
               <textarea id="chat-text" rows="3" maxlength="20000" aria-label="${T("Message")}" placeholder="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
               ${running ? `<button type="button" class="btn danger" id="chat-stop">${T("Stop")}</button>`
                 : `<button type="submit" class="btn primary" id="chat-send"${why ? " disabled" : ""}>${T("Send")}</button>`}
@@ -255,17 +267,39 @@ window.cccChat = function (ctx) {
       draw();
     };
 
+    const waiting = () => attached.get(key) || [];
+    const chipsHtml = () => waiting().length ? `<ul class="chat-chips" aria-label="${T("Attached files")}">${waiting().map((file, index) =>
+      `<li class="chat-chip${file.error ? " is-bad" : ""}" data-key="chip-${index}-${esc(file.name)}"><span data-no-i18n>📎 ${esc(file.name)}</span>
+        <small class="muted" data-no-i18n>${file.error ? esc(file.error) : file.id ? esc(sizeText(file.size)) : esc(UI.translate("Uploading…"))}</small>
+        <button type="button" class="chat-chip-x" data-unattach="${index}" aria-label="${T("Remove")}">✕</button></li>`).join("")}</ul>` : "";
+
+    const attach = async (files) => {
+      const list = waiting();
+      attached.set(key, list);
+      for (const file of [...files]) {
+        const chip = { name: file.name || "pasted-file", size: file.size, id: "", error: "" };
+        list.push(chip);
+        draw();
+        try { Object.assign(chip, await ctx.upload(project, file)); }
+        catch (err) { chip.error = err.message; }
+        draw();
+      }
+    };
+
     const send = async () => {
       const text = (drafts.get(key) || "").trim();
-      if (!text) return;
+      const files = waiting();
+      if (!text && !files.some((file) => file.id)) return;
+      if (files.some((file) => !file.id && !file.error)) { toast("Wait until the files have finished uploading.", true); return; }
       const button = document.getElementById("chat-send");
       if (!button || button.disabled) return;
       button.disabled = true;
       try {
         let id = chatId;
         if (!id) id = (await api(`${base}/chats`, { method: "POST", body: picked })).id;
-        await api(`${base}/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: { text } });
+        await api(`${base}/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: { text, attachments: files.filter((file) => file.id).map((file) => file.id) } });
         drafts.delete(key);
+        attached.delete(key);
         const box = document.getElementById("chat-text");
         if (box) box.value = "";
         if (!chatId) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(id)}`);
@@ -312,6 +346,22 @@ window.cccChat = function (ctx) {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); send(); }
       };
       el("chat-form").onsubmit = (event) => { event.preventDefault(); send(); };
+      const picker = el("chat-files");
+      el("chat-attach").onclick = () => picker.click();
+      picker.onchange = () => { if (picker.files.length) attach(picker.files); picker.value = ""; };
+      // dropping files on the composer, and pasting a picture, attach it
+      const form = el("chat-form");
+      form.ondragover = (event) => { if ([...(event.dataTransfer?.types || [])].includes("Files")) { event.preventDefault(); form.classList.add("is-drop"); } };
+      form.ondragleave = () => form.classList.remove("is-drop");
+      form.ondrop = (event) => { form.classList.remove("is-drop"); if (event.dataTransfer?.files?.length) { event.preventDefault(); attach(event.dataTransfer.files); } };
+      box.onpaste = (event) => { const pasted = [...(event.clipboardData?.files || [])]; if (pasted.length) { event.preventDefault(); attach(pasted); } };
+      document.querySelectorAll("[data-unattach]").forEach((button) => {
+        button.onclick = async () => {
+          const [chip] = waiting().splice(Number(button.dataset.unattach), 1);
+          draw();
+          if (chip?.id) { try { await api(`${base}/chat-attachments/${encodeURIComponent(chip.id)}/drop`, { method: "POST", body: {} }); } catch (_) { /* it is cleaned up later */ } }
+        };
+      });
       document.querySelectorAll("[data-chat-delete]").forEach((button) => {
         button.onclick = () => {
           const id = button.dataset.chatDelete;

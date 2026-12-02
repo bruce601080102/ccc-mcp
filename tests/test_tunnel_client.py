@@ -47,7 +47,7 @@ def fake_urlopen_factory(
         ]
     }
 
-    def fake_urlopen(url, timeout=None):
+    def fake_urlopen(url, timeout=None, context=None):
         target = url if isinstance(url, str) else url.full_url
         if target.endswith("releases/latest"):
             return FakeResponse(json.dumps(release).encode("utf-8"))

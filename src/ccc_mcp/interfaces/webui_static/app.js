@@ -144,7 +144,9 @@
     ` : `
       <div class="field">
         <label for="mf-${i}">${esc(f.label)}</label>
-        ${f.type === "textarea"
+        ${f.type === "select"
+          ? `<select id="mf-${i}">${f.options.map(([value, text]) => `<option value="${esc(value)}"${value === f.value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select>`
+          : f.type === "textarea"
           // Something a person writes in sentences: room to see it all, and Enter starts a new line.
           ? `<textarea class="prose" id="mf-${i}" rows="6" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea>`
           : `<input type="text" id="mf-${i}" placeholder="${esc(f.placeholder || "")}" value="${esc(f.value || "")}" autocomplete="off" />`}
@@ -1407,6 +1409,13 @@
     const speaker = isUser ? "USER" : (!isPm && event.role_ref) || role;
     const avatar = `<div class="chat-avatar av-${roleAvatarTone(speaker)}" aria-hidden="true">${roleAvatarIcon(speaker)}</div>`;
     const speakerName = isUser ? UI.translate("You") : (!isPm && event.role_name && (event.role_ref ? event.role_name : UI.translate(event.role_name))) || roleTitle(speaker);
+    if (type === "agent_started" && typingIds?.waiting?.has(event.execution_id)) {
+      return `<article class="chat-post is-waiting" data-event-id="${esc(event.event_id)}">
+        ${avatar}
+        <div class="chat-post-body"><div class="chat-post-meta"><strong data-no-i18n>${esc(speakerName)}</strong><span>${esc(UI.translate(label))}</span></div>
+        <div class="chat-bubble" role="status">${esc(UI.translate("Waiting for ChatGPT to write this. Nothing is running on this computer."))}</div></div>
+      </article>`;
+    }
     if (type === "agent_started" && typingIds && typingIds.has(event.execution_id)) {
       return `<article class="chat-post is-typing" data-event-id="${esc(event.event_id)}">
         ${avatar}
@@ -1655,7 +1664,9 @@
     const stateTone = ["FAILED", "BLOCKED", "CANCELLED", "STOPPING"].includes(displayState) ? "negative" : displayState === "NEEDS_CONFIRMATION" ? "warning" :
       ["COMPLETED"].includes(displayState) ? "positive" : "warning";
     const events = timeline.events || [];
-    const typingIds = new Set((status.executions || []).filter((e) => ["RUNNING", "QUEUED"].includes(e.status)).map((e) => e.id));
+    const live = (status.executions || []).filter((e) => ["RUNNING", "QUEUED"].includes(e.status));
+    const typingIds = new Set(live.filter((e) => e.adapter !== "interactive").map((e) => e.id));
+    typingIds.waiting = new Set(live.filter((e) => e.adapter === "interactive").map((e) => e.id));
     const doneRoles = new Set(events.filter((e) => e.event_type === "agent_completed").map((e) => e.role));
     const workflow = brief.workflow || {};
     const flowSteps = Array.isArray(workflow.steps) ? workflow.steps : null;
@@ -1685,13 +1696,22 @@
       CHATGPT_HANDOFF_PENDING: "handoff", DISPATCH_RETRY_NEEDED: "retry", AGENT_RUNNING: "running",
     })[waitingOn] || "";
     const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), UI.translate(text));
+    // Who is doing the running step, and whether the one after it needs the person back in ChatGPT.
+    const toolName = { codex: "Codex", claude: "Claude Code" }[runningExecution?.agent];
+    const nextStep = flowSteps && upcomingIndex >= 0 ? flowSteps[upcomingIndex + 1] : "";
+    // The tools were fixed when the task started: the team setting of today does not say what this task uses.
+    const stepTool = (index) => workflow.steps_detail?.[index]?.provider || settings?.editable?.roles?.[flowSteps?.[index]]?.provider || "";
+    const nextByChatGPT = Boolean(nextStep) && stepTool(upcomingIndex + 1) === "chatgpt";
+    const runningNote = !toolName ? "It runs in the background. This page updates by itself."
+      : [fill("{tool} is doing it in the background on this computer. It goes on whether or not your ChatGPT reply has ended. This page updates by itself.", { tool: toolName }),
+        nextByChatGPT ? fill("The step after it ({next}) is ChatGPT's: then go back to your ChatGPT conversation and ask it to continue.", { next: roleTitle(nextStep) }) : ""].filter(Boolean).join(" ");
     const waitingNote = !waitingKind ? null : {
       pm: [finishedRole && upcomingRole ? fill("Waiting for ChatGPT (the PM) to start {next}", { next: upcomingRole }) : "Waiting for ChatGPT (the PM)",
         `${finishedRole ? `${fill("{done} has finished.", { done: finishedRole })} ` : ""}${UI.translate("Nothing is running right now. ccc-mcp does not start the next step by itself: ChatGPT reviews the result and tells it to go on. Open your ChatGPT conversation and ask it to continue.")}`],
       question: ["ChatGPT needs to answer a question first", "A role asked something only the PM can answer. Ask ChatGPT to answer it so the work can go on."],
-      handoff: [upcomingRole ? fill("ChatGPT has to do {role} itself", { role: upcomingRole }) : "ChatGPT has to do the next step itself", "Open your ChatGPT conversation: it writes the result and reports it back here."],
+      handoff: [upcomingRole ? fill("ChatGPT has to do {role} itself", { role: upcomingRole }) : "ChatGPT has to do the next step itself", "This step only moves while ChatGPT is answering. If its reply has already ended, nothing is running: go back to that conversation and type “continue”."],
       retry: [upcomingRole ? fill("{role} did not start", { role: upcomingRole }) : "The next step did not start", "The hand-over to the next step was interrupted, so nothing is running. You can start it again here."],
-      running: [upcomingRole ? fill("{role} is working now", { role: upcomingRole }) : "A role is working now", "It runs in the background. This page updates by itself."],
+      running: [upcomingRole ? fill("{role} is working now", { role: upcomingRole }) : "A role is working now", runningNote],
     }[waitingKind];
     const driftSteps = (data.contract?.steps || []).filter((step) => step.status === "incompatible" && !step.accepted);
     const removedFiles = commentReview?.violations || [];
@@ -1721,26 +1741,42 @@
     const reviewedLatest = lastDeveloper >= 0 && lastReview > lastDeveloper;
     const reviewWantsFix = reviewedLatest && Boolean(completions[lastReview].detail?.report?.needs_revision);
     const reviewPassed = reviewedLatest && !reviewWantsFix;
-    const testCardState = developerDone && !finalState ? `${testsPassed ? 1 : 0}${reviewPassed ? 1 : 0}${reviewWantsFix ? "f" : ""}${testsRunning ? "r" : ""}${lastHostTest ? "t" : ""}` : "";
+    const testCardState = developerDone && !finalState && !runningExecution ? `${testsPassed ? 1 : 0}${reviewPassed ? 1 : 0}${reviewWantsFix ? "f" : ""}${testsRunning ? "r" : ""}${lastHostTest ? "t" : ""}` : "";
     const showRunButton = !testsPassed && !testsRunning && canRunTests && !runningExecution;
     const checkItems = [
       [testsPassed, testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
       [reviewPassed, reviewPassed ? "The reviewer passed the latest changes" : reviewWantsFix ? "The reviewer asked for more changes" : "The reviewer has not looked at the latest changes yet"],
       [false, "ChatGPT (the PM) records the result in the project"],
     ];
-    const testCard = testCardState ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p></div>` : "";
+    // The last step did not run because its tool's sign-in is gone: say that and what to press, not "see the record".
+    const lastExecution = (status.executions || []).at(-1);
+    const signInTool = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.sign_in : null;
+    const testCard = testCardState && !signInTool ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p></div>` : "";
     const driftCard = driftSteps.length && !terminal ? `<div class="task-next drift-card" role="alert"><strong>${esc(UI.translate("A fixed rule changed for this task"))}</strong>
       <p>${esc(UI.translate("Work stopped before the next step because ccc-mcp's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
       <ul class="drift-steps">${driftSteps.map((step) => `<li><span class="pill warning" data-no-i18n>${esc(step.name)}</span> <small class="mono">${esc(step.step_id)}</small> <button class="btn small primary" type="button" data-drift-review="${esc(step.step_id)}">${esc(UI.translate("Review the change"))}</button></li>`).join("")}</ul></div>` : "";
     const gateDecision = workflow.pending_decision && !terminal ? workflow.pending_decision : null;
-    const gateCard = gateDecision ? `<div class="task-next gate-decision"><strong>${esc(UI.translate("Gate decision needed"))}</strong>
-      <p>${esc(roleName(gateDecision.role_ref || gateDecision.role))} · ${esc(UI.system(gateDecision.reason, "Gate decision needed"))}</p>
-      ${gateDecision.findings.length ? `<ul class="gate-findings">${gateDecision.findings.map((f) => `<li><span class="pill ${f.severity === "blocker" ? "negative" : "warning"}">${esc(f.severity)}</span> ${esc(f.claim)}${f.evidence ? ` <small>${esc(f.evidence)}</small>` : ""}</li>`).join("")}</ul>` : ""}
-      <div class="gate-decision-actions">
-        <button class="btn small primary" type="button" data-gate-decision="proceed">${esc(UI.translate("Accept and continue"))}</button>
-        <button class="btn small" type="button" data-gate-decision="retry">${esc(UI.translate("Send back once more"))}</button>
-        <button class="btn small danger" type="button" data-gate-decision="stop">${esc(UI.translate("Stop task"))}</button>
-      </div></div>` : "";
+    // The buttons come first (the findings can be long) and the green one is the usual next step.
+    const gateRole = gateDecision ? roleName(gateDecision.role_ref || gateDecision.role) : "";
+    const gateChoices = [
+      ["retry", "btn small primary", "Send back to fix once more", "The step that made this work fixes the points below, then the checks run again. Choose this if you are not sure."],
+      ["proceed", "btn small", "Accept as it is and continue", "The points below stay unfixed and the task moves on."],
+      ["stop", "btn small danger", "Stop task", "The task ends. Files already changed stay as they are."],
+    ];
+    // Who would do the fixing after "send back": the developer before the gate, with this task's own tool.
+    let fixer = (gateDecision?.step_index ?? 0) - 1;
+    while (fixer > 0 && !["RD", "SD/RD"].includes(baseOfRole(flowSteps?.[fixer]))) fixer -= 1;
+    const fixerTool = gateDecision && fixer >= 0 ? stepTool(fixer) : "";
+    const fixerNote = !fixerTool ? "" : fixerTool === "chatgpt"
+      ? fill("{role} is done by ChatGPT in this task: after pressing, go back to your ChatGPT conversation and type “continue”.", { role: roleTitle(flowSteps[fixer]) })
+      : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code" }[fixerTool] || fixerTool });
+    const gateCard = gateDecision ? `<div class="task-next waiting gate-decision"><strong>${esc(UI.translate("{role} did not pass the work: you decide").replace("{role}", gateRole))}</strong>
+      <p>${esc(UI.system(gateDecision.reason, "Gate decision needed"))}</p>
+      <div class="gate-decision-actions">${gateChoices.map(([decision, style, label]) => `<button class="${style}" type="button" data-gate-decision="${decision}">${esc(UI.translate(label))}</button>`).join("")}</div>
+      <ul class="gate-effects">${gateChoices.map(([, , label, effect]) => `<li><strong>${esc(UI.translate(label))}</strong>：${esc(UI.translate(effect))}</li>`).join("")}</ul>
+      ${fixerNote ? `<p class="gate-fixer">${esc(fixerNote)}</p>` : ""}
+      <p class="note-muted">${esc(UI.translate("You can decide here even when ChatGPT says it has no way to do it."))}</p>
+      ${gateDecision.findings.length ? `<details class="gate-points" data-key="gate-points"><summary>${esc(UI.translate("The {n} points raised").replace("{n}", gateDecision.findings.length))}</summary><ul class="gate-findings">${gateDecision.findings.map((f) => `<li><span class="pill ${f.severity === "blocker" ? "negative" : "warning"}">${esc(f.severity)}</span> ${esc(f.claim)}${f.evidence ? ` <small>${esc(f.evidence)}</small>` : ""}</li>`).join("")}</ul></details>` : ""}</div>` : "";
     const selectionNote = {
       fixed: "The project's chosen workflow", pm: "Picked by ChatGPT (the PM) for this task",
       auto: "Picked by ccc-mcp from the task text", goal_plan: "Set by the goal's plan",
@@ -1751,6 +1787,21 @@
       `<button class="btn small" id="task-pause-resume">${esc(UI.translate(control.paused ? "Continue work" : "Pause work"))}</button>` : "";
     const canCompose = flowSteps ? !["CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested : canMessage;
     const restartDefault = workflow.current_step != null ? workflow.current_step : (flowSteps ? flowSteps.length - 1 : 0);
+    const ofGoal = /^GOAL-\d+-/.test(taskId);
+    const signInName = signInTool ? window.cccSignIn.name(signInTool) : "";
+    const signInRole = lastExecution ? roleTitle(lastExecution.role_ref || lastExecution.role) : "";
+    const fillRole = (text) => UI.translate(text).replace("{tool}", signInName).replace("{role}", signInRole);
+    const signInGo = signInTool ? window.cccSignIn.only(signInTool, "out", `<a class="btn small primary" href="#/settings">${esc(UI.translate("Go to sign in"))}</a>`) : "";
+    const signInOn = !signInTool ? "" : ofGoal
+      ? window.cccSignIn.only(signInTool, "in", `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go on from the goal page"))}</a>`)
+      : flowSteps && canCompose ? window.cccSignIn.only(signInTool, "in", `<button class="btn small primary" type="button" id="task-signin-redo" data-step="${restartDefault}">${esc(fillRole("Redo the {role} step"))}</button>`) : "";
+    const signInCard = signInTool ? `<div class="task-next waiting sign-in" role="alert"><strong>${esc(fillRole("{tool} needs you to sign in again"))}</strong><p>${esc(fillRole("The {role} step did not run because {tool} could not sign in. Nothing is wrong with your request or your code."))}</p>${window.cccSignIn.box(signInTool, UI, esc)}<div class="signin-actions">${signInGo}${signInOn}</div><p class="note-muted">${esc(UI.translate(ofGoal ? "The goal page carries on from the step that did not run. Files already changed stay as they are." : "That step runs again and the steps after it follow. Files already changed stay as they are."))}</p></div>` : "";
+    const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
+    const canSwitch = Boolean(flowSteps) && !terminal && !control.stop_requested && !/^GOAL-\d+-/.test(taskId);
+    const toolsLine = canSwitch && flowSteps.some((_, index) => stepTool(index))
+      ? `<p class="task-tools"><span>${esc(UI.translate("This task's AI tools (fixed when it started)"))}：</span>${[...new Set(flowSteps)].map((step) => `<span class="task-tool"><span data-no-i18n>${esc(roleTitle(step))}</span> · <strong data-no-i18n>${esc(TOOL_NAMES[stepTool(flowSteps.indexOf(step))] || "")}</strong></span>`).join("")}<button class="btn small" type="button" id="task-change-tool">${esc(UI.translate("Change AI tool"))}</button></p>` : "";
+    const switchChoices = canSwitch ? [...new Set(flowSteps)].map((step) => ({ role: step, name: roleTitle(step), tool: stepTool(flowSteps.indexOf(step)) })) : [];
+    const busyRole = runningExecution ? runningExecution.role_ref || runningExecution.role : "";
     const closeButton = !["COMPLETED", "CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested ? `<button class="btn small" id="task-close" type="button" title="${esc(UI.translate("End this task as finished, by your own decision"))}">${esc(UI.translate("Close task"))}</button>` : "";
     const stopButton = canMessage ? `<button class="btn small danger" id="task-stop">${esc(UI.translate("Stop task"))}</button>` : "";
     // A step of a goal is deleted with its goal, never by itself.
@@ -1768,21 +1819,22 @@
     const latestTest = testRows.at(-1);
     return {
       events, control, canMessage: canCompose, restartable: Boolean(flowSteps), terminal, typing: typingIds.size > 0,
+      switchChoices, busyRole, toolsLine,
       signature: taskSignature(status, timeline),
       pill: { text: UI.translate(displayState), tone: stateTone },
       actions: `${pauseButton}${closeButton}${stopButton}${deleteButton}`,
       steps: steps.map(([, done]) => done),
-      nextText: (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
-      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard),
+      nextText: (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
+      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard),
       workflowRoles: flowSteps ? [...new Set(flowSteps)] : null,
       head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a>${
-        /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1><div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
+        /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
       current: waitingKind && upcomingIndex >= 0 ? upcomingIndex : -1, currentKind: waitingKind === "running" ? "running" : "waiting",
       progress: steps.map(([name, done], index) => `<span class="conversation-step ${done ? "done" : ""}${waitingKind && index === upcomingIndex ? (waitingKind === "running" ? " current running" : " current waiting") : ""}"${waitingKind && index === upcomingIndex && waitingNote ? ` title="${esc(UI.translate(waitingNote[0]))}"` : ""}><i aria-hidden="true"></i>${esc(UI.translate(name))}</span>`).join(""),
       feed: taskConversation(events, typingIds),
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
-      next: driftCard + reviewCard + testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : "")),
+      next: driftCard + reviewCard + (signInCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
       results: `${deliverableCard}${touchesCode ? `<section class="task-result-grid">
       <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${latestDiff ? `<pre class="mono task-diff">${esc(latestDiff.content || "")}</pre>` : `<p class="muted">${esc(UI.translate("No saved diff yet."))}</p>`}</div>
       <div class="task-result-card"><h2>${esc(UI.translate("Host test evidence"))}</h2><p class="muted">${esc(UI.translate("Run by the host on this machine — never taken from the agent's own word."))}</p>${verificationLine(brief.tests)}${latestTest ? `<details><summary>${esc(UI.translate("View saved test result"))}</summary><pre class="mono">${esc(latestTest.content)}</pre></details>` : `<p class="muted">${esc(UI.translate("No host test evidence yet."))}</p>`}</div>
@@ -1988,6 +2040,39 @@
         confirmLabel: "Start it again",
         onSubmit: async () => { await api(`${taskBase}/resume-dispatch`, { method: "POST", body: {} }); toast("The next step is starting."); refresh(); },
       });
+      // The tool was signed out: once it is signed in again, one press redoes the step that did not run.
+      const signInRedo = document.getElementById("task-signin-redo");
+      if (signInRedo) signInRedo.onclick = async () => {
+        signInRedo.disabled = true;
+        try {
+          await api(`${taskBase}/restart`, { method: "POST", body: { step: Number(signInRedo.dataset.step), content: UI.translate("The AI tool's sign-in had expired and has been renewed. Do this step again, carrying on from the files as they are.") } });
+          toast("The step is starting again.");
+          refresh();
+        } catch (err) { toast(err.message, true); signInRedo.disabled = false; }
+      };
+      window.cccSignIn.watch(api);
+      window.cccAlive.watch(api, UI, esc);
+      document.querySelectorAll("#task-change-tool, [data-change-tool]").forEach((changeTool) => { changeTool.onclick = () => {
+        const choices = parts.switchChoices;
+        const wanted = parts.busyRole || (choices.find((item) => ["RD", "SD/RD"].includes(baseOfRole(item.role))) || choices[0]).role;
+        const names = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
+        showModal({
+          title: "Change this task's AI tool",
+          body: "Only this task changes. The project's team setting stays as it is.",
+          fields: [
+            { type: "select", label: UI.translate("Role"), value: wanted, options: choices.map((item) => [item.role, `${item.name}（${names[item.tool] || item.tool}）`]) },
+            { type: "select", label: UI.translate("Use this tool"), value: "chatgpt", options: Object.entries(names) },
+            { type: "checkbox", label: UI.translate("If that role is working now, stop it and do the step again with the new tool"), checked: true,
+              hint: UI.translate("Files it already changed stay. Left unticked, a step under way finishes with the old tool and the new one is used next time.") },
+          ],
+          confirmLabel: "Change AI tool",
+          onSubmit: async ([role, tool, redo]) => {
+            const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
+            toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
+            refresh();
+          },
+        });
+      }; });
       const runTests = document.getElementById("task-run-tests");
       if (runTests) runTests.onclick = () => showModal({
         title: "Run the host tests now?", body: "ccc-mcp runs the project's tests on this computer, in this task's working copy, with the language and version set for the project. Tests run the project's own code, so this uses the project's write permission.",
@@ -2020,7 +2105,7 @@
         showModal({
           title: copy[0], body: copy[1], danger: decision === "stop",
           fields: [{ type: "textarea", label: "Note (optional)", placeholder: "Anything the next step should know" }],
-          confirmLabel: decision === "proceed" ? "Accept and continue" : decision === "retry" ? "Send back once more" : "Stop task",
+          confirmLabel: decision === "proceed" ? "Accept as it is and continue" : decision === "retry" ? "Send back to fix once more" : "Stop task",
           onSubmit: async ([note]) => { await api(`${taskBase}/gate-decision`, { method: "POST", body: { decision, note } }); toast("Decision sent."); refresh(); },
         });
       }; });
@@ -2039,6 +2124,11 @@
       if (pill && (pill.textContent !== next.pill.text || !pill.classList.contains(next.pill.tone))) {
         pill.className = `pill ${next.pill.tone}`;
         pill.textContent = next.pill.text;
+      }
+      if (parts.toolsLine !== next.toolsLine) {
+        root.querySelector(".task-tools")?.remove();
+        root.querySelector(".task-identifiers")?.parentElement.insertAdjacentHTML("beforeend", next.toolsLine);
+        UI.localize(root.querySelector(".task-tools") || document.createElement("p"));
       }
       if (parts.actions !== next.actions) {
         const actions = root.querySelector(".task-head-actions");
@@ -2323,10 +2413,25 @@
           `).join("")) : ""}
         ${pageCard("test", "Native CLI login", "Install, sign in to, and uninstall Codex and Claude Code from here; ccc-mcp never stores their credentials. If this computer has no browser of its own, open any link that shows up below on another device and finish signing in there.",
           `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div><div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`)}
+        <div id="harness-card" data-morph-skip></div>
       </div>
     `;
     };
     layout(pageHtml(), { narrow: true, contentClass: "settings-wide" });
+    // Exporting and importing one's own set-up lives at the end of this page; it fills and repaints itself.
+    window.cccHarness({
+      api, esc, UI, toast, showModal, pageCard,
+      request: async (path, { method = "GET", json, body } = {}) => {
+        const headers = { "X-CCC-UI-Token": TOKEN, "Content-Type": json ? "application/json" : "application/zip" };
+        const response = await fetch(`/api${path}`, { method, headers, body: json ? JSON.stringify(json) : body });
+        if (response.status === 401) sessionExpired();
+        if (!response.ok) {
+          const result = await response.json().catch(() => ({}));
+          throw new Error(UI.error(result.error || `Request failed: ${response.status}`, response.status));
+        }
+        return response;
+      },
+    }).render();
     // Everything below can run again after an in-place repaint: handlers are assigned (onclick), never
     // stacked, and the cards that fill themselves (the log, the Codex/Claude sign-in) are left alone.
     let paintedOnce = false;
@@ -2543,6 +2648,15 @@
   const chatUi = window.cccChat({
     api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen: () => renderGen, livePoll, morphContent,
     loadingView, errorView, rememberedProject, promptAuthorize, showModal,
+    // a picked, dropped or pasted file goes up as it is, named in the address
+    upload: async (project, file) => {
+      const response = await fetch(`/api/projects/${encodeURIComponent(project)}/chat-attachments?name=${encodeURIComponent(file.name || "pasted-file")}`,
+        { method: "POST", headers: { "X-CCC-UI-Token": TOKEN, "Content-Type": "application/octet-stream" }, body: file });
+      if (response.status === 401) sessionExpired();
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(UI.error(data.error || `Request failed: ${response.status}`, response.status));
+      return data;
+    },
   });
   const goalsView = window.cccGoals({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,

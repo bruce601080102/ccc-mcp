@@ -109,3 +109,24 @@ ccc-mcp --project <id> mcp remove codebase-memory          # 移除該專案自�
 [`examples/skills/demo-mcp-skill`](../../examples/skills/demo-mcp-skill/SKILL.md) 是 canary：提需求時說「mcp canary」；有 MCP 的 agent 會回報真實的專案名稱，沒有的必須回報 `MCP-UNAVAILABLE` 並列出它實際擁有的工具。
 
 實際畫面長這樣：ChatGPT 透過 ccc-mcp 使用已安裝 MCP 的真實對話：[分享的對話](https://chatgpt.com/share/6adb5730-df44-83e8-aa53-78a5e9504920)。即使看到這樣的對話，也請用 `ccc-mcp mcp calls` 確認呼叫真的發生過。
+
+## 內建技能
+
+**技能與 MCP** 頁有一份短清單，ccc-mcp 可以幫你把它們裝進 Claude Code（`~/.claude/skills/`）和 Codex（`~/.agents/skills/`），也就是 `npx skills add <repo> --skill <name> -a claude-code|codex -g -y` 使用的位置。第一個是 [ppt-master](https://github.com/hugohe3/ppt-master)，用來做可編輯的 PowerPoint 簡報。
+
+- Node 22.20 以上時，實際執行的就是那條 `npx skills` 指令，並關閉它的使用回報。Node 較舊時，ccc-mcp 用 git 只抓該技能的資料夾，複製到同樣的位置；這樣裝的版本 `npx skills update` 不會認得。
+- 需要 Python 套件的技能，會在 ccc-mcp home 的 `skill-env/` 下有自己的環境，不動到你原本的 Python。ccc-mcp 會在安裝好的 `SKILL.md` 加一段說明，指出要用哪個 Python 執行它的程式。
+- 安裝會下載並執行第三方程式，所以會先詢問並列出要做什麼。只有你能在控制台安裝，任何 AI 工具都不行；只能安裝清單上的技能。
+- 重新安裝或移除時，舊資料夾會搬到 ccc-mcp home 的 `skill-backups/`，不會刪除。
+- 安裝後在 **對話** 分頁打 `/ppt-master` 使用，或直接在 Claude Code、Codex 裡用。工作流團隊的角色無法執行技能的程式。對話分頁中的 Codex 沒有網路。
+
+**搜尋。** 同一區有搜尋框，查的是公開目錄 [skills.sh](https://skills.sh)（`npx skills find` 用的那個），只送出你打的字，最多列 10 筆，附來源與安裝次數。點 **安裝** 後，視窗會顯示要裝到哪裡。任何人都能在該目錄發布，安裝前請先看過說明。搜尋到的技能，只有你勾選時才安裝它的 Python 套件。同名技能不會在沒詢問的情況下被取代，舊的一份會保留在備份。
+
+## 讓 ChatGPT 使用技能
+
+ChatGPT 在網頁上，無法執行技能裡的程式。在 **技能與 MCP** 頁，對某個技能勾選 **允許 ChatGPT 請這台電腦上的 AI 執行這個技能**，並選由哪個 AI 執行（Claude Code，或沒有網路的 Codex）。之後 ChatGPT 可以在 `bootstrap_project` 的 `runnable_skills` 看到它，並呼叫 `run_skill`，帶上技能名稱和用白話寫的需求。這次執行就是「對話」分頁的一個一般對話，你可以看，也可以停止；它在有寫入權限的專案資料夾裡執行，一次只跑一個，限制和一般對話相同（不能 `git push`，不能用 ccc-mcp 指令列）。ChatGPT 再用該次的 `chat_id` 呼叫 `run_skill` 讀結果：回答和改動的檔案。進行中時，**任務**頁會列出這次執行：計時、已做的步驟數與最新一步，並有按鈕到「對話」分頁開啟它；`run_skill` 也會回傳同樣的 `progress`，ChatGPT 能告訴你進度到哪。結束的執行會再列兩小時。
+
+- **由你逐一決定。** 預設全部不允許，只有控制台能允許或取消。允許之後，ChatGPT 使用該技能**不會每次問你**，所以只允許你信任的技能。Claude Code 在這裡沒有沙盒，ChatGPT 的要求也可能來自沒人檢查過的網頁或文件。
+- 實際執行的就是你允許的那一個技能；專案資料夾裡同名的技能不會取代它。
+- ChatGPT 要重新整理連線的工具（重啟 `ccc-mcp connect`，再到 ChatGPT 重新整理）才看得到新工具。
+- ChatGPT 無法替執行附加檔案，資料要寫在需求裡。要用檔案，請用「對話」分頁的附加檔案按鈕。

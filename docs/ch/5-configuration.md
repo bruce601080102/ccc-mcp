@@ -112,3 +112,7 @@ ccc-mcp --project my-project config read-root reference "D:/Documents/ProjectRef
 ```
 
 額外目錄只有讀取權，不會自動加入 Codex／Claude CLI 的可寫範圍。專案根目錄外、憑證、`.git` 與 `.ccc-mcp` 管理檔案不透過一般檔案工具開放。
+
+## 個人化 harness：匯出與匯入
+
+**設定 → 你的個人化 harness** 把你勾選的東西寫成一個 zip：ccc-mcp 技能、目錄安裝的技能（名稱與來源）、手動安裝的 Claude Code／Codex 技能（預設不勾）、全域 MCP 伺服器（指令名稱與參數，不含環境變數），以及一個專案的團隊範本。專案、紀錄、登入資訊、API 金鑰、Tunnel 連線、`.env` 與金鑰檔永遠不會打包；看起來含金鑰的檔案會排除。在另一台電腦按 **匯入**，會先列出內容，確認後才改動；被取代的技能搬到 `skill-backups/`。目錄技能重新下載，MCP 伺服器只有在它的程式已經存在時才安裝。團隊範本套到你選的專案：自訂角色以未確認狀態進來，專案的資料夾、測試指令與進行中的任務不受影響。上限 500 MB。

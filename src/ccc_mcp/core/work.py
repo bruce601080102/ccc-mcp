@@ -24,6 +24,7 @@ from ..adapters.storage import reads
 from ..infra.errors import BridgeError
 from .context import identifier
 from .flows import choose_workflow, goal_blocker
+from .titles import short_title
 
 # A new request that looks this much like an unfinished Goal is put to the person as a question
 # ("continue that one?") instead of silently starting a second Goal.
@@ -150,11 +151,14 @@ class WorkHub:
         """Who is running right now, per task, in one query."""
         workers = {}
         for row in self.store.all(
-            "SELECT task_id,role,agent,status FROM agent_executions WHERE project_id=? AND "
+            "SELECT task_id,role,agent,status,adapter FROM agent_executions WHERE project_id=? AND "
             "status IN ('QUEUED','RUNNING') ORDER BY created", (project_id,),
         ):
             workers[row["task_id"]] = {"role": row["role"], "agent": row["agent"],
                                        "status": row["status"]}
+            if row["adapter"] == "interactive":
+                # ChatGPT's step: it moves only while ChatGPT is answering, so nothing here is running.
+                workers[row["task_id"]]["waiting_for_chatgpt"] = True
         return workers
 
     def _goal_tasks(self, project_id):
@@ -246,10 +250,11 @@ class WorkHub:
             cache[key] = self._goal_entry(project_id, summary, workers)
         return cache[key]
 
-    def _task_entry(self, task, workers, owner=None):
+    def _task_entry(self, task, workers, owner=None, titles=None):
         state = task["state"]
         entry = {
-            "kind": "task", "id": task["id"], "title": _first_line(task.get("requirement")),
+            "kind": "task", "id": task["id"],
+            "title": (titles or {}).get(task["id"]) or short_title(task.get("requirement")) or _first_line(task.get("requirement")),
             "state": state, "created": task["created"], "working": workers.get(task["id"]),
             "needs_user": "decision" if state in TASK_NEEDS_PERSON else None,
         }
@@ -266,11 +271,14 @@ class WorkHub:
         workers = self._task_workers(project_id)
         owner = self._goal_tasks(project_id)
         groups = [self._cached_goal_entry(project_id, g, workers) for g in self.list_goals(project_id)]
+        titles = self.task_titles(project_id)
         singles = [
-            self._task_entry(t, workers) for t in self.list_tasks(project_id)
+            self._task_entry(t, workers, titles=titles) for t in self.list_tasks(project_id)
             if t["id"] not in owner and not GOAL_TASK.fullmatch(t["id"])
         ]
-        body = {"project_id": project_id, "groups": groups, "singles": singles}
+        body = {"project_id": project_id, "groups": groups, "singles": singles,
+                # skills ChatGPT has the AI on this computer run: working now, or ended in the last two hours
+                "skill_runs": self.skill_runs(project_id)}
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
         return {**body, "revision": digest[:20],
                 "needs_you": sum(1 for g in groups if g["needs_user"])

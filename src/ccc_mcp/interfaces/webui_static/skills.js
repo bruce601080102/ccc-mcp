@@ -16,11 +16,13 @@ window.cccSkills = function (ctx) {
   async function render() {
     const gen = getGen();
     layout(loadingView());
-    let installed = [], discovered = [], projects = [];
+    let installed = [], discovered = [], projects = [], builtin = { skills: [], tools: {}, job: { state: "idle" } };
     try {
-      [installed, discovered, projects] = await Promise.all([api("/skills"), api("/skills/discover"), api("/projects")]);
+      [installed, discovered, projects, builtin] = await Promise.all([api("/skills"), api("/skills/discover"), api("/projects"), api("/skills/builtin")]);
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
+    // who may have which skill run: read before the cards are drawn, so a ticked switch shows as ticked
+    builtin.access = Object.fromEntries(discovered.filter((item) => item.chatgpt).map((item) => [baseName(item.path), item.chatgpt]));
     const wanted = chosenProject || rememberedProject();
     const projectId = (projects.find((p) => p.id === wanted) || projects[0] || {}).id || "";
     chosenProject = projectId;
@@ -43,7 +45,7 @@ window.cccSkills = function (ctx) {
     const discoveredRows = discovered.map((skill, index) => `
       <li class="pick-row ${skill.usable && !skill.already_installed ? "" : "is-muted"}">
         <input type="checkbox" data-skill-choice="${index}" aria-label="${esc(`${UI.translate("Install for all projects")}: ${skill.name}`)}" ${skill.usable && !skill.already_installed ? "" : "disabled"} />
-        <div class="pick-main"><strong>${esc(skill.name)}</strong><span class="server-client">${esc(skill.provider)}</span><p>${esc(skill.description || "")}</p></div>
+        <div class="pick-main"><strong>${esc(skill.name)}</strong><span class="server-client">${esc(skill.provider)}</span><p>${esc(skill.description || "")}</p>${skill.usable ? chatgptSwitch(baseName(skill.path), skill.chatgpt) : ""}</div>
         ${skill.already_installed ? `<span class="pill positive">${T("Installed")}</span>`
           : skill.usable ? "" : `<span class="pill negative" title="${esc(skill.reason || "")}">${T("Not usable")}</span>`}
       </li>`).join("");
@@ -87,6 +89,8 @@ window.cccSkills = function (ctx) {
       <div class="title-row"><div><h1>Skills &amp; MCP</h1><div class="sub">${T("Extra guidance and local tools your AI team can use.")}</div></div>
         <div class="title-actions"><button type="button" class="btn" id="skills-refresh">${T("Refresh")}</button></div></div>
       <div class="settings-stack">
+        ${pageCard("search", "Find and install skills", esc(UI.translate("Search the public skills directory, pick one and install it into Claude Code and Codex on this computer. Use it from the Chat page by typing /name, or in those tools themselves. The AI team's workflow roles cannot run a skill's scripts.")),
+          `${searchHtml()}<h4 class="skill-subhead">${T("Recommended and installed")}</h4>${builtinHtml(builtin)}`)}
         ${pageCard("package", "Skills", esc(UI.translate("A Skill is a written guide (a SKILL.md file) added to every AI role's briefing, such as your team's coding style. Install it once and every project and role can use it.")),
           installed.length ? `<div class="skill-grid wide">${installedRows}</div>` : `<div class="empty">${T("No Skills are installed yet. Pick some from the list below.")}</div>`)}
         ${pageCard("search", "Skills found on this computer", esc(UI.translate("Skills already installed for Claude Code or Codex. Tick the ones to share with every project and role.")),
@@ -96,7 +100,7 @@ window.cccSkills = function (ctx) {
               <button type="button" class="btn small primary" id="skills-install-selected" disabled>${T("Install selected")} (0)</button>
             </div>
             <ul class="server-list pick-list">${discoveredRows}</ul>`
-            : `<div class="empty">${T("No local Skills were found in ~/.claude/skills or ~/.codex/skills.")}</div>`)}
+            : `<div class="empty">${T("No local Skills were found in ~/.claude/skills, ~/.codex/skills or ~/.agents/skills.")}</div>`)}
         ${pageCard("server", "MCP servers", esc(UI.translate("An MCP server is a small local program that gives the AI extra abilities, such as searching a code index. You choose which of its tools the AI may use.")),
           mcpBody, "", { flush: projectId && servers.length > 0 })}
         ${projectId ? pageCard("search", "MCP servers found on this computer", esc(UI.translate("Found in other apps' settings and on your PATH. Install one to check its tools before the AI may use them.")),
@@ -109,6 +113,9 @@ window.cccSkills = function (ctx) {
       </div>`);
 
     document.getElementById("skills-refresh").onclick = render;
+    bindBuiltin(builtin);
+    bindSearch(builtin);
+    bindChatgpt(render);
     const picked = document.getElementById("skills-project");
     if (picked) picked.onchange = () => { chosenProject = picked.value; render(); };
 
@@ -181,6 +188,201 @@ window.cccSkills = function (ctx) {
         });
       };
     });
+  }
+
+  // ---- built-in skills ------------------------------------------------------------------------------
+  // "ChatGPT may have this run by the AI on this computer": one switch per skill, with the tool that runs it.
+  const baseName = (path) => String(path || "").replace(/\/+$/, "").split("/").pop();
+  function chatgptSwitch(name, access) {
+    return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-chatgpt-skill="${esc(name)}" ${access ? "checked" : ""} />
+      <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;
+  }
+
+  function bindChatgpt(render) {
+    document.querySelectorAll("[data-chatgpt-skill]").forEach((box) => {
+      box.onchange = () => {
+        const name = box.dataset.chatgptSkill;
+        if (!box.checked) {
+          api(`/skills/access/${encodeURIComponent(name)}`, { method: "POST", body: { allowed: false } })
+            .then(() => { toast("ChatGPT can no longer have this skill run."); return render(); })
+            .catch((err) => { toast(err.message, true); render(); });
+          return;
+        }
+        box.checked = false;      // it turns on only when the person says yes in the dialog
+        showModal({
+          title: "Let ChatGPT have this skill run?",
+          body: `${name}\n\n${UI.translate("From then on ChatGPT can ask the AI on this computer to run this skill, without asking you each time. The AI runs commands in a project folder that has write access; Claude Code has no sandbox. What it is asked to do is decided by ChatGPT and may come from web pages or documents nobody checked. Each run appears on the Chat page, where you can watch and stop it.")}`,
+          fields: [{ type: "select", label: UI.translate("Which AI runs it"), value: "claude",
+            options: [["claude", "Claude Code"], ["codex", `Codex (${UI.translate("no network")})`]] }],
+          confirmLabel: "Allow",
+          onSubmit: async ([tool]) => {
+            await api(`/skills/access/${encodeURIComponent(name)}`, { method: "POST", body: { allowed: true, tool } });
+            toast("ChatGPT can now have this skill run.");
+            await render();
+          },
+        });
+      };
+    });
+  }
+
+  // What was searched stays while the page is repainted (after an install, or when coming back to it).
+  const found = { query: "", results: null, error: "", busy: false };
+
+  function searchHtml() {
+    return `<form class="skill-search" id="skill-search-form" role="search">
+        <input type="search" id="skill-search-text" maxlength="100" value="${esc(found.query)}" placeholder="${esc(UI.translate("For example: ppt, pdf, code review"))}" aria-label="${esc(UI.translate("Search skills"))}" />
+        <button type="submit" class="btn primary" ${found.busy ? "disabled" : ""}>${T(found.busy ? "Searching…" : "Search")}</button>
+      </form>
+      <p class="hint">${T("The words you type are sent to skills.sh, a public directory. Anyone can publish there, so look at a skill before installing it.")}</p>
+      <div id="skill-search-results">${resultsHtml()}</div>`;
+  }
+
+  function resultsHtml() {
+    if (found.error) return `<p class="builtin-note is-bad">${esc(UI.error(found.error))}</p>`;
+    if (!found.results) return "";
+    if (!found.results.length) return `<div class="empty">${T("No skills matched. Try other words (English works best).")}</div>`;
+    return `<ul class="server-list skill-results">${found.results.map((item, index) => {
+      const have = Object.values(item.installed || {}).some(Boolean);
+      return `<li class="server-row">
+        <span class="server-avatar" aria-hidden="true">${esc(item.name.slice(0, 1).toUpperCase())}</span>
+        <div class="server-main"><strong data-no-i18n>${esc(item.name)}</strong>
+          <span class="server-client" data-no-i18n>${esc(item.repo)}</span>
+          <span class="muted">${esc(UI.translate("{n} installs").replace("{n}", Number(item.installs).toLocaleString()))}</span>
+          <span class="skill-links"><a href="${esc(item.page || `https://github.com/${item.repo}`)}" target="_blank" rel="noreferrer noopener">${T("Read about it")}</a>
+          <a href="https://github.com/${esc(item.repo)}" target="_blank" rel="noreferrer noopener">GitHub</a></span></div>
+        ${have ? `<span class="pill positive">${T("Installed")}</span>` : ""}
+        <button type="button" class="btn small" data-found-install="${index}">${T(have ? "Reinstall" : "Install")}</button>
+      </li>`;
+    }).join("")}</ul>`;
+  }
+
+  function bindSearch(builtin) {
+    const form = document.getElementById("skill-search-form");
+    if (!form) return;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const words = document.getElementById("skill-search-text").value.trim();
+      if (words.length < 2) { toast("Type at least two characters to search.", true); return; }
+      Object.assign(found, { query: words, busy: true, error: "" });
+      form.querySelector("button").disabled = true;
+      try { found.results = (await api(`/skills/search?q=${encodeURIComponent(words)}`)).results; }
+      catch (err) { found.results = null; found.error = err.message; }
+      found.busy = false;
+      await render();
+    };
+    document.querySelectorAll("[data-found-install]").forEach((button) => {
+      button.onclick = () => installFound(builtin, found.results[Number(button.dataset.foundInstall)]);
+    });
+  }
+
+  function installFound(builtin, item) {
+    const tools = Object.entries(builtin.tools);
+    const have = Object.values(item.installed || {}).some(Boolean);
+    const places = { "claude-code": `~/.claude/skills/${item.name}`, codex: `~/.agents/skills/${item.name}` };
+    // A skill on the recommended list is known to need its packages, so they are ticked for it.
+    const listed = builtin.skills.some((skill) => skill.listed && skill.id === item.name && skill.repo === item.repo);
+    showModal({
+      title: "Install this skill?",
+      body: `${item.name}  (github.com/${item.repo})\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")} ${UI.translate("Its instructions are given to an AI that can change files here, so install only what you trust.")}\n\n${tools.map(([tool]) => places[tool]).join("\n")}${have ? `\n\n${UI.translate("A skill of this name is already there. Its copy is kept in ccc-mcp's backups and replaced.")}` : ""}`,
+      fields: [
+        ...tools.map(([, name]) => ({ type: "checkbox", label: name, checked: true })),
+        { type: "checkbox", label: UI.translate("Also install its Python packages, if it has any"), checked: listed,
+          hint: UI.translate("Installing packages runs their installers. They go into their own environment, not your own Python.") },
+      ],
+      confirmLabel: "Install",
+      onSubmit: async (values) => {
+        const chosen = tools.map(([tool]) => tool).filter((_, index) => values[index]);
+        if (!chosen.length) throw new Error(UI.translate("Choose Claude Code, Codex or both first."));
+        await api(`/skills/builtin/${encodeURIComponent(item.name)}/install`, { method: "POST",
+          body: { repo: item.repo, tools: chosen, replace: have, packages: values[tools.length] } });
+        await render();
+      },
+    });
+  }
+
+  function builtinHtml(builtin) {
+    const job = builtin.job || { state: "idle" };
+    const waiting = job.skill && !(builtin.skills || []).some((skill) => skill.id === job.skill) && job.state !== "idle"
+      ? `<div class="builtin-skill"><div class="builtin-head"><strong data-no-i18n>${esc(job.skill)}</strong></div>
+          <p class="builtin-note ${job.state === "failed" ? "is-bad" : ""}">${job.state === "failed" ? `${T("Not installed:")} <span data-no-i18n>${esc(job.error || "")}</span>` : T("Installing…")}</p>
+          ${job.log?.length ? `<pre class="builtin-log mono" data-no-i18n>${esc(job.log.slice(-12).join("\n"))}</pre>` : ""}</div>` : "";
+    return waiting + (builtin.skills || []).map((skill) => {
+      const tools = Object.entries(builtin.tools);
+      const mine = job.skill === skill.id ? job : null;
+      const running = job.state === "running";
+      const how = skill.method === "npx"
+        ? UI.translate("Installed with the npx skills command.")
+        : UI.translate("This computer's Node ({node}) is older than {needed}, so ccc-mcp downloads the skill from GitHub itself and puts it in the same places.").replace("{node}", builtin.node || UI.translate("not found")).replace("{needed}", builtin.needed_node);
+      const packages = !skill.needs_python ? "" : skill.python ? UI.translate("Python packages: ready.") : UI.translate("Its Python packages are installed into their own environment; your own Python is not changed.");
+      const result = mine && mine.state === "done"
+        ? mine.result?.packages === false
+          ? `<p class="builtin-note is-bad">${esc(UI.translate("The skill was installed, but its Python packages were not:"))} <span data-no-i18n>${esc(mine.result.packages_error || "")}</span></p>`
+          : `<p class="builtin-note is-good">${T("Installed. Open the Chat page and type /{name}.".replace("{name}", skill.id))}</p>`
+        : mine && mine.state === "failed" ? `<p class="builtin-note is-bad">${T("Not installed:")} <span data-no-i18n>${esc(mine.error || "")}</span></p>` : "";
+      return `<div class="builtin-skill" data-builtin="${esc(skill.id)}">
+        <div class="builtin-head"><strong data-no-i18n>${esc(skill.name)}</strong><span class="skill-id mono">${esc(skill.id)}</span></div>
+        ${skill.summary ? `<p>${T(skill.summary)}</p>` : ""}
+        <p class="muted">${T("From")} <a href="https://github.com/${esc(skill.repo)}" target="_blank" rel="noreferrer noopener" data-no-i18n>github.com/${esc(skill.repo)}</a>${skill.license ? ` · ${T("License")} ${T(skill.license)}` : ""}</p>
+        <p class="muted" data-no-i18n>${esc(how)} ${esc(packages)}</p>
+        <div class="builtin-tools">${tools.map(([tool, name]) => `<label class="checkbox-row"><input type="checkbox" data-builtin-tool="${esc(tool)}" ${skill.installed[tool] ? "" : "checked"} ${running ? "disabled" : ""}/><span data-no-i18n>${esc(name)}</span> ${skill.installed[tool] ? `<span class="pill positive">${T("Installed")}</span>` : ""}</label>`).join("")}</div>
+        ${Object.values(skill.installed).some(Boolean) ? chatgptSwitch(skill.id, builtin.access?.[skill.id]) : ""}
+        <div class="builtin-actions"><button type="button" class="btn small primary" data-builtin-install ${running ? "disabled" : ""}>${T(running && mine ? "Installing…" : Object.values(skill.installed).some(Boolean) ? "Install or reinstall" : "Install")}</button>
+          ${Object.values(skill.installed).some(Boolean) ? `<button type="button" class="btn small danger" data-builtin-remove ${running ? "disabled" : ""}>${T("Remove")}</button>` : ""}</div>
+        ${result}
+        ${mine && mine.state !== "done" && mine.log?.length ? `<pre class="builtin-log mono" data-no-i18n>${esc(mine.log.slice(-12).join("\n"))}</pre>` : ""}
+      </div>`;
+    }).join("");
+  }
+
+  function bindBuiltin(builtin) {
+    const picked = (box) => [...box.querySelectorAll("[data-builtin-tool]:checked")].map((input) => input.dataset.builtinTool);
+    document.querySelectorAll("[data-builtin]").forEach((box) => {
+      const skill = builtin.skills.find((item) => item.id === box.dataset.builtin);
+      const install = box.querySelector("[data-builtin-install]");
+      if (install) install.onclick = () => {
+        const tools = picked(box);
+        if (!tools.length) { toast("Choose Claude Code, Codex or both first.", true); return; }
+        const replace = tools.some((tool) => skill.installed[tool]);
+        const steps = tools.map((tool) => skill.plan[tool]).concat(skill.needs_python ? [`pip install -r requirements.txt → ${skill.env_dir}`] : []);
+        showModal({
+          title: "Install this skill?",
+          body: `${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")}\n\n${steps.join("\n")}${replace ? `\n\n${UI.translate("The copy already there is kept in ccc-mcp's backups and replaced.")}` : ""}`,
+          confirmLabel: "Install",
+          onSubmit: async () => {
+            await api(`/skills/builtin/${encodeURIComponent(skill.id)}/install`, { method: "POST", body: { repo: skill.repo, tools, replace } });
+            await render();
+          },
+        });
+      };
+      const remove = box.querySelector("[data-builtin-remove]");
+      if (remove) remove.onclick = () => {
+        const tools = Object.keys(builtin.tools).filter((tool) => skill.installed[tool]);
+        showModal({
+          title: "Remove this skill?", danger: true,
+          body: `${UI.translate("It is taken out of Claude Code and Codex. The files are moved to ccc-mcp's backups, not deleted.")}\n\n${tools.map((tool) => skill.paths[tool]).join("\n")}`,
+          confirmLabel: "Remove",
+          onSubmit: async () => {
+            await api(`/skills/builtin/${encodeURIComponent(skill.id)}/remove`, { method: "POST", body: { tools } });
+            toast("Skill removed.");
+            await render();
+          },
+        });
+      };
+    });
+    // While something installs, look again every two seconds and repaint when it moves on.
+    if (builtin.job?.state === "running") {
+      const gen = getGen();
+      setTimeout(async function watch() {
+        if (stale(gen) || !document.querySelector("[data-builtin]")) return;
+        let latest;
+        try { latest = await api("/skills/builtin"); } catch (_) { setTimeout(watch, 2000); return; }
+        if (stale(gen)) return;
+        if (latest.job.state !== "running") { await render(); return; }
+        const log = document.querySelector(".builtin-log");
+        if (log) log.textContent = latest.job.log.slice(-12).join("\n");
+        setTimeout(watch, 2000);
+      }, 2000);
+    }
   }
 
   // ---- install and try an MCP server ---------------------------------------------------------------

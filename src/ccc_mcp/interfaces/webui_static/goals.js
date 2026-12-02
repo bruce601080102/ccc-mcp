@@ -348,7 +348,8 @@ window.cccGoals = function (ctx) {
       ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Claude Code limits appear after a message on the Chat page." : "No limit figures yet.")}</div>`).join("");
     const spent = data.spent;
     const total = spent?.steps ? `<p data-no-i18n>${esc(fill("This goal so far: {input} read ({cached} from cache), {output} written, in {steps} AI steps.", {
-      input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>` : "";
+      input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>`
+      : spent?.without ? `<p class="muted" data-no-i18n>${esc(fill("The {n} AI steps so far reported no token figures (ChatGPT steps never do).", { n: spent.without }))}</p>` : "";
     return limits || total ? `<h3>${T("Usage and limits")}</h3>${total}${limits}` : "";
   }
 
@@ -607,7 +608,8 @@ window.cccGoals = function (ctx) {
       tone = "working";
       title = run.status === "VERIFYING" ? "Testing the whole project" : "Working on your goal";
       text = "Nothing for you to do. This page updates by itself.";
-      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>`;
+      const workingTask = (run.phases || []).find((phase) => phase.working && phase.task_id)?.task_id;
+      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>${workingTask ? window.cccAlive.html(goal.project_id, workingTask, UI, esc) : ""}`;
       since = run.current?.working?.created || run.verifications.at(-1)?.started || run.updated;
       if (run.stalled) {
         // It is not working, whatever its status says: no process is on it. Say that, and offer the way on.
@@ -654,6 +656,17 @@ window.cccGoals = function (ctx) {
         extra = `<p class="goal-inline-error" role="alert">${T(FAILURE[last.failure_kind] || FAILURE.ERROR)} ${last.error ? esc(UI.error(last.error)) : ""}</p>`;
         buttons = [button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), true)];
         steps = 0;
+      } else if (run.detail?.sign_in) {
+        // The step did not run because the tool's sign-in is gone. Nothing was judged and nothing is lost.
+        const tool = run.detail.sign_in, name = window.cccSignIn.name(tool);
+        title = UI.translate("{tool} needs you to sign in again").replace("{tool}", name);
+        text = UI.translate("A step did not run because {tool} could not sign in. Nothing is wrong with your request or your code.").replace("{tool}", name);
+        extra = `<p class="muted">${T("Only the step that did not run is done again. Files already changed stay as they are.")}</p>${window.cccSignIn.box(tool, UI, esc)}`;
+        buttons = [
+          window.cccSignIn.only(tool, "out", `<a class="btn primary" href="#/settings">${esc(UI.translate("Go to sign in"))}</a>`),
+          window.cccSignIn.only(tool, "in", button("Do the step again", via('[data-grun-act="resume"]'), true)),
+        ];
+        shown = 2;
       } else if (run.reason === "PHASE_CHECKPOINT") {
         const d = run.detail || {};
         title = UI.translate("Stage “{title}” is done").replace("{title}", d.phase_title || d.phase_id);
@@ -886,7 +899,7 @@ window.cccGoals = function (ctx) {
     }
     // Passing the current problems is offered on the card itself, not only beside it. It does what "test and
     // review what is done" did and keeps the problems on the list, so it takes that button's place.
-    if (run.can_defer?.ok && !live) {
+    if (run.can_defer?.ok && !live && !run.detail?.sign_in) {
       const asIs = buttons.findIndex((item) => item.includes('data-grun-act="take-as-is"'));
       const main = asIs >= 0 && buttons[asIs].includes('class="btn primary"');
       const pass = `<button class="btn ${main ? "primary" : "quiet"}" type="button" data-solve-defer${disabled}>${esc(UI.translate("Pass these problems and go on ({n})").replace("{n}", run.can_defer.count))}</button>`;
@@ -1482,6 +1495,8 @@ window.cccGoals = function (ctx) {
           navTo(`/p/${encodeURIComponent(project)}/tasks`);
         };
       });
+      window.cccSignIn.watch(api);
+      window.cccAlive.watch(api, UI, esc);
       sheet.querySelectorAll("[data-next-nav]").forEach((button) => {
         button.onclick = () => navTo(`/p/${encodeURIComponent(project)}/${button.dataset.nextNav}`);
       });

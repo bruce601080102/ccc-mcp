@@ -78,3 +78,5 @@ CLI 設定的是同一組值：`config role`、`config workflow`、`config workf
 - 角色 ID 由名稱產生（例如 `u-reviewer-one`），可讀但不能編輯。
 
 回到[文件目錄](README.md)。English: [14. The AI team, your own workflows and your own roles](../en/14-ai-team-and-roles.md).
+
+**任務沿用開始時的工具。** 每個步驟用哪個工具在任務開始時就存下來，所以改團隊設定只影響新的工作。任務頁會列出這個任務每個角色用的工具，**更換 AI 工具**可以把其中一個角色改成 ChatGPT、Codex 或 Claude Code。該角色正在做的步驟可以停掉用新工具重做（已改的檔案會留著），或讓它做完。只有你能在控制台操作。目標的階段請改用目標頁的**更換 AI 工具**。

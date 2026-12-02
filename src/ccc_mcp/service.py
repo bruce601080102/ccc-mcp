@@ -11,11 +11,14 @@ from .core.directedit import DirectEditHub
 from .core.flow_engine import FlowHub
 from .core.goal_orchestrator import GoalRunHub
 from .core.goals import GoalHub
+from .core.harness import HarnessHub
+from .core.liveness import LivenessHub
 from .core.phase_runner import PhaseHub
 from .core.plain import PlainHub
 from .core.project_bundle import ProjectBundleHub
 from .core.role_bundle import RoleBundleHub
 from .core.runtime_auto import RuntimeAutoHub
+from .core.skill_access import SkillAccessHub
 from .core.tasks import TaskHub
 from .core.work import WorkHub
 from .core.workspace import WorkspaceHub
@@ -25,7 +28,7 @@ from .infra.config import bridge_home
 class CCCMCP(
     ConfigurationHub, WorkspaceHub, DirectEditHub, ProjectAccessHub, ContextHub, TaskHub,
     FlowHub, ProjectBundleHub, CustomRoleHub, RoleBundleHub, GoalHub, PhaseHub, GoalRunHub, WorkHub, RuntimeAutoHub,
-    ChatHub, PlainHub,
+    ChatHub, PlainHub, LivenessHub, HarnessHub, SkillAccessHub,
 ):
     """The same application service is used by CLI, MCP and independent workers."""
 

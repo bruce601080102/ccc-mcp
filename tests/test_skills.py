@@ -81,7 +81,7 @@ def test_install_rejects_nonexistent_path(tmp_path):
 
 def test_install_from_url_single_md_file(tmp_path, monkeypatch):
     content = b"---\nname: url-skill\ndescription: From a URL.\n---\nBody.\n"
-    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None: FakeResponse(content))
+    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None, context=None: FakeResponse(content))
 
     result = skills.install_skill(tmp_path / "home", "https://example.invalid/url-skill.md")
 
@@ -96,7 +96,7 @@ def test_install_from_url_zip_archive(tmp_path, monkeypatch):
             "my-pack/helper.sh": "echo hi\n",
         }
     )
-    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None: FakeResponse(archive))
+    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None, context=None: FakeResponse(archive))
 
     result = skills.install_skill(tmp_path / "home", "https://example.invalid/pack.zip")
 
@@ -112,7 +112,7 @@ def test_install_from_url_zip_rejects_path_traversal(tmp_path, monkeypatch):
             "../../evil.txt": "pwned",
         }
     )
-    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None: FakeResponse(archive))
+    monkeypatch.setattr(skills.urllib.request, "urlopen", lambda url, timeout=None, context=None: FakeResponse(archive))
 
     with pytest.raises(BridgeError):
         skills.install_skill(tmp_path / "home", "https://example.invalid/evil.zip")

@@ -18,7 +18,7 @@ from ..adapters.storage import artifact, decode, event, now, reads
 from ..infra.config import metadata_name, setting_env
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import canonical, digest, redact, reject_secrets
-from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER
+from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool
 from .approval import local_identity
 from .context import identifier
 from .flows import GATE_ROLES
@@ -47,11 +47,13 @@ from .roles import (
     RUNNING_STATE,
     writes_files,
 )
+from .titles import short_title
 
 # Seconds a QUEUED execution may go without a visible lock after its worker was spawned
 # before it counts as an orphan. Measured on macOS (30 warm spawns, spawn -> RUNNING):
 # median 0.29 s, max 0.39 s. Re-measure on each platform before changing it.
 ORPHAN_GRACE_SECONDS = 5
+TASK_TITLE_MAX = 80
 # The console acts by itself on a step whose process is gone only after this long, and only on one that was
 # started recently: an old leftover must not start an AI call out of nowhere.
 DEAD_WORKER_SECONDS = 60
@@ -598,6 +600,44 @@ class TaskHub:
             raise BridgeError("Task not found")
         return decode(row, "acceptance")
 
+    @staticmethod
+    def _clean_title(title):
+        """One line, short enough for a list: what a commit subject is."""
+        if not isinstance(title, str):
+            raise BridgeError("Title must be text")
+        line = " ".join(title.split())
+        if not line:
+            raise BridgeError("Title is required")
+        if len(line) > TASK_TITLE_MAX:
+            line = line[: TASK_TITLE_MAX - 1].rstrip() + "…"
+        reject_secrets(line)
+        return line
+
+    @staticmethod
+    def _save_task_title(conn, project_id, task_id, title, source):
+        conn.execute(
+            "INSERT INTO task_titles(project_id,task_id,title,source,updated) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(project_id,task_id) DO UPDATE SET title=excluded.title,source=excluded.source,"
+            "updated=excluded.updated", (project_id, task_id, title, source, now()))
+
+    def task_titles(self, project_id):
+        return {row["task_id"]: row["title"] for row in self.store.all(
+            "SELECT task_id,title FROM task_titles WHERE project_id=?", (project_id,))}
+
+    def task_title(self, project_id, task):
+        """The saved name of a task, or one taken from its requirement (tasks from before names were kept)."""
+        row = self.store.one(
+            "SELECT title FROM task_titles WHERE project_id=? AND task_id=?", (project_id, task["id"]))
+        return row["title"] if row else short_title(task.get("requirement"))
+
+    def rename_task(self, project_id, task_id, title):
+        """Change the name a task is listed under. The requirement and the history stay as written."""
+        task = self.task(project_id, task_id)
+        line = self._clean_title(title)
+        with self.lock(project_id), self.store.transaction() as conn:
+            self._save_task_title(conn, project_id, task["id"], line, "user")
+        return {"task_id": task["id"], "title": line}
+
     @reads
     def list_tasks(self, project_id):
         self.project(project_id)
@@ -716,9 +756,10 @@ class TaskHub:
 
     def create_task(
         self, project_id, requirement, acceptance=None, task_id=None, workflow=None, *,
-        frozen_workflow=None, phase_workflow=False,
+        frozen_workflow=None, phase_workflow=False, title=None,
     ):
         reject_secrets([requirement, acceptance])
+        given = self._clean_title(title) if title and str(title).strip() else None
         if not requirement.strip():
             raise BridgeError("Requirement is required")
         with self.lock(project_id):
@@ -794,6 +835,9 @@ class TaskHub:
                         (task_id, project_id, requirement, canonical(acceptance), "CREATED", now()),
                     )
                     event(conn, project_id, task_id, None, "CREATED", "PM created requirement")
+                # A new work round is a new thing being done, so it gets a new name.
+                self._save_task_title(conn, project_id, task_id, given or short_title(requirement),
+                                      "given" if given else "derived")
                 if continuous:
                     self._pin_task_flow(conn, project_id, task_id, choice, frozen_workflow)
                 immutable = (
@@ -825,14 +869,14 @@ class TaskHub:
 
     def start_project_request(
         self, project_id, requirement, acceptance=None, adapter="real", fake_scenario="success",
-        workflow=None,
+        workflow=None, title=None,
     ):
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
             raise PermissionDenied(
                 f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
             )
-        task = self.create_task(project_id, requirement, acceptance, workflow=workflow)
+        task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title)
         self._require_task_runnable(project_id, task["id"])
         if self._task_flow(project_id, task["id"]):
             first = self._flow_start(project_id, task, adapter, fake_scenario)
@@ -2099,11 +2143,16 @@ class TaskHub:
     def get_task_status(self, project_id, task_id):
         with self._status_read_scope(project_id):
             task = self.task(project_id, task_id)
+            task["title"] = self.task_title(project_id, task)
             task["executions"] = self.store.all(
-                "SELECT id,status,role,role_ref,role_snapshot,step_id,error,worktree "
+                "SELECT id,status,agent,adapter,role,role_ref,role_snapshot,step_id,error,worktree "
                 "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created",
                 (project_id, task_id),
             )
+            for row in task["executions"]:
+                # A step that did not run because its tool's sign-in is gone: the page says so and how to go on.
+                if row["status"] == "FAILED":
+                    row["sign_in"] = sign_in_tool(row["error"], row["agent"])
             labels = self.role_labels(
                 project_id, [row["role_snapshot"] for row in task["executions"]]
             )
@@ -2537,11 +2586,15 @@ class TaskHub:
                     f"{pending['role']} 關卡需要 PM 決定：{pending['reason']}（問題：{points}）。"
                     "本專案設定為 ask-user：這需要真人使用者決定，不可自行判斷——請把問題呈現給使用者，"
                     "等使用者實際回覆後，才呼叫 resolve_flow_gate。"
+                    "若這個連線沒有提供 resolve_flow_gate：不要說已經處理，請使用者到 ccc-mcp 控制台打開這個任務，"
+                    "按「退回再修一次」、「照現況接受並繼續」或「停止任務」。"
                     if zh
                     else f"The {pending['role']} gate needs a PM decision: {pending['reason']} "
                     f"(findings: {points}). This project is configured ask-user: this needs the real "
                     "human user's decision, do not decide it yourself. Put it to the user in chat and "
-                    "call resolve_flow_gate only after they actually reply."
+                    "call resolve_flow_gate only after they actually reply. If this connection does not offer "
+                    "resolve_flow_gate, do not say it is handled: tell the user to open the task in the ccc-mcp "
+                    "console and press Send back to fix once more, Accept as it is and continue, or Stop task."
                 )
         elif waiting_on == "PM_REFINEMENT":
             result["next_action"] = self.context_sync_status(project_id)["workflow"]

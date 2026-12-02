@@ -30,3 +30,7 @@ A chat may report a put-off problem as handled. That is its report; nothing veri
 ## Usage and limits
 
 Under each reply the page shows what it used: tokens read (and how many came from cache), tokens written, and how much room the conversation has left. Above the conversation it shows the limits of the chosen tool as the tool itself last reported them, with the time of the figure. Codex gives the share left of its 5-hour and weekly windows and when each resets; the figure comes from Codex's own session records, so use of Codex outside ccc-mcp counts. Claude Code reports only whether it can be used and when the window resets, and only after a chat message. Neither tool says how many tokens a plan has left. Nothing is asked of a provider to show this.
+
+## Attaching files
+
+The 📎 button next to the message box attaches files; you can also drop them on the box or paste a picture. Up to 10 files per message, 25 MB each. They are copies kept in the ccc-mcp home (`chat-files/`), **not** in your project folder, so they do not appear in Git. The message tells the AI where they are and that they are to be read, not run; Claude Code is allowed to read that folder, and Codex also gets pictures as pictures. Programs (`.exe`, `.app`, `.bat` and the like) are refused, and a file with no message of its own is sent with a short note. Files added but never sent are removed after a day, and deleting the chat deletes its copies. What you attach is sent to Codex or Claude Code like the rest of your message, so attach only what you are willing to share with them.

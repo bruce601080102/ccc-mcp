@@ -834,6 +834,9 @@ class CustomRoleHub:
                 "index": index, "role": step["role"], "role_ref": step.get("role_ref"),
                 "step_id": step.get("step_id"), "name": label.get("name"),
                 "avatar": label.get("avatar"), "version": label.get("version"),
+                # The tool this task's step was started with: a later change of the team does not move it.
+                "provider": step.get("provider_override")
+                or (step.get("runtime_override") or step.get("runtime") or {}).get("provider"),
             })
         return details
 
