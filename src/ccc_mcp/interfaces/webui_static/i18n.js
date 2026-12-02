@@ -1880,6 +1880,7 @@
     "Starting only writes the request down. You approve the plan before anything changes your files.": "開始只會記下需求。在你核准計畫之前，不會改動任何檔案。",
     "Waiting for ChatGPT: {role}": "等你回 ChatGPT 繼續：{role}",
     "Did not finish": "沒有完成",
+    "Show every project": "看所有專案的",
     "steps": "個步驟",
     "files changed": "個檔案有改動",
     "Watch it": "看進度",

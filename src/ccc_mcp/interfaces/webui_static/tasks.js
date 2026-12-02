@@ -208,7 +208,7 @@ window.cccTasks = function (ctx) {
       : `<span data-no-i18n>${esc(project)}</span>`;
     layout(`
       <div class="title-row"><div><h1>${T("Tasks")}</h1><div class="sub">${picker}</div></div>
-        <a class="btn" id="open-backlog" href="#/backlog">${T("Problems to be solved later")}<span id="backlog-count"></span></a></div>
+        <a class="btn" id="open-backlog" href="#/backlog/${esc(encodeURIComponent(project))}">${T("Problems to be solved later")}<span id="backlog-count"></span></a></div>
       <section class="work-intro" aria-labelledby="work-intro-title">
         <h2 id="work-intro-title">${T("What is this page for?")}</h2>
         <p>${T("Hand over a piece of work that takes several steps: a feature, a bug fix or a specification. A team of AI roles plans it, does it, tests it on your computer and asks you to confirm after each stage.")}</p>
@@ -238,7 +238,8 @@ window.cccTasks = function (ctx) {
     // How many are waiting; the page works without it.
     api("/deferred-issues").then((items) => {
       const count = document.getElementById("backlog-count");
-      const waiting = items.filter((item) => item.state === "waiting").length;
+      // only this project's: the list underneath is shared by every project, each has its own
+      const waiting = items.filter((item) => item.project_id === project && item.state === "waiting").length;
       if (count && !stale(gen) && waiting) count.textContent = ` (${waiting})`;
     }).catch(() => {});
     const list = document.getElementById("work-list");

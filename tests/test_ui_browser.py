@@ -2519,3 +2519,46 @@ def test_the_chat_page_offers_thinking_levels_for_a_model_that_lists_none_of_its
         assert page.eval("return [...document.getElementById('chat-effort').options].map((o) => o.value);") == ["", "low", "high", "max"]
     finally:
         page.close()
+
+
+def test_the_problems_count_and_page_belong_to_the_project_they_were_opened_from(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    # two projects: only "demo" has something put off
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    (other / "a.py").write_text("x = 1\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "i"]):
+        subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+    bg.register_project(other, "elsewhere", "x")
+    bg.authorize_project_web("demo", "demo")
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command("demo", command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal("demo", "Put off")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run("demo", gid, spawn=False)
+    drive_goal(bg, run["id"])
+    bg.defer_goal_issues("demo", run["id"])
+    page = open_page(env, "#/p/elsewhere/tasks")
+    try:
+        page.wait_for("document.getElementById('open-backlog')", 30)
+        time.sleep(1.5)
+        assert page.eval("return document.getElementById('backlog-count').textContent.trim();") == ""      # nothing of its own
+        page.eval("location.hash = '#/p/demo/tasks'; return 1;")
+        page.wait_for("/\\(\\d+\\)/.test(document.getElementById('backlog-count')?.textContent || '')", 30)
+        assert page.eval("return document.getElementById('open-backlog').getAttribute('href');") == "#/backlog/demo"
+        page.eval("document.getElementById('open-backlog').click(); return 1;")
+        page.wait_for("document.querySelector(\".backlog[data-project='demo']\")", 30)
+        assert page.eval("return [...document.querySelectorAll('.backlog')].map((s) => s.dataset.project);") == ["demo"]
+        # the other project's own link leads to an empty page, not to demo's problems
+        page.eval("location.hash = '#/backlog/elsewhere'; return 1;")
+        page.wait_for("document.querySelector('.empty')", 30)
+        assert page.eval("return document.querySelectorAll('.backlog').length;") == 0
+    finally:
+        bg.cancel_goal_run("demo", run["id"])
+        page.close()

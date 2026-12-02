@@ -517,7 +517,7 @@ window.cccGoals = function (ctx) {
     const more = (defer.ok && !goal.live_run
       ? `<button type="button" class="btn" data-solve-defer>${esc(UI.translate("Pass the current problems for now ({n})").replace("{n}", defer.count))}</button>`
       : defer.reason ? `<p class="muted">${T(defer.reason)}</p>` : "")
-      + `<p><a href="#/backlog">${T("Problems to be solved later")}</a></p>`;
+      + `<p><a href="#/backlog/${encodeURIComponent(goal.project_id)}">${T("Problems to be solved later")}</a></p>`;
     return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
       <h3 id="goal-issues-title">${esc(UI.translate("Open issues ({n})").replace("{n}", issues.length))}</h3>
       <p class="muted">${T("The higher the number, the more urgent (4 is the highest).")}</p>
@@ -530,8 +530,10 @@ window.cccGoals = function (ctx) {
   async function renderBacklog() {
     const gen = getGen();
     layout(loadingView());
+    const only = parseRoute().project;      // opened from a project's Tasks page: show that project's problems only
+    const fetchItems = async () => (await api("/deferred-issues")).filter((item) => !only || item.project_id === only);
     let items;
-    try { items = await api("/deferred-issues"); } catch (err) { if (!stale(gen)) errorView(err); return; }
+    try { items = await fetchItems(); } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     const key = (project) => `backlog:${project}`;
     const projects = () => [...new Set(items.map((item) => item.project_id))];
@@ -541,7 +543,8 @@ window.cccGoals = function (ctx) {
       <ul class="goal-issue-list">${items.map((item) => `<li class="${issueClass(item)}">${issueHead(item)}${issueBody(null, item)}
         <p><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(item.solver)}">${T("Open the task")} <span class="mono">${esc(item.solver)}</span></a></p></li>`).join("")}</ul></details>` : "";
     const html = () => `<div class="title-row"><div><h1>${T("Problems to be solved later")}</h1>
-        <div class="sub">${T("What you passed for now is kept here. Drag the ones you want into the box and send them: they become a new task, which you approve before anything runs.")}</div></div></div>
+        <div class="sub">${T("What you passed for now is kept here. Drag the ones you want into the box and send them: they become a new task, which you approve before anything runs.")}</div>
+        ${only ? `<div class="sub"><span class="mono" data-no-i18n>${esc(only)}</span> · <a href="#/backlog">${T("Show every project")}</a></div>` : ""}</div></div>
       ${items.length ? projects().map((project) => {
         const waiting = of(project, true), done = of(project, false);
         return `<section class="backlog" data-key="backlog-${esc(project)}" data-project="${esc(project)}">
@@ -554,7 +557,7 @@ window.cccGoals = function (ctx) {
         </section>`;
       }).join("") : `<div class="empty">${T("Nothing has been put off.")}</div>`}`;
     let painted = false;
-    const reload = async () => { try { items = await api("/deferred-issues"); } catch (err) { toast(err.message, true); } if (!stale(gen)) draw(); };
+    const reload = async () => { try { items = await fetchItems(); } catch (err) { toast(err.message, true); } if (!stale(gen)) draw(); };
     const draw = () => {
       if (painted) morphContent(html()); else { layout(html()); painted = true; }
       document.querySelectorAll(".backlog[data-project]").forEach((root) => {

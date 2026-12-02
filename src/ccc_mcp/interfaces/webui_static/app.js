@@ -253,7 +253,7 @@
     if (parts[0] === "chat") return { view: "chat-home" };
     if (parts[0] === "tasks") return { view: "tasks-home" };
     if (parts[0] === "skills") return { view: "skills" };
-    if (parts[0] === "backlog") return { view: "backlog" };
+    if (parts[0] === "backlog") return { view: "backlog", project: parts[1] ? decodeURIComponent(parts[1]) : undefined };
     if (parts[0] === "settings" || parts[0] === "connect") return { view: "settings" };
     return { view: "projects" };
   }
