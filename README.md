@@ -38,19 +38,19 @@ ccc-mcp ui
 
 ## At a glance
 
-| Capability | What it gives you | Status |
-| --- | --- | --- |
-| [Structured shared Context](#structured-shared-context) | Versioned Context, Approved Plans with hashes, and a handoff package that labels every fact by source | In 0.5.0 |
-| [AI specialist team](#an-ai-team-that-sharpens-the-requirement) | 19 roles, 7 built-in workflows, your own workflows and roles, Meeting Mode, review gates | In 0.5.0 (Meeting Mode is opt-in); an 8th workflow, the specification team, in the next release |
-| [Meeting-room view](#the-meeting-room) | Each role's messages, the running history, the current blocker, and controls to pause, stop, correct or redo | In 0.5.0 |
-| [Host evidence and strict review](#host-evidence-and-strict-review) | Host-run tests, Git diff, evidence-based review gates | In 0.5.0 |
-| [Hand-over across chats and agents](#hand-over-across-chats-and-agents) | New ChatGPT chat, continuation prompt, quota fallback | In 0.5.0 |
-| [Goals](#goals-one-request-many-verified-phases) | Plan, approve, then run several phases in dependency order with host tests and a bounded repair loop | In 0.5.0 |
-| [Ask ChatGPT, track it in one place](#web-console) | Start work from ChatGPT (`start_goal`, `get_work_overview`, ...), grouped Goals and tasks, approval and live status in one Tasks page | In 0.5.0 |
-| [When a stage stops](#when-a-stage-stops) | Test failures repaired without asking, problems as cards, change the AI tool mid-run, plain-words explanations | Next release |
-| [Chat](#chat-ask-codex-or-claude-code-directly) | Talk to Codex or Claude Code in the project folder and see what each reply used | Next release |
-| [Your own harness, portable](#your-own-harness-portable) | Export what you installed and how your team is set up, and import it on another computer | Next release |
-| [Skills and local MCP servers](#skills-and-local-mcp-servers) | Skills in 0.5.0; a console page for them, and local MCP servers for your agents | Next release (MCP and the page) |
+| Capability | What it gives you |
+| --- | --- |
+| [Structured shared Context](#structured-shared-context) | Versioned Context, Approved Plans with hashes, and a handoff package that labels every fact by source |
+| [AI specialist team](#an-ai-team-that-sharpens-the-requirement) | 19 roles, 7 built-in workflows, your own workflows and roles, Meeting Mode, review gates |
+| [Meeting-room view](#the-meeting-room) | Each role's messages, the running history, the current blocker, and controls to pause, stop, correct or redo |
+| [Host evidence and strict review](#host-evidence-and-strict-review) | Host-run tests, Git diff, evidence-based review gates |
+| [Hand-over across chats and agents](#hand-over-across-chats-and-agents) | New ChatGPT chat, continuation prompt, quota fallback |
+| [Goals](#goals-one-request-many-verified-phases) | Plan, approve, then run several phases in dependency order with host tests and a bounded repair loop |
+| [Ask ChatGPT, track it in one place](#web-console) | Start work from ChatGPT (`start_goal`, `get_work_overview`, ...), grouped Goals and tasks, approval and live status in one Tasks page |
+| [When a stage stops](#when-a-stage-stops) | Test failures repaired without asking, problems as cards, change the AI tool mid-run, plain-words explanations |
+| [Chat](#chat-ask-codex-or-claude-code-directly) | Talk to Codex or Claude Code in the project folder and see what each reply used |
+| [Your own harness, portable](#your-own-harness-portable) | Export what you installed and how your team is set up, and import it on another computer |
+| [Skills and local MCP servers](#skills-and-local-mcp-servers) | Skills in 0.5.0; a console page for them, and local MCP servers for your agents |
 
 ## Quick start
 
@@ -209,7 +209,7 @@ For work that needs more than one step, ChatGPT starts a **Goal** instead of a s
 
 - **One button says what to do.** The card highlights the usual next step, folds the other choices away, and explains each.
 - **Failing tests are repaired without asking.** The team fixes faulty code, and corrects a test that is itself wrong. It may not delete a test or weaken a check merely to pass, and test configuration and CI files stay protected. Because nothing stops to ask, a stage that then passes lists the changed test files on a card for you to check.
-- **Problems are cards.** Let the AI solve each one or write how, then send them together. You can also pass the current problems for now and keep them under **Problems to be solved later**; this never passes a failed host test. A reviewer's finding that cannot be fixed or checked on this machine does not hold the stage, and is still shown to you.
+- **Problems are cards.** Let the AI solve each one or write how, then send them together. You can also pass the current problems for now and keep them under **Problems to be solved later**, which the Tasks page opens for that project only (its button shows that project's count); this never passes a failed host test. A reviewer's finding that cannot be fixed or checked on this machine does not hold the stage, and is still shown to you.
 - **Change the AI tool at any time.** Move roles between ChatGPT, Codex and Claude Code, or switch a ChatGPT-assisted run to full auto. A step already running finishes with the old tool.
 - **Plain words.** The page can ask your AI tool, in one extra read-only call, to explain the stop for a non-programmer. The original stays below, and nothing is decided from the rewrite.
 - **A stage too big to finish** is redrafted as 2 to 5 small stages. Nothing continues until you approve the draft.
@@ -326,12 +326,12 @@ One recorded run on a small Python project, `continuity-session-test`. Both AI s
 ccc-mcp ui
 ```
 
-The console runs in the same process as the CLI and MCP server, with no separate frontend to build and no Node.js needed. It binds `127.0.0.1` only, prints its address and opens your browser. Use `--port` to pin a port, or `--no-browser` to skip opening one. It reads the same `--home` database as the CLI and MCP server.
+The console has a frosted-glass look in light and dark themes: real background blur, an edge light on every card and a slowly drifting ambient background. It stays plain when your system asks for reduced motion or reduced transparency, and when the browser cannot blur. The console runs in the same process as the CLI and MCP server, with no separate frontend to build and no Node.js needed. It binds `127.0.0.1` only, prints its address and opens your browser. Use `--port` to pin a port, or `--no-browser` to skip opening one. It reads the same `--home` database as the CLI and MCP server.
 
 | Page | What you can do |
 | --- | --- |
 | **Chat** (*Next release*) | Talk to Codex or Claude Code in a project folder; delete chats; see usage and limits. |
-| **Tasks** | Every piece of work in one place. Multi-step work is a group with its steps; one-off tasks stand alone. See who is working, progress, and whether it needs you; open a task for the meeting room, host test evidence and diff. Describe new work here, or just tell ChatGPT. The page updates in place and never reloads. |
+| **Tasks** | Every piece of work in one place. Multi-step work is a group with its steps; one-off tasks stand alone. See who is working, progress, and whether it needs you; open a task for the meeting room, host test evidence and diff. Skills ChatGPT has the AI on your computer run are listed at the top with a clock and the latest step. Describe new work here, or just tell ChatGPT. The page updates in place and never reloads. |
 | **Projects** | Add or create projects, import or export a backup, grant or revoke write access, and set the AI tools, test command and language. |
 | **Skills & MCP** (*Next release*) | Install and remove skills; install local MCP servers and choose which tools agents may use. |
 | **Settings** | Connect ChatGPT with a Tunnel ID and runtime API key, and install or sign in to the Codex and Claude Code tools. Stored keys are never returned to the browser. |
