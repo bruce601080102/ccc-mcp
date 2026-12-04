@@ -345,7 +345,6 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 .task-composer-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .task-check { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .task-composer .muted { margin: 7px 0 0; font-size: 10px; }
-.task-result-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, .8fr); gap: 16px; }
 .task-result-card { min-width: 0; margin-bottom: 16px; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .continuation-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
 .btn.handoff-choice[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
@@ -370,7 +369,6 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 @media (max-width: 640px) { .handoff-summary > div { grid-template-columns: 1fr; } }
 .task-result-card h2 { margin: 0 0 13px; font-size: 17px; letter-spacing: -.015em; }
 .task-result-card details { margin-top: 12px; }
-.task-result-card .task-diff { max-height: 560px; }
 .provider-switch-card { padding: 10px 0; }
 .provider-switch-card + .provider-switch-card { border-top: 1px solid var(--border); }
 .provider-switch-card p { margin: 4px 0; }
@@ -380,7 +378,6 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 @media (max-width: 760px) {
   .task-workspace-head { display: block; }
   .task-head-actions { justify-content: flex-start; margin-top: 16px; }
-  .task-result-grid { grid-template-columns: 1fr; gap: 0; }
   .conversation-step:not(:last-child)::after { width: 10px; margin: 0 3px; }
   .task-conversation-room { height: max(420px, calc(100dvh - 360px)); }
   .chat-room-bar { padding: 12px 15px; }
@@ -1418,7 +1415,7 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .chat-list a.is-current { background: var(--active); }
 .chat-list li.chat-row { display: flex; align-items: center; gap: 4px; }
 .chat-list li.chat-row > a { flex: 1; min-width: 0; }
-.chat-delete { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted); cursor: pointer; }
+.chat-delete { flex: none; min-width: 44px; height: 32px; padding: 0 8px; font: inherit; font-size: var(--fs-small); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted); cursor: pointer; }
 .chat-delete:hover, .chat-delete:focus-visible { background: var(--hover); color: var(--negative); }
 .chat-main { min-width: 0; }
 .chat-controls { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -1675,7 +1672,7 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
    drawn with a mask, plus inset highlights. Everything is a token below; the classes at the end
    (.glass, .glass-raised, .glass-control, .glass-tint, .glass-edge, [data-tip]) reuse them in new markup.
    Falls back to solid tints without backdrop-filter, with reduced transparency, and stays still with
-   reduced motion. No images are used: the glass is CSS only.
+   reduced motion. The background never moves (see level 0). No images are used: the glass is CSS only.
    ===================================================================================================== */
 :root {
   /* motion: one rhythm, 150-300ms */
@@ -1722,26 +1719,24 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
   --orb-a: rgba(63, 181, 149, .26);  --orb-b: rgba(72, 120, 170, .20);  --orb-c: rgba(92, 168, 122, .17);  --orb-d: rgba(120, 150, 110, .12);
 }
 
-/* ---- level 0: ambient background (low saturation, drifting very slowly, never blocks input) ---- */
+/* ---- level 0: ambient background (low saturation, soft lights, never blocks input). It stands still on purpose:
+   anything moving behind a backdrop-filter makes the browser blur every card again on every frame, which kept a
+   CPU core busy while the page did nothing. Do not animate these layers. ---- */
 body { background: var(--bg-base) fixed; }
-body::before, body::after { content: ""; position: fixed; z-index: -1; pointer-events: none; will-change: transform; }
+body::before, body::after { content: ""; position: fixed; z-index: -1; pointer-events: none; }
 body::before {
   inset: -20%;
   background:
     radial-gradient(34% 30% at 12% 8%, var(--orb-a), transparent 70%),
     radial-gradient(30% 28% at 92% 12%, var(--orb-b), transparent 70%),
     radial-gradient(36% 32% at 74% 106%, var(--orb-c), transparent 70%);
-  animation: orb-a 52s var(--ease-soft) infinite alternate;
 }
 body::after {
   inset: -20%;
   background:
     radial-gradient(26% 24% at 40% 54%, var(--orb-d), transparent 70%),
     radial-gradient(24% 22% at 6% 86%, var(--orb-b), transparent 72%);
-  animation: orb-b 74s var(--ease-soft) infinite alternate;
 }
-@keyframes orb-a { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(-3%, 3.5%, 0) scale(1.08); } }
-@keyframes orb-b { from { transform: translate3d(0, 0, 0) scale(1.05); } to { transform: translate3d(3.5%, -3%, 0) scale(.96); } }
 
 /* ---- level 1: containers. Real backdrop blur, a sheen from top-left, edge light ---- */
 .glass, .settings-card, .panel, .kpi-strip, .work-new, .work-intro, .task-conversation-room, .goal-next,
@@ -1912,7 +1907,6 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 
 /* ---- accessibility and fallbacks ---- */
 @media (prefers-reduced-motion: reduce) {
-  body::before, body::after { animation: none; }
   .content > *, .work-groups > *, .work-singles > *, .pick-list > *, .server-list > *, .chat-bubble, .chat-item .chat-answer, .modal, .toast, .modal-overlay { animation: none; }
   .work-group:hover, .work-single:hover, .glass-hover:hover, .btn:hover, .nav-item:hover, .chat-list a:hover { transform: none; }
   [data-tip]::after { transition: none; }
@@ -1933,3 +1927,86 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
   .glass, .settings-card, .panel, .work-group, .work-single, .modal, .btn { border-color: CanvasText; }
   .glass-edge::after, .settings-card::after, .panel::after, .work-group::after, .work-single::after { display: none; }
 }
+
+/* the safety check's stop: which lines, each readable */
+.task-next.secret-stop { max-height: 42dvh; border-top-color: var(--negative); }
+.secret-matches { margin: 8px 0; padding-left: 18px; font-size: 13px; }
+.secret-matches li { margin-bottom: 6px; overflow-wrap: anywhere; }
+.secret-matches code { display: block; margin-top: 2px; padding: 4px 8px; border-radius: 8px; background: var(--g-field); font-size: 12px; white-space: pre-wrap; }
+.secret-matches strong { display: block; color: var(--negative); }
+.task-next.secret-stop .btn { margin-top: 4px; }
+
+/* ---- projects page: groups as cards or list ------------------------------------------------ */
+.project-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+.view-switch { display: flex; gap: 4px; }
+.view-switch [aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.project-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.project-group-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.project-group-head h2, .project-card footer h2 { margin: 0; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.project-group-empty { margin: 0; padding: 14px 18px; }
+.project-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.project-card { display: flex; flex-direction: column; min-width: 0; min-height: 220px; border: 1px solid var(--rule); border-radius: 14px; background: var(--raised); overflow: hidden; }
+.project-card ul { flex: 1; list-style: none; margin: 0; padding: 12px 10px; }
+.project-card li { display: flex; align-items: center; gap: 8px; padding: 2px 6px; border-radius: 8px; }
+.project-card li:hover { background: var(--hover); }
+.project-card-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 36px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.project-card-link svg { width: 18px; height: 18px; flex: none; display: block; }
+.project-card-tasks { flex: none; font-size: var(--fs-small); color: var(--muted); }
+.project-card footer { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--rule); }
+.project-card footer .btn, .project-group-head .btn { margin-left: auto; }
+.group-picks { border: 0; margin: 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.group-picks .checkbox-row { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.modal .actions .group-remove { margin-right: auto; }
+
+/* ---- what a step changed, as an editor shows it -------------------------------------------- */
+.change-totals { display: flex; flex-wrap: wrap; gap: 12px; font-size: var(--fs-small); font-weight: 650; }
+.changes { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.change-list { list-style: none; margin: 0; padding: 6px; max-height: 560px; overflow-y: auto; border-right: 1px solid var(--border); }
+.change-file { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.change-file:hover { background: var(--hover); }
+.change-file[aria-current="true"] { background: var(--active); }
+.change-name { flex: 1; min-width: 0; display: grid; font-size: 13px; overflow-wrap: anywhere; }
+.change-name small { color: var(--faint); font-size: 11px; }
+.change-file.is-deleted .change-name { text-decoration: line-through; }
+.change-count { flex: none; display: flex; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.change-count .plus { color: var(--positive); }
+.change-count .minus { color: var(--negative); }
+.change-badge { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; font-size: 11px; font-weight: 700; border: 1px solid currentColor; }
+.is-added.change-badge, .change-total.is-added { color: var(--positive); }
+.is-deleted.change-badge, .change-total.is-deleted { color: var(--negative); }
+.is-modified.change-badge, .change-total.is-modified { color: var(--pill-warning-ink, #b7791f); }
+.is-renamed.change-badge, .change-total.is-renamed { color: var(--accent); }
+.change-view { min-width: 0; display: flex; flex-direction: column; max-height: 560px; }
+.change-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.change-note { margin: 0; padding: 8px 12px; font-size: var(--fs-small); }
+.change-scroll { flex: 1; min-height: 0; overflow: auto; }
+.change-lines { width: 100%; border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.6; }
+.change-lines td { padding: 0 8px; vertical-align: top; white-space: pre; }
+.change-lines td:nth-child(-n+3) { width: 1%; text-align: right; color: var(--faint); user-select: none; }
+.change-lines tr.is-add td { background: color-mix(in srgb, var(--positive) 18%, transparent); }
+.change-lines tr.is-del td { background: color-mix(in srgb, var(--negative) 16%, transparent); }
+.change-lines tr.is-gap td { color: var(--muted); background: var(--raised); }
+@media (max-width: 760px) { .changes { grid-template-columns: minmax(0, 1fr); } .change-list { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--border); } }
+[data-project][draggable="true"] { cursor: grab; }
+.project-card.is-drop, .project-sections [data-group].is-drop .project-list { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.project-drag-hint { margin: 0 auto 0 0; }
+
+/* ---- lights: how much of a project is running, waiting, failed ----------------------------- */
+.project-lights, .project-legend { display: inline-flex; flex: none; align-items: center; gap: 10px; text-decoration: none; font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.project-lights:hover { text-decoration: none; }
+.project-light { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 650; }
+.project-light::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.project-light.is-running::before { background: #22a85a; box-shadow: 0 0 0 3px color-mix(in srgb, #22a85a 28%, transparent); }
+.project-light.is-waiting::before { background: #e8941a; }
+.project-light.is-failed::before { background: #dc3a3a; }
+.project-legend { color: var(--muted); font-weight: 400; }
+.project-legend .project-light { color: var(--muted); font-weight: 400; }
+.change-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.change-list ul { list-style: none; margin: 0; padding: 0 0 0 14px; }
+.change-folder { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-weight: 650; text-align: left; cursor: pointer; }
+.change-folder:hover { background: var(--hover); }
+.change-twist { flex: none; width: 12px; color: var(--muted); }
+.change-folder-count { flex: none; display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.change-folder-count b { margin-left: 6px; }
+.secret-text { -webkit-text-security: disc; }
+.secret-text::placeholder { -webkit-text-security: none; }

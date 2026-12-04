@@ -39,6 +39,7 @@ from ..adapters.tunnel_client import (
     forget_connection_profile,
     forget_tunnel_key,
     get_connection_profile,
+    latest_connection,
     load_tunnel_key,
     prepare_tunnel_connection,
     provider_login_status,
@@ -48,6 +49,7 @@ from ..adapters.tunnel_client import (
     tunnel_client_path,
 )
 from ..core.flows import BUILTIN_FLOWS, goal_blocker
+from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, VersionConflict
 from ..service import CCCMCP
 
@@ -259,6 +261,20 @@ async def list_projects(request: Request):
         access = await run(bridge.get_project_access, project["id"])
         rows.append({**project, "access": access})
     return JSONResponse(rows)
+
+
+@endpoint
+async def project_groups(request: Request):
+    bridge = bridge_of(request)
+    if request.method == "GET":
+        return JSONResponse({"groups": await run(bridge.project_groups)})
+    body = _only(await _body(request), "groups")
+    return JSONResponse({"groups": await run(bridge.save_project_groups, body.get("groups"))})
+
+
+@endpoint
+async def project_activity(request: Request):
+    return JSONResponse(await run(bridge_of(request).project_activity))
 
 
 @endpoint
@@ -956,7 +972,25 @@ async def task_change_tool(request: Request):
     body = await _body(request)
     return JSONResponse(await run(
         bridge.change_task_tool, request.path_params["project_id"], request.path_params["task_id"],
-        body.get("role"), body.get("tool"), body.get("redo_now") is True, str(body.get("note") or "")[:2000]))
+        body.get("role"), body.get("tool"), body.get("redo_now") is True, str(body.get("note") or "")[:LONG_TEXT],
+        {"model": body.get("model"), "effort": body.get("effort")} if "model" in body or "effort" in body else None))
+
+
+@endpoint
+async def task_find_credentials(request: Request):
+    body = _only(await _body(request), "execution_id")
+    return JSONResponse(await run(
+        bridge_of(request).find_credential_matches, request.path_params["project_id"],
+        request.path_params["task_id"], body.get("execution_id")))
+
+
+@endpoint
+async def task_allow_credentials(request: Request):
+    """The person says what stopped a step holds no real secret. Console only: no AI can call this."""
+    body = _only(await _body(request), "execution_id")
+    return JSONResponse(await run(
+        bridge_of(request).allow_credential_findings, request.path_params["project_id"],
+        request.path_params["task_id"], body.get("execution_id")))
 
 
 @endpoint
@@ -1004,6 +1038,14 @@ async def task_artifacts(request: Request):
     bridge = bridge_of(request)
     return JSONResponse(await run(
         bridge.task_artifacts, request.path_params["project_id"], request.path_params["task_id"]
+    ))
+
+
+@endpoint
+async def task_changes(request: Request):
+    bridge = bridge_of(request)
+    return JSONResponse(await run(
+        bridge.task_changes, request.path_params["project_id"], request.path_params["task_id"]
     ))
 
 
@@ -1067,8 +1109,10 @@ async def task_stop(request: Request):
 @endpoint
 async def task_delete(request: Request):
     bridge = bridge_of(request)
+    body = _only(await _body(request), "stop")
     return JSONResponse(await run(
         bridge.delete_task, request.path_params["project_id"], request.path_params["task_id"],
+        body.get("stop") is True,
     ))
 
 
@@ -1269,6 +1313,7 @@ async def connect_status(request: Request):
             **manager.status(),
             "remembered_tunnels": remembered,
             "saved_connections": await run(connection_profiles, bridge.home),
+            "latest_connection": await run(latest_connection, bridge.home),
             "tunnel_client_installed": tunnel_installed,
         }
     )
@@ -1473,8 +1518,10 @@ async def goal_rename(request: Request):
 @endpoint
 async def goal_delete(request: Request):
     bridge = bridge_of(request)
+    body = _only(await _body(request), "stop")
     return JSONResponse(await run(
         bridge.delete_goal, request.path_params["project_id"], request.path_params["goal_id"],
+        body.get("stop") is True,
     ))
 
 
@@ -1762,6 +1809,16 @@ async def goal_run_solve(request: Request):
 
 
 @endpoint
+async def goal_run_accept_issue(request: Request):
+    """The person accepts one listed item as it is (or takes that back). Console only: no AI tool can."""
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "id", "withdraw")
+    return JSONResponse(await run(
+        bridge.accept_goal_issue, request.path_params["project_id"], request.path_params["run_id"],
+        str(body.get("id") or ""), body.get("withdraw") is True))
+
+
+@endpoint
 async def goal_run_defer(request: Request):
     bridge = bridge_of(request)
     _only(await _body(request))
@@ -1947,6 +2004,8 @@ ROUTES = [
     Route("/api/connect/forget", connect_forget, methods=["POST"]),
     Route("/api/browse", browse),
     Route("/api/projects", list_projects, methods=["GET"]),
+    Route("/api/project-grouping", project_groups, methods=["GET", "POST"]),
+    Route("/api/project-activity", project_activity, methods=["GET"]),
     Route("/api/projects/add", add_project, methods=["POST"]),
     Route("/api/projects/create", create_project, methods=["POST"]),
     Route("/api/projects/import", import_project, methods=["POST"]),
@@ -1976,10 +2035,13 @@ ROUTES = [
     Route("/api/projects/{project_id}/tasks/{task_id}/handoff", task_handoff, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/liveness", task_liveness, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/rename", task_rename, methods=["POST"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/credentials/find", task_find_credentials, methods=["POST"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/credentials/allow", task_allow_credentials, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/tool", task_change_tool, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/continuation", task_continuation, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/timeline", task_timeline, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/artifacts", task_artifacts, methods=["GET"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/changes", task_changes, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/pause", task_pause, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/resume", task_resume, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/resume-dispatch", task_resume_dispatch,
@@ -2038,6 +2100,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/revise", goal_run_revise, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/solve", goal_run_solve, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/defer", goal_run_defer, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-issue", goal_run_accept_issue, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/deferred-issues", deferred_list, methods=["GET"]),

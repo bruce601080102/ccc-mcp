@@ -95,7 +95,7 @@ window.cccTasks = function (ctx) {
           <div class="work-group-titleline">
             <a class="work-group-title" href="${link}" data-no-i18n>${esc(group.title)}</a>
             <button type="button" class="btn small quiet" data-rename="${esc(group.id)}" data-title="${esc(group.title)}">${T("Rename")}</button>
-            ${group.removable ? `<button type="button" class="btn small danger quiet" data-delete-goal="${esc(group.id)}" data-title="${esc(group.title)}">${T("Delete")}</button>` : ""}
+            <button type="button" class="btn small danger quiet" data-delete-goal="${esc(group.id)}" data-title="${esc(group.title)}"${group.removable ? "" : " data-active"}>${T("Delete")}</button>
           </div>
           <div class="work-group-line" data-no-i18n>${esc(headlineText(group.headline))}</div>
           ${worker}
@@ -125,7 +125,7 @@ window.cccTasks = function (ctx) {
       <div class="work-group-side">
         ${task.needs_user ? `<span class="pill warning">${T("Needs you")}</span>` : ""}
         <span class="pill ${taskStateTone(task.state)}">${esc(UI.translate(task.state))}</span>
-        ${removableStates.has(task.state) ? `<button type="button" class="btn small danger quiet" data-delete-task="${esc(task.id)}">${T("Delete")}</button>` : ""}
+        <button type="button" class="btn small danger quiet" data-delete-task="${esc(task.id)}"${removableStates.has(task.state) ? "" : " data-active"}>${T("Delete")}</button>
       </div>
     </div>`;
   }
@@ -221,7 +221,7 @@ window.cccTasks = function (ctx) {
       </section>
       <section class="work-new">
         <label for="work-text">${T("What do you want done?")}</label>
-        <textarea id="work-text" rows="3" maxlength="20000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
+        <textarea id="work-text" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
         <div class="work-team">
           <label for="work-team">${T("Which team should do it?")}</label>
           <select id="work-team"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
@@ -313,9 +313,9 @@ window.cccTasks = function (ctx) {
         return;
       }
       const removeGoal = event.target.closest("[data-delete-goal]");
-      if (removeGoal) { confirmDeleteGoal(project, removeGoal.dataset.deleteGoal, removeGoal.dataset.title, refresh); return; }
+      if (removeGoal) { confirmDeleteGoal(project, removeGoal.dataset.deleteGoal, removeGoal.dataset.title, refresh, "active" in removeGoal.dataset); return; }
       const remove = event.target.closest("[data-delete-task]");
-      if (remove) confirmDeleteTask(project, remove.dataset.deleteTask, refresh);
+      if (remove) confirmDeleteTask(project, remove.dataset.deleteTask, refresh, "active" in remove.dataset);
     };
 
     const picked = document.getElementById("project-picker");

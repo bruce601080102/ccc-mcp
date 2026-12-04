@@ -20,6 +20,8 @@ ccc-mcp runs locally. A Secure MCP Tunnel lets the ChatGPT web app call that loc
 
 Add `--reload` to keep that terminal running across a later `ccc-mcp update`: it watches the installed ccc-mcp package (version and file timestamps) and automatically restarts the tunnel connection the moment it changes, reusing the runtime key already entered so you are never prompted for it again. Without `--reload`, an update to ccc-mcp requires Ctrl+C and a fresh `connect` (and a fresh key prompt) to take effect.
 
+**Connecting again from the console.** Settings lists your saved connections; **Connect** on one needs no typing. The latest one is also filled into the form, and the key box says it is saved. The key stays on this computer and is never sent back to the page. The box is not a browser password field, so the browser's password manager does not ask who you are before filling it.
+
 ## Diagnose a connection
 
 - A 401 from Tunnel poll normally means the runtime key or Tunnel ID is wrong; recreate or copy the current value and reconnect.

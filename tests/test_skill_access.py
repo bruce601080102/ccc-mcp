@@ -107,7 +107,7 @@ def new_chat_via(bridge):
 def test_what_cannot_be_asked_is_refused(machine):
     bridge, _, _ = machine
     bridge.set_skill_access("deck-maker", True, "claude")
-    for request in ("", "   ", "x" * 21000, "my key is sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3"):
+    for request in ("", "   ", "x" * 100_001, "my key is sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3"):
         with pytest.raises(BridgeError):
             bridge.run_skill("demo", "deck-maker", request)
     for name, tool in (("nope", "claude"), ("deck-maker", "gemini")):

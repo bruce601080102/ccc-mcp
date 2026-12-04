@@ -326,13 +326,13 @@ One recorded run on a small Python project, `continuity-session-test`. Both AI s
 ccc-mcp ui
 ```
 
-The console has a frosted-glass look in light and dark themes: real background blur, an edge light on every card and a slowly drifting ambient background. It stays plain when your system asks for reduced motion or reduced transparency, and when the browser cannot blur. The console runs in the same process as the CLI and MCP server, with no separate frontend to build and no Node.js needed. It binds `127.0.0.1` only, prints its address and opens your browser. Use `--port` to pin a port, or `--no-browser` to skip opening one. It reads the same `--home` database as the CLI and MCP server.
+The console has a frosted-glass look in light and dark themes: real background blur, an edge light on every card and a soft ambient background. It stays plain when your system asks for reduced motion or reduced transparency, and when the browser cannot blur. The console runs in the same process as the CLI and MCP server, with no separate frontend to build and no Node.js needed. It binds `127.0.0.1` only, prints its address and opens your browser. Use `--port` to pin a port, or `--no-browser` to skip opening one. It reads the same `--home` database as the CLI and MCP server.
 
 | Page | What you can do |
 | --- | --- |
 | **Chat** (*Next release*) | Talk to Codex or Claude Code in a project folder; delete chats; see usage and limits. |
 | **Tasks** | Every piece of work in one place. Multi-step work is a group with its steps; one-off tasks stand alone. See who is working, progress, and whether it needs you; open a task for the meeting room, host test evidence and diff. Skills ChatGPT has the AI on your computer run are listed at the top with a clock and the latest step. Describe new work here, or just tell ChatGPT. The page updates in place and never reloads. |
-| **Projects** | Add or create projects, import or export a backup, grant or revoke write access, and set the AI tools, test command and language. |
+| **Projects** | Add or create projects, import or export a backup, grant or revoke write access, and set the AI tools, test command and language. Make your own groups (*Next release*) and view them as cards or a list. |
 | **Skills & MCP** (*Next release*) | Install and remove skills; install local MCP servers and choose which tools agents may use. |
 | **Settings** | Connect ChatGPT with a Tunnel ID and runtime API key, and install or sign in to the Codex and Claude Code tools. Stored keys are never returned to the browser. |
 

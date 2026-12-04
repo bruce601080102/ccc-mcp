@@ -564,6 +564,71 @@ window.cccTeam = function (ctx) {
     return overlay;
   }
 
+  // Move one role of a task to another AI tool, with the model and thinking level it should use there.
+  // choices: [{role, name, tool, model, effort}]. onSave({role, tool, model, effort, redo}).
+  function changeTaskTool({ choices, wanted, availableProviders }, onSave) {
+    const overview = { available_providers: availableProviders };
+    const overlay = dialog("Change this task's AI tool", `
+      <p class="hint">${T("Only this task changes. The project's team setting stays as it is.")}</p>
+      <label class="field" for="mf-0">${T("Role")}<select id="mf-0">${choices.map((item) => `<option value="${esc(item.role)}"${item.role === wanted ? " selected" : ""} data-no-i18n>${esc(item.name)}（${esc(PROVIDER_LABEL[item.tool] || item.tool)}）</option>`).join("")}</select></label>
+      <label class="field" for="mf-1">${T("Use this tool")}<select id="mf-1">${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === "chatgpt" ? " selected" : ""} data-no-i18n>${esc(label)}</option>`).join("")}</select></label>
+      <div id="task-model-fields"><p role="status">${T("Reading the model list…")}</p></div>
+      <div class="field"><div class="checkbox-row"><input type="checkbox" id="mf-2" checked /><label for="mf-2">${T("If that role is working now, stop it and do the step again with the new tool")}</label></div>
+        <div class="hint">${T("Files it already changed stay. Left unticked, a step under way finishes with the old tool and the new one is used next time.")}</div></div>`,
+    async (modal) => {
+      const tool = modal.querySelector("#mf-1").value;
+      const fields = modal.querySelector("#task-model-fields");
+      // only what was shown for this very tool counts; a ChatGPT step has neither
+      const shown = fields.dataset.tool === tool && tool !== "chatgpt";
+      await onSave({
+        role: modal.querySelector("#mf-0").value, tool, redo: modal.querySelector("#mf-2").checked,
+        model: shown ? modelValue(fields) || null : null,
+        effort: shown ? fields.querySelector("[data-field=effort]").value || null : null,
+      });
+    }, "Change AI tool");
+
+    const roleInput = overlay.querySelector("#mf-0");
+    const toolInput = overlay.querySelector("#mf-1");
+    const fields = overlay.querySelector("#task-model-fields");
+    const render = () => {
+      const tool = toolInput.value;
+      const now = choices.find((item) => item.role === roleInput.value) || {};
+      const same = now.tool === tool;      // keeping the tool: start from what the role uses today
+      const model = same ? now.model || "" : "";
+      const effort = same ? now.effort || "" : "";
+      fields.dataset.tool = tool;
+      fields.innerHTML = `<div class="field"><label>${T("Model")}</label><div class="team-model-field">${modelField(overview, tool, model)}</div></div>
+        <label class="field">${T("Thinking level")}<select data-field="effort"${tool === "chatgpt" ? " disabled" : ""}>${tool === "chatgpt" ? `<option value="">${T("Chosen in ChatGPT")}</option>` : effortOptions(overview, tool, model, effort)}</select></label>
+        ${tool === "chatgpt" ? `<p class="hint">${T("ChatGPT's model and thinking level are chosen in your ChatGPT conversation. Pick Codex or Claude Code to choose them here.")}</p>` : ""}`;
+      const modelInput = fields.querySelector("[data-field=model]");
+      const custom = fields.querySelector("[data-field=model_custom]");
+      const effortInput = fields.querySelector("[data-field=effort]");
+      const modelChanged = () => {
+        const kept = effortInput.value;
+        const levels = effortsFor(overview, tool, modelValue(fields));
+        effortInput.innerHTML = effortOptions(overview, tool, modelValue(fields), levels.includes(kept) ? kept : "");
+        UI.localize(effortInput);
+      };
+      if (tool !== "chatgpt" && modelInput) {
+        modelInput.onchange = () => {
+          if (custom) { custom.hidden = modelInput.value !== CUSTOM; if (!custom.hidden) custom.focus(); }
+          modelChanged();
+        };
+        if (custom) custom.onchange = modelChanged;
+      }
+      UI.localize(fields);
+    };
+    const confirm = overlay.querySelector("#modal-confirm");
+    confirm.disabled = true;
+    loadModelCatalog().then(() => {
+      if (!overlay.isConnected) return;
+      render();
+      roleInput.onchange = render;
+      toolInput.onchange = render;
+      confirm.disabled = false;
+    });
+  }
+
   function editModelSettings(name, availableProviders, runtime, onSave) {
     const { provider, model, effort } = runtime;
     const overview = { available_providers: availableProviders };
@@ -898,5 +963,5 @@ window.cccTeam = function (ctx) {
     }
   }
 
-  return { html, bind, prefetchModels: loadModelCatalog, editModelSettings, automateDialog, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
+  return { html, bind, prefetchModels: loadModelCatalog, editModelSettings, changeTaskTool, automateDialog, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
 };

@@ -407,7 +407,7 @@ window.cccGoals = function (ctx) {
   // the environment's. A card is dragged (or added) into a box, given a way to deal with it, and the whole
   // box is sent at once.
   const solveDrafts = new Map();          // box key -> Map(issue id -> {mode, text}); survives every repaint
-  const ANSWER_MAX = 1500;
+  const ANSWER_MAX = 100000;      // infra/config.py LONG_TEXT
   const countText = (length) => `${length} / ${ANSWER_MAX}`;
   const draftOf = (key, items) => {
     if (!solveDrafts.has(key)) solveDrafts.set(key, new Map());
@@ -481,7 +481,7 @@ window.cccGoals = function (ctx) {
     send.onclick = async () => {
       const answers = [...draft].map(([id, answer]) => ({ id, mode: answer.mode, ...(answer.mode === "mine" ? { text: answer.text.trim() } : {}) }));
       if (answers.some((answer) => answer.mode === "mine" && !answer.text)) { toast("Write how to solve each card you chose to answer yourself.", true); return; }
-      if (answers.some((answer) => (answer.text || "").length > ANSWER_MAX)) { toast("An answer is too long. Keep each within 1500 characters, or save the text to a file in the project and give its path.", true); return; }
+      if (answers.some((answer) => (answer.text || "").length > ANSWER_MAX)) { toast("An answer is too long. Keep each within 100000 characters, or save the text to a file in the project and give its path.", true); return; }
       send.disabled = true;
       try { await onSend(answers); draft.clear(); redraw(); } catch (error) { toast(error.message, true); send.disabled = false; }
     };
@@ -502,12 +502,25 @@ window.cccGoals = function (ctx) {
         ${item.solver && goal ? `<p><a href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(item.solver)}">${T("Open the task")} <span class="mono">${esc(item.solver)}</span></a></p>` : ""}</li>`).join("")}</ul></details>`;
   }
 
+  // What the person accepted as it is: out of the way, still readable, and it can be taken back.
+  function acceptedHtml(goal, items) {
+    if (!items.length) return "";
+    return `<details class="goal-solved goal-accepted" data-key="goal-accepted"><summary>${esc(UI.translate("You accepted ({n})").replace("{n}", items.length))}</summary>
+      <ul class="goal-issue-list">${items.map((item) => `<li class="goal-issue is-solved" data-key="accepted-${esc(item.id)}">
+        <p class="goal-issue-head"><span class="goal-issue-done">\u2713 ${T("Accepted by you")}</span></p>
+        ${issueBody(goal, item)}
+        <button type="button" class="btn small quiet" data-unaccept-issue="${esc(item.id)}">${T("Take it back")}</button></li>`).join("")}</ul></details>`;
+  }
+
   function issuesHtml(goal, run) {
     const issues = run.issues || [];
     const solved = run.resolved || [];
+    const accepted = acceptedHtml(goal, run.accepted || []);
     if (!issues.length) {
-      return solved.length ? `<aside class="goal-issues">${solvedHtml(goal, solved)}</aside>` : "";
+      return solved.length || accepted ? `<aside class="goal-issues">${accepted}${solvedHtml(goal, solved)}</aside>` : "";
     }
+    const accept = (item) => item.role === "host_test" ? ""
+      : `<button type="button" class="btn small quiet" data-accept-issue="${esc(item.id)}">${T("Accept it, no fix needed")}</button>`;
     const has = (name) => run.actions.includes(name);
     const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
       : run.status === "WAITING_USER" && (has("resume") || has("revise")) ? ""
@@ -522,8 +535,8 @@ window.cccGoals = function (ctx) {
       <h3 id="goal-issues-title">${esc(UI.translate("Open issues ({n})").replace("{n}", issues.length))}</h3>
       <p class="muted">${T("The higher the number, the more urgent (4 is the highest).")}</p>
       ${boxHtml(goal, run.id, issues, { blocked, more })}
-      ${cardsHtml(goal, run.id, issues)}
-      ${solvedHtml(goal, solved)}</aside>`;
+      ${cardsHtml(goal, run.id, issues, accept)}
+      ${accepted}${solvedHtml(goal, solved)}</aside>`;
   }
 
   // Everything put off, from every project, with one box per project: what is picked becomes a new piece of work.
@@ -734,7 +747,7 @@ window.cccGoals = function (ctx) {
           : "ccc-mcp checks that comments were kept in Python and Go files. Changes to other existing files wait for you. Nothing failed.";
         extra = `${files.length ? `<ul class="goal-next-list mono" data-no-i18n>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ul>` : ""}
           ${gone.length ? `<p class="goal-next-fact">${T("Comments that are gone")}</p><ul class="goal-next-list" data-no-i18n>${gone.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}
-          <p class="muted">${T("Look at the change in your project. If it is right, accept it: the developer's result is kept and the phase goes on. If it is wrong, restore the file (git checkout -- file) and redo the step.")}</p>`;
+          <p class="muted">${T("Look at the change in your project. If it is right, accept it: the developer's result is kept, the phase goes on, and these files are not asked about again until they change. If it is wrong, restore the file (git checkout -- file) and redo the step.")}</p>`;
         buttons = [button("I looked at the files: continue", via('[data-grun-act="accept-files"]'), true),
           button("Redo the step without changing existing files", via('[data-grun-act="resume"]'), false),
           button("Stop here", via('[data-grun-act="cancel"]'), false)];
@@ -1159,13 +1172,10 @@ window.cccGoals = function (ctx) {
       <dl>${rows.map(([k, v]) => `<dt>${T(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl></details>`;
   }
 
-  // A piece of work that is not working can be deleted (hidden, history kept); one that is must be stopped first.
+  // Any work can be deleted (hidden, history kept); one that is not finished is stopped first, and the dialog says so.
   const REMOVABLE_GOAL = ["DRAFT", "AWAITING_APPROVAL", "READY", "PASSED", "EXHAUSTED", "FAILED", "CANCELLED"];
   function deleteHtml(goal, busy) {
-    if (REMOVABLE_GOAL.includes(goal.state)) {
-      return `<div class="goal-buttons end goal-delete-row"><button class="btn danger small" id="goal-delete" type="button"${busy ? " disabled" : ""}>${T("Delete this work")}</button></div>`;
-    }
-    return `<p class="muted goal-delete-row">${T("To delete this work, stop it first.")}</p>`;
+    return `<div class="goal-buttons end goal-delete-row"><button class="btn danger small" id="goal-delete" type="button"${busy ? " disabled" : ""}>${T("Delete this work")}</button></div>`;
   }
 
   function planDetailsHtml(goal, busy) {
@@ -1183,7 +1193,7 @@ window.cccGoals = function (ctx) {
     const working = Boolean(goal.goal_run);                  // a goal run exists: it owns what happens next
     const revision = working ? "" : `<div class="goal-revision">
       <label for="goal-change">${T("Ask for changes")}</label>
-      <textarea id="goal-change" rows="3" maxlength="4000" placeholder="${esc(UI.translate("For example: split the first phase, or add a security review."))}"></textarea>
+      <textarea id="goal-change" rows="3" maxlength="100000" placeholder="${esc(UI.translate("For example: split the first phase, or add a security review."))}"></textarea>
       <div class="goal-buttons">
         <button class="btn" id="goal-revise" type="button"${!busy && plannerReady(goal.role_settings) ? "" : " disabled"}>${T("Ask the Delivery PM to revise")}</button>
       </div>
@@ -1355,8 +1365,25 @@ window.cccGoals = function (ctx) {
     function bindIssues() {
       const box = document.querySelector(".goal-issues");
       const run = goal.goal_run;
-      if (!box || !run || !box.querySelector("[data-solve-drop]")) return;   // nothing open, nothing to pass
+      if (!box || !run) return;
       const url = (action) => `/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/${action}`;
+      const accept = (body) => api(url("accept-issue"), { method: "POST", body });
+      box.querySelectorAll("[data-accept-issue]").forEach((button) => { button.onclick = () => showModal({
+        title: "Accept this item?",
+        body: "It will no longer be fixed. Later steps are told you accepted it, and a reviewer cannot stop the work over it. If the stage is stopped only because of accepted items, it goes on now. The tests still have to pass. You can take it back.",
+        confirmLabel: "Accept it",
+        onSubmit: async () => {
+          const done = await accept({ id: button.dataset.acceptIssue });
+          toast(done.went_on ? "Accepted. The stage is going on." : "Accepted. It counts from the next step.");
+          await reload();
+        },
+      }); });
+      box.querySelectorAll("[data-unaccept-issue]").forEach((button) => { button.onclick = async () => {
+        button.disabled = true;
+        try { await accept({ id: button.dataset.unacceptIssue, withdraw: true }); await reload(); }
+        catch (error) { toast(error.message, true); button.disabled = false; }
+      }; });
+      if (!box.querySelector("[data-solve-drop]")) return;   // nothing open, nothing to send or pass
       bindBox(box, run.id, run.issues || [], draw, async (answers) => {
         const done = await api(url("solve"), { method: "POST", body: { answers } });
         toast(done.sent === "plan" ? "Asked the Delivery PM to add the work. Approve the new plan when it is ready." : "Sent. The developer is working on them.");
@@ -1616,7 +1643,7 @@ window.cccGoals = function (ctx) {
           if (await reload()) focusNextSetup();
         };
       }
-      on("goal-delete", () => confirmDeleteGoal(project, goal.id, goal.title, () => navTo(`/p/${encodeURIComponent(project)}/tasks`)));
+      on("goal-delete", () => confirmDeleteGoal(project, goal.id, goal.title, () => navTo(`/p/${encodeURIComponent(project)}/tasks`), !REMOVABLE_GOAL.includes(goal.state)));
       on("goal-rename", () => showModal({
         title: "Rename this work", body: "Only the name changes. The request and the plan stay as they were.",
         fields: [{ label: UI.translate("Name"), value: goal.title }], confirmLabel: "Rename",

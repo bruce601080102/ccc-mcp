@@ -160,7 +160,12 @@ class Page:
             if last:
                 return True
             time.sleep(0.15)
-        raise AssertionError(f"timed out waiting for: {expression}")
+        # say what the page showed instead, so a failure on a machine nobody can look at explains itself
+        try:
+            shown = self.eval("return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 900);")
+        except Exception as error:      # the page may be gone
+            shown = f"(the page could not be read: {error})"
+        raise AssertionError(f"timed out waiting for: {expression}\nthe page showed: {shown}")
 
     def key(self, text):
         """Type real key events into whatever has focus."""

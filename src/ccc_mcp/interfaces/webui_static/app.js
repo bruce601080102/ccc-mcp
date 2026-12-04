@@ -440,25 +440,28 @@
   const TERMINAL_STATES = new Set(["COMPLETED", "CANCELLED", "REJECTED"]);
   const REMOVABLE_STATES = new Set([...TERMINAL_STATES, "FAILED"]);
   // Delete a whole piece of work (a goal) that is not working. Its history stays for audit.
-  function confirmDeleteGoal(projectId, goalId, title, onDone) {
+  // `active`: the work is not finished, so deleting it stops it first, and the dialog says so.
+  function confirmDeleteGoal(projectId, goalId, title, onDone, active) {
+    const gone = UI.translate("The work disappears from this console, with the tasks of its steps. Its history is kept for audit and the ID is not reused. Files already changed in the project are not touched.");
     showModal({
       title: "Delete this work?",
-      body: `${title}\n${UI.translate("The work disappears from this console, with the tasks of its steps. Its history is kept for audit and the ID is not reused. Files already changed in the project are not touched.")}`,
-      confirmLabel: "Delete work", danger: true,
+      body: `${title}\n${active ? `${UI.translate("This is not finished yet. It is stopped for good first, then deleted.")}\n` : ""}${gone}`,
+      confirmLabel: active ? "Stop and delete" : "Delete work", danger: true, pendingLabel: "Deleting…",
       onSubmit: async () => {
-        await api(`/projects/${encodeURIComponent(projectId)}/goals/${encodeURIComponent(goalId)}/delete`, { method: "POST" });
+        await api(`/projects/${encodeURIComponent(projectId)}/goals/${encodeURIComponent(goalId)}/delete`, { method: "POST", body: { stop: Boolean(active) } });
         toast("Work deleted.");
         onDone();
       },
     });
   }
-  function confirmDeleteTask(projectId, taskId, onDone) {
+  function confirmDeleteTask(projectId, taskId, onDone, active) {
+    const gone = UI.translate("The task disappears from this console. Its history is kept for audit and the ID is not reused. Files already changed in the project are not touched.");
     showModal({
       title: "Delete this task?",
-      body: `${taskId}\n${UI.translate("The task disappears from this console. Its history is kept for audit and the ID is not reused. Files already changed in the project are not touched.")}`,
-      confirmLabel: "Delete task", danger: true,
+      body: `${taskId}\n${active ? `${UI.translate("This is not finished yet. It is stopped for good first, then deleted.")}\n` : ""}${gone}`,
+      confirmLabel: active ? "Stop and delete" : "Delete task", danger: true, pendingLabel: "Deleting…",
       onSubmit: async () => {
-        await api(`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/delete`, { method: "POST" });
+        await api(`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/delete`, { method: "POST", body: { stop: Boolean(active) } });
         toast("Task deleted.");
         onDone();
       },
@@ -1445,6 +1448,8 @@
     return `${history}<div class="chat-round-divider" data-key="latest-round">${esc(UI.translate("Latest work round"))}</div>${rounds.at(-1).map((event) => taskChatItem(event, latestCreate, typingIds)).join("")}`;
   }
 
+  const changesUi = window.cccChanges(esc, UI);
+
   async function fetchTaskView(id, taskId, taskBase) {
     const responses = await Promise.allSettled([
       api(taskBase), api(`${taskBase}/timeline`),
@@ -1463,7 +1468,9 @@
     // Only tasks that run pinned custom roles have anything to report; an older server has no route.
     let contract = null;
     try { contract = await api(`${taskBase}/contract`); } catch (_) { contract = null; }
-    return { data: { status, timeline, artifacts, settings, handoff, contract } };
+    let changes = null;
+    try { changes = await api(`${taskBase}/changes`); } catch (_) { changes = null; }
+    return { data: { status, timeline, artifacts, settings, handoff, contract, changes } };
   }
 
   // What counts as "something changed" for the live conversation. Fields that tick every
@@ -1645,7 +1652,7 @@
   }
 
   function buildTaskParts(id, taskId, data) {
-    const { status, timeline, artifacts, settings, handoff } = data;
+    const { status, timeline, artifacts, settings, handoff, changes } = data;
     activeRoleNames = settings?.role_names || settings?.editable?.role_names || {};
     activeRoleAvatars = settings?.role_avatars || settings?.editable?.role_avatars || {};
     setCustomRoles(settings?.custom_roles || []);
@@ -1796,17 +1803,36 @@
       ? window.cccSignIn.only(signInTool, "in", `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go on from the goal page"))}</a>`)
       : flowSteps && canCompose ? window.cccSignIn.only(signInTool, "in", `<button class="btn small primary" type="button" id="task-signin-redo" data-step="${restartDefault}">${esc(fillRole("Redo the {role} step"))}</button>`) : "";
     const signInCard = signInTool ? `<div class="task-next waiting sign-in" role="alert"><strong>${esc(fillRole("{tool} needs you to sign in again"))}</strong><p>${esc(fillRole("The {role} step did not run because {tool} could not sign in. Nothing is wrong with your request or your code."))}</p>${window.cccSignIn.box(signInTool, UI, esc)}<div class="signin-actions">${signInGo}${signInOn}</div><p class="note-muted">${esc(UI.translate(ofGoal ? "The goal page carries on from the step that did not run. Files already changed stay as they are." : "That step runs again and the steps after it follow. Files already changed stay as they are."))}</p></div>` : "";
+    // The last step was stopped by the secret check: say which lines, and give the two honest ways on.
+    const secretStop = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" && /possible secret detected/i.test(lastExecution.error || "");
+    const matches = secretStop ? lastExecution.credential_findings || [] : [];
+    const secretRole = lastExecution ? roleTitle(lastExecution.role_ref || lastExecution.role) : "";
+    const fillSecret = (text) => UI.translate(text).replace("{role}", secretRole);
+    const allowable = matches.filter((item) => item.allowable);
+    const matchRow = (item) => `<li><span class="mono" data-no-i18n>${esc(item.file || UI.translate("the report"))}</span> · ${esc(UI.translate(item.rule))}<code data-no-i18n>${esc(item.preview)}</code>${item.allowable ? "" : `<strong>${esc(UI.translate("This looks like a real key: it cannot be let through."))}</strong>`}</li>`;
+    const secretCard = secretStop ? `<div class="task-next waiting secret-stop" role="alert"><strong>${esc(fillSecret("The safety check stopped the {role} step"))}</strong>
+      <p>${esc(UI.translate("Something in its output or changes looks like a password or key, so the step was not recorded as done. Files already changed are still in your project."))}</p>
+      ${matches.length ? `<ul class="secret-matches">${matches.map(matchRow).join("")}</ul>
+        <p>${esc(UI.translate("Look at each line. If none is a real secret (an example, a test fixture, a pattern in code), use the button. If one is real, do not use it: write below what to change and send it."))}</p>
+        ${allowable.length ? `<button class="btn small primary" type="button" id="task-secret-allow" data-execution="${esc(lastExecution.id)}" data-step="${ofGoal || !flowSteps ? "" : restartDefault}" data-count="${allowable.length}">${esc(ofGoal || !flowSteps ? UI.translate("These are false positives: let them through") : fillSecret("These are false positives: let them through and redo the {role} step"))}</button>` : ""}
+        ${ofGoal ? `<p class="note-muted">${esc(UI.translate("Then carry on from the goal page."))}</p>` : ""}`
+      : `<p>${esc(UI.translate("Which lines matched was not recorded. Look at the step's changes again (nothing is run); if that finds nothing, run the step once more."))}</p>
+        <button class="btn small primary" type="button" id="task-secret-find" data-execution="${esc(lastExecution.id)}">${esc(UI.translate("Show which lines stopped it"))}</button>
+        ${!ofGoal && flowSteps && canCompose ? `<button class="btn small" type="button" id="task-secret-rerun" data-step="${restartDefault}">${esc(fillSecret("Run the {role} step again to see the lines"))}</button>` : ""}`}</div>` : "";
     const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
     const canSwitch = Boolean(flowSteps) && !terminal && !control.stop_requested && !/^GOAL-\d+-/.test(taskId);
     const toolsLine = canSwitch && flowSteps.some((_, index) => stepTool(index))
       ? `<p class="task-tools"><span>${esc(UI.translate("This task's AI tools (fixed when it started)"))}：</span>${[...new Set(flowSteps)].map((step) => `<span class="task-tool"><span data-no-i18n>${esc(roleTitle(step))}</span> · <strong data-no-i18n>${esc(TOOL_NAMES[stepTool(flowSteps.indexOf(step))] || "")}</strong></span>`).join("")}<button class="btn small" type="button" id="task-change-tool">${esc(UI.translate("Change AI tool"))}</button></p>` : "";
-    const switchChoices = canSwitch ? [...new Set(flowSteps)].map((step) => ({ role: step, name: roleTitle(step), tool: stepTool(flowSteps.indexOf(step)) })) : [];
+    const switchChoices = canSwitch ? [...new Set(flowSteps)].map((step) => {
+      const index = flowSteps.indexOf(step);
+      const detail = workflow.steps_detail?.[index] || {};
+      return { role: step, name: roleTitle(step), tool: stepTool(index), model: detail.model || "", effort: detail.effort || "" };
+    }) : [];
     const busyRole = runningExecution ? runningExecution.role_ref || runningExecution.role : "";
     const closeButton = !["COMPLETED", "CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested ? `<button class="btn small" id="task-close" type="button" title="${esc(UI.translate("End this task as finished, by your own decision"))}">${esc(UI.translate("Close task"))}</button>` : "";
     const stopButton = canMessage ? `<button class="btn small danger" id="task-stop">${esc(UI.translate("Stop task"))}</button>` : "";
     // A step of a goal is deleted with its goal, never by itself.
-    const deleteButton = REMOVABLE_STATES.has(status.state) && !/^GOAL-\d+-/.test(taskId) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
-    const diffRows = artifacts.filter((a) => a.path.endsWith("/CHANGES.diff"));
+    const deleteButton = !/^GOAL-\d+-/.test(taskId) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
     const testRows = artifacts.filter((a) => /\/executions\/TEST-[^/]+\/TEST-RESULT\.md$/.test(a.path));
     // Documents the steps handed over (the specification, or an everyday team's research, plan,
     // draft...), newest first; the code cards below only matter when something changes code.
@@ -1815,17 +1841,16 @@
     const touchesCode = !flowSteps || flowSteps.some((role) => ["RD", "SD/RD"].includes(baseOfRole(role)));
     activeTouchesCode = touchesCode;
     const deliverableCard = deliverables.length ? `<section class="task-result-card spec-card"><h2>${esc(UI.translate(touchesCode ? "Documents from each step" : "Results"))}</h2><p class="muted">${esc(UI.translate("Newest first. Each step hands its document to the next."))}</p>${deliverables.map((a, index) => `<details ${index === 0 ? "open" : ""}><summary><strong data-no-i18n>${esc(roleName(docRole(a.path)))}</strong> · ${esc(UI.translate(TASK_ROLE_LABELS[docRole(a.path)] || "Result"))}</summary><pre class="mono task-spec">${esc(a.content || "")}</pre></details>`).join("")}</section>` : "";
-    const latestDiff = diffRows.at(-1);
     const latestTest = testRows.at(-1);
     return {
       events, control, canMessage: canCompose, restartable: Boolean(flowSteps), terminal, typing: typingIds.size > 0,
-      switchChoices, busyRole, toolsLine,
+      switchChoices, busyRole, toolsLine, availableProviders: settings?.available_providers || {},
       signature: taskSignature(status, timeline),
       pill: { text: UI.translate(displayState), tone: stateTone },
       actions: `${pauseButton}${closeButton}${stopButton}${deleteButton}`,
       steps: steps.map(([, done]) => done),
-      nextText: (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
-      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard),
+      nextText: (secretStop ? `secret:${lastExecution.id}:${matches.length}|` : "") + (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
+      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard) || Boolean(secretCard),
       workflowRoles: flowSteps ? [...new Set(flowSteps)] : null,
       head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a>${
         /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
@@ -1834,9 +1859,9 @@
       feed: taskConversation(events, typingIds),
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
-      next: driftCard + reviewCard + (signInCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
-      results: `${deliverableCard}${touchesCode ? `<section class="task-result-grid">
-      <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${latestDiff ? `<pre class="mono task-diff">${esc(latestDiff.content || "")}</pre>` : `<p class="muted">${esc(UI.translate("No saved diff yet."))}</p>`}</div>
+      next: driftCard + reviewCard + (signInCard || secretCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
+      results: `${deliverableCard}${touchesCode ? `<section class="task-results">
+      <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${changesUi.html(`${id}/${taskId}`, changes)}</div>
       <div class="task-result-card"><h2>${esc(UI.translate("Host test evidence"))}</h2><p class="muted">${esc(UI.translate("Run by the host on this machine — never taken from the agent's own word."))}</p>${verificationLine(brief.tests)}${latestTest ? `<details><summary>${esc(UI.translate("View saved test result"))}</summary><pre class="mono">${esc(latestTest.content)}</pre></details>` : `<p class="muted">${esc(UI.translate("No host test evidence yet."))}</p>`}</div>
     </section>` : ""}`,
       technical: `<div class="task-technical">${providerSwitchCard(events, status)}<section class="task-result-card"><h2>${esc(UI.translate("Execution history"))}</h2>${(status.executions || []).length ? `<ul class="run-list">${(status.executions || []).map((e) => `<li><span>${esc(e.role_name || roleName(e.role_ref || e.role))}</span><span class="run-status">${esc(UI.translate(e.status))}</span>${e.error ? `<span class="run-error">${esc(UI.error(e.error))}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">${esc(UI.translate("No executions yet."))}</p>`}</section><section class="task-result-card"><h2>${esc(UI.translate("Hand off to another AI"))}</h2>${handoffPanelHtml(`${id}/${taskId}`, taskSignature(data.status, data.timeline))}</section></div>`,
@@ -1957,7 +1982,7 @@
         <div class="chat-room-bar"><div class="chat-room-title"><span class="chat-room-mark" aria-hidden="true">#</span><div><strong>${esc(UI.translate("Task meeting room"))}</strong><small>${esc(taskId)} · ${esc(UI.translate("Saved work conversation"))}</small></div></div><div class="chat-participants" aria-label="${esc(UI.translate("Meeting participants"))}">${chatParticipants(parts.workflowRoles)}</div></div>
         <div class="conversation-feed" role="log" aria-live="polite" aria-label="${esc(UI.translate("Work conversation"))}">${parts.feed}</div>
         <div class="task-next-slot">${parts.next}</div>
-        <form class="task-composer" id="task-message-form"><label for="task-message">${esc(UI.translate("Correction or instruction"))}</label><textarea id="task-message" rows="2" maxlength="8000" placeholder="${esc(UI.translate(parts.restartable ? "Tell that role what should change…" : "Tell the PM what should change…"))}" ${parts.canMessage ? "" : "disabled"}></textarea>${parts.restartable ? parts.restartPicker : ""}<div class="task-composer-foot">${parts.restartable ? "" : `<label class="task-check"><input type="checkbox" id="task-message-pause" checked ${parts.canMessage ? "" : "disabled"}> ${esc(UI.translate("Pause before the next agent"))}</label>`}<button class="btn primary" type="submit" id="task-message-send" ${parts.canMessage ? "" : "disabled"}>${parts.restartable ? "" : esc(UI.translate("Send correction"))}</button></div><p class="muted">${esc(UI.translate(parts.restartable ? "That role redoes its work with your note, and every step after it runs again." : "This records guidance for the workflow. It does not start a separate AI chat."))}</p></form>
+        <form class="task-composer" id="task-message-form"><label for="task-message">${esc(UI.translate(parts.restartable ? "What should change? (only to have a step done again)" : "Correction or instruction"))}</label><textarea id="task-message" rows="2" maxlength="8000" placeholder="${esc(UI.translate(parts.restartable ? "Tell that role what should change…" : "Tell the PM what should change…"))}" ${parts.canMessage ? "" : "disabled"}></textarea>${parts.restartable ? parts.restartPicker : ""}<div class="task-composer-foot">${parts.restartable ? "" : `<label class="task-check"><input type="checkbox" id="task-message-pause" checked ${parts.canMessage ? "" : "disabled"}> ${esc(UI.translate("Pause before the next agent"))}</label>`}<button class="btn primary" type="submit" id="task-message-send" ${parts.canMessage ? "" : "disabled"}>${parts.restartable ? "" : esc(UI.translate("Send correction"))}</button></div><p class="muted">${esc(UI.translate(parts.restartable ? "That role redoes its work with your note, and every step after it runs again." : "This records guidance for the workflow. It does not start a separate AI chat."))}</p></form>
       </div>
       </div>
       <div class="task-pane" data-pane="results" ${taskDetailPane !== "results" ? "hidden" : ""}>${parts.results}</div>
@@ -2050,27 +2075,45 @@
           refresh();
         } catch (err) { toast(err.message, true); signInRedo.disabled = false; }
       };
+      const secretAllow = document.getElementById("task-secret-allow");
+      if (secretAllow) secretAllow.onclick = () => showModal({
+        title: "Let these lines through?",
+        body: UI.translate("{n} line(s) will pass the safety check from now on in this project: only that exact text, nothing else like it. A copy of them is kept in ccc-mcp's records and may be read by the AI tools. Only confirm if none of them is a real secret.").replace("{n}", secretAllow.dataset.count),
+        confirmLabel: "They are not secrets",
+        onSubmit: async () => {
+          await api(`${taskBase}/credentials/allow`, { method: "POST", body: { execution_id: secretAllow.dataset.execution } });
+          if (secretAllow.dataset.step !== "") await api(`${taskBase}/restart`, { method: "POST", body: { step: Number(secretAllow.dataset.step), content: UI.translate("The safety check stopped your last attempt on lines that are not real secrets; the person has let them through. Carry on from the files as they are.") } });
+          toast(secretAllow.dataset.step !== "" ? "Let through. The step is running again." : "Let through. Carry on from the goal page.");
+          refresh();
+        },
+      });
+      const secretFind = document.getElementById("task-secret-find");
+      if (secretFind) secretFind.onclick = async () => {
+        secretFind.disabled = true;
+        try {
+          const result = await api(`${taskBase}/credentials/find`, { method: "POST", body: { execution_id: secretFind.dataset.execution } });
+          if (!result.found) toast("Nothing matches in the changes. It may have been in the step's report: run the step again.");
+          refresh();
+        } catch (err) { toast(err.message, true); }
+        secretFind.disabled = false;
+      };
+      const secretRerun = document.getElementById("task-secret-rerun");
+      if (secretRerun) secretRerun.onclick = async () => {
+        secretRerun.disabled = true;
+        try {
+          await api(`${taskBase}/restart`, { method: "POST", body: { step: Number(secretRerun.dataset.step), content: UI.translate("Do this step again, carrying on from the files as they are. Do not write real passwords or keys.") } });
+          refresh();
+        } catch (err) { toast(err.message, true); secretRerun.disabled = false; }
+      };
       window.cccSignIn.watch(api);
       window.cccAlive.watch(api, UI, esc);
       document.querySelectorAll("#task-change-tool, [data-change-tool]").forEach((changeTool) => { changeTool.onclick = () => {
         const choices = parts.switchChoices;
         const wanted = parts.busyRole || (choices.find((item) => ["RD", "SD/RD"].includes(baseOfRole(item.role))) || choices[0]).role;
-        const names = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
-        showModal({
-          title: "Change this task's AI tool",
-          body: "Only this task changes. The project's team setting stays as it is.",
-          fields: [
-            { type: "select", label: UI.translate("Role"), value: wanted, options: choices.map((item) => [item.role, `${item.name}（${names[item.tool] || item.tool}）`]) },
-            { type: "select", label: UI.translate("Use this tool"), value: "chatgpt", options: Object.entries(names) },
-            { type: "checkbox", label: UI.translate("If that role is working now, stop it and do the step again with the new tool"), checked: true,
-              hint: UI.translate("Files it already changed stay. Left unticked, a step under way finishes with the old tool and the new one is used next time.") },
-          ],
-          confirmLabel: "Change AI tool",
-          onSubmit: async ([role, tool, redo]) => {
-            const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
-            toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
-            refresh();
-          },
+        teamUi.changeTaskTool({ choices, wanted, availableProviders: parts.availableProviders }, async ({ role, tool, redo, model, effort }) => {
+          const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, model, effort, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
+          toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
+          refresh();
         });
       }; });
       const runTests = document.getElementById("task-run-tests");
@@ -2110,7 +2153,7 @@
         });
       }; });
       const deleteTask = document.getElementById("task-delete");
-      if (deleteTask) deleteTask.onclick = () => confirmDeleteTask(id, taskId, () => navTo(`/p/${encodeURIComponent(id)}/tasks`));
+      if (deleteTask) deleteTask.onclick = () => confirmDeleteTask(id, taskId, () => navTo(`/p/${encodeURIComponent(id)}/tasks`), !REMOVABLE_STATES.has(status.state));
       bindHandoffPanel();
     };
 
@@ -2167,6 +2210,8 @@
     }
 
     bindDynamic();
+    const resultsPane = document.querySelector('[data-pane="results"]');
+    if (resultsPane) changesUi.bind(resultsPane, `${id}/${taskId}`, () => data.changes?.files || []);
     document.querySelectorAll("[data-task-pane]").forEach((button) => button.addEventListener("click", () => {
       taskDetailPane = button.dataset.taskPane;
       document.querySelectorAll("[data-task-pane]").forEach((tab) => { tab.classList.toggle("active", tab === button); tab.setAttribute("aria-selected", String(tab === button)); });
@@ -2176,7 +2221,7 @@
       const button = document.getElementById("task-message-send");
       const picked = document.querySelector('input[name="restart-step"]:checked');
       if (!button || !picked) return;
-      button.innerHTML = `<span>${esc(UI.translate("Ask"))}</span><strong data-no-i18n>${esc(roleTitle(picked.dataset.role))}</strong><span>${esc(UI.translate("to redo it"))}</span>`;
+      button.innerHTML = `<span>${esc(UI.translate("Send my note and have"))}</span><strong data-no-i18n>${esc(roleTitle(picked.dataset.role))}</strong><span>${esc(UI.translate("redo it"))}</span>`;
     };
     sendLabel();
     document.querySelectorAll('input[name="restart-step"]').forEach((radio) => radio.addEventListener("change", sendLabel));
@@ -2357,6 +2402,11 @@
     });
   }
 
+  // A key is hidden by style, not by type="password": for a password field the browser offers to save and fill
+  // it like a website login, and asks the person to prove who they are each time.
+  const SECRET_FIELD = window.CSS?.supports?.("-webkit-text-security", "disc")
+    ? 'type="text" class="mono secret-text" autocomplete="off"' : 'type="password" autocomplete="new-password"';
+
   async function renderConnect() {
     const gen = renderGen;
     layout(loadingView());
@@ -2380,6 +2430,18 @@
           ${!status.tunnel_client_installed ? `<div class="hint">tunnel-client is not installed yet — it downloads and verifies automatically on first connect.</div>` : ""}
           <div id="connect-log-wrap" data-morph-skip ${live ? 'style="margin-top:16px"' : ""}></div>`,
           live ? `<button class="btn small danger" id="btn-disconnect">Disconnect</button>` : "")}
+        ${!live && savedConnections.length ? pageCard("download", "Saved connections", "The key is kept in ~/.ccc-mcp/tunnel/credentials.json, readable only by your OS account. Press Connect: nothing needs typing again.",
+          savedConnections.map((profile) => `
+            <div class="saved-connection">
+              <span class="server-avatar" aria-hidden="true">${esc((profile.name || "?").slice(0, 1).toUpperCase())}</span>
+              <div><strong>${esc(profile.name)}</strong><div class="mono muted">${esc(profile.tunnel_id)}</div></div>
+              <span class="connect-row-actions">
+                <button class="btn small primary" data-connect-saved="${esc(profile.id)}">Connect</button>
+                <button class="btn small" data-use="${esc(profile.id)}">Edit</button>
+                <button class="btn small danger" data-forget="${esc(profile.id)}">Forget</button>
+              </span>
+            </div>
+          `).join("")) : ""}
         ${!live ? pageCard("key", "Connection profile", "Save several named connections, each with its own Tunnel ID and runtime key. One connection runs at a time.", `
             <input type="hidden" id="connect-profile-id" />
             <div class="settings-grid">
@@ -2394,23 +2456,12 @@
             </div>
             <div class="field">
               <label for="connect-api-key">Runtime API key</label>
-              <input type="password" id="connect-api-key" placeholder="leave empty to use a remembered key" autocomplete="off" />
+              <input ${SECRET_FIELD} id="connect-api-key" placeholder="Paste the runtime API key" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore />
               <div class="hint">${esc(UI.translate("Saved keys are never shown again. Enter a new key here to replace one."))}</div>
             </div>
-            <label class="settings-switch" for="connect-remember"><input type="checkbox" role="switch" id="connect-remember" /><span>Remember this key on this device</span></label>
+            <label class="settings-switch" for="connect-remember"><input type="checkbox" role="switch" id="connect-remember" checked /><span>Remember this key on this device</span></label>
             <div class="hint" id="connect-progress" role="status" aria-live="polite"></div>`,
           `<button class="btn small ghost" id="btn-clear-connection">New profile</button><button class="btn small" id="btn-save-connection">Save profile</button><button class="btn small primary" id="btn-connect">Connect</button>`) : ""}
-        ${!live && savedConnections.length ? pageCard("download", "Saved connections", "Saved to ~/.ccc-mcp/tunnel/credentials.json, readable only by your OS account. Keys are never displayed here.",
-          savedConnections.map((profile) => `
-            <div class="saved-connection">
-              <span class="server-avatar" aria-hidden="true">${esc((profile.name || "?").slice(0, 1).toUpperCase())}</span>
-              <div><strong>${esc(profile.name)}</strong><div class="mono muted">${esc(profile.tunnel_id)}</div></div>
-              <span class="connect-row-actions">
-                <button class="btn small" data-use="${esc(profile.id)}">Use</button>
-                <button class="btn small danger" data-forget="${esc(profile.id)}">Forget</button>
-              </span>
-            </div>
-          `).join("")) : ""}
         ${pageCard("test", "Native CLI login", "Install, sign in to, and uninstall Codex and Claude Code from here; ccc-mcp never stores their credentials. If this computer has no browser of its own, open any link that shows up below on another device and finish signing in there.",
           `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div><div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`)}
         <div id="harness-card" data-morph-skip></div>
@@ -2435,6 +2486,7 @@
     // Everything below can run again after an in-place repaint: handlers are assigned (onclick), never
     // stacked, and the cards that fill themselves (the log, the Codex/Claude sign-in) are left alone.
     let paintedOnce = false;
+    let filled = false;      // the form was given the last connection once
     const refresh = async () => {
       try { status = await api("/connect/status"); lastConnectStatus = status; } catch (e) { return; }
       if (!stale(gen)) paint();
@@ -2464,7 +2516,41 @@
         try { await api("/connect/stop", { method: "POST" }); toast("Disconnected."); await refresh(); }
         catch (err) { toast(err.message, true); disconnectBtn.disabled = false; }
       };
-      if (live) return;
+      if (live) { filled = false; return; }
+      const keyHint = (saved) => {
+        const key = document.getElementById("connect-api-key");
+        key.value = "";
+        key.placeholder = UI.translate(saved ? "•••••••••••• Saved. Leave empty to use it." : "Paste the runtime API key");
+      };
+      const fill = (profile) => {
+        document.getElementById("connect-profile-id").value = profile.id;
+        document.getElementById("connect-name").value = profile.name;
+        document.getElementById("connect-tunnel-id").value = profile.tunnel_id;
+        document.getElementById("connect-remember").checked = true;
+        keyHint(true);
+      };
+      // The last connection is already filled in when the form appears; "New profile" empties it for good.
+      const last = savedConnections.find((row) => row.id === status.latest_connection);
+      if (last && !filled && document.getElementById("connect-name")) {
+        filled = true;
+        if (!document.getElementById("connect-name").value && !document.getElementById("connect-tunnel-id").value) fill(last);
+      }
+      document.querySelectorAll("[data-connect-saved]").forEach((btn) => {
+        btn.onclick = async () => {
+          const profile = savedConnections.find((row) => row.id === btn.dataset.connectSaved);
+          btn.disabled = true;
+          btn.innerHTML = `<span class="spinner"></span> ${esc(UI.translate("Connecting…"))}`;
+          try {
+            await api("/connect/start", { method: "POST", body: { profile_id: profile.id, tunnel_id: profile.tunnel_id, name: profile.name, remember: true } });
+            toast("Connected.");
+            await refresh();
+          } catch (err) {
+            toast(err.message, true);
+            btn.disabled = false;
+            btn.textContent = UI.translate("Connect");
+          }
+        };
+      });
       const connectBtn = document.getElementById("btn-connect");
       if (connectBtn) connectBtn.onclick = async () => {
       const tunnelId = document.getElementById("connect-tunnel-id").value.trim();
@@ -2509,17 +2595,14 @@
         } catch (err) { toast(err.message, true); } finally { button.disabled = false; }
       };
       document.getElementById("btn-clear-connection").onclick = () => {
-        for (const id of ["connect-profile-id", "connect-name", "connect-tunnel-id", "connect-api-key"]) document.getElementById(id).value = "";
-        document.getElementById("connect-remember").checked = false;
+        for (const id of ["connect-profile-id", "connect-name", "connect-tunnel-id"]) document.getElementById(id).value = "";
+        keyHint(false);
+        document.getElementById("connect-remember").checked = true;
         document.getElementById("connect-name").focus();
       };
       document.querySelectorAll("[data-use]").forEach((btn) => {
         btn.onclick = () => {
-          const profile = savedConnections.find((row) => row.id === btn.dataset.use);
-          document.getElementById("connect-profile-id").value = profile.id;
-          document.getElementById("connect-name").value = profile.name;
-          document.getElementById("connect-tunnel-id").value = profile.tunnel_id;
-          document.getElementById("connect-api-key").value = "";
+          fill(savedConnections.find((row) => row.id === btn.dataset.use));
           document.getElementById("connect-name").focus();
         };
       });
@@ -2590,28 +2673,137 @@
   }
 
   // ---- Projects: what ccc-mcp may touch ---------------------------------------------------------
+  // The lights next to a project: how many pieces of work are running, waiting or failed.
+  const LIGHTS = [["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"]];
+  let projectActivity = {};
+  function lightsHtml(id) {
+    const counts = projectActivity[id] || {};
+    const lit = LIGHTS.filter(([kind]) => counts[kind]);
+    if (!lit.length) return "";
+    const words = lit.map(([kind, word]) => `${UI.translate(word)} ${counts[kind]}`).join(" · ");
+    return `<a class="project-lights" draggable="false" href="#/p/${encodeURIComponent(id)}/tasks" title="${esc(words)}" aria-label="${esc(words)}">${
+      lit.map(([kind]) => `<span class="project-light is-${kind}" data-no-i18n>${Number(counts[kind])}</span>`).join("")}</a>`;
+  }
+
   function projectRowHtml(p) {
     const link = `#/p/${encodeURIComponent(p.id)}`;
-    return `<div class="project-row" data-key="project:${esc(p.id)}">
-        <a class="project-row-link" href="${link}/overview">
+    return `<div class="project-row" data-key="project:${esc(p.id)}" draggable="true" data-project="${esc(p.id)}">
+        <a class="project-row-link" draggable="false" href="${link}/overview">
           <span class="project-row-text">
             <span class="project-row-name" data-no-i18n>${esc(p.id)}</span>
             <span class="project-row-path mono">${esc(p.root)}</span>
           </span>
         </a>
-        <span class="project-row-meta">${accessPill(p.access)}<a class="btn small" href="${link}/tasks">Tasks</a></span>
+        <span class="project-row-meta">${lightsHtml(p.id)}${accessPill(p.access)}<a class="btn small" href="${link}/tasks">Tasks</a></span>
       </div>`;
+  }
+
+  const VIEW_KEY = "ccc_projects_view";
+  const projectsView = (grouped) => {
+    try { const saved = localStorage.getItem(VIEW_KEY); if (saved === "cards" || saved === "list") return saved; } catch (e) {}
+    return grouped ? "cards" : "list";
+  };
+
+  // The groups as the person made them, then whatever is in none. `index` is -1 for that last one.
+  function projectSections(projects, groups) {
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const sections = groups.map((g, index) => ({ index, name: g.name, items: g.projects.map((id) => byId.get(id)).filter(Boolean) }));
+    const placed = new Set(groups.flatMap((g) => g.projects));
+    const rest = projects.filter((p) => !placed.has(p.id));
+    // with groups, "not in a group" is always there: it is where a project is dragged to take it out
+    if (rest.length || groups.length) sections.push({ index: -1, name: "", items: rest });
+    return sections;
+  }
+
+  function projectsHtml(projects, groups, view) {
+    if (!projects.length && !groups.length) return `<div class="empty" data-key="empty">${esc(UI.translate("No projects yet. Add an existing folder or create a new one."))}</div>`;
+    const name = (s) => s.index < 0 ? `<span>${esc(UI.translate(groups.length ? "Not in a group" : "All projects"))}</span>` : `<span data-no-i18n>${esc(s.name)}</span>`;
+    const edit = (s) => s.index < 0 ? "" : `<button type="button" class="btn small quiet" data-edit-group="${s.index}">${esc(UI.translate("Edit group"))}</button>`;
+    const empty = (s) => `<p class="muted project-group-empty">${esc(UI.translate(s.index < 0 ? "Drag a project here to take it out of its group." : "No projects in this group yet. Drag one here, or press Edit group."))}</p>`;
+    const sections = projectSections(projects, groups);
+    if (view === "list") {
+      return `<div class="project-sections" data-key="list">${sections.map((s) => `<section data-key="group:${esc(s.name)}" data-group="${s.index}">
+          ${groups.length ? `<div class="project-group-head"><h2>${name(s)}</h2><span class="muted num">${s.items.length}</span>${edit(s)}</div>` : ""}
+          <div class="project-list">${s.items.length ? s.items.map(projectRowHtml).join("") : empty(s)}</div>
+        </section>`).join("")}</div>`;
+    }
+    return `<div class="project-cards" data-key="cards">${sections.map((s) => `<section class="project-card" data-key="group:${esc(s.name)}" data-group="${s.index}">
+        <ul>${s.items.map((p) => `<li data-key="project:${esc(p.id)}" draggable="true" data-project="${esc(p.id)}">
+            <a class="project-card-link" draggable="false" href="#/p/${encodeURIComponent(p.id)}/overview" title="${esc(p.root)}"><span aria-hidden="true">${ICON.projects}</span><span data-no-i18n>${esc(p.id)}</span></a>
+            ${lightsHtml(p.id)}
+            <a class="project-card-tasks" draggable="false" href="#/p/${encodeURIComponent(p.id)}/tasks">${esc(UI.translate("Tasks"))}</a></li>`).join("")}</ul>
+        ${s.items.length ? "" : empty(s)}
+        <footer><h2>${name(s)}</h2><span class="muted num">${s.items.length}</span>${edit(s)}</footer>
+      </section>`).join("")}</div>`;
+  }
+
+  // One dialog for a group: its name, which projects are in it, and removing it. `index` -1 makes a new one.
+  function openGroupModal(projects, groups, index, saved) {
+    closeModal();
+    const group = groups[index] || { name: "", projects: [] };
+    const where = new Map(groups.flatMap((g, i) => i === index ? [] : g.projects.map((id) => [id, g.name])));
+    const overlay = document.createElement("div");
+    overlay.id = "modal-overlay";
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+        <h2>${esc(UI.translate(index < 0 ? "New group" : "Edit group"))}</h2>
+        <div class="fields">
+          <div class="field"><label for="group-name">${esc(UI.translate("Group name"))}</label>
+            <input type="text" id="group-name" maxlength="40" value="${esc(group.name)}" autocomplete="off" /></div>
+          <fieldset class="field group-picks"><legend>${esc(UI.translate("Projects in this group"))}</legend>
+            ${projects.map((p) => `<label class="checkbox-row"><input type="checkbox" value="${esc(p.id)}"${group.projects.includes(p.id) ? " checked" : ""} />
+              <span data-no-i18n>${esc(p.id)}</span>${where.has(p.id) ? `<small class="muted">${esc(UI.translate("now in {group}").replace("{group}", where.get(p.id)))}</small>` : ""}</label>`).join("")}
+          </fieldset>
+          <p class="hint">${esc(UI.translate("Groups only change how this page looks. No folder is moved."))}</p>
+        </div>
+        <div class="modal-error" role="alert" hidden></div>
+        <div class="actions">
+          ${index < 0 ? "" : `<button type="button" class="btn danger group-remove" id="group-remove">${esc(UI.translate("Delete group"))}</button>`}
+          <button type="button" class="btn" id="modal-cancel">${esc(UI.translate("Cancel"))}</button>
+          <button type="button" class="btn primary" id="modal-confirm">${esc(UI.translate("Save"))}</button>
+        </div></div>`;
+    mountModal(overlay);
+    UI.localize(overlay);
+    const save = async (next) => {
+      try {
+        const result = await api("/project-grouping", { method: "POST", body: { groups: next } });
+        closeModal();
+        saved(result.groups);
+      } catch (err) {
+        const error = overlay.querySelector(".modal-error");
+        error.textContent = err.message;
+        error.hidden = false;
+      }
+    };
+    overlay.querySelector("#modal-cancel").onclick = closeModal;
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
+    overlay.querySelector("#modal-confirm").onclick = () => {
+      const members = [...overlay.querySelectorAll(".group-picks input:checked")].map((box) => box.value);
+      const mine = { name: overlay.querySelector("#group-name").value.trim(), projects: members };
+      // a project moves: it leaves the group it was in
+      const next = groups.map((g, i) => i === index ? mine : { name: g.name, projects: g.projects.filter((id) => !members.includes(id)) });
+      if (index < 0) next.push(mine);
+      save(next);
+    };
+    const remove = overlay.querySelector("#group-remove");
+    if (remove) remove.onclick = () => {
+      // asked twice on the same button; the projects themselves are untouched
+      if (!remove.dataset.sure) { remove.dataset.sure = "1"; remove.textContent = UI.translate("Press again to delete the group"); return; }
+      save(groups.filter((_, i) => i !== index));
+    };
   }
 
   async function renderProjects() {
     const gen = renderGen;
     layout(loadingView());
-    let projects;
-    try { projects = await api("/projects"); } catch (err) { if (!stale(gen)) errorView(err); return; }
+    let projects, groups;
+    try { [projects, { groups }] = await Promise.all([api("/projects"), api("/project-grouping")]); }
+    catch (err) { if (!stale(gen)) errorView(err); return; }
+    // the page works without the lights
+    const readActivity = async () => { try { projectActivity = await api("/project-activity"); } catch (e) { projectActivity = {}; } };
+    await readActivity();
     if (stale(gen)) return;
-    const list = (items) => items.length
-      ? items.map(projectRowHtml).join("")
-      : `<div class="empty" data-key="empty">${esc(UI.translate("No projects yet. Add an existing folder or create a new one."))}</div>`;
+    let view = projectsView(groups.length);
     layout(`
       <div class="title-row"><div><h1>Projects</h1><div class="sub">${esc(UI.translate("The folders ccc-mcp is allowed to work in."))}</div></div>
         <div class="title-actions">
@@ -2619,19 +2811,96 @@
           <button class="btn" id="btn-create-project">New project</button>
           <button class="btn primary" id="btn-add-project">Add existing folder</button>
         </div></div>
-      <div class="project-list" id="project-list">${list(projects)}</div>
+      <div class="project-toolbar">
+        <div class="view-switch" role="group" aria-label="${esc(UI.translate("How to show the projects"))}">
+          <button type="button" class="btn small" data-view="cards">${esc(UI.translate("Cards"))}</button>
+          <button type="button" class="btn small" data-view="list">${esc(UI.translate("List"))}</button>
+        </div>
+        <span class="hint project-drag-hint">${esc(UI.translate("Drag a project onto a group to move it."))}</span>
+        <span class="project-legend">${LIGHTS.map(([kind, word]) => `<span class="project-light is-${kind}">${esc(UI.translate(word))}</span>`).join("")}</span>
+        <button type="button" class="btn small" id="btn-new-group">${esc(UI.translate("New group"))}</button>
+      </div>
+      <div id="project-box">${projectsHtml(projects, groups, view)}</div>
     `);
     document.getElementById("btn-add-project").onclick = openAddProjectModal;
     document.getElementById("btn-create-project").onclick = openCreateProjectModal;
     document.getElementById("btn-import-project").onclick = openImportProjectModal;
-    const box = document.getElementById("project-list");
-    let signature = JSON.stringify(projects.map((p) => [p.id, p.root, p.access.mode]));
+    const box = document.getElementById("project-box");
+    const switches = [...document.querySelectorAll(".view-switch [data-view]")];
+    const hint = document.querySelector(".project-drag-hint");
+    let dragged = "";      // while a project is in the hand the page is not repainted under it
+    const mark = () => {
+      switches.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+      hint.hidden = !groups.length;
+    };
+    const paint = () => { if (dragged) return; window.cccMorph.morph(box, projectsHtml(projects, groups, view), UI.localize); mark(); };
+    mark();
+    UI.localize(box);
+    const changed = (next) => { groups = next; if (!stale(gen)) paint(); };
+    switches.forEach((button) => {
+      button.onclick = () => {
+        view = button.dataset.view;
+        try { localStorage.setItem(VIEW_KEY, view); } catch (e) {}
+        paint();
+      };
+    });
+    document.getElementById("btn-new-group").onclick = () => openGroupModal(projects, groups, -1, (next) => {
+      // a first group is shown as cards unless the person already chose a view
+      view = projectsView(next.length);
+      changed(next);
+    });
+    box.onclick = (event) => {
+      const edit = event.target.closest("[data-edit-group]");
+      if (edit) openGroupModal(projects, groups, Number(edit.dataset.editGroup), changed);
+    };
+    // Dragging: onto a group puts the project at its end, onto a project of a group puts it before that one.
+    const over = (section) => box.querySelectorAll("[data-group]").forEach((s) => s.classList.toggle("is-drop", s === section));
+    box.addEventListener("dragstart", (event) => {
+      const row = event.target.closest?.("[data-project]");
+      if (!row) return;
+      dragged = row.dataset.project;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", dragged);
+    });
+    box.addEventListener("dragover", (event) => {
+      const section = event.target.closest("[data-group]");
+      if (!dragged || !section) return;
+      event.preventDefault();
+      over(section);
+    });
+    box.addEventListener("dragend", () => { dragged = ""; over(null); });
+    box.addEventListener("drop", async (event) => {
+      const section = event.target.closest("[data-group]");
+      const id = dragged;
+      dragged = "";
+      over(null);
+      if (!id || !section) return;
+      event.preventDefault();
+      const target = Number(section.dataset.group);
+      const before = event.target.closest("[data-project]")?.dataset.project;
+      if (before === id) return;
+      const next = groups.map((g) => ({ name: g.name, projects: g.projects.filter((other) => other !== id) }));
+      if (target >= 0) {
+        const list = next[target].projects;
+        list.splice(list.includes(before) ? list.indexOf(before) : list.length, 0, id);
+      }
+      if (JSON.stringify(next) === JSON.stringify(groups)) return;
+      const previous = groups;
+      changed(next);      // shown at once; put back if saving fails
+      try { changed((await api("/project-grouping", { method: "POST", body: { groups: next } })).groups); }
+      catch (err) { changed(previous); toast(err.message, true); }
+    });
+    const signature = () => JSON.stringify([projects.map((p) => [p.id, p.root, p.access.mode]), groups, projectActivity]);
+    let shown = signature();
     livePoll(gen, async () => {
-      const fresh = await api("/projects");
-      const next = JSON.stringify(fresh.map((p) => [p.id, p.root, p.access.mode]));
-      if (stale(gen) || next === signature) return;
-      signature = next;
-      window.cccMorph.morph(box, list(fresh), UI.localize);
+      const [fresh, grouping] = await Promise.all([api("/projects"), api("/project-grouping"), readActivity()]);
+      if (stale(gen)) return;
+      projects = fresh;
+      groups = grouping.groups;
+      const next = signature();
+      if (next === shown) return;
+      shown = next;
+      paint();
     }, 5000);
   }
 

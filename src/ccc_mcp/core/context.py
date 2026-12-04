@@ -301,6 +301,39 @@ class ContextHub:
             "(SELECT project_id FROM project_deletions) ORDER BY id"
         )
 
+    def project_groups(self):
+        """The person's own grouping of the projects page. Projects no longer registered drop out."""
+        row = self.store.one("SELECT value FROM operator_settings WHERE key='project_groups'")
+        known = {project["id"] for project in self.list_projects()}
+        return [{"name": group["name"], "projects": [i for i in group["projects"] if i in known]}
+                for group in (json.loads(row["value"]) if row else [])]
+
+    def save_project_groups(self, groups):
+        """Replace the whole grouping. A project is in at most one group; one in none is "not grouped"."""
+        if not isinstance(groups, list) or len(groups) > 50:
+            raise BridgeError("groups must be a list of at most 50 groups")
+        known = {project["id"] for project in self.list_projects()}
+        names, placed, clean = set(), set(), []
+        for group in groups:
+            name = group.get("name") if isinstance(group, dict) else None
+            members = group.get("projects") if isinstance(group, dict) else None
+            if not isinstance(name, str) or not 0 < len(name.strip()) <= 40:
+                raise BridgeError("A group name must be 1 to 40 characters")
+            name = name.strip()
+            if name.casefold() in names:
+                raise BridgeError("There is already a group with this name")
+            if not isinstance(members, list) or any(not isinstance(i, str) or i not in known for i in members):
+                raise BridgeError("A group can only hold registered projects")
+            if placed & set(members) or len(set(members)) != len(members):
+                raise BridgeError("A project can be in one group only")
+            names.add(name.casefold())
+            placed |= set(members)
+            clean.append({"name": name, "projects": members})
+        self.store.execute(
+            "INSERT INTO operator_settings VALUES('project_groups',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(clean, ensure_ascii=False),))
+        return clean
+
     def clear_project_history_local(self, project_id):
         """Reset one registered project's workflow history without retiring its ID.
 
@@ -479,6 +512,8 @@ class ContextHub:
                         "context_versions",
                         "tasks",
                         "task_titles",
+                        "credential_allowances",
+                        "file_acceptances",
                         *ROLE_TASK_TABLES,
                         *HOST_TEST_TABLES,
                     ):

@@ -37,6 +37,8 @@ env -u CONTROL_PLANE_API_KEY -u OPENAI_ADMIN_KEY ccc-mcp connect tunnel_你的�
 
 腳本會先用 runtime key 執行唯讀的 tunnel metadata 存取檢查，失敗就停止，避免直接進入持續 poll。檢查成功仍不代表已通過 ChatGPT 端到端驗收，還需確認 polling 及實際工具呼叫。
 
+**在控制台重新連線。** 「設定」頁列出已儲存的連線，按該筆的「連線」就好，不用輸入任何東西。最近用的那一筆也會自動填進表單，金鑰欄顯示已儲存。金鑰只留在這台電腦，不會傳回頁面。這個欄位不是瀏覽器的密碼欄，所以瀏覽器的密碼管理員不會再跳出來要你驗證身分。
+
 ## ChatGPT 說沒有 list_workspace／read_workspace
 
 新版本有註冊 `list_workspace`、`read_workspace`、`write_task_file`、`submit_agent_report`。如果 ChatGPT 能派工卻找不到這些工具，先更新服務與 ChatGPT 端保存的工具清單，而不是再次註冊專案或增加 read-root：

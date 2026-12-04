@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 import portalocker
 
 from ..adapters.storage import decode, event, now
+from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
@@ -68,7 +69,7 @@ TERMINAL = ("PASSED", "EXHAUSTED", "CANCELLED")
 PM_TIMEOUT_DEFAULT = 300
 STALL_SECONDS = 60
 UNLIMITED = 10**9      # what "left" reads when a limit is not set
-NOTE_MAX = 2000
+NOTE_MAX = LONG_TEXT
 
 # reason code -> (what a person reads, can a person resume it)
 REASONS = {
@@ -114,7 +115,7 @@ ASSUMPTIONS_MESSAGE = (
 
 
 # How much of what a person already said in a phase is repeated to each later step.
-DECISIONS_MAX = 6000
+DECISIONS_MAX = 2 * LONG_TEXT
 # A developer that ends its turn unfinished, having asked nothing, is sent on by itself this many times in a
 # row before the person is asked. The person chose the number: each time spends tokens.
 AUTO_CONTINUE_MAX = 1            # more rounds of the same did not finish what one did not
@@ -221,6 +222,25 @@ class PhaseHub(PhaseRepairMixin):
         )
         return dict(row) if row else None
 
+    def accepted_issues(self, project_id, goal_id):
+        """The items a person said they accept for this goal, by id, as they were when accepted."""
+        found = {}
+        for row in self.store.all(
+                "SELECT kind,detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
+                "('goal_issue_accepted','goal_issue_unaccepted') ORDER BY seq", (project_id, goal_id)):
+            detail = _json(row["detail"], {})
+            if row["kind"] == "goal_issue_accepted":
+                found[detail["item"]["id"]] = detail["item"]
+            else:
+                found.pop(detail["id"], None)
+        return found
+
+    def accepted_claims(self, project_id, task_id):
+        """{code: claim} of what is accepted for the goal this Task is a stage of; empty for any other Task."""
+        phase = self._phase_run_of_task(project_id, task_id)
+        items = self.accepted_issues(project_id, phase["goal_id"]) if phase else {}
+        return {code: item["text"] for code, item in items.items()}
+
     def phase_standing_notes(self, project_id, task_id, gate_step):
         """What every step of a phase Task is told on top of its instruction, or "" for any other Task.
 
@@ -253,6 +273,13 @@ class PhaseHub(PhaseRepairMixin):
                 "tool that cannot be installed), write it as `[severity] [env] <claim> | evidence: ...`, the "
                 "severity saying how urgent it is. It never blocks, so do not set needs_revision for it; the person "
                 "is shown it. Whatever can be fixed here is not [env].")
+        if accepted := self.accepted_claims(project_id, task_id):
+            parts.append(
+                "The person has ACCEPTED the items below for this goal. They are settled: spend no work on them, "
+                "do not list them as open risks or as something missing, and never set needs_revision or report a "
+                "blocking finding because of them. If you have to mention one, write it as "
+                "`[severity] [accepted <code>] <claim>`:\n"
+                + "\n".join(f"- {code}: {claim[:300]}" for code, claim in list(accepted.items())[-20:]))
         # What a person reads as cards beside the stage.
         parts.append(
             "Write each item of risks as `[blocker|major|minor] <what is missing or unverified>`, the tag saying how "
@@ -1670,7 +1697,7 @@ class PhaseHub(PhaseRepairMixin):
                         {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
                          "number": number, "digest": digest})
         try:
-            self.restart_from_step(project_id, task_id, index, message[:7900])
+            self.restart_from_step(project_id, task_id, index, message[:LONG_TEXT])
         except (BridgeError, PermissionDenied):
             return False
         return True

@@ -242,3 +242,11 @@ def test_the_person_can_close_a_task_and_it_shows_as_their_decision_not_as_verif
 def test_the_close_button_is_in_the_first_paint_of_the_head_and_in_the_live_update():
     app = text("app.js")
     assert app.count("${pauseButton}${closeButton}${stopButton}${deleteButton}") == 2
+
+
+def test_nothing_moves_behind_the_glass():
+    """A moving layer behind a backdrop-filter re-blurs every card on every frame: a core stayed busy on an idle
+    page, and browser tests on a machine without a GPU timed out."""
+    css = text("app.css")
+    for rule in re.findall(r"body(?:::before|::after)[^{}]*\{[^}]*\}", css):
+        assert "animation" not in rule, rule

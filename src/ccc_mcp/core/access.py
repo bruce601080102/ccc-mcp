@@ -256,6 +256,8 @@ class ProjectAccessHub:
                         "task_events", "task_interventions", "task_controls",
                         "agent_executions", "artifacts", "decisions",
                         "context_patches", "context_versions", "tasks", "task_titles", "workspace_batches",
+                        "credential_allowances",
+                        "file_acceptances",
                         "workspace_edits", "project_access_events", "project_settings",
                         *ROLE_PROJECT_TABLES, *HOST_TEST_TABLES, *GOAL_TABLES, *CHAT_TABLES,
                     ):

@@ -9,7 +9,9 @@ from ccc_mcp.interfaces.web import create_app
 
 
 @pytest.fixture
-def task(bridge, human):
+def task(bridge, human, monkeypatch):
+    # nothing is run here: whether this machine has the Codex or Claude CLI must not matter (CI has neither)
+    monkeypatch.setattr(type(bridge), "_tool_installed", staticmethod(lambda provider: True))
     bridge.authorize_project_local("demo")
     bridge.configure_workflow("demo", "standard")
     bridge.configure_role("demo", "RD", "claude")
@@ -33,6 +35,25 @@ def test_changing_the_team_does_not_reach_a_task_but_changing_the_task_does(task
     assert tool_of(bridge, task_id, "SA") != "chatgpt", "only that role moves"
     steps = bridge.get_task_status("demo", task_id)["brief"]["workflow"]["steps_detail"]
     assert [s["provider"] for s in steps if s["role"] == "RD"] == ["chatgpt"]
+
+
+def test_the_person_can_choose_the_model_and_thinking_level_with_the_tool(task):
+    bridge, task_id = task
+    bridge.change_task_tool("demo", task_id, "RD", "codex", runtime={"model": "gpt-test", "effort": "high"})
+    got = bridge._task_agent_settings("demo", task_id, "RD")
+    assert (got["provider"], got["model"], got["effort"]) == ("codex", "gpt-test", "high")
+    step = next(s for s in bridge.get_task_status("demo", task_id)["brief"]["workflow"]["steps_detail"] if s["role"] == "RD")
+    assert (step["model"], step["effort"]) == ("gpt-test", "high")
+    # "Default" for both means the tool's own, not what was chosen before
+    bridge.change_task_tool("demo", task_id, "RD", "codex", runtime={"model": None, "effort": None})
+    got = bridge._task_agent_settings("demo", task_id, "RD")
+    assert (got["model"], got["effort"]) == (None, None)
+    # ChatGPT's are picked in ChatGPT: whatever is sent is not kept; a level a tool does not have is refused
+    bridge.change_task_tool("demo", task_id, "RD", "chatgpt", runtime={"model": "x", "effort": "high"})
+    got = bridge._task_agent_settings("demo", task_id, "RD")
+    assert (got["provider"], got["model"], got["effort"]) == ("chatgpt", None, None)
+    with pytest.raises(BridgeError):
+        bridge.change_task_tool("demo", task_id, "RD", "codex", runtime={"effort": "nonsense"})
 
 
 def test_a_working_step_is_ended_and_done_again_with_the_new_tool_only_when_asked(task):

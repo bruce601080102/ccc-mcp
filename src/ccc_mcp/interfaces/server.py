@@ -1020,7 +1020,8 @@ def create_server(
                     "them is selected, is refused with the reason), provider_hint?, "
                     "risk:'low'|'medium'|'high'}], final_acceptance[criteria], decisions_needed"
                     "[{question, options[]}], assumptions[], risks[]}. Omit to have the "
-                    "configured planner (Codex or Claude Code) write it."
+                    "configured planner (Codex or Claude Code) write it. Each text field may hold up to 100000 "
+                    "characters (titles 120): put source material in scope word for word instead of summarising it."
                 ),
             ] = None,
             change_request: Annotated[

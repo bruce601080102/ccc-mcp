@@ -70,4 +70,8 @@ Finally, confirm the host actually ran the test command and it passed (see `brie
 
 ## Web console
 
+**Lights.** Each project on the Projects page shows how much work it has: green is running, orange is waiting (for you, not started, paused, or for ChatGPT), red is failed. The number counts pieces of work (a goal or a single task); press it to open the project's tasks. Finished and cancelled work is not counted. A red light stays until that work is deleted or redone successfully.
+
+**Project groups.** On the Projects page, **New group** names a group and ticks the projects in it; you can also drag a project onto another group (onto a project to put it before that one, onto "Not in a group" to take it out; on a touch screen use Edit group); **Edit group** renames it, changes its projects or deletes it. Switch between **Cards** and **List** at any time. A project belongs to one group; the rest appear under "Not in a group". Groups only change how this page looks: no folder is moved, and they are not part of a project backup.
+
 Prefer a browser over the terminal for the steps above? `ccc-mcp ui` starts a local web console that can add an existing folder or create a new project, with the same single explicit "enable write" step (fully disclosed, typed-confirmation) instead of CLI's `--write` flag — see the [README](../../README.md#web-console) for how to start it, and [7-reliability-and-security.md](7-reliability-and-security.md#web-console) for exactly what replaces the terminal's TTY check.

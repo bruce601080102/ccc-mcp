@@ -15,6 +15,7 @@ Only pure rules live here. Dispatching and persistence are in ``core/flow_engine
 import re
 
 from ..infra.errors import BridgeError
+from ..infra.security import redact
 from .roles import AGENT_ROLES, GENERAL_PRODUCERS, GENERAL_ROLES
 
 PRODUCER_ROLES = frozenset({"SA", "SD", "RD", "SD/RD", "SW", *GENERAL_PRODUCERS})
@@ -409,6 +410,21 @@ def is_environment(text):
     return bool(_ENV_TAG.match(text or ""))
 
 
+# "[accepted <code>]": the person said they accept that item. Only a code they really accepted counts.
+_ACCEPTED_TAG = re.compile(
+    r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[accepted\s+([0-9a-f]{12})\]\s*", re.IGNORECASE)
+
+
+def is_accepted(text, accepted):
+    """Whether a finding is about something the person accepted ({code: claim}): it cites the code of one,
+    or says it in the same words."""
+    if not accepted:
+        return False
+    if tag := _ACCEPTED_TAG.match(text or ""):
+        return tag.group(2).lower() in accepted
+    return redact(parse_findings([text])[0][1]).strip()[:600] in accepted.values()
+
+
 def environment_items(findings):
     return [
         {"severity": severity or "major", "claim": claim, "evidence": evidence}
@@ -433,13 +449,14 @@ def parse_findings(findings):
     return parsed
 
 
-def judge_adversarial(report, strictness):
+def judge_adversarial(report, strictness, accepted=None):
     """AR's verdict, decided here and not by the model: only findings that name their
     evidence and reach the strictness level's severity can block, so a hostile reviewer
     cannot hold the workflow up with unsupported claims. A [blocker] means the approach
     itself is unsound, which goes to the PM (REJECT) instead of back to the producer."""
     findings = report.get("findings") or []
-    parsed = parse_findings([text for text in findings if not is_environment(text)])
+    settled = [text for text in findings if is_accepted(text, accepted)]
+    parsed = parse_findings([text for text in findings if not is_environment(text) and text not in settled])
     threshold = BLOCKING_RANK[strictness]
     supported = [(s, c, e) for s, c, e in parsed if s and e]
     blocking = [item for item in supported if SEVERITY_RANK[item[0]] >= threshold]
@@ -456,18 +473,20 @@ def judge_adversarial(report, strictness):
             {"severity": s, "claim": c, "evidence": e} for s, c, e in blocking
         ],
         "environment": environment_items(findings),
+        "accepted": settled,
         "discarded_unsupported": discarded,
         "reported_revision": bool(report.get("needs_revision")),
     }
 
 
-def judge_gate(role, report, strictness):
+def judge_gate(role, report, strictness, accepted=None):
     """Verdict for any gate role. AR is judged by evidence; every other gate trusts the
-    reviewer's own needs_revision flag, except when all it found is [env]."""
+    reviewer's own needs_revision flag, except when all it found is [env] or accepted by the person."""
     if role == "AR":
-        return judge_adversarial(report, strictness)
+        return judge_adversarial(report, strictness, accepted)
     findings = report.get("findings") or []
-    fixable = [text for text in findings if not is_environment(text)]
+    settled = [text for text in findings if is_accepted(text, accepted)]
+    fixable = [text for text in findings if not is_environment(text) and text not in settled]
     revise = bool(report.get("needs_revision")) and not (findings and not fixable)
     return {
         "verdict": "NEEDS_REVISION" if revise else "PASS",
@@ -478,6 +497,7 @@ def judge_gate(role, report, strictness):
         if revise
         else [],
         "environment": environment_items(findings),
+        "accepted": settled,
         "discarded_unsupported": 0,
         "reported_revision": bool(report.get("needs_revision")),
     }

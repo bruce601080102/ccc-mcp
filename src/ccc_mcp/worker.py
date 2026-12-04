@@ -14,7 +14,15 @@ from .core.host_test_run import child_identity
 from .core.role_prompt import describe_sent
 from .core.roles import REVIEWER_ROLES, writes_files
 from .infra.errors import AgentCancelled, AgentTimeout, BridgeError
-from .infra.security import canonical, comment_check, redact, reject_credentials, same_text_content
+from .infra.security import (
+    CredentialDetected,
+    canonical,
+    comment_check,
+    redact,
+    reject_credentials,
+    same_text_content,
+    without_accepted,
+)
 from .infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
 from .service import CCCMCP
 
@@ -172,7 +180,7 @@ def run_execution(bridge, execution_id):
                     )
             finally:
                 PROCESS_OBSERVER.reset(observer)
-            reject_credentials(report)
+            reject_credentials(report, bridge.allowed_credentials(project_id))
             extras = {
                 "invocation": audit,
                 "log": {
@@ -191,7 +199,8 @@ def run_execution(bridge, execution_id):
             state = None
             if implementation:
                 after = working_snapshot(cwd)
-                check = comment_check(before, after)
+                check = without_accepted(
+                    comment_check(before, after), before, after, bridge.accepted_changes(row["project_id"]))
                 extras["comment_check"] = check
                 # Git diff is observed evidence; add untracked files explicitly so new code is visible.
                 diff = git(cwd, "diff", "HEAD", "--no-ext-diff", "--no-textconv").stdout.decode(
@@ -206,7 +215,7 @@ def run_execution(bridge, execution_id):
                     for p in before
                     if before[p] != after.get(p) and same_text_content(before[p], after.get(p))
                 ]
-                reject_credentials(diff)
+                reject_credentials(diff, bridge.allowed_credentials(project_id))
                 with bridge.store.transaction() as conn:
                     path = bridge.save_artifact_ai(
                         conn, project_id, task_id, "CHANGES.diff", execution_id, diff
@@ -244,6 +253,9 @@ def run_execution(bridge, execution_id):
                 extras={"failure_kind": "TIMEOUT", "invocation": audit},
             )
         except Exception as exc:
+            if isinstance(exc, CredentialDetected):
+                # keep what was matched (hidden) and where, so the person can see it and judge it
+                bridge.keep_credential_findings(execution_id, exc.findings)
             quota = is_quota_error(str(exc) + " " + getattr(exc, "stdout", ""))
             bridge.finish_execution(
                 execution_id,

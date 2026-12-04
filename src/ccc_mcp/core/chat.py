@@ -25,13 +25,13 @@ import psutil
 from ..adapters.git import revision, working_snapshot
 from ..adapters.storage import artifact, now, reads
 from ..adapters.usage import ClaudeUsage, codex_quota, codex_turn
-from ..infra.config import metadata_name
+from ..infra.config import LONG_TEXT, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, digest, redact, reject_secrets
 from .context import identifier
 
 CHAT_TOOLS = ("codex", "claude")
-MESSAGE_MAX = 20000
+MESSAGE_MAX = LONG_TEXT
 ATTACH_MAX_FILE = 25 * 1024 * 1024
 ATTACH_MAX_COUNT = 10
 ATTACH_MAX_CHAT = 300 * 1024 * 1024

@@ -263,6 +263,55 @@ class WorkHub:
         return entry
 
     @reads
+    def project_activity(self):
+        """{project id: {running, waiting, failed}} for the lights on the projects page: pieces of work (a goal,
+        a single task, a skill ChatGPT has this computer run). Finished and cancelled work is not counted.
+        One pass over the database, and never through `project()`, which would recreate a missing folder."""
+        counts = {}
+
+        def count(project_id, light):
+            counts.setdefault(project_id, {"running": 0, "waiting": 0, "failed": 0})[light] += 1
+
+        with self.store.connect() as conn:
+            conn.execute("BEGIN")
+            for row in conn.execute(
+                "SELECT * FROM goals WHERE NOT EXISTS (SELECT 1 FROM goal_deletions d "
+                "WHERE d.project_id=goals.project_id AND d.goal_id=goals.id)"
+            ).fetchall():
+                state = self._summary(conn, dict(row))["state"]
+                if state not in ("PASSED", "CANCELLED"):
+                    count(row["project_id"], "running" if state in ("PLANNING", "RUNNING", "VERIFYING")
+                          else "failed" if state in ("FAILED", "EXHAUSTED") else "waiting")
+
+        def keys(sql):
+            return {(row["project_id"], row["task_id"]) for row in self.store.all(sql)}
+
+        owned = keys("SELECT project_id,task_id FROM goal_phase_runs")
+        # a ChatGPT step ("interactive") moves only while ChatGPT answers: that is waiting, not running
+        working = keys("SELECT project_id,task_id FROM agent_executions WHERE status IN ('QUEUED','RUNNING') "
+                       "AND adapter<>'interactive'") | keys(
+            "SELECT project_id,task_id FROM task_controls WHERE host_test_running=1")
+        broke = keys("SELECT project_id,task_id FROM agent_executions WHERE status='FAILED' AND rowid IN "
+                     "(SELECT MAX(rowid) FROM agent_executions GROUP BY project_id,task_id)")
+        for task in self.store.all(
+            "SELECT project_id,id,state FROM tasks WHERE NOT EXISTS (SELECT 1 FROM task_deletions d "
+            "WHERE d.project_id=tasks.project_id AND d.task_id=tasks.id)"
+        ):
+            key = (task["project_id"], task["id"])
+            if key in owned or GOAL_TASK.fullmatch(task["id"]):
+                continue
+            if key in working:
+                count(key[0], "running")
+            elif task["state"] not in ("COMPLETED", "CANCELLED", "REJECTED"):
+                count(key[0], "failed" if task["state"] == "FAILED" or key in broke else "waiting")
+        for row in self.store.all(
+            "SELECT c.project_id FROM chats c JOIN chat_turns t ON t.chat_id=c.id "
+            "WHERE c.origin='chatgpt' AND t.status='RUNNING'"
+        ):
+            count(row["project_id"], "running")
+        return counts
+
+    @reads
     def work_overview(self, project_id):
         """Everything the Tasks page and ChatGPT list: work groups (a Goal and its steps) and single
         tasks. `revision` changes exactly when anything shown changes, so a poller can ask "has it

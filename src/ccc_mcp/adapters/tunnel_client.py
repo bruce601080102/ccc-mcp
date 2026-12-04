@@ -295,6 +295,13 @@ def connection_profiles(home: Path) -> list[dict]:
     return sorted(result, key=lambda row: row["name"].casefold())
 
 
+def latest_connection(home: Path) -> str | None:
+    """The saved connection last saved or connected with: the one the console fills in by itself."""
+    records = _read_credentials(home)
+    return max((row["id"] for row in connection_profiles(home)),
+               key=lambda key: str(records[key].get("saved_at", "")), default=None)
+
+
 def get_connection_profile(home: Path, profile_id: str) -> dict | None:
     record = _read_credentials(home).get(profile_id)
     if not isinstance(record, dict) or not isinstance(record.get("api_key"), str):

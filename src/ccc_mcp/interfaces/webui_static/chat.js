@@ -208,7 +208,7 @@ window.cccChat = function (ctx) {
             <a class="btn" href="#/p/${encodeURIComponent(project)}/chat">${T("New chat")}</a>
             <ul>${chats.map((item) => `<li class="chat-row" data-key="c-${esc(item.id)}"><a class="${item.id === chatId ? "is-current" : ""}" href="#/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(item.id)}">
               <span data-no-i18n>${esc(item.title || item.id)}</span><small class="muted" data-no-i18n>${esc(NAMES[item.tool])}</small></a>
-              <button type="button" class="chat-delete" data-chat-delete="${esc(item.id)}" aria-label="${T("Delete chat")}" title="${T("Delete chat")}">✕</button></li>`).join("")}</ul>
+              <button type="button" class="chat-delete" data-chat-delete="${esc(item.id)}" aria-label="${T("Delete chat")}" title="${T("Delete chat")}">${T("Delete")}</button></li>`).join("")}</ul>
           </nav>
           <section class="chat-main">
             ${controls()}
@@ -224,7 +224,7 @@ window.cccChat = function (ctx) {
             <form class="chat-composer" id="chat-form">
               <button type="button" class="btn chat-clip" id="chat-attach" title="${T("Attach files (you can also drop or paste them)")}" aria-label="${T("Attach files")}"${why ? " disabled" : ""}>📎</button>
               <input type="file" id="chat-files" multiple hidden />
-              <textarea id="chat-text" rows="3" maxlength="20000" aria-label="${T("Message")}" placeholder="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
+              <textarea id="chat-text" rows="3" maxlength="100000" aria-label="${T("Message")}" placeholder="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
               ${running ? `<button type="button" class="btn danger" id="chat-stop">${T("Stop")}</button>`
                 : `<button type="submit" class="btn primary" id="chat-send"${why ? " disabled" : ""}>${T("Send")}</button>`}
             </form>

@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS context_versions (
 CREATE TABLE IF NOT EXISTS context_patches (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
  payload TEXT NOT NULL, committed_version INTEGER);
+CREATE TABLE IF NOT EXISTS credential_allowances (
+ project_id TEXT NOT NULL REFERENCES projects(id), fingerprint TEXT NOT NULL,
+ rule TEXT NOT NULL, file TEXT NOT NULL, created TEXT NOT NULL,
+ PRIMARY KEY(project_id,fingerprint));
+CREATE TABLE IF NOT EXISTS file_acceptances (
+ project_id TEXT NOT NULL REFERENCES projects(id), path TEXT NOT NULL,
+ mark TEXT NOT NULL, task_id TEXT NOT NULL, created TEXT NOT NULL,
+ PRIMARY KEY(project_id,path,mark));
 CREATE TABLE IF NOT EXISTS task_titles (
  project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT NOT NULL,
  title TEXT NOT NULL, source TEXT NOT NULL, updated TEXT NOT NULL,
@@ -862,7 +870,12 @@ def artifact(conn, project, path, content, ai_output=False, replace=False):
     the old text's place instead of failing on the same path."""
     from ..infra.security import digest, reject_credentials, reject_secrets
 
-    (reject_credentials if ai_output else reject_secrets)(content)
+    if ai_output:
+        # lines the person said are false positives, for this project (see credential_allowances)
+        reject_credentials(content, {row[0] for row in conn.execute(
+            "SELECT fingerprint FROM credential_allowances WHERE project_id=?", (project,))})
+    else:
+        reject_secrets(content)
     conn.execute(
         "INSERT INTO artifacts VALUES(?,?,?,?,?)"
         + (" ON CONFLICT(project_id,path) DO UPDATE SET content=excluded.content,sha256=excluded.sha256,"

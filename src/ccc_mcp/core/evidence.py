@@ -1,15 +1,22 @@
 from ..adapters.git import git, tracked_snapshot, working_snapshot
 from ..adapters.storage import decode
-from ..infra.security import comment_check, redact, reject_credentials, same_text_content
+from ..infra.security import (
+    comment_check,
+    redact,
+    reject_credentials,
+    same_text_content,
+    without_accepted,
+)
 
 
 def implementation_evidence(bridge, row, cwd):
     before, after = tracked_snapshot(cwd), working_snapshot(cwd)
-    check = comment_check(before, after)
+    check = without_accepted(
+        comment_check(before, after), before, after, bridge.accepted_changes(row["project_id"]))
     diff = git(cwd, "diff", "HEAD", "--no-ext-diff", "--no-textconv").stdout.decode(
         "utf-8", "replace"
     )
-    reject_credentials(diff)
+    reject_credentials(diff, bridge.allowed_credentials(row["project_id"]))
     with bridge.store.transaction() as conn:
         reference = bridge.save_artifact_ai(
             conn, row["project_id"], row["task_id"], "CHANGES.diff", row["id"], diff

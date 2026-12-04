@@ -1,6 +1,10 @@
 import os
 from pathlib import Path
 
+# The most characters one thing a person or a planner writes may hold: a requirement, the scope of a
+# stage, a reply, a note, a message. One number, so nothing that was accepted is cut further down.
+LONG_TEXT = 100_000
+
 
 def bridge_home(home: str | Path | None = None) -> Path:
     default = Path.home() / ".ccc-mcp"

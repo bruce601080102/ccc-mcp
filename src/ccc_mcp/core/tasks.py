@@ -14,12 +14,21 @@ from pathlib import Path
 import portalocker
 
 from ..adapters.agents.base import native_executable
+from ..adapters.git import git, tracked_snapshot, working_snapshot
 from ..adapters.storage import artifact, decode, event, now, reads
-from ..infra.config import metadata_name, setting_env
+from ..infra.config import LONG_TEXT, metadata_name, setting_env
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
-from ..infra.security import canonical, digest, redact, reject_secrets
+from ..infra.security import (
+    canonical,
+    change_mark,
+    credential_findings,
+    digest,
+    redact,
+    reject_secrets,
+)
 from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool
 from .approval import local_identity
+from .changes import split_changes
 from .context import identifier
 from .flows import GATE_ROLES
 from .host_test_run import (
@@ -658,13 +667,19 @@ class TaskHub:
         ]
         return f"TASK-{max(numbers, default=0) + 1:04d}"
 
-    def delete_task(self, project_id, task_id):
-        """Hide a finished task from the console. History stays in the database for audit."""
+    def delete_task(self, project_id, task_id, stop_first=False):
+        """Hide a task from the console. History stays in the database for audit. An unfinished one is
+        only removed when the person asked for it to be stopped first."""
         task = self.task(project_id, task_id)
         if self.store.one(
             "SELECT 1 FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task["id"])
         ):
             raise BridgeError("This task is a step of a goal. Delete the goal instead.")
+        if stop_first and task["state"] not in REMOVABLE_TASK_STATES:
+            self.cancel_task(project_id, task["id"], "Deleted by the person")
+            task = self.task(project_id, task["id"])
+            if task["state"] not in REMOVABLE_TASK_STATES:      # a running AI takes a moment to let go
+                raise BridgeError("It is being stopped. Press delete again in a few seconds.")
         if task["state"] not in REMOVABLE_TASK_STATES:
             raise BridgeError("Stop or finish the task before removing it")
         with self.lock(project_id):
@@ -1399,11 +1414,29 @@ class TaskHub:
             # any such step goes, so the person is asked about that next.
             report = (decode(latest, "result").get("result") or {}).get("report") or {}
             state = "NEEDS_REVISION" if report.get("needs_revision") else "AWAITING_PM_REVIEW"
+            marks = self._change_marks(latest, unchecked)
             with self.store.transaction() as conn:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO file_acceptances VALUES (?,?,?,?,?)",
+                    [(project_id, path, mark, task_id, now()) for path, mark in marks])
                 conn.execute("UPDATE tasks SET state=? WHERE project_id=? AND id=?", (state, project_id, task_id))
                 event(conn, project_id, task_id, "BLOCKED", state,
                       reason + (f" (note: {note[:200]})" if note else ""))
         return {"task_id": task_id, "execution_id": latest["id"], "accepted_files": unchecked}
+
+    def _change_marks(self, execution, paths):
+        """(path, mark) of these files as they are now, for remembering that a person looked at them. Empty
+        when the step's folder cannot be read: they are then simply asked about again."""
+        try:
+            cwd = self.execution_workspace(execution)
+            before, after = tracked_snapshot(cwd), working_snapshot(cwd)
+        except (BridgeError, PermissionDenied, OSError):
+            return []
+        return [(path, change_mark(before, after, path)) for path in paths]
+
+    def accepted_changes(self, project_id):
+        return {(row["path"], row["mark"]) for row in self.store.all(
+            "SELECT path,mark FROM file_acceptances WHERE project_id=?", (project_id,))}
 
     def accepted_but_not_carried_on(self, project_id, task_id):
         """The files of the last step were accepted and nothing has happened to the Task since: what should
@@ -2139,13 +2172,62 @@ class TaskHub:
         finally:
             os.close(log)
 
+    # ---- the secret check, and the person's "this one is a false positive" ----------------------------
+
+    def allowed_credentials(self, project_id):
+        return frozenset(row["fingerprint"] for row in self.store.all(
+            "SELECT fingerprint FROM credential_allowances WHERE project_id=?", (project_id,)))
+
+    def keep_credential_findings(self, execution_id, findings):
+        row = self.store.one("SELECT options FROM agent_executions WHERE id=?", (execution_id,))
+        if row:
+            self.store.execute(
+                "UPDATE agent_executions SET options=json_set(options,'$.credential_findings',json(?)) WHERE id=?",
+                (canonical(findings), execution_id))
+
+    def find_credential_matches(self, project_id, task_id, execution_id):
+        """Console only: for a step stopped before the matches were kept, look at its changes again (no AI runs)
+        and keep which lines match. What was only in the step's report cannot be found again this way."""
+        row = self.store.one(
+            "SELECT status,error,worktree FROM agent_executions WHERE project_id=? AND task_id=? AND id=?",
+            (project_id, identifier(task_id), identifier(execution_id)))
+        if not row or row["status"] != "FAILED" or "possible secret" not in str(row["error"]).lower():
+            raise BridgeError("This step was not stopped by the secret check")
+        folder = Path(row["worktree"] or self.project(project_id)["root"])
+        if not folder.is_dir():
+            raise BridgeError("The folder this step worked in is no longer there")
+        diff = git(folder, "diff", "HEAD", "--no-ext-diff", "--no-textconv").stdout.decode("utf-8", "replace")
+        findings = credential_findings(diff, self.allowed_credentials(project_id))
+        if findings:
+            self.keep_credential_findings(execution_id, findings)
+        return {"found": len(findings)}
+
+    def allow_credential_findings(self, project_id, task_id, execution_id):
+        """Console only: the person looked at what stopped a step and says these lines hold no real secret. Exactly
+        those lines pass from now on in this project. A line that looks like a real private key never does."""
+        row = self.store.one(
+            "SELECT options FROM agent_executions WHERE project_id=? AND task_id=? AND id=?",
+            (project_id, identifier(task_id), identifier(execution_id)))
+        findings = json.loads(row["options"]).get("credential_findings") if row else None
+        if not findings:
+            raise BridgeError("This step has no recorded matches. Run it again to see which lines stop it")
+        chosen = [item for item in findings if item.get("allowable")]
+        if not chosen:
+            raise BridgeError("These look like real keys, so they cannot be marked as false positives")
+        with self.store.transaction() as conn:
+            for item in chosen:
+                conn.execute("INSERT OR IGNORE INTO credential_allowances VALUES(?,?,?,?,?)",
+                             (project_id, item["fingerprint"], item["rule"], item["file"], now()))
+        return {"allowed": len(chosen), "refused": len(findings) - len(chosen)}
+
     @reads
     def get_task_status(self, project_id, task_id):
         with self._status_read_scope(project_id):
             task = self.task(project_id, task_id)
             task["title"] = self.task_title(project_id, task)
             task["executions"] = self.store.all(
-                "SELECT id,status,agent,adapter,role,role_ref,role_snapshot,step_id,error,worktree "
+                "SELECT id,status,agent,adapter,role,role_ref,role_snapshot,step_id,error,worktree,"
+                "json_extract(options,'$.credential_findings') AS credential_findings "
                 "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created",
                 (project_id, task_id),
             )
@@ -2153,6 +2235,9 @@ class TaskHub:
                 # A step that did not run because its tool's sign-in is gone: the page says so and how to go on.
                 if row["status"] == "FAILED":
                     row["sign_in"] = sign_in_tool(row["error"], row["agent"])
+                found = row.pop("credential_findings", None)
+                if found:
+                    row["credential_findings"] = json.loads(found)
             labels = self.role_labels(
                 project_id, [row["role_snapshot"] for row in task["executions"]]
             )
@@ -3829,6 +3914,21 @@ class TaskHub:
         return {"project_id": project_id, "task_id": task_id, "events": events}
 
     @reads
+    def task_changes(self, project_id, task_id):
+        """What the latest developer step of this task changed, file by file, from what it saved."""
+        self.task(project_id, task_id)
+        for row in self.store.all(
+            "SELECT result,finished,created FROM agent_executions WHERE project_id=? AND task_id=? "
+            "AND instr(result,'diff_reference')>0 ORDER BY created DESC,rowid DESC", (project_id, task_id),
+        ):
+            result = json.loads(row["result"])
+            saved = result.get("diff_reference") and self.store.one(
+                "SELECT content FROM artifacts WHERE project_id=? AND path=?", (project_id, result["diff_reference"]))
+            if saved:
+                return {"recorded": True, "at": row["finished"] or row["created"], "files": split_changes(
+                    saved["content"], result.get("untracked_files"), result.get("new_file_contents"))}
+        return {"recorded": False, "at": None, "files": []}
+
     def task_artifacts(self, project_id, task_id):
         """Read saved task evidence for the UI without exposing arbitrary workspace paths."""
         self.task(project_id, task_id)
@@ -3968,8 +4068,8 @@ class TaskHub:
         return self.task_handoff(project_id, task_id)
 
     def add_task_message(self, project_id, task_id, content, pause=True):
-        if not isinstance(content, str) or not content.strip() or len(content) > 8000:
-            raise BridgeError("Message must contain 1–8000 characters")
+        if not isinstance(content, str) or not content.strip() or len(content) > LONG_TEXT:
+            raise BridgeError(f"Message must contain 1–{LONG_TEXT} characters")
         reject_secrets(content)
         with self.lock(project_id):
             task = self.task(project_id, task_id)
@@ -3989,8 +4089,8 @@ class TaskHub:
         return self.get_task_status(project_id, task_id)["brief"]["control"]
 
     def cancel_task(self, project_id, task_id, reason=""):
-        if not isinstance(reason, str) or len(reason) > 2000:
-            raise BridgeError("Stop reason must be at most 2000 characters")
+        if not isinstance(reason, str) or len(reason) > LONG_TEXT:
+            raise BridgeError(f"Stop reason must be at most {LONG_TEXT} characters")
         reject_secrets(reason)
         with self.lock(project_id):
             task = self.task(project_id, task_id)
@@ -4038,8 +4138,8 @@ class TaskHub:
         "the user agreed" must not finish a task. It is also honest about what it is. The task is
         recorded as closed by the user; test evidence is left exactly as it is, so a task closed
         without a passing host test never shows up as host-verified. Nothing is rolled back."""
-        if not isinstance(note, str) or len(note) > 2000:
-            raise BridgeError("The note must be at most 2000 characters")
+        if not isinstance(note, str) or len(note) > LONG_TEXT:
+            raise BridgeError(f"The note must be at most {LONG_TEXT} characters")
         reject_secrets(note)
         with self.lock(project_id):
             task = self.task(project_id, task_id)

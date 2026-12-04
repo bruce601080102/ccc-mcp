@@ -49,6 +49,7 @@ import portalocker
 
 from ..adapters.storage import decode, now, reads
 from ..adapters.usage import codex_quota
+from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import sign_in_tool
@@ -57,6 +58,7 @@ from .flows import (
     BUILDER_ROLES,
     GATE_ROLES,
     SEVERITY_RANK,
+    is_accepted,
     is_environment,
     parse_findings,
     skips_code_test,
@@ -74,7 +76,8 @@ PHASE_ACTIVE = ("STARTING", "RUNNING")
 # A phase stopped because an AI tool did not run, not because of what was built.
 TOOL_STOPS = ("PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED",
               "PROVIDER_UNAVAILABLE")
-NOTE_MAX = 2000
+NOTE_MAX = LONG_TEXT
+REVISION_MAX = LONG_TEXT      # what the planner is told when a plan is revised; goals.REQUEST_MAX
 
 # reason code -> (what a person reads, can `resume` move it on)
 GOAL_REASONS = {
@@ -1132,6 +1135,37 @@ class GoalRunHub(GoalVerifyMixin):
         found.sort(key=lambda item: (-item["urgency"], item["environment"]))
         return found[:30]
 
+    # ---- accepted as it is -----------------------------------------------------------------------------------
+
+    def accept_goal_issue(self, project_id, run_id, issue_id, withdraw=False):
+        """The person accepts one item as it is: later steps are told it is settled and a reviewer cannot hold
+        the work over it. A failed host test is never accepted this way. A stage stopped only on objections
+        that are now all accepted goes on. Withdrawing counts from the next step. Console only."""
+        run = self._owned(project_id, run_id)
+        if withdraw:
+            if issue_id not in self.accepted_issues(project_id, run["goal_id"]):
+                raise BridgeError("This item is not on the accepted list")
+            self._event_now(run, "goal_issue_unaccepted", {"id": issue_id}, actor=self._goal_actor())
+            return {**self.get_goal_run(project_id, run_id), "went_on": False}
+        item = next((i for i in self.get_goal_run(project_id, run_id)["issues"]
+                     if i["id"] == issue_id and i["role"] != "host_test"), None)
+        if not item:
+            raise BridgeError("This item cannot be accepted: it is not listed, or it is a failed test")
+        self._event_now(run, "goal_issue_accepted", {"goal_run_id": run_id, "item": {
+            key: item[key] for key in ("id", "phase_id", "role", "text", "urgency", "rated", "environment")}},
+            actor=self._goal_actor())
+        went_on = False
+        detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        if run["status"] == "WAITING_USER" and phase and phase["status"] == "NEEDS_HUMAN":
+            if waiting := self._review_waiting_only(phase):
+                blocking = (_json(waiting[0]["detail"], {}) or {}).get("blocking") or []
+                claims = self.accepted_claims(project_id, phase["task_id"])
+                if blocking and all(is_accepted(found.get("claim"), claims) for found in blocking):
+                    self.resume_goal_run(project_id, run_id, "", "let-review-through")
+                    went_on = True
+        return {**self.get_goal_run(project_id, run_id), "went_on": went_on}
+
     # ---- put off now, solved later ---------------------------------------------------------------------------
 
     def _defer_way(self, run, phase):
@@ -1719,13 +1753,13 @@ class GoalRunHub(GoalVerifyMixin):
                 f"A run of this goal stopped ({reason_text(run['reason'])}). "
                 + " ".join(str(p) for p in parts if p)
                 + " Propose a revised plan. Keep the definition of every phase that already passed "
-                  "unchanged, and give any new or redone work new phase ids.")[:3900]
+                  "unchanged, and give any new or redone work new phase ids.")[:REVISION_MAX]
         if review and review["findings"]:
             findings = "\n".join(f"- {finding}" for finding in review["findings"][:3])
             change_request = (
                 f"Resolve these findings before implementation ({review['role']}):\n{findings}\n\n"
                 "Use a new phase ID for the stopped phase.\n\n" + change_request
-            )[:3900]
+            )[:REVISION_MAX]
         # A reply to a draft that is already on the table: the planner is only shown that draft, so it is told
         # what it said about it too. The reply comes first, where a cut-off cannot reach it.
         latest = self.store.one(
@@ -1735,18 +1769,18 @@ class GoalRunHub(GoalVerifyMixin):
         if latest and latest["version"] != run["plan_version"] and latest["message"]:
             change_request = (
                 f"This replies to your draft plan, version {latest['version']}. Answer it in message; if it only "
-                f"asks a question, keep the plan as it is.\n\nThe person's reply:\n{change_request[:2000]}\n\n"
-                f"What you said about that draft:\n{latest['message'][:1000]}")
+                f"asks a question, keep the plan as it is.\n\nThe person's reply:\n{change_request[:LONG_TEXT]}\n\n"
+                f"What you said about that draft:\n{latest['message'][:LONG_TEXT]}")
         elif split := self._split_for(run, phase):
             change_request = split + (
-                f"\n\nThe person's request (follow it where it differs):\n{own[:900]}" if own else "")
+                f"\n\nThe person's request (follow it where it differs):\n{own[:LONG_TEXT]}" if own else "")
         used = sorted({
             row["phase_id"] for row in self.store.all(
                 "SELECT phase_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND "
                 "COALESCE(kind,'PLAN')='PLAN' AND status<>'PASSED'", (project_id, run["goal_id"]))})
         if used:
             change_request = (
-                change_request[:3500]
+                change_request[:REVISION_MAX - 1000]
                 + f"\n\nThese phase ids already ran and cannot be used again: {', '.join(used)}. "
                   "Give their work new phase ids (for example append a letter)."
             )
@@ -2024,7 +2058,12 @@ class GoalRunHub(GoalVerifyMixin):
         if row["status"] == "WAITING_USER" and paused_phase and self._review_waiting_only(paused_phase):
             summary["detail"] = {**summary["detail"], "review_can_go_on": True}
         stop = summary["detail"] if row["status"] == "WAITING_USER" else {}
-        summary["issues"] = self._issues(runs, paused_phase if row["status"] == "WAITING_USER" else None, stop)
+        accepted = self.accepted_issues(project_id, row["goal_id"])
+        claims = {code: item["text"] for code, item in accepted.items()}
+        summary["issues"] = [
+            item for item in self._issues(runs, paused_phase if row["status"] == "WAITING_USER" else None, stop)
+            if item["id"] not in accepted and not is_accepted(item["text"], claims)]
+        summary["accepted"] = list(accepted.values())
         if (row["status"] == "WAITING_USER" and paused_phase
                 and summary["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED"):
             latest = self.store.one(
@@ -2041,7 +2080,7 @@ class GoalRunHub(GoalVerifyMixin):
                 "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_run_tools_switched' "
                 "AND created>? AND json_extract(detail,'$.goal_run_id')=?",
                 (project_id, row["goal_id"], paused_phase["updated"], row["id"])))}
-        summary["resolved"] = self._resolved(row, runs, {item["id"] for item in summary["issues"]})
+        summary["resolved"] = self._resolved(row, runs, {item["id"] for item in summary["issues"]} | set(accepted))
         way, why = self._defer_way(row, paused_phase)
         count = sum(1 for item in summary["issues"] if paused_phase and item["phase_id"] == paused_phase["phase_id"])
         summary["can_defer"] = {"ok": bool(way and count), "count": count, "reason": why}

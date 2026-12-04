@@ -40,7 +40,7 @@ import portalocker
 from ..adapters.agents import ADAPTERS, FakeAgentAdapter
 from ..adapters.agents.base import native_executable
 from ..adapters.storage import now, reads
-from ..infra.config import setting_env
+from ..infra.config import LONG_TEXT, setting_env
 from ..infra.errors import (
     AgentCancelled,
     AgentTimeout,
@@ -65,10 +65,10 @@ from .goal_repair import coverage
 from .host_test_run import child_identity, stop_process
 from .roles import AGENT_ROLES, ROLE_CATALOG
 
-REQUIREMENT_MAX = 20_000
+REQUIREMENT_MAX = LONG_TEXT
 TITLE_MAX = 120
-REQUEST_MAX = 4_000
-NOTE_MAX = 2_000
+REQUEST_MAX = LONG_TEXT
+NOTE_MAX = LONG_TEXT
 MAX_PLANNING_RUNS = 40
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 300, 5, 900
 # A queued run whose worker was spawned this long ago and never took its lock is dead.
@@ -242,10 +242,12 @@ class GoalHub:
             ).fetchall()
             return [self._summary(conn, dict(row)) for row in rows]
 
-    def delete_goal(self, project_id, goal_id):
+    def delete_goal(self, project_id, goal_id, stop_first=False):
         """Hide a goal that is not working, with the tasks of its steps. Nothing is erased: the goal,
         its plans, runs and events stay for audit, and its ID is never reused."""
         self.project(project_id)
+        if stop_first:      # the person pressed delete on work that is still open: stop it for good first
+            self.cancel_goal(project_id, goal_id, "Deleted by the person")
         with self.lock(project_id):
             with self.store.transaction() as conn:
                 goal = self._goal(conn, project_id, goal_id)
@@ -253,7 +255,7 @@ class GoalHub:
                     "SELECT 1 FROM goal_runs WHERE project_id=? AND goal_id=? AND status IN "
                     "('RUNNING','VERIFYING','WAITING_USER','PAUSED') "
                     "UNION ALL SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? AND status IN "
-                    "('QUEUED','RUNNING') "
+                    "('QUEUED','RUNNING') AND cancel_requested=0 "
                     "UNION ALL SELECT 1 FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
                     "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')",
                     (project_id, goal["id"], project_id, goal["id"], project_id, goal["id"]),
@@ -1419,13 +1421,13 @@ class GoalHub:
         try:
             parsed = DeliveryPMReport.model_validate(report)
             message = parsed.message.strip()
-            if not message or len(message) > 2000:
-                raise GoalPlanInvalid(["message must be 1 to 2000 characters"])
+            if not message or len(message) > LONG_TEXT:
+                raise GoalPlanInvalid([f"message must be 1 to {LONG_TEXT} characters"])
             proposed = self._with_project_workflow(project_id, parsed.plan.model_dump())
             proposed, kept = self._keep_passed_phases(project_id, run["goal_id"], proposed)
             if kept:
                 note = f" (ccc-mcp kept the stages that already passed exactly as approved: {', '.join(kept)}.)"
-                message = message[:2000 - len(note)] + note
+                message = message[:LONG_TEXT - len(note)] + note
             model = self._checked_plan(project_id, proposed)
         except GoalPlanInvalid as exc:
             self._finish_run(run_id, "FAILED", "INVALID_OUTPUT", str(exc)[:1500], raw,

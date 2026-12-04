@@ -25,6 +25,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
+from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, reject_secrets
 from .models import StrictModel
@@ -34,9 +35,10 @@ MAX_CRITERIA = 20
 MAX_OUTPUTS = 20
 MAX_LIST_ITEMS = 30
 MAX_ARGS = 50
-PLAN_BYTES_MAX = 200_000
-TEXT_LIMITS = {"title": 120, "scope": 2000, "statement": 500, "summary": 3000, "item": 500,
-               "question": 500, "message": 2000, "arg": 500}
+PLAN_BYTES_MAX = 5_000_000
+# A title stays a title, and a command argument stays an argument; what is written in sentences is not capped short.
+TEXT_LIMITS = {"title": 120, "scope": LONG_TEXT, "statement": LONG_TEXT, "summary": LONG_TEXT, "item": LONG_TEXT,
+               "question": LONG_TEXT, "message": LONG_TEXT, "arg": 500}
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 PROVIDER_HINTS = ("codex", "claude")
 VERIFY_KINDS = ("host_test", "host_command", "reviewer_check", "manual")

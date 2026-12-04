@@ -111,11 +111,60 @@ _CREDENTIAL_PATTERNS = (
 )
 
 
-def reject_credentials(value) -> None:
-    """Refuse AI output that contains what looks like a real credential."""
+# what each pattern above looks for, in the same order, in words a person reads on the console
+_CREDENTIAL_RULES = ("private key", "API key (sk-)", "GitHub token", "AWS access key", "Slack token",
+                     "bearer token", "webhook address", "password or key written as text")
+_KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{40,}")
+
+
+class CredentialDetected(BridgeError):
+    """AI output that looks like it holds a credential. `findings` say where, with the matched text hidden."""
+
+    def __init__(self, findings):
+        super().__init__("Possible secret detected; remove credentials before saving")
+        self.findings = findings
+
+
+def credential_findings(value, allowed=frozenset()):
+    """Every line that looks like it holds a credential and was not allowed by the person. A line is known by the
+    fingerprint of its whole text, so allowing it allows that exact text only, never "anything of this kind"."""
     serialized = canonical(value).replace('\\"', '"').replace("\\n", "\n")
-    if any(pattern.search(serialized) for pattern in _CREDENTIAL_PATTERNS):
-        raise BridgeError("Possible secret detected; remove credentials before saving")
+    found = {}
+    for rule, pattern in zip(_CREDENTIAL_RULES, _CREDENTIAL_PATTERNS, strict=True):
+        for match in pattern.finditer(serialized):
+            start = serialized.rfind("\n", 0, match.start()) + 1
+            end = serialized.find("\n", match.end())
+            end = len(serialized) if end < 0 else end
+            line = serialized[start:end]
+            # without the diff's one +/- and the quotes of the serialization, so both sides of a diff read the same
+            # (a key header's own dashes stay)
+            text = line.removeprefix('"')
+            if text.startswith("+") or (text.startswith("-") and not text.startswith("-----BEGIN")):
+                text = text[1:]
+            text = text.strip().strip('"\\,').strip()
+            mark = digest(text.encode("utf-8"))
+            if mark in allowed or mark in found:
+                continue
+            headers = re.findall(r'(?m)^"?\+\+\+ (.+)$', serialized[:start])
+            file = headers[-1].removeprefix("b/") if headers else ""
+            following = serialized[end + 1:end + 200].split("\n")[0].lstrip("+- ")
+            # a key header with nothing else on its line, or with key material after it, is no false positive
+            real_key = rule == "private key" and (text == match.group(0) or bool(_KEY_BODY.match(following)))
+            hidden = text
+            for other in _CREDENTIAL_PATTERNS:
+                hidden = other.sub("«…»", hidden)
+            found[mark] = {"rule": rule, "fingerprint": mark, "file": file.strip()[:300],
+                           "preview": redact(hidden)[:160], "allowable": not real_key}
+            if len(found) >= 40:
+                return list(found.values())
+    return list(found.values())
+
+
+def reject_credentials(value, allowed=frozenset()) -> None:
+    """Refuse AI output that contains what looks like a real credential."""
+    findings = credential_findings(value, allowed)
+    if findings:
+        raise CredentialDetected(findings)
 
 
 def same_text_content(old: bytes, new: bytes | None) -> bool:
@@ -155,6 +204,23 @@ def go_comments(data: bytes) -> Counter:
                 if text:
                     found[text] += 1
     return found
+
+
+def change_mark(before: dict[str, bytes], after: dict[str, bytes], path: str) -> str:
+    """One exact change to one file: what it was in the original commit and what it is now."""
+    return ":".join(
+        hashlib.sha256(data[path]).hexdigest() if path in data else "-" for data in (before, after))
+
+
+def without_accepted(check: dict, before, after, accepted) -> dict:
+    """Leave out the files whose exact change a person has already looked at and accepted, so they are not
+    asked about again until they change. A violation (lost Python comments) is never left out."""
+    seen = [path for path in check["requires_human_review"] if (path, change_mark(before, after, path)) in accepted]
+    if not seen:
+        return check
+    left = [path for path in check["requires_human_review"] if path not in seen]
+    return {**check, "requires_human_review": left, "ok": not check["violations"] and not left,
+            "already_accepted": seen}
 
 
 def comment_check(before: dict[str, bytes], after: dict[str, bytes]) -> dict:

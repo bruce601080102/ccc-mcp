@@ -14,6 +14,7 @@ import uuid
 import portalocker
 
 from ..adapters.storage import event, now, reads
+from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .flows import (
@@ -315,10 +316,13 @@ class FlowHub:
         elif role in GATE_ROLES:
             gate = self._flow_record_gate(project_id, task_id, index, role, source)
             result["gate"] = gate
-            if gate["verdict"] == "PASS" and gate.get("environment") and gate.get("reported_revision"):
-                # It asked for a revision over [env] items only: nothing to redo.
+            if (gate["verdict"] == "PASS" and gate.get("reported_revision")
+                    and (gate.get("environment") or gate.get("accepted"))):
+                # It asked for a revision over [env] or accepted items only: nothing to redo.
                 self._settle_unblocking_review(
-                    project_id, task_id, f"The {role} reviewer raised only items this machine cannot settle.")
+                    project_id, task_id,
+                    f"The {role} reviewer raised only items the person accepted." if gate.get("accepted")
+                    else f"The {role} reviewer raised only items this machine cannot settle.")
             if gate["verdict"] != "PASS":
                 outcome = self._flow_gate_failed(
                     project_id, task_id, flow, index, gate, adapter, fake_scenario
@@ -429,7 +433,7 @@ class FlowHub:
         report = saved.get("report") or {}
         settings = self._task_gate(project_id, task_id)
         strictness = settings["ar_strictness"] if role == "AR" else None
-        gate = judge_gate(role, report, strictness or "normal")
+        gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id))
         if role in VERIFYING_GATES and gate["verdict"] == "PASS":
             reason = None
             if self._host_test_failed(project_id, task_id):
@@ -623,11 +627,13 @@ class FlowHub:
             "options": sorted(_DECISIONS),
         }
 
-    def change_task_tool(self, project_id, task_id, role, provider, redo_now=False, note=""):
+    def change_task_tool(self, project_id, task_id, role, provider, redo_now=False, note="", runtime=None):
         """The person moves one role of THIS task to another AI tool.
 
         A task keeps the tools it started with, so changing the project's team does not reach it; this does.
-        Every step of that role in the task is moved. With `redo_now`, a step of that role that is running or
+        Every step of that role in the task is moved. `runtime` is the model and thinking level the person chose
+        ({"model", "effort"}, None meaning the tool's own default); without it the matching defaults are kept.
+        With `redo_now`, a step of that role that is running or
         waiting is ended and done again with the new tool; otherwise the new tool is used the next time that
         role runs, and a step under way finishes with the old one. Console only: nothing an AI can call."""
         if provider not in ("chatgpt", "codex", "claude"):
@@ -652,7 +658,14 @@ class FlowHub:
                 configured = step.get("runtime_override") or (
                     self.goal_step_runtime(project_id, step)[1] if step.get("role_ref") else step.get("runtime")
                     or self.resolve_agent_settings(project_id, step["role"], "auto", None, None))
-                steps[index] = {**step, "runtime_override": self.goal_tool_runtime(configured, provider)}
+                chosen = provider
+                if runtime is not None:
+                    # a ChatGPT step's model and thinking level are picked in the ChatGPT conversation itself
+                    local = provider != "chatgpt"
+                    checked = self._validated_role(step["role"], provider, local and runtime.get("model") or None,
+                                                   local and runtime.get("effort") or None)
+                    chosen = {key: checked[key] for key in ("provider", "model", "effort")}
+                steps[index] = {**step, "runtime_override": self.goal_tool_runtime(configured, chosen)}
             full = self._task_flow(project_id, task_id, include_legacy=True)
             with self.store.transaction() as conn:
                 conn.execute("UPDATE task_flows SET snapshot=? WHERE project_id=? AND task_id=?",
@@ -712,8 +725,8 @@ class FlowHub:
         cancels the task."""
         if decision not in _DECISIONS:
             raise BridgeError(f"decision must be one of {sorted(_DECISIONS)}")
-        if not isinstance(note, str) or len(note) > 2000:
-            raise BridgeError("note must be text of at most 2000 characters")
+        if not isinstance(note, str) or len(note) > LONG_TEXT:
+            raise BridgeError(f"note must be text of at most {LONG_TEXT} characters")
         row = self.store.one(
             "SELECT * FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
             "ORDER BY created DESC LIMIT 1",
@@ -763,8 +776,8 @@ class FlowHub:
         from there. Whatever is running (a ChatGPT step waiting for its turn) is replaced; a CLI
         agent that is still working has to finish first, because its process cannot be handed
         over. A finished task is reopened."""
-        if not isinstance(message, str) or not message.strip() or len(message) > 8000:
-            raise BridgeError("Message must contain 1–8000 characters")
+        if not isinstance(message, str) or not message.strip() or len(message) > LONG_TEXT:
+            raise BridgeError(f"Message must contain 1–{LONG_TEXT} characters")
         message = message.strip()
         reject_secrets(message)
         flow = self._task_flow(project_id, task_id)
