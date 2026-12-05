@@ -70,6 +70,8 @@ TITLE_MAX = 120
 REQUEST_MAX = LONG_TEXT
 NOTE_MAX = LONG_TEXT
 MAX_PLANNING_RUNS = 40
+PLAN_RETRIES = 2
+PLAN_REFUSED = "Your previous answer was refused by ccc-mcp"
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 300, 5, 900
 # A queued run whose worker was spawned this long ago and never took its lock is dead.
 QUEUED_GRACE_SECONDS = 60
@@ -1271,7 +1273,10 @@ class GoalHub:
             "level, and acceptance criteria.\n"
             "Every criterion needs a verify block. Use kind host_test or host_command for anything a "
             "command can check: give `command` as an argument list (program first, never a shell "
-            "string, no pipes or redirects, no git changes, no network or publishing tools) and "
+            "string, no pipes or redirects, no git changes, no network or publishing tools). The program may "
+            "not be a shell either (bash, sh, zsh and the like are refused, and the whole plan with them): to "
+            "run a script of the repository give the script itself, such as [\"./scripts/check.sh\"], only "
+            "when it is executable; otherwise use the project's test command (host_test) or reviewer_check. And "
             "optionally expect_exit_code. Use reviewer_check or manual, with a description, only for "
             "what no command can decide. Add final_acceptance for the goal as a whole.\n"
             "A phase that lists a host_test criterion has the project's test command run on it, whatever "
@@ -1287,6 +1292,22 @@ class GoalHub:
             + "`message` is a short note to the user in plain language (a few sentences) saying what "
             "you planned and why."
         )
+
+    def _plan_again(self, run, problem):
+        """A plan the host refuses for its form is the planner's to fix, not the person's: hand it back with
+        what was wrong and run it again, PLAN_RETRIES times at most."""
+        asked = run["request"] or ""
+        if asked.count(PLAN_REFUSED) >= PLAN_RETRIES:
+            return
+        request = f"{asked}\n\n{PLAN_REFUSED}: {problem[:1500]}\nFix exactly that and give the complete plan again."
+        try:
+            again = self.request_goal_plan(
+                run["project_id"], run["goal_id"], request.strip()[-REQUEST_MAX:], provider=run["provider"],
+                adapter=run["adapter"], fake_scenario=run["fake_scenario"] or "success", timeout=run["timeout"],
+                spawn=False)
+        except (BridgeError, PermissionDenied):
+            return                  # out of budget, or the goal moved on: the failure stays as it is
+        self.execute_planning_run(again["id"])
 
     def execute_planning_run(self, run_id):
         """Run one planning request to its end. Called by `python -m ccc_mcp.goal_worker`."""
@@ -1432,6 +1453,7 @@ class GoalHub:
         except GoalPlanInvalid as exc:
             self._finish_run(run_id, "FAILED", "INVALID_OUTPUT", str(exc)[:1500], raw,
                              invocation=audit)
+            self._plan_again(run, str(exc))
             return
         except Exception as exc:
             self._finish_run(run_id, "FAILED", "INVALID_OUTPUT",

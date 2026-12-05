@@ -21,6 +21,7 @@ from .flows import (
     BUILDER_ROLES,
     BUILTIN_FLOWS,
     GATE_ROLES,
+    SKIPPED_TEST_NOTE,
     VERIFYING_GATES,
     bounce_index,
     choose_workflow,
@@ -294,7 +295,10 @@ class FlowHub:
             evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = evidence
             notes.append(self._test_note(evidence))
-            if self._phase_run_of_task(project_id, task_id) and not (
+            skipped = self._host_test_skipped(project_id, task_id)
+            if skipped:
+                notes.append(SKIPPED_TEST_NOTE)
+            if self._phase_run_of_task(project_id, task_id) and not skipped and not (
                 evidence.get("executed_by_host") and evidence.get("passed")
                 and not evidence.get("no_tests_collected")
             ):

@@ -116,6 +116,8 @@ Stop records a reason and time, requests cancellation of active executions, and 
 
 **See what a step changed.** The Results tab of a task lists the files as an editor does: A added, M modified, D deleted, R renamed, with lines added and removed. Switch to **Folder** to see them by directory: each folder shows how many files are under it and how many were added, modified or deleted, and folds away. Press a file to see it with line numbers, new lines in green and removed ones in red. It is the record saved by the latest developer step, compared with the last commit, so it includes earlier steps' uncommitted changes. A file that is not text, or too large, is listed by name only.
 
+**Changed this round** lists only the files written while the latest developer step was working (by modification time); **Everything** lists all of them. Lines are always compared with the last commit. If the project folder holds **another Git repository** (even one `.gitignore` excludes), its changes are listed too, with a note: they are the files as they are now, and **the comment check and the saved record do not cover them**. **See which files it changed** on a goal's page opens this tab.
+
 ## Choosing a team for a piece of work
 
 | Team | Use it for | Do not use it for |

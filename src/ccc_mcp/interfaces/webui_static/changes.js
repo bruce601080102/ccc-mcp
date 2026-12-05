@@ -9,6 +9,7 @@ window.cccChanges = function (esc, UI) {
   };
   const MAX_ROWS = 3000;      // one file; a longer one says so
   const chosen = new Map();   // task key -> path the person clicked
+  const scopes = new Map();   // task key -> "round" | "all"
   const shut = new Set();     // "task key\nfolder" the person folded; every other folder is open
   const MODE_KEY = "ccc_changes_view";
   const mode = () => { try { return localStorage.getItem(MODE_KEY) === "folders" ? "folders" : "list"; } catch (e) { return "list"; } };
@@ -60,6 +61,10 @@ window.cccChanges = function (esc, UI) {
       ${note ? `<p class="muted change-note">${T(note)}</p>` : ""}
       ${body ? `<div class="change-scroll" tabindex="0"><table class="change-lines"><tbody>${body}</tbody></table></div>` : ""}`;
   }
+
+  // What the latest step wrote, when there is any; otherwise everything.
+  const scopeOf = (key, all) => (all.some((file) => file.this_round) ? scopes.get(key) || "round" : "all");
+  const shown = (key, all) => (scopeOf(key, all) === "round" ? all.filter((file) => file.this_round) : all);
 
   function current(key, files) {
     return files.find((file) => file.path === chosen.get(key)) || files.find((file) => !file.binary) || files[0];
@@ -120,21 +125,43 @@ window.cccChanges = function (esc, UI) {
   }
 
   function html(key, changes) {
-    const files = changes?.files || [];
+    return `<div class="changes-root">${inner(key, changes)}</div>`;
+  }
+
+  function inner(key, changes) {
+    const all = changes?.files || [];
+    const files = shown(key, all);
     if (!files.length) return `<p class="muted">${T(changes?.recorded ? "This step changed no file." : "No saved diff yet.")}</p>`;
     const picked = current(key, files);
     const count = (status) => files.filter((file) => file.status === status).length;
     const total = Object.keys(KIND).filter(count).map((status) => `<span class="change-total is-${status}">${T(KIND[status][1])} ${count(status)}</span>`).join("");
     const modes = [["list", "List"], ["folders", "Folder"]].map(([value, word]) =>
       `<button type="button" class="btn small" data-change-mode="${value}" aria-pressed="${mode() === value}">${T(word)}</button>`).join("");
-    return `<p class="muted">${T("Everything that differs from the last commit, including what earlier steps left uncommitted. Press a file to see its lines.")}</p>
+    const round = all.filter((file) => file.this_round).length;
+    const scope = scopeOf(key, all);
+    const pick = (value, word, n) => `<button type="button" class="btn small" data-change-scope="${value}" aria-pressed="${scope === value}">${esc(UI.translate(word).replace("{n}", n))}</button>`;
+    const which = round && round < all.length
+      ? `<div class="view-switch change-scope" role="group" aria-label="${T("Which changes to show")}">${pick("round", "Changed this round ({n})", round)}${pick("all", "Everything ({n})", all.length)}</div>` : "";
+    const nested = (changes.nested || []).map((name) => `<p class="change-nested">${esc(UI.translate("{name} is a Git repository of its own inside this folder. Its changes are shown as the files are now; the comment check and the saved record do not cover it.").replace("{name}", name))}</p>`).join("");
+    return `${which}${nested}<p class="muted">${T(scope === "round"
+        ? "Files written while the latest step was working. The lines are compared with the last commit. Press a file to see them."
+        : "Everything that differs from the last commit, including what earlier steps left uncommitted. Press a file to see its lines.")}</p>
       <div class="change-bar"><div class="change-totals">${total}</div><div class="view-switch" role="group" aria-label="${T("How to list the files")}">${modes}</div></div>
       <div class="changes"><ul class="change-list">${listHtml(key, files)}</ul><div class="change-view">${fileHtml(picked)}</div></div>`;
   }
 
   // One handler on a box that stays: the list and the view inside it come and go.
-  function bind(box, key, files) {
+  function bind(box, key, changes) {
+    const files = () => shown(key, changes()?.files || []);
     box.addEventListener("click", (event) => {
+      const scope = event.target.closest("[data-change-scope]");
+      if (scope) {
+        scopes.set(key, scope.dataset.changeScope);
+        const root = box.querySelector(".changes-root");
+        root.innerHTML = inner(key, changes());
+        UI.localize(root);
+        return;
+      }
       const way = event.target.closest("[data-change-mode]");
       if (way) {
         try { localStorage.setItem(MODE_KEY, way.dataset.changeMode); } catch (e) {}

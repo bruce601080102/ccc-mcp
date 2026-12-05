@@ -2010,3 +2010,22 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 .change-folder-count b { margin-left: 6px; }
 .secret-text { -webkit-text-security: disc; }
 .secret-text::placeholder { -webkit-text-security: none; }
+.goal-add-issue { align-self: flex-start; margin-bottom: 8px; }
+.goal-own-add { margin: 10px 0 0; }
+.change-scope { margin-bottom: 10px; }
+.change-nested { margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--fs-small); background: var(--raised); }
+.goal-next-changes { margin-left: 16px; }
+.goal-inflight h4, .goal-tried h4 { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; font-size: 14px; }
+.goal-issue.is-inflight { opacity: .85; border-style: dashed; cursor: default; }
+.goal-inflight { margin-bottom: 12px; }
+/* a card that was sent: unmistakably in hand */
+.goal-issue.is-inflight { border: 2px solid var(--accent); opacity: 1; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.goal-inflight-mark, .goal-next-sent { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-weight: 700; font-size: 13px; color: var(--accent); }
+.goal-spinner { flex: none; width: 13px; height: 13px; border: 2px solid color-mix(in srgb, var(--accent) 35%, transparent); border-top-color: var(--accent); border-radius: 50%; animation: goal-spin 0.9s linear infinite; }
+@keyframes goal-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .goal-spinner { animation: none; } }
+.goal-issue.is-inflight .goal-issue-head .muted { display: none; }
+.goal-send-failed { color: var(--negative); font-weight: 700; }
+.goal-kept-answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-small); }
+.goal-skipped > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.goal-skipped pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

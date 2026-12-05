@@ -441,7 +441,13 @@ class GoalVerifyMixin:
             host["executed_by_host"] and host["passed"] is True and not host["no_tests_collected"]
             and not host["interrupted"] and not host["runtime_blocked"]
             and same_command(host["command"] or [], command))
-        if green and not checks["problems"]:
+        if not green and not document_only and self._host_test_skipped(project_id, anchor):
+            # Not tested, so a person decides: never a pass of its own accord.
+            green = True
+            evidence["problems"] = [*evidence["problems"], {
+                "code": "HOST_TEST_SKIPPED",
+                "detail": "The host test did not pass; you skipped it as a problem of this computer."}]
+        if green and not evidence["problems"]:
             status, outcome_text = "PASSED", (
                 "every phase passed its reviewers and no code test applies to a document" if document_only
                 else "the configured test command passes on the whole project")

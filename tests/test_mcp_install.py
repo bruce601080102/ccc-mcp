@@ -400,3 +400,45 @@ def test_a_failed_handshake_reports_what_the_server_printed(tmp_path):
     with pytest.raises(BridgeError) as caught:
         mcp_servers.probe_tools(sys.executable, [str(script)], timeout=20)
     assert "certificate verify failed" in str(caught.value)
+
+
+def test_codex_runs_once_without_a_helper_that_cannot_start(monkeypatch, tmp_path):
+    """Codex refuses to begin at all when a required server does not come up; the step still happens."""
+    from pathlib import Path
+
+    from ccc_mcp.adapters.agents.codex import CodexAdapter
+    from ccc_mcp.infra.errors import AgentProcessError
+
+    helper = tmp_path / "helper"
+    helper.write_text("#!/bin/sh\n")
+    spec = {"command": str(helper), "args": [], "allowed_tools": ["look"]}
+    runs, recorded = [], []
+    down = ("Error: thread/start failed: Fatal error: required MCP servers failed to initialize: "
+            "codebase-memory-mcp: handshaking with MCP server failed: connection closed (code -32603)")
+
+    def fake(argv, cwd, prompt, timeout, cancelled):
+        runs.append([a for a in argv if a.startswith("mcp_servers.")])
+        if any(a.startswith("mcp_servers.codebase-memory-mcp.") for a in argv):
+            raise AgentProcessError(1, "", down)
+        report = json.dumps({"summary": "done", "next_action": "n", "findings": [], "risks": [], "tests": [],
+                             "needs_revision": False, "simulated": False, "context_updates": []})
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(report, encoding="utf-8")
+        return "", ""
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.codex.run_process", fake)
+    monkeypatch.setattr("ccc_mcp.adapters.agents.codex.probe", lambda *a, **k: "codex")
+    adapter = CodexAdapter()
+    adapter.on_prompt = recorded.append
+    report = adapter.run({"role": "SA", "language": "zh-TW", "mcp_servers": {
+        "codebase-memory-mcp": spec, "other": spec}}, "go", tmp_path, 30, lambda: False)
+
+    assert len(runs) == 2 and len(recorded) == 1
+    assert runs[1] and all(a.startswith("mcp_servers.other.") for a in runs[1])    # the other one is kept
+    assert "codebase-memory-mcp 這次啟動失敗" in report["summary"] and report["summary"].endswith("done")
+
+    # any other failure is not retried
+    runs.clear()
+    down = "Error: not signed in"
+    with pytest.raises(AgentProcessError):
+        adapter.run({"role": "SA", "mcp_servers": {"codebase-memory-mcp": spec}}, "go", tmp_path, 30, lambda: False)
+    assert len(runs) == 1

@@ -57,7 +57,7 @@ from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
-from .flows import BUILDER_ROLES, GATE_ROLES, goal_blocker, is_document_flow
+from .flows import BUILDER_ROLES, GATE_ROLES, SKIPPED_TEST_NOTE, goal_blocker, is_document_flow
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
 from .goal_repair import TEST_RULE, coverage
 from .host_test_run import HostTestBusy
@@ -1140,6 +1140,33 @@ class PhaseHub(PhaseRepairMixin):
             self.wake_phase_run(run_id)
         return self.get_phase_run(project_id, run_id)
 
+    def rework_phase_run(self, project_id, run_id, note, spawn=True):
+        """The person sends a stage that is waiting for their acceptance back to its developer with something to
+        do. Same stage, same approved plan: nothing has to be planned or approved again. Console only."""
+        run = self._phase_run(run_id)
+        if run["project_id"] != project_id or run["status"] != "AWAITING_ACCEPTANCE":
+            raise BridgeError("This stage is not waiting for your acceptance")
+        flow = self._task_flow(project_id, run["task_id"])
+        step = next((i for i, item in enumerate(flow["steps"]) if item["role"] in BUILDER_ROLES), None) if flow else None
+        if step is None:
+            raise BridgeError("This stage has no developer step to send it back to")
+        self._grant_attempts(run, "sent back by the person")
+        if not self._set_status(
+                run_id, "RUNNING", expect=("AWAITING_ACCEPTANCE",), kind="phase_run_resumed",
+                actor=self._goal_actor(), detail={"was": run["reason"], "note": note}):
+            raise BridgeError("This stage was already moved on")
+        run = self._phase_run(run_id)
+        self._open_attempt(run, "REPAIR", None)
+        try:
+            self.restart_from_step(project_id, run["task_id"], step, note)
+        except BudgetExhausted as exc:
+            self._exhaust(run_id, exc.code, {"error": str(exc)})
+        except (BridgeError, PermissionDenied) as exc:
+            self._stop_for_person(run_id, "PROVIDER_UNAVAILABLE", {"error": redact(str(exc))[:500]})
+        if spawn:
+            self.wake_phase_run(run_id)
+        return self.get_phase_run(project_id, run_id)
+
     def _host_test_to_recheck(self, run):
         """The open host test stop a person's resume should test again before anything else, or None.
 
@@ -1157,6 +1184,8 @@ class PhaseHub(PhaseRepairMixin):
         if detail.get("verdict") != "HOST_TEST":
             return None
         test = self._latest_test_result(project_id, task_id) or {}
+        if self._host_test_skipped(project_id, task_id):
+            return escalation["id"]
         ran = test.get("executed_by_host") and not (test.get("interrupted") or test.get("runtime_blocked"))
         builders = self._builder_rows(run)
         if ran and detail.get("tree") and builders and detail["tree"] == self._tree_fingerprint(builders[-1]):
@@ -1191,7 +1220,11 @@ class PhaseHub(PhaseRepairMixin):
         passed = bool(evidence.get("executed_by_host") and evidence.get("passed")
                       and not evidence.get("no_tests_collected"))
         why = "The person resumed this stage, so the host ran the tests again and they passed."
-        if passed:
+        skipped = not passed and self._host_test_skipped(project_id, task_id)
+        if skipped:
+            why = SKIPPED_TEST_NOTE
+        go_on = passed or skipped
+        if go_on:
             last = self.store.one(
                 "SELECT status FROM goal_phase_attempts WHERE run_id=? ORDER BY number DESC LIMIT 1", (run_id,))
             if last and last["status"] != "RUNNING":
@@ -1200,7 +1233,7 @@ class PhaseHub(PhaseRepairMixin):
         builders = self._builder_rows(run)
         tree = self._tree_fingerprint(builders[-1]) if builders else None
         with self.store.transaction() as conn:
-            if passed:
+            if go_on:
                 conn.execute(
                     "UPDATE flow_escalations SET status='RESOLVED',decision='proceed',decision_note=?,"
                     "decided=? WHERE id=? AND status='OPEN'", (why, now(), escalation["id"]))
@@ -1210,7 +1243,7 @@ class PhaseHub(PhaseRepairMixin):
                     (tree, escalation["id"]))
             self._event(conn, project_id, run["goal_id"], "phase_host_test_rechecked", "system",
                         {"run_id": run_id, "phase_id": run["phase_id"], "passed": passed})
-        if not passed:
+        if not go_on:
             return None
         self._flow_continue(
             project_id, task_id, self._task_flow(project_id, task_id), escalation["step_index"] + 1,
@@ -1380,8 +1413,11 @@ class PhaseHub(PhaseRepairMixin):
         # What a reviewer still raised after its one send-back is not a pass, and must not read as one.
         let = [f"- {row['role']}: {finding}" for row in self.let_through(run) for finding in row["findings"]]
         review = ("Not every reviewer finding was fixed (listed below)." if let else "The Review Gate passed.")
+        skipped = not tested and self._host_test_skipped(run["project_id"], run["task_id"])
         lines = [f"Accept phase {run['phase_id']} of {run['goal_id']}", "",
                  (f"The host tests passed. {review}" if tested
+                  else f"{review} The host test did NOT pass; you skipped it as a problem of this computer."
+                  if skipped
                   else f"{review} NO code test was run for this phase.")
                  + " You are accepting these criteria yourself:"]
         lines += [f"- {c['id']}: {c['statement']} ({c['kind']})" for c in pending]

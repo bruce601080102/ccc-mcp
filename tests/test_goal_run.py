@@ -1095,3 +1095,34 @@ def test_a_goal_without_a_limit_is_not_stopped_part_way(env, tmp_path):
     assert done["status"] != "EXHAUSTED", done
     assert [p["state"] for p in done["phases"]] == ["PASSED", "PASSED"]
     assert done["budget"]["dispatches"]["unlimited"] and done["budget"]["dispatches"]["left"] > 1000
+
+
+def test_a_person_can_skip_a_test_that_fails_because_of_this_computer(env, tmp_path):
+    """A Go test needed PyYAML, which this computer did not have: no developer could fix it, and the stage
+    could not be passed."""
+    command, plan = two_phases(tmp_path, outcomes=["fail"])
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    seen = drive_goal(env, run["id"])
+    assert seen["reason"] == "PHASE_NEEDS_PERSON" and seen["can_skip_test"]["lines"], seen
+
+    env.skip_host_test("demo", run["id"])
+    seen = drive_goal(env, run["id"])
+    # reviewed, and left to the person: nothing was tested
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["tested"] is False, seen
+    assert seen["skipped_tests"] and not seen["can_skip_test"]
+    first = seen["phases"][0]["phase_run_id"]
+    assert "did NOT pass" in env.accept_phase_description("demo", first)["description"]
+    assert any("skipped-test" in item["id"] for item in env.deferred_issues()), env.deferred_issues()
+
+    # the same failure in the next stage is not asked about again
+    env.accept_phase_web("demo", first, "ACCEPT GOAL-0001 P1")
+    seen = drive_goal(env, run["id"])
+    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["phase_id"] == "P2", seen
+    env.accept_phase_web("demo", seen["phases"][1]["phase_run_id"], "ACCEPT GOAL-0001 P2")
+    seen = drive_goal(env, run["id"])
+    # and the whole-project check never calls it a pass by itself
+    assert seen["reason"] == "VERIFICATION_NEEDS_PERSON", seen
+    assert "HOST_TEST_SKIPPED" in [item["code"] for item in seen["detail"]["problems"]], seen
+    with pytest.raises(BridgeError):
+        env.skip_host_test("demo", run["id"])

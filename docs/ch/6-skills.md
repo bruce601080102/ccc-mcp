@@ -101,6 +101,7 @@ ccc-mcp --project <id> mcp remove codebase-memory          # 移除該專案自�
 這會改變什麼、不會改變什麼：
 
 - **三種 provider 都支援。** Claude 以 `--mcp-config` 傳入並只放行啟用的工具（`--allowedTools`）；Codex 以 `-c mcp_servers.<名稱>.*` 覆寫傳入，搭配 `enabled_tools`，再加上 `required=true`（伺服器可能要數秒才啟動，例如 codebase-memory-mcp，否則 Codex 會在沒有工具的情況下開始這一輪）與自動核准（這個流程使用 `-a never`，Codex 會拒絕任何需要核准的 MCP 呼叫）。兩者都已用真實的 codebase-memory-mcp 驗證。ChatGPT（PM 對話以及任何 `chatgpt` 角色）不是 ccc-mcp 啟動的程序，沒辦法交給它一份設定，所以改由 ccc-mcp 的兩個工具轉接：`list_installed_mcp_tools` 與 `call_installed_mcp_tool`。呼叫由 ccc-mcp 自己執行，且只限操作者已啟用的伺服器＋工具組合；請求內容無法新增伺服器、指令或工具。伺服器在呼叫之間會維持執行（每個專案一個程序，閒置 5 分鐘後關閉），所以只有第一次呼叫要等啟動。回傳內容視為不可信的資料。因為只有一份安裝與一份啟用工具清單，Claude、Codex、ChatGPT 三者用的是同一個 MCP、同一種方式。
+- **起不來的 MCP 不會擋住整步。** Codex 遇到某個伺服器啟動失敗時根本不會開始；ccc-mcp 會不帶那一個再跑一次（只一次），並在回報開頭寫明沒有用到哪個工具。一直起不來就到「技能與 MCP」頁移除它。
 - **套用到該專案所有角色（SA、SD/RD、REVIEW，以及 ChatGPT PM）。** 包含唯讀角色：MCP 工具能做什麼取決於該伺服器，與角色的唯讀檔案工具無關。請檢視安裝時列出的工具清單（`read_only: false` 的工具，例如會刪除索引的），並用 `--tools` 只啟用你能接受的。
 - **該專案的 Claude 不再帶 `--safe-mode`**，因為 `--safe-mode` 會連 MCP 伺服器一起關掉。它原本關閉的項目改成逐項關閉：設定與 hooks（`--setting-sources ""`）、skills（`--disable-slash-commands`）、`CLAUDE.md` 與自動記憶（環境變數）。沒有安裝 MCP 的專案不受影響，仍使用 `--safe-mode`。
 - **可從本機 CLI 或 Web 控制台安裝。** 控制台的「Skills 與 MCP」頁會列出 MCP 客戶端設定，以及 PATH、執行 ccc-mcp 的 Python 環境或專案 `.venv` 裡名稱像 MCP 的執行檔。選取候選項目後才會啟動它驗證工具，再由操作者勾選要啟用的工具；單純探索不會執行或安裝。其他名稱或完整路徑可用「依名稱安裝」。沒有對應的 MCP 安裝工具，專案的 `settings.json` 也不是這個設定的匯入來源，所以 ChatGPT 或儲存庫裡的檔案都無法加入一個會在派工時被執行的指令。客戶端設定裡的環境變數一律不會被複製。

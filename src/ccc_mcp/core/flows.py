@@ -43,6 +43,10 @@ def goal_blocker(flow):
 
 # Gates that judge the finished implementation, so failing host tests always fail them.
 VERIFYING_GATES = frozenset({"REVIEW", "QA"})
+# Told to the next steps when a person skipped a failing test, so a reviewer does not send the work back for it.
+SKIPPED_TEST_NOTE = ("The person looked at this host test failure, decided it is a problem of this computer and not of "
+                     "the code, and skipped it. Do not block on it; judge the code, and name what stays untested in "
+                     "risks with [env].")
 
 STRICTNESS_LEVELS = ("normal", "strict", "extreme")
 GATE_ROUNDS_HARD_CAP = 5

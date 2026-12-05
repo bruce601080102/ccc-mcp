@@ -307,7 +307,8 @@ class PhaseRepairMixin:
         test = None if document else self._latest_test_result(project_id, task_id)
         # A document team is not judged by a code test: its reviewers passed it (the Task completed
         # through them) and the person confirms the stage.
-        supported = document or bool(
+        skipped = not document and self._host_test_skipped(project_id, task_id)
+        supported = document or skipped or bool(
             test and test.get("executed_by_host") and test.get("passed") is True
             and not (test.get("no_tests_collected") or test.get("interrupted")
                      or test.get("runtime_blocked"))
@@ -337,11 +338,11 @@ class PhaseRepairMixin:
             self._note_changed_tests(run)
         criteria = json.loads(run["criteria"])
         # Nothing machine-verifies a document, so even a criterion written as a test is a person's to decide.
-        needs_person = [c for c in criteria if document or c["coverage"] != "host_test"]
+        needs_person = [c for c in criteria if document or skipped or c["coverage"] != "host_test"]
         evidence = {
             "kind": "passed",
             "test": ({"command": None, "passed": None, "verified_by": "reviewers"} if document else
-                     {"command": test.get("command"), "passed": True,
+                     {"command": test.get("command"), "passed": not skipped, "skipped_by_person": skipped,
                       "git_revision": test.get("git_revision")}),
             "changed_files": (saved.get("changed_files") or [])[:60],
             "protected": [], "builder_execution": builders[-1]["id"] if builders else None,
@@ -964,13 +965,22 @@ class PhaseRepairMixin:
             "step again from the current state of the files."
         )
         if unchecked := self._unchecked_comment_files(latest):
-            message = (
+            kept = (
                 "Your previous result was kept, but it changed existing files that ccc-mcp cannot check for "
                 f"removed comments ({', '.join(unchecked[:10])}): only Python comments can be checked, so any other "
-                "changed file waits for a person. A person has looked at them and resumed the work. Do the step "
-                "again from the current state of the files, and do not change existing non-Python files again: "
-                "put new content in new files, and say in your report what you would have changed."
-            )
+                "changed file waits for a person. ")
+            if self._operator_note(run):
+                # The person sent something to be done. Their words decide what may change: telling the
+                # developer here not to touch existing files would be said last, and so would win over them.
+                message = kept + (
+                    "Those files still wait for them. The person has now sent you something to do (their latest "
+                    "message in this stage): do it. If it needs changes to existing files, make them; this replaces "
+                    "any earlier instruction not to change existing files. They will be shown what changed.")
+            else:
+                message = kept + (
+                    "A person has looked at them and resumed the work. Do the step again from the current state of "
+                    "the files, and do not change existing non-Python files again: put new content in new files, and "
+                    "say in your report what you would have changed.")
         if builder:
             self._open_attempt(run, "REPAIR", None)
         try:

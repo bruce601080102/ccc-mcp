@@ -1392,7 +1392,7 @@
     }
     if (type === "agent_failed" && !summary) summary = "This execution ended without a verified result.";
     // Known failure reasons are explained in plain words instead of the raw English error.
-    if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable/i.test(summary)) summary = UI.error(summary);
+    if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable|MCP servers failed to initialize/i.test(summary)) summary = UI.error(summary);
     const details = type !== "role_returned" && (event.detail || event.evidence_refs?.length || event.context_version) ? `<button class="chat-detail-trigger" type="button" data-chat-detail="${esc(event.event_id)}">${esc(UI.translate("View technical details"))} <span aria-hidden="true">↗</span></button>` : "";
     const date = event.timestamp ? new Date(event.timestamp).toLocaleString(UI.getLocale()) : "";
     if (type === "host_test_completed") {
@@ -1967,7 +1967,14 @@
     let data = loaded.data;
     // Opening a finished task fresh: land on Results (the host test evidence) first,
     // not the conversation transcript — that's what "did it work" is answered by.
-    if (isNewTaskRoute) taskDetailPane = data.status.state === "COMPLETED" ? "results" : "conversation";
+    if (isNewTaskRoute) {
+      taskDetailPane = data.status.state === "COMPLETED" ? "results" : "conversation";
+      // "see what it changed" on a goal's card asks for the results directly
+      try {
+        if (sessionStorage.getItem("ccc_task_pane") === taskId) taskDetailPane = "results";
+        sessionStorage.removeItem("ccc_task_pane");
+      } catch (e) { /* storage can be blocked */ }
+    }
     let parts = buildTaskParts(id, taskId, data);
     const conversationActive = taskDetailPane === "conversation";
     layout(`<div class="task-workspace">
@@ -2211,7 +2218,7 @@
 
     bindDynamic();
     const resultsPane = document.querySelector('[data-pane="results"]');
-    if (resultsPane) changesUi.bind(resultsPane, `${id}/${taskId}`, () => data.changes?.files || []);
+    if (resultsPane) changesUi.bind(resultsPane, `${id}/${taskId}`, () => data.changes);
     document.querySelectorAll("[data-task-pane]").forEach((button) => button.addEventListener("click", () => {
       taskDetailPane = button.dataset.taskPane;
       document.querySelectorAll("[data-task-pane]").forEach((tab) => { tab.classList.toggle("active", tab === button); tab.setAttribute("aria-selected", String(tab === button)); });

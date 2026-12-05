@@ -946,3 +946,29 @@ def test_the_stage_zero_host_test_guarantees_still_hold_beside_goals(goals):
         outcome[0] = "passed"
     assert goals.get_goal("demo", goal["id"])["state"] == "AWAITING_APPROVAL"
     assert goals.store.one("SELECT COUNT(*) AS n FROM host_test_runs")["n"] == 1
+
+
+def test_a_plan_refused_for_its_form_goes_back_to_the_planner_by_itself(goals, monkeypatch):
+    """The planner wrote `bash` in a check: the person was shown a failure they could do nothing about."""
+    real, calls = type(goals)._checked_plan, []
+
+    def checked(self, project_id, proposed):
+        calls.append(1)
+        if len(calls) == 1:
+            raise GoalPlanInvalid(["phase 1 criterion 1: 'bash' is a shell; give the program and its arguments directly"])
+        return real(self, project_id, proposed)
+
+    monkeypatch.setattr(type(goals), "_checked_plan", checked)
+    goal = goals.create_goal("demo", REQUIREMENT)
+    after = plan(goals, goal["id"])
+    assert after["state"] == "AWAITING_APPROVAL", after["last_run"]
+    runs = goals.store.all("SELECT status,request FROM goal_plan_runs ORDER BY seq")
+    assert [r["status"] for r in runs] == ["FAILED", "SUCCEEDED"]
+    assert "refused by ccc-mcp" in runs[1]["request"] and "'bash' is a shell" in runs[1]["request"]
+
+    # a planner that never gets it right is given up on after a bounded number of tries
+    calls.clear()
+    monkeypatch.setattr(type(goals), "_checked_plan", lambda *args: (_ for _ in ()).throw(GoalPlanInvalid(["no"])))
+    other = goals.create_goal("demo", REQUIREMENT + " again")
+    assert plan(goals, other["id"])["last_run"]["failure_kind"] == "INVALID_OUTPUT"
+    assert goals.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs WHERE goal_id=?", (other["id"],))["n"] == 3

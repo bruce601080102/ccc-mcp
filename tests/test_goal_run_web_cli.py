@@ -1549,3 +1549,123 @@ def test_unfinished_work_whose_files_a_person_accepted_can_still_be_taken_on(cli
     roles = [r["role"] for r in service.store.all(
         "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task,))]
     assert roles.count("RD") == 1, roles                      # taken on, not asked again
+
+
+def test_a_card_the_person_writes_is_sent_like_any_other_and_solved_when_its_stage_passes(client, tmp_path, monkeypatch):
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"],
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
+    url = f"/api/projects/demo/goal-runs/{run_id}/own-issue"
+    for bad in ({"text": "  "}, {"text": "x", "urgency": 9}, {"remove": "nope"}):
+        assert client.post(url, json=bad).status_code >= 400, bad
+
+    made = client.post(url, json={"text": "登入頁沒有錯誤訊息", "urgency": 4})
+    assert made.status_code == 200 and made.json()["went"] == "card", made.text
+    card = made.json()["issues"][0]                                   # the most urgent comes first
+    assert (card["id"], card["role"], card["state"], card["phase_id"]) == (made.json()["added"], "person", "yours", "P1")
+    assert service.deferred_issues() == []
+
+    other = client.post(url, json={"text": "寫錯了的卡"}).json()["added"]
+    assert other not in [i["id"] for i in client.post(url, json={"remove": other}).json()["issues"]]
+
+    sent = client.post(f"/api/projects/demo/goal-runs/{run_id}/solve",
+                       json={"answers": [{"id": card["id"], "mode": "ai"}]})
+    assert sent.status_code == 200, sent.text
+    again = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=180)
+    told = service.store.one("SELECT instruction FROM agent_executions WHERE role='RD' ORDER BY created DESC LIMIT 1")
+    assert "登入頁沒有錯誤訊息" in told["instruction"], told
+    mine = [i for i in again["issues"] + again["resolved"] if i["id"] == card["id"]]
+    assert [i["state"] for i in mine] == (["solved"] if again["status"] == "PASSED" else ["tried"]), again
+
+    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
+    # written on work that is over: it goes to the list to be solved later
+    late = client.post(url, json={"text": "上線後才發現的問題", "urgency": 2}).json()
+    assert late["went"] == "backlog" and late["added"] not in [i["id"] for i in late["issues"]]
+    waiting = {i["id"]: i for i in service.deferred_issues()}
+    assert waiting[late["added"]]["state"] == "waiting" and waiting[late["added"]]["role"] == "person"
+    service.dismiss_deferred_issues("demo", [late["added"]])
+    assert late["added"] not in [i["id"] for i in service.deferred_issues()]
+
+
+def test_sending_a_card_at_the_file_review_stop_does_not_forbid_changing_existing_files(
+        client, tmp_path, monkeypatch):
+    """The person asked for every stray space to be removed; ccc-mcp itself then told the developer, last, not to
+    touch existing files, so the old files kept their spaces."""
+    _, run_id = stopped_on_unchecked_files(client, tmp_path, monkeypatch)
+    service = client.app.state.bridge
+    card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
+                       json={"text": "請把舊檔案裡的空白也清掉"}).json()["added"]
+    sent = client.post(f"/api/projects/demo/goal-runs/{run_id}/solve", json={"answers": [{"id": card, "mode": "ai"}]})
+    assert sent.status_code == 200, sent.text
+    if sent.json()["status"] == "RUNNING":          # while it works, the card says so
+        assert [i["state"] for i in sent.json()["issues"] if i["id"] == card] == ["sent"], sent.json()["issues"]
+    again = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=150)
+    told = [row["content"] for row in service.store.all(
+        "SELECT content FROM task_interventions WHERE action='user_message' ORDER BY seq")]
+    assert told[-1].startswith("Your previous result was kept"), told
+    assert "replaces any earlier instruction" in told[-1] and "do not change existing" not in told[-1], told
+    if again["status"] == "WAITING_USER" and again["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED":
+        assert again["detail"]["said"]                      # the page can say what the developer just did
+    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
+
+
+def test_a_card_sent_into_a_new_plan_says_where_it_stands_the_whole_way(client, tmp_path, monkeypatch):
+    """Sent through "ask for a new plan", the card kept looking untouched, and a plan that failed said nothing
+    on it."""
+    _, run_id = stopped_on_unchecked_files(client, tmp_path, monkeypatch)
+    service = client.app.state.bridge
+    run = service.store.one("SELECT * FROM goal_runs WHERE id=?", (run_id,))
+    card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
+                       json={"text": "路徑多了空格"}).json()["added"]
+    item = {"id": card, "phase_id": "P1", "role": "person", "text": "路徑多了空格", "urgency": 3, "rated": True,
+            "environment": False, "answer": "統一路徑規則", "target": None}
+    service._event_now(dict(run), "goal_issues_sent", {"goal_run_id": run_id, "sent": "plan", "answers": [],
+                                                       "items": [item]})
+    service.store.execute(
+        "INSERT INTO goal_plan_runs(id,project_id,goal_id,seq,base_version,provider,adapter,settings,timeout,status,"
+        "created) VALUES('GRUN-t','demo',?,99,1,'codex','fake','{}',60,'RUNNING','now')", (run["goal_id"],))
+
+    def mine():
+        return next(i for i in client.get(f"/api/projects/demo/goal-runs/{run_id}").json()["issues"] if i["id"] == card)
+
+    assert (mine()["state"], mine()["last_answer"]) == ("sent", "統一路徑規則")
+    service.store.execute("UPDATE goal_plan_runs SET status='SUCCEEDED' WHERE id='GRUN-t'")
+    assert mine()["state"] == "planned"
+    service.store.execute(                                          # planning history is never rewritten
+        "INSERT INTO goal_plan_runs(id,project_id,goal_id,seq,base_version,provider,adapter,settings,timeout,status,"
+        "created) VALUES('GRUN-u','demo',?,100,1,'codex','fake','{}',60,'FAILED','now')", (run["goal_id"],))
+    assert (mine()["state"], mine()["last_answer"]) == ("send_failed", "統一路徑規則")
+    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
+
+
+def test_a_card_on_a_finished_stage_goes_straight_back_to_its_developer_without_a_new_plan(
+        client, tmp_path, monkeypatch):
+    """The stage waited for the person's acceptance; their card ended it, asked for a new plan, and the plan
+    failed. Nothing they had asked for was done."""
+    install_fake_cli(tmp_path, monkeypatch, phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    service.authorize_project_local("demo")
+    service.configure_test_command("demo", PYTEST)
+    goal = service.create_goal("demo", "Build a slug tool")["id"]
+    service.import_goal_plan("demo", goal, plan_dict(PYTEST, 1, manual_in=1), 0)
+    saved = service.get_goal("demo", goal)["plan"]
+    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    waiting = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
+    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", waiting
+    card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
+                       json={"text": "請修正路徑"}).json()["added"]
+
+    sent = client.post(f"/api/projects/demo/goal-runs/{run_id}/solve",
+                       json={"answers": [{"id": card, "mode": "mine", "text": "統一路徑規則"}]})
+    assert sent.status_code == 200 and sent.json()["sent"] == "stage", sent.text
+    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
+    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE", again       # done, reviewed, tested: back to accept
+    assert service.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs")["n"] == 0
+    assert service.store.one("SELECT COUNT(*) AS n FROM goal_phase_runs")["n"] == 1
+    told = service.store.all("SELECT instruction FROM agent_executions WHERE role='RD' ORDER BY created")
+    assert len(told) == 2 and "統一路徑規則" in told[-1]["instruction"], told
+    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})

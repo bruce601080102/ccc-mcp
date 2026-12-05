@@ -1135,6 +1135,57 @@ class GoalRunHub(GoalVerifyMixin):
         found.sort(key=lambda item: (-item["urgency"], item["environment"]))
         return found[:30]
 
+    # ---- cards the person writes -----------------------------------------------------------------------------
+
+    def add_goal_issue(self, project_id, run_id, text, urgency=3):
+        """A problem the person found, as a card of its own. Nothing is dispatched: it is sent like any other
+        card. Once the run is over it is kept on the list to be solved later instead. Console only."""
+        run = self._owned(project_id, run_id)
+        text = _note(text)
+        if not text:
+            raise BridgeError("Write what the problem is")
+        if urgency not in (1, 2, 3, 4):
+            raise BridgeError("Urgency must be 1 to 4")
+        latest = self.store.one(
+            "SELECT phase_id FROM goal_phase_runs WHERE goal_run_id=? ORDER BY created DESC, rowid DESC LIMIT 1",
+            (run_id,))
+        phase_id = (latest or {}).get("phase_id") or "-"
+        item = {"id": self._issue_id(phase_id, "person", text), "phase_id": phase_id, "role": "person",
+                "text": text, "urgency": urgency, "rated": True, "environment": False, "evidence": ""}
+        self._event_now(run, "goal_issue_added", {"goal_run_id": run_id, "item": item}, actor=self._goal_actor())
+        return {**self.get_goal_run(project_id, run_id), "added": item["id"],
+                "went": "backlog" if run["status"] in TERMINAL else "card"}
+
+    def remove_goal_issue(self, project_id, run_id, issue_id):
+        """The person takes back a card of their own. Console only."""
+        run = self._owned(project_id, run_id)
+        if issue_id not in self.own_issues(project_id, run["goal_id"]):
+            raise BridgeError("Only a card you wrote can be removed")
+        self._event_now(run, "goal_issue_removed", {"id": issue_id}, actor=self._goal_actor())
+        return self.get_goal_run(project_id, run_id)
+
+    def own_issues(self, project_id, goal_id):
+        """{id: card} the person wrote on this goal and has neither removed nor put off, each with what was
+        last sent about it (or None)."""
+        cards = {}
+        for row in self.store.all(
+                "SELECT kind,detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
+                "('goal_issue_added','goal_issue_removed','goal_issues_sent','goal_issues_deferred') ORDER BY seq",
+                (project_id, goal_id)):
+            detail = _json(row["detail"], {})
+            if row["kind"] == "goal_issue_added":
+                cards[detail["item"]["id"]] = {**detail["item"], "sent": None}
+            elif row["kind"] == "goal_issue_removed":
+                cards.pop(detail["id"], None)
+            else:
+                for item in detail.get("items") or []:
+                    if item.get("id") in cards:
+                        if row["kind"] == "goal_issues_deferred":
+                            cards.pop(item["id"])
+                        else:
+                            cards[item["id"]]["sent"] = item
+        return cards
+
     # ---- accepted as it is -----------------------------------------------------------------------------------
 
     def accept_goal_issue(self, project_id, run_id, issue_id, withdraw=False):
@@ -1168,6 +1219,41 @@ class GoalRunHub(GoalVerifyMixin):
 
     # ---- put off now, solved later ---------------------------------------------------------------------------
 
+    def _sent_since_it_stopped(self, run, issues, accepted, done):
+        """`issues` with what the person sent, and the work has not stopped over since, marked as such: being
+        worked on ("sent"), written into a new plan that waits for them ("planned"), or never taken because that
+        plan failed ("send_failed"). Taken from what was sent, so a card neither looks untouched nor vanishes."""
+        where = (run["project_id"], run["goal_id"])
+        since = self.store.one(
+            "SELECT COALESCE(MAX(seq),0) AS seq FROM goal_events WHERE project_id=? AND goal_id=? AND "
+            "kind='goal_run_waiting_user'", where)["seq"]
+        sent = {}
+        for event in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_issues_sent' "
+                "AND seq>? ORDER BY seq", (*where, since)):
+            detail = _json(event["detail"], {})
+            if detail.get("goal_run_id") == run["id"]:
+                sent.update({item["id"]: (item, detail.get("sent")) for item in detail.get("items") or []})
+        if not sent:
+            return issues
+        latest = self.store.one(
+            "SELECT status FROM goal_plan_runs WHERE project_id=? AND goal_id=? ORDER BY seq DESC LIMIT 1", where)
+        planning = (latest or {}).get("status")
+
+        def state(how):
+            if run["status"] != "WAITING_USER" or how == "stage":
+                return "sent"
+            return {"QUEUED": "sent", "RUNNING": "sent", "SUCCEEDED": "planned"}.get(planning, "send_failed")
+
+        listed = {item["id"]: item for item in issues}
+        marked = [item for item in issues if item["id"] not in sent]
+        for issue_id, (item, how) in sent.items():
+            if issue_id in accepted or item.get("target") in done:
+                continue
+            marked.append({**item, "evidence": "", **listed.get(issue_id, {}), "state": state(how),
+                           "last_answer": item.get("answer") or ""})
+        return marked
+
     def _defer_way(self, run, phase):
         """How the stopped stage can go on with its current problems left for later: (way, why not)."""
         if run["status"] != "WAITING_USER" or not phase or phase["status"] != "NEEDS_HUMAN":
@@ -1175,7 +1261,8 @@ class GoalRunHub(GoalVerifyMixin):
         reason = self._phase_stop_reason(phase)
         attempts = self._attempt_rows(phase)
         if attempts and attempts[-1]["outcome"] == "host_test_failed":
-            return None, "The host test did not pass, so this cannot be put off."
+            return None, ("The host test did not pass, so this cannot be put off. "
+                          "If the cause is this computer, use the skip button on the card.")
         if reason == "PRE_IMPLEMENTATION_REVIEW":
             return None, None                      # nothing is built yet: it is answered, not skipped
         if self._review_waiting_only(phase):
@@ -1222,17 +1309,71 @@ class GoalRunHub(GoalVerifyMixin):
             self.resume_goal_run(project_id, run_id, note)
         return {**self.get_goal_run(project_id, run_id), "deferred": len(items)}
 
+    def _skippable_test(self, run, phase):
+        """The failed host test a stopped stage is waiting on, which the person may call this computer's
+        problem, as (fingerprint, lines), or None."""
+        if run["status"] != "WAITING_USER" or not phase or phase["status"] != "NEEDS_HUMAN":
+            return None
+        row = self.store.one(
+            "SELECT detail FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
+            "ORDER BY created DESC LIMIT 1", (phase["project_id"], phase["task_id"]))
+        if not row or (_json(row["detail"], {}) or {}).get("verdict") != "HOST_TEST":
+            return None
+        found = self._host_failure_mark(self._latest_test_result(phase["project_id"], phase["task_id"]))
+        return found if found and not self._host_test_skipped(phase["project_id"], phase["task_id"]) else None
+
+    def skip_host_test(self, project_id, run_id):
+        """The person says this failure is the computer's, not the code's: the stage goes on without it, in this
+        goal only for exactly this failure. It stays unverified and on the list. Console only."""
+        run = self._owned(project_id, run_id)
+        detail = _json(run["detail"], {}) or {}
+        phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
+        found = self._skippable_test(run, phase)
+        if not found:
+            raise BridgeError("There is no failed test here to skip")
+        mark, lines = found
+        self._event_now(run, "goal_host_test_skipped", {
+            "goal_run_id": run_id, "phase_id": phase["phase_id"], "signature": mark, "lines": lines},
+            actor=self._goal_actor())
+        self._event_now(run, "goal_issues_deferred", {
+            "goal_run_id": run_id, "phase_id": phase["phase_id"], "items": [{
+                "id": f"skipped-test-{mark}", "phase_id": phase["phase_id"], "role": "host_test",
+                "text": " ".join(" ".join(lines).split())[:1500] or "The host test did not pass.",
+                "urgency": 3, "rated": True, "environment": True, "evidence": ""}]},
+            actor=self._goal_actor())
+        self.resume_goal_run(project_id, run_id, "The person skipped the host test failure as a problem of "
+                                                 "this computer.")
+        return self.get_goal_run(project_id, run_id)
+
     @reads
     def deferred_issues(self):
         """Everything put off, in every project: still waiting, being solved by a goal made for it, or solved."""
-        found = {}
+        found, written = {}, set()
         rows = self.store.all(
             "SELECT e.project_id,e.goal_id,e.kind,e.detail,e.created,g.title FROM goal_events e JOIN goals g "
             "ON g.project_id=e.project_id AND g.id=e.goal_id WHERE e.kind IN "
-            "('goal_issues_deferred','goal_issues_taken_up','goal_issues_dismissed','goal_issues_solved_in_chat') "
-            "ORDER BY e.seq")
+            "('goal_issues_deferred','goal_issues_taken_up','goal_issues_dismissed','goal_issues_solved_in_chat',"
+            "'goal_issue_added','goal_issue_removed','goal_issues_sent') ORDER BY e.seq")
+        # the last run of each goal: a card written on work that is over has nowhere else to be
+        status = {(r["project_id"], r["goal_id"]): r["status"] for r in self.store.all(
+            "SELECT project_id,goal_id,status FROM goal_runs ORDER BY rowid")}
         for row in rows:
             detail = _json(row["detail"], {})
+            if row["kind"] == "goal_issue_added":
+                if status.get((row["project_id"], row["goal_id"])) in TERMINAL:
+                    key = (row["project_id"], detail["item"]["id"])
+                    written.add(key)
+                    found[key] = {**detail["item"], "project_id": row["project_id"], "goal_id": row["goal_id"],
+                                  "goal_title": row["title"], "since": row["created"], "solver": None}
+                continue
+            if row["kind"] == "goal_issue_removed":
+                found.pop((row["project_id"], detail["id"]), None)
+                continue
+            if row["kind"] == "goal_issues_sent":
+                for item in detail.get("items") or []:
+                    if (row["project_id"], item.get("id")) in written:
+                        found.pop((row["project_id"], item["id"]), None)
+                continue
             if row["kind"] == "goal_issues_deferred":
                 for item in detail["items"]:
                     found[(row["project_id"], item["id"])] = {
@@ -1353,8 +1494,13 @@ class GoalRunHub(GoalVerifyMixin):
                 "ORDER BY seq", (project_id, goal_id)):
             detail = _json(row["detail"], {})
             for item in detail.get("items") or [] if detail.get("goal_run_id") == run["id"] else []:
-                if item["phase_id"] in passed:
-                    add(item, "sent", passed[item["phase_id"]]["updated"], note=item.get("answer") or "")
+                # a card the person wrote is solved by the stage it was sent to, whatever stage it was written in
+                own = item.get("role") == "person"
+                where = item.get("target") if own else item["phase_id"]
+                if where in passed:
+                    add(item, "sent", passed[where]["updated"], note=item.get("answer") or "")
+                elif own and run["status"] == "PASSED":
+                    add(item, "sent", run["updated"], note=item.get("answer") or "")
         for item in self.deferred_issues():
             if item["project_id"] == project_id and item["goal_id"] == goal_id and item["state"] == "solved":
                 if "chat" in item:
@@ -1395,7 +1541,11 @@ class GoalRunHub(GoalVerifyMixin):
         note = "\n".join(lines)[:NOTE_MAX]
         detail = _json(run["detail"], {}) or {}
         phase = self._phase_run(detail["phase_run_id"]) if detail.get("phase_run_id") else None
-        if "resume" in view["actions"] and phase and phase["status"] in ("NEEDS_HUMAN", "PAUSED"):
+        if phase and phase["status"] == "AWAITING_ACCEPTANCE":
+            # Finished but not accepted yet: it goes back to its developer. No new plan, nothing to approve.
+            self.rework_phase_run(project_id, phase["id"], note)
+            sent = "stage"
+        elif "resume" in view["actions"] and phase and phase["status"] in ("NEEDS_HUMAN", "PAUSED"):
             # Recorded as the person's words, so every later step of the stage is told, not only the analysis.
             with self.store.transaction() as conn:
                 self._record_intervention(conn, project_id, phase["task_id"], "user_message", note)
@@ -1407,11 +1557,12 @@ class GoalRunHub(GoalVerifyMixin):
         else:
             raise BridgeError("Nothing can take these items now")
         # The items themselves are kept, so that once their stage passes they can be listed as solved.
+        target = phase["phase_id"] if sent == "stage" else None
         self._event_now(run, "goal_issues_sent", {"goal_run_id": run_id, "sent": sent, "answers": [
             {"id": a["id"], "mode": a["mode"]} for a in answers], "items": [
             {**{key: issues[a["id"]].get(key) for key in ("id", "phase_id", "role", "text", "urgency", "rated",
                                                           "environment")},
-             "answer": words.get(a["id"], "")} for a in answers]}, actor=self._goal_actor())
+             "answer": words.get(a["id"], ""), "target": target} for a in answers]}, actor=self._goal_actor())
         return {**self.get_goal_run(project_id, run_id), "sent": sent}
 
     def _finished_facts(self, phase, plan):
@@ -2064,6 +2215,18 @@ class GoalRunHub(GoalVerifyMixin):
             item for item in self._issues(runs, paused_phase if row["status"] == "WAITING_USER" else None, stop)
             if item["id"] not in accepted and not is_accepted(item["text"], claims)]
         summary["accepted"] = list(accepted.values())
+        done = {r["phase_id"] for r in runs if r["status"] == "PASSED"}
+        for card in self.own_issues(project_id, row["goal_id"]).values():
+            sent = card.pop("sent")
+            if card["id"] in accepted or (sent and (sent.get("target") in done or row["status"] == "PASSED")):
+                continue
+            if not sent and row["status"] in TERMINAL:
+                continue                                  # kept on the list to be solved later
+            state = "yours" if not sent else "tried" if row["status"] == "WAITING_USER" else "sent"
+            summary["issues"].append({**card, "state": state})
+        if row["status"] not in TERMINAL:
+            summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done)
+        summary["issues"].sort(key=lambda item: (-item["urgency"], item["environment"]))
         if (row["status"] == "WAITING_USER" and paused_phase
                 and summary["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED"):
             latest = self.store.one(
@@ -2071,7 +2234,11 @@ class GoalRunHub(GoalVerifyMixin):
                 (project_id, paused_phase["task_id"]))
             saved = (decode(latest, "result").get("result") or {}) if latest else {}
             gone = (saved.get("comment_check") or {}).get("removed") or {}
-            summary["detail"] = {**summary["detail"], "removed": [
+            # What the developer says it did: without it a stop after a card was sent looks like nothing happened.
+            report = saved.get("report") or {}
+            summary["detail"] = {**summary["detail"], "said": redact(str(report.get("summary") or ""))[:600],
+                                 "left": [redact(str(item))[:300] for item in (report.get("risks") or [])[:5]],
+                                 "removed": [
                 f"{redact(str(path))[:200]}: {redact(str(text))[:200]}" for path, texts in gone.items()
                 for text in texts][:30]}
         if row["status"] == "WAITING_USER" and paused_phase:
@@ -2084,6 +2251,11 @@ class GoalRunHub(GoalVerifyMixin):
         way, why = self._defer_way(row, paused_phase)
         count = sum(1 for item in summary["issues"] if paused_phase and item["phase_id"] == paused_phase["phase_id"])
         summary["can_defer"] = {"ok": bool(way and count), "count": count, "reason": why}
+        found = self._skippable_test(row, paused_phase)
+        summary["can_skip_test"] = {"lines": found[1]} if found else None
+        summary["skipped_tests"] = [_json(item["detail"], {}).get("lines") or [] for item in self.store.all(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_host_test_skipped' "
+            "ORDER BY seq", (project_id, row["goal_id"]))]
         # The same words for someone who is not a programmer, when they have been written (core/plain.py).
         summary["plain"] = self.plain_state(project_id, summary)
         by_phase = {r["phase_id"]: r for r in runs}

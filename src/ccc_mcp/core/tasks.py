@@ -28,7 +28,7 @@ from ..infra.security import (
 )
 from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool
 from .approval import local_identity
-from .changes import split_changes
+from .changes import nested_changes, nested_repositories, split_changes, touched
 from .context import identifier
 from .flows import GATE_ROLES
 from .host_test_run import (
@@ -3711,7 +3711,8 @@ class TaskHub:
         (brief.tests.executed_by_host). Used to stop a REVIEW Agent's own self-report
         from overriding host-observed evidence (see commit_context_patch/_review_outcome)."""
         result = self._latest_test_result(project_id, task_id)
-        return bool(result and result.get("executed_by_host") and result.get("passed") is False)
+        return bool(result and result.get("executed_by_host") and result.get("passed") is False
+                    and not self._host_test_skipped(project_id, task_id))
 
     def _host_tests_unverified(self, project_id, task_id):
         """True when tests collected nothing or the configured runtime blocked testing.
@@ -3723,7 +3724,34 @@ class TaskHub:
             result.get("runtime_blocked")
             or result.get("interrupted")
             or (result.get("executed_by_host") and result.get("no_tests_collected"))
-        ))
+        ) and not self._host_test_skipped(project_id, task_id))
+
+    @staticmethod
+    def _host_failure_mark(test):
+        """(fingerprint, lines to read) of a test run that did not pass for a reason a person may call this
+        computer's environment, or None."""
+        from .goal_repair import failure_signature
+
+        if not test or test.get("interrupted") or not (
+                test.get("runtime_blocked") or (test.get("executed_by_host") and test.get("passed") is False)):
+            return None
+        mark, _, lines = failure_signature(
+            test.get("stdout", ""), test.get("stderr") or test.get("reason") or test.get("error") or "")
+        return mark, lines
+
+    def _host_test_skipped(self, project_id, task_id):
+        """Whether the latest test failed exactly the way a person already skipped in this goal as a problem
+        of this computer. A different failure is not covered and stops the work again."""
+        found = self._host_failure_mark(self._latest_test_result(project_id, task_id))
+        if not found:
+            return False
+        phase = self.store.one("SELECT goal_id FROM goal_phase_runs WHERE project_id=? AND task_id=?",
+                               (project_id, task_id))
+        # the whole-project check at the end runs under a Task of its own, named after the goal
+        goal_id = phase["goal_id"] if phase else task_id.removesuffix("-VERIFY")
+        return bool(self.store.one(
+            "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_host_test_skipped' "
+            "AND json_extract(detail,'$.signature')=?", (project_id, goal_id, found[0])))
 
     @reads
     def get_task_result(self, project_id, task_id):
@@ -3915,19 +3943,59 @@ class TaskHub:
 
     @reads
     def task_changes(self, project_id, task_id):
-        """What the latest developer step of this task changed, file by file, from what it saved."""
+        """What this task's developer steps changed, file by file. Files of the project's own repository come
+        from what the latest step saved; those of other repositories inside the folder are read as they are now.
+        `this_round` marks what was written while the latest step was working."""
         self.task(project_id, task_id)
+        saved = []
         for row in self.store.all(
             "SELECT result,finished,created FROM agent_executions WHERE project_id=? AND task_id=? "
             "AND instr(result,'diff_reference')>0 ORDER BY created DESC,rowid DESC", (project_id, task_id),
         ):
             result = json.loads(row["result"])
-            saved = result.get("diff_reference") and self.store.one(
+            kept = result.get("diff_reference") and self.store.one(
                 "SELECT content FROM artifacts WHERE project_id=? AND path=?", (project_id, result["diff_reference"]))
-            if saved:
-                return {"recorded": True, "at": row["finished"] or row["created"], "files": split_changes(
-                    saved["content"], result.get("untracked_files"), result.get("new_file_contents"))}
-        return {"recorded": False, "at": None, "files": []}
+            if kept:
+                saved.append((row, split_changes(
+                    kept["content"], result.get("untracked_files"), result.get("new_file_contents"))))
+            if len(saved) == 2:
+                break
+        if not saved:
+            return {"recorded": False, "at": None, "files": [], "nested": []}
+        row, files = saved[0]
+        # the task page asks every few seconds, and reading the other repositories takes a moment
+        cache = self.__dict__.setdefault("_task_changes", {})
+        key = (project_id, task_id, row["created"], row["finished"])
+        if key in cache and time.monotonic() - cache[key][0] < 5:
+            return cache[key][1]
+        root = Path(self.project(project_id)["root"])
+        def stamp(value):
+            return datetime.fromisoformat(value).timestamp()
+        started = stamp(row["created"]) - 2
+        ended = stamp(row["finished"]) + 5 if row["finished"] else None
+        first = self.store.one(
+            "SELECT MIN(created) AS created FROM agent_executions WHERE project_id=? AND task_id=? "
+            "AND instr(result,'diff_reference')>0", (project_id, task_id))
+        # a deleted file has no time of its own: it is this round's if the step before did not have it gone
+        gone_before = {item["path"] for item in saved[1][1] if item["status"] == "deleted"} if len(saved) > 1 else set()
+        for item in files:
+            item["this_round"] = (item["path"] not in gone_before if item["status"] == "deleted"
+                                  else touched(root / item["path"], started, ended))
+        nested = []
+        for name in nested_repositories(root):
+            changed = nested_changes(root, name, stamp(first["created"]) - 2)
+            for item in changed:
+                written = root / item["path"]
+                if item["status"] == "deleted":      # removing a file stamps the folder it was in
+                    written = next(folder for folder in written.parents if folder.is_dir())
+                item["this_round"] = touched(written, started, ended)
+            if changed:
+                nested.append(name)
+                files = files + changed
+        answer = {"recorded": True, "at": row["finished"] or row["created"], "nested": nested,
+                  "files": sorted(files, key=lambda item: item["path"])}
+        cache[key] = (time.monotonic(), answer)
+        return answer
 
     def task_artifacts(self, project_id, task_id):
         """Read saved task evidence for the UI without exposing arbitrary workspace paths."""

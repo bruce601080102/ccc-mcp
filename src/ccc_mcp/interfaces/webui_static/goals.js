@@ -417,14 +417,16 @@ window.cccGoals = function (ctx) {
     return draft;
   };
   const ISSUE_STATE = { let_through: "Let through for now", open: "Being worked on", passed: "Passed for now",
-    waiting: "Waiting to be solved", in_progress: "Being solved", solved: "Solved" };
+    waiting: "Waiting to be solved", in_progress: "Being solved", solved: "Solved",
+    yours: "Not sent yet", sent: "Sent, being worked on", tried: "Worked on, not checked yet",
+    planned: "Written into the new plan, waiting for your approval", send_failed: "The last send did not go through" };
   const issueHead = (item) => `<p class="goal-issue-head"><span class="goal-issue-urgency${item.rated && item.urgency >= 3 ? " is-high" : ""}">${esc(item.rated
       ? UI.translate("Urgency {n}").replace("{n}", item.urgency) : UI.translate("Not graded"))}</span>
-    <span class="goal-issue-kind">${T(item.role === "test_change" ? "Check the tests" : item.environment ? "Environment" : item.rated ? "Needs a fix" : "Not sorted yet")}</span>
-    <span class="muted">${T(ISSUE_STATE[item.state])}</span></p>`;
+    <span class="goal-issue-kind">${T(item.role === "person" ? "Your card" : item.role === "test_change" ? "Check the tests" : item.environment ? "Environment" : item.rated ? "Needs a fix" : "Not sorted yet")}</span>
+    <span class="${item.state === "send_failed" ? "goal-send-failed" : "muted"}">${T(ISSUE_STATE[item.state])}</span></p>`;
   const issueClass = (item) => `goal-issue ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}`;
   const issueBody = (goal, item) => `<details><summary><span class="goal-issue-text" data-no-i18n>${esc(item.text)}</span></summary>
-    <p class="muted mono" data-no-i18n>${esc(item.goal_title ? `${item.goal_title} · ` : "")}${esc(item.phase_id)} · ${esc(item.role === "host_test" ? UI.translate("Host test") : item.role === "test_change" ? UI.translate("Changed tests") : goal ? roleLabel(goal, item.role) : item.role)}${item.evidence ? ` · ${esc(item.evidence)}` : ""}</p></details>`;
+    <p class="muted mono" data-no-i18n>${esc(item.goal_title ? `${item.goal_title} · ` : "")}${esc(item.phase_id)} · ${esc(item.role === "host_test" ? UI.translate("Host test") : item.role === "person" ? UI.translate("Written by you") : item.role === "test_change" ? UI.translate("Changed tests") : goal ? roleLabel(goal, item.role) : item.role)}${item.evidence ? ` · ${esc(item.evidence)}` : ""}</p></details>`;
 
   // The box a person fills, and the cards not in it yet. `more` is whatever else belongs under the send button.
   function boxHtml(goal, key, items, { blocked = "", more = "" } = {}) {
@@ -446,9 +448,9 @@ window.cccGoals = function (ctx) {
         ${blocked ? `<p class="muted">${T(blocked)}</p>` : ""}${more}
       </section>`;
   }
-  function cardsHtml(goal, key, items, extra = () => "") {
+  function cardsHtml(goal, key, items, extra = () => "", listed = () => true) {
     const draft = draftOf(key, items);
-    return `<ul class="goal-issue-list">${items.filter((item) => !draft.has(item.id)).map((item) =>
+    return `<ul class="goal-issue-list">${items.filter((item) => !draft.has(item.id) && listed(item)).map((item) =>
       `<li class="${issueClass(item)}" data-key="issue-${esc(item.id)}" draggable="true" data-issue="${esc(item.id)}" data-urgency="${esc(item.urgency)}">
         ${issueHead(item)}${issueBody(goal, item)}
         <button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Add to the box")}</button>${extra(item)}</li>`).join("")}</ul>`;
@@ -456,7 +458,14 @@ window.cccGoals = function (ctx) {
   // Handlers are properties, so binding again after a repaint is harmless.
   function bindBox(root, key, items, redraw, onSend) {
     const draft = draftOf(key, items);
-    const put = (id) => { if (id && !draft.has(id) && items.some((item) => item.id === id)) { draft.set(id, { mode: "ai", text: "" }); redraw(); } };
+    // What was typed for a send that did not go through comes back with the card.
+    const put = (id) => {
+      const item = items.find((one) => one.id === id);
+      if (!item || draft.has(id)) return;
+      const typed = item.state === "send_failed" ? item.last_answer || "" : "";
+      draft.set(id, { mode: typed ? "mine" : "ai", text: typed });
+      redraw();
+    };
     root.querySelectorAll("[data-issue]").forEach((el) => {
       el.ondragstart = (event) => { event.dataTransfer.setData("text/plain", el.dataset.issue); event.dataTransfer.effectAllowed = "move"; };
     });
@@ -512,14 +521,40 @@ window.cccGoals = function (ctx) {
         <button type="button" class="btn small quiet" data-unaccept-issue="${esc(item.id)}">${T("Take it back")}</button></li>`).join("")}</ul></details>`;
   }
 
+  const addCardHtml = () => `<button type="button" class="btn small goal-add-issue" data-add-issue>＋ ${T("Write a card of my own")}</button>`;
+
+  // Sent and being worked on: shown as such, with nothing to drag or press.
+  function inflightHtml(goal, items) {
+    if (!items.length) return "";
+    return `<section class="goal-inflight" data-key="goal-inflight"><h4><span class="status-dot pending" aria-hidden="true"></span> ${esc(UI.translate("Being worked on now ({n})").replace("{n}", items.length))}</h4>
+      <ul class="goal-issue-list">${items.map((item) => `<li class="${issueClass(item)} is-inflight" data-key="inflight-${esc(item.id)}">
+        <p class="goal-inflight-mark">${item.state === "planned" ? "✓" : `<span class="goal-spinner" aria-hidden="true"></span>`} ${T(ISSUE_STATE[item.state])}</p>
+        ${issueHead(item)}${issueBody(goal, item)}</li>`).join("")}</ul></section>`;
+  }
+  // Worked on once and waiting for the check: it may be sent again, or deleted when it is the person's own.
+  function triedHtml(goal, key, items) {
+    const draft = solveDrafts.get(key) || new Map();
+    const waiting = items.filter((item) => !draft.has(item.id));
+    if (!waiting.length) return "";
+    return `<section class="goal-tried" data-key="goal-tried"><h4>${esc(UI.translate("Worked on, waiting to be checked ({n})").replace("{n}", waiting.length))}</h4>
+      <ul class="goal-issue-list">${waiting.map((item) => `<li class="${issueClass(item)}" data-key="tried-${esc(item.id)}">${issueHead(item)}${issueBody(goal, item)}
+        <button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Send it again")}</button>
+        <button type="button" class="btn small quiet" data-remove-issue="${esc(item.id)}">${T("Delete this card")}</button></li>`).join("")}</ul></section>`;
+  }
+
   function issuesHtml(goal, run) {
-    const issues = run.issues || [];
+    const all = run.issues || [];
+    const inflight = all.filter((item) => item.state === "sent" || item.state === "planned");
+    const tried = all.filter((item) => item.state === "tried");
+    const issues = all.filter((item) => !["sent", "planned", "tried"].includes(item.state));
+    const sendable = issues.concat(tried);
     const solved = run.resolved || [];
     const accepted = acceptedHtml(goal, run.accepted || []);
-    if (!issues.length) {
-      return solved.length || accepted ? `<aside class="goal-issues">${accepted}${solvedHtml(goal, solved)}</aside>` : "";
+    if (!all.length) {
+      return solved.length || accepted ? `<aside class="goal-issues">${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>` : "";
     }
     const accept = (item) => item.role === "host_test" ? ""
+      : item.role === "person" ? `<button type="button" class="btn small quiet" data-remove-issue="${esc(item.id)}">${T("Delete this card")}</button>`
       : `<button type="button" class="btn small quiet" data-accept-issue="${esc(item.id)}">${T("Accept it, no fix needed")}</button>`;
     const has = (name) => run.actions.includes(name);
     const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
@@ -534,8 +569,11 @@ window.cccGoals = function (ctx) {
     return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
       <h3 id="goal-issues-title">${esc(UI.translate("Open issues ({n})").replace("{n}", issues.length))}</h3>
       <p class="muted">${T("The higher the number, the more urgent (4 is the highest).")}</p>
-      ${boxHtml(goal, run.id, issues, { blocked, more })}
-      ${cardsHtml(goal, run.id, issues, accept)}
+      ${addCardHtml()}
+      ${inflightHtml(goal, inflight)}
+      ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more }) : ""}
+      ${triedHtml(goal, run.id, tried)}
+      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried")}
       ${accepted}${solvedHtml(goal, solved)}</aside>`;
   }
 
@@ -670,7 +708,12 @@ window.cccGoals = function (ctx) {
       } else if (failedPlan) {
         title = "The Delivery PM could not write a new plan";
         extra = `<p class="goal-inline-error" role="alert">${T(FAILURE[last.failure_kind] || FAILURE.ERROR)} ${last.error ? esc(UI.error(last.error)) : ""}</p>`;
-        buttons = [button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), true)];
+        // cards that went into that plan: what the person wrote for them is kept and goes again as it was
+        const unsent = (run.issues || []).filter((item) => item.state === "send_failed");
+        if (unsent.length) extra += `<p><strong>${esc(UI.translate("Nothing was done. What you wrote for your cards ({n}) is kept: send it again as it was.").replace("{n}", unsent.length))}</strong></p>
+          ${unsent.filter((item) => item.last_answer).map((item) => `<details><summary>${T("What you wrote")}</summary><p class="goal-kept-answer" data-no-i18n>${esc(item.last_answer)}</p></details>`).join("")}`;
+        buttons = [...(unsent.length ? [button("Send it again as it was", "data-resend-cards", true)] : []),
+          button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), !unsent.length)];
         steps = 0;
       } else if (run.detail?.sign_in) {
         // The step did not run because the tool's sign-in is gone. Nothing was judged and nothing is lost.
@@ -745,7 +788,13 @@ window.cccGoals = function (ctx) {
         text = gone.length
           ? "Some comments that were there are gone. Look before it goes on. Nothing failed."
           : "ccc-mcp checks that comments were kept in Python and Go files. Changes to other existing files wait for you. Nothing failed.";
-        extra = `${files.length ? `<ul class="goal-next-list mono" data-no-i18n>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ul>` : ""}
+        const tried = (run.issues || []).some((item) => item.role === "person" && item.state === "tried");
+        const left = run.detail?.left || [];
+        extra = `${tried ? `<p><strong>${T("Your card was worked on, but not checked yet: after you press continue, the reviewer checks it.")}</strong></p>` : ""}
+          ${run.detail?.said ? `<p class="goal-next-fact">${T("What the developer says it just did")}</p><p data-no-i18n>${esc(run.detail.said)}</p>` : ""}
+          ${left.length ? `<details><summary>${esc(UI.translate("What it says is left or at risk ({n})").replace("{n}", left.length))}</summary><ul class="goal-next-list" data-no-i18n>${left.map((item) => `<li>${esc(item)}</li>`).join("")}</ul></details>` : ""}
+          <p class="goal-next-fact">${T("Files waiting for you")}</p>
+          ${files.length ? `<ul class="goal-next-list mono" data-no-i18n>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ul>` : ""}
           ${gone.length ? `<p class="goal-next-fact">${T("Comments that are gone")}</p><ul class="goal-next-list" data-no-i18n>${gone.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}
           <p class="muted">${T("Look at the change in your project. If it is right, accept it: the developer's result is kept, the phase goes on, and these files are not asked about again until they change. If it is wrong, restore the file (git checkout -- file) and redo the step.")}</p>`;
         buttons = [button("I looked at the files: continue", via('[data-grun-act="accept-files"]'), true),
@@ -924,6 +973,10 @@ window.cccGoals = function (ctx) {
     }
     // Fewer choices in sight: the rest stay one click away, each saying when it is the right one.
     const other = shown ? buttons.splice(shown) : [];
+    // A failure of this computer is not the team's to fix: skipping it stays in sight, never as the green button.
+    if (run.can_skip_test && !live && !run.detail?.sign_in) {
+      buttons.push(`<button class="btn quiet" type="button" data-skip-test${disabled}>${T("It is this computer's problem: skip this test")}</button>`);
+    }
     const whenToUse = (item) => item.includes('data-next-nav="overview"') ? "Use when the test command itself is wrong, for example a code test on a stage that only writes documents."
       : item.includes('data-grun-act="revise"') ? "Use when this stage itself should be different."
       : item.includes('data-grun-act="switch-tools"') ? "Use when you want another AI to do it." : "";
@@ -933,6 +986,7 @@ window.cccGoals = function (ctx) {
       : item.includes("data-solve-defer") || item.includes('data-grun-act="take-as-is"')
         ? "The items above are left for later; what is written is tested and reviewed now."
       : item.includes('data-grun-act="resume"') ? "Use this when you want to say how it should be done."
+      : item.includes("data-skip-test") ? "Use when a tool or package is missing on this computer. The code is not tested by this check."
       : item.includes('data-grun-act="switch-tools"') ? "Use this to try another AI when this one keeps failing to finish."
       : item.includes('data-grun-act="revise"') ? "The Delivery PM writes a new plan; you approve it before anything runs." : "";
     const effects = !explain ? "" : buttons.map((item) => {
@@ -946,7 +1000,8 @@ window.cccGoals = function (ctx) {
     const recommended = run.status === "WAITING_USER" && run.plain && greenLabel
       ? `<p class="goal-next-recommend">${T("Not sure? Press the green button:")} <strong>${greenLabel}</strong></p>` : "";
     // The same thing in everyday words first; the team's own words stay one click away.
-    const plain = !live && run.status === "WAITING_USER" ? run.plain : null;
+    // the plain version words the stop, not a plan that failed afterwards: that card says why itself
+    const plain = !live && !failedPlan && run.status === "WAITING_USER" ? run.plain : null;
     if (plain && extra) {
       if (plain.status === "ok") {
         const mark = { must: "❗", important: "❗", info: "ℹ️", no_action: "⚪" };
@@ -969,7 +1024,8 @@ window.cccGoals = function (ctx) {
     const about = (run.status === "RUNNING" && (started.find((phase) => phase.working) || started.find((phase) => phase.state === "RUNNING")))
       || started.find((phase) => phase.phase_run_id === run.detail?.phase_run_id || phase.id === run.detail?.phase_id)
       || started[started.length - 1];
-    const talk = about ? `<p class="goal-next-fact"><a class="goal-next-talk" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(about.task_id)}">${esc(UI.translate("Open the conversation of stage {id}").replace("{id}", about.id))}</a></p>` : "";
+    const talk = about ? `<p class="goal-next-fact"><a class="goal-next-talk" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(about.task_id)}">${esc(UI.translate("Open the conversation of stage {id}").replace("{id}", about.id))}</a>
+      <a class="goal-next-talk goal-next-changes" data-see-changes="${esc(about.task_id)}" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(about.task_id)}">${T("See which files it changed")}</a></p>` : "";
     const labels = ["The Delivery PM writes the new plan", "You approve that exact version", "You resume the run"];
     const stepper = steps === null ? "" : `<ol class="goal-next-steps" aria-label="${T("Steps")}">${labels.map((label, index) =>
       `<li class="${index < steps ? "is-done" : index === steps ? "is-now" : ""}"${index === steps ? ' aria-current="step"' : ""}>${T(label)}</li>`).join("")}</ol>`;
@@ -979,6 +1035,9 @@ window.cccGoals = function (ctx) {
       accent: ["idle", "Not running: waiting for you"], stopped: ["stopped", "Stopped"], done: ["done", "Finished"],
     }[tone];
     const issues = issuesHtml(goal, run);
+    const going = (run.issues || []).filter((item) => item.state === "sent").length;
+    if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong></p>${extra}`;
+    if (run.skipped_tests?.length) extra += `<details class="goal-skipped" data-key="goal-skipped"><summary>${esc(UI.translate("Tests you skipped ({n}): not verified").replace("{n}", run.skipped_tests.length))}</summary>${run.skipped_tests.map((lines) => `<pre data-no-i18n>${esc(lines.join("\n"))}</pre>`).join("")}</details>`;
     return `<div class="goal-next-wrap${issues ? " has-issues" : ""}"><section class="goal-next is-${tone}${steps === null ? "" : " goal-revision-card"}" aria-labelledby="goal-next-title">
       <div class="goal-next-main">
         <p class="goal-next-state is-${state[0]}"><span class="goal-next-dot" aria-hidden="true"></span>${T(state[1])}</p>
@@ -989,7 +1048,7 @@ window.cccGoals = function (ctx) {
       ${buttons.length ? `<div class="goal-next-actions">${recommended}${buttons.join("")}</div>` : ""}
       ${effects ? `<div class="goal-next-effects"><p>${T("What each button does")}</p><ul>${effects}</ul></div>` : ""}
       ${other.length ? `<details class="goal-next-other" data-key="goal-next-other"><summary>${T("Other ways")}</summary>${other.map((item) => `<div class="goal-next-other-row">${item}${whenToUse(item) ? `<small class="muted">${T(whenToUse(item))}</small>` : ""}</div>`).join("")}</details>` : ""}
-    </section>${issues}</div>${run.id ? `<section class="goal-usage" data-key="goal-usage" data-morph-skip></section>` : ""}`;
+    </section>${issues}</div>${!issues && run.id ? `<div class="goal-own-add" data-key="goal-own-add">${addCardHtml()}</div>` : ""}${run.id ? `<section class="goal-usage" data-key="goal-usage" data-morph-skip></section>` : ""}`;
   }
 
   // Asking to confirm each stage is on unless the person turns it off.
@@ -1365,8 +1424,34 @@ window.cccGoals = function (ctx) {
     function bindIssues() {
       const box = document.querySelector(".goal-issues");
       const run = goal.goal_run;
-      if (!box || !run) return;
+      if (!run) return;
       const url = (action) => `/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/${action}`;
+      document.querySelectorAll("[data-add-issue]").forEach((button) => { button.onclick = () => showModal({
+        title: "Write a card of my own",
+        body: "Describe the problem you found. It is put in the box on the right: press “Solve these” to send it to the AI.",
+        fields: [
+          { label: UI.translate("What is the problem?"), type: "textarea" },
+          { label: UI.translate("How urgent is it?"), type: "select", value: "3",
+            options: [["4", UI.translate("4 — most urgent")], ["3", "3"], ["2", "2"], ["1", UI.translate("1 — least urgent")]] },
+        ],
+        confirmLabel: "Make the card", pendingLabel: "Saving…",
+        onSubmit: async ([text, urgency]) => {
+          if (!text.trim()) throw new Error(UI.translate("Write what the problem is"));
+          const done = await api(url("own-issue"), { method: "POST", body: { text: text.trim(), urgency: Number(urgency) } });
+          await reload();
+          if (done.went === "backlog") { toast("This work is over, so the card is on the list to be solved later."); return; }
+          // already in the box: one more press sends it
+          if (!solveDrafts.has(run.id)) solveDrafts.set(run.id, new Map());
+          solveDrafts.get(run.id).set(done.added, { mode: "ai", text: "" });
+          draw();
+          toast("Card made. It is in the box.");
+        },
+      }); });
+      if (!box) return;
+      box.querySelectorAll("[data-remove-issue]").forEach((button) => { button.onclick = () => showModal({
+        title: "Delete this card?", body: "The card you wrote is removed. It stays in the history.", confirmLabel: "Delete", danger: true,
+        onSubmit: async () => { await api(url("own-issue"), { method: "POST", body: { remove: button.dataset.removeIssue } }); await reload(); },
+      }); });
       const accept = (body) => api(url("accept-issue"), { method: "POST", body });
       box.querySelectorAll("[data-accept-issue]").forEach((button) => { button.onclick = () => showModal({
         title: "Accept this item?",
@@ -1384,7 +1469,7 @@ window.cccGoals = function (ctx) {
         catch (error) { toast(error.message, true); button.disabled = false; }
       }; });
       if (!box.querySelector("[data-solve-drop]")) return;   // nothing open, nothing to send or pass
-      bindBox(box, run.id, run.issues || [], draw, async (answers) => {
+      bindBox(box, run.id, (run.issues || []).filter((item) => item.state !== "sent" && item.state !== "planned"), draw, async (answers) => {
         const done = await api(url("solve"), { method: "POST", body: { answers } });
         toast(done.sent === "plan" ? "Asked the Delivery PM to add the work. Approve the new plan when it is ready." : "Sent. The developer is working on them.");
         await reload();
@@ -1403,6 +1488,29 @@ window.cccGoals = function (ctx) {
 
     function bind() {
       bindIssues();
+      document.querySelectorAll("[data-skip-test]").forEach((button) => { button.onclick = () => showModal({
+        title: "Skip this test",
+        body: "Only do this when the failure comes from this computer, such as a missing tool or package. The stage goes on to review, and you confirm it yourself at the end. The code is not verified by this test. A different failure will still stop the work.",
+        confirmLabel: "Skip and go on",
+        onSubmit: async () => {
+          await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/skip-test`, { method: "POST", body: {} });
+          toast("Skipped. The work is going on.");
+          await reload();
+        },
+      }); });
+      document.querySelectorAll("[data-resend-cards]").forEach((button) => { button.onclick = async () => {
+        button.disabled = true;
+        const answers = (goal.goal_run.issues || []).filter((item) => item.state === "send_failed")
+          .map((item) => item.last_answer ? { id: item.id, mode: "mine", text: item.last_answer } : { id: item.id, mode: "ai" });
+        try {
+          await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/solve`, { method: "POST", body: { answers } });
+          toast("Sent again.");
+          await reload();
+        } catch (error) { toast(error.message, true); button.disabled = false; }
+      }; });
+      document.querySelectorAll("[data-see-changes]").forEach((link) => {
+        link.onclick = () => { try { sessionStorage.setItem("ccc_task_pane", link.dataset.seeChanges); } catch (e) {} };
+      });
       const on = (id, handler) => { const el = document.getElementById(id); if (el) el.onclick = handler; };
       const sheet = document.getElementById("sheet");
       phasesUi.bind(sheet, { project, reload, runs, focusSection });

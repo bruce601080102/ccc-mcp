@@ -542,7 +542,8 @@ class ChatHub:
         tool, session = chat["tool"], chat["session_id"]
         own = own_defaults(tool)
         model, effort = chat["model"] or own["model"], chat["effort"] or own["effort"]
-        servers = self._chat_servers(chat["project_id"], chat["id"])
+        servers = {name: spec for name, spec in self._chat_servers(chat["project_id"], chat["id"]).items()
+                   if name not in chat.get("without", ())}
         if tool == "codex":
             argv = [native_executable("codex"), "-a", "never", "exec", *(["resume"] if session else []),
                     "--json", "--skip-git-repo-check", "--ignore-user-config",
@@ -614,27 +615,40 @@ class ChatHub:
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
             last_message = Path(folder) / "last.txt"
             attached = json.loads(turn.get("attachments") or "[]")
-            argv = self.chat_command({
+            wanted = {
                 **chat, "skill_dir": skill["path"] if skill else None,
                 "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
-                "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]},
-                root, last_message)
+                "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]}
+            argv = self.chat_command(wanted, root, last_message)
             prompt = ("" if chat["session_id"] else self.chat_preamble(chat)) + (
                 self._skill_prompt(skill, asked) if skill else turn["prompt"]) + self._attachment_prompt(attached)
             claude_usage = ClaudeUsage() if chat["tool"] == "claude" else None
             began = time.time()
-            with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
-                given.write(prompt.encode("utf-8"))
-                given.seek(0)
-                process = subprocess.Popen(
-                    argv, cwd=root, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
-                    start_new_session=os.name != "nt",
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-                status, error, answer = self._follow_chat(process, chat, turn_id, claude_usage)
-                if status == "DONE" and process.returncode:
-                    errors.seek(0)
-                    tail = redact(errors.read(200_000).decode("utf-8", "replace")).strip()[-800:]
-                    status, error = "FAILED", f"{chat['tool']} exited {process.returncode}: {tail}"
+            def attempt(command):
+                with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
+                    given.write(prompt.encode("utf-8"))
+                    given.seek(0)
+                    process = subprocess.Popen(
+                        command, cwd=root, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
+                        start_new_session=os.name != "nt",
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                    status, error, answer = self._follow_chat(process, chat, turn_id, claude_usage)
+                    if status == "DONE" and process.returncode:
+                        errors.seek(0)
+                        tail = redact(errors.read(200_000).decode("utf-8", "replace")).strip()[-800:]
+                        status, error = "FAILED", f"{chat['tool']} exited {process.returncode}: {tail}"
+                    return status, error, answer
+
+            status, error, answer = attempt(argv)
+            if status == "FAILED" and chat["tool"] == "codex":
+                # a project's helper tool that cannot start stops Codex before it begins: once more without it
+                from ..adapters.agents.codex import left_out_note, unstarted_servers
+
+                down = unstarted_servers(error, [n for n in self._chat_servers(project_id, chat_id) if n != "ccc-mcp"])
+                if down:
+                    language = self.get_project_settings(project_id)["language"]
+                    self._add_chat_event(project_id, chat_id, turn_id, "text", left_out_note(down, language))
+                    status, error, answer = attempt(self.chat_command({**wanted, "without": down}, root, last_message))
             if not answer and last_message.is_file():
                 answer = last_message.read_text(encoding="utf-8", errors="replace").strip()
                 if answer:

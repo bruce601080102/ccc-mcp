@@ -42,6 +42,7 @@ window.cccGoalRun = function (ctx) {
   const PROBLEM = {
     TREE_CHANGED: "The files changed after the last phase passed, outside any recorded run.",
     UNREPORTED_FILES: "Some changed files were not reported by any phase.",
+    HOST_TEST_SKIPPED: "The host test did not pass; you skipped it as a problem of this computer.",
     PROTECTED_PATHS: "Protected files differ from the last commit.",
     TESTS_REMOVED: "Test files that a phase reported are gone.",
     OPEN_REVIEW_FINDINGS: "There are unresolved review findings.",

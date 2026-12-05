@@ -36,6 +36,9 @@ if "write" in said:
 if "rewrite" in said:
     open("made_by_chat.py", "w").write("VALUE = 2\n")
 if os.path.basename(sys.argv[0]) == "codex":
+    if said.startswith("helper") and any(a.startswith("mcp_servers.broken.") for a in argv):
+        print("Error: required MCP servers failed to initialize: broken: connection closed", file=sys.stderr)
+        sys.exit(1)
     say({{"type": "thread.started", "thread_id": "thread-1"}})
     if said.startswith("fail"):
         say({{"type": "turn.failed", "error": {{"message": "You've hit your usage limit."}}}}); sys.exit(1)
@@ -337,3 +340,19 @@ def test_a_second_message_that_changes_files_is_recorded_too_and_the_turn_still_
     assert second["turns"][-1]["files"] == ["made_by_chat.py"]
     document = bridge.store.one("SELECT content FROM artifacts WHERE path LIKE ?", (f"%/chats/{chat}/CHAT.md",))["content"]
     assert "write the file" in document and "rewrite the file" in document
+
+
+def test_a_helper_tool_that_cannot_start_is_left_out_once_and_the_person_is_told(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    helper = tmp_path / "helper"
+    helper.write_text("#!/bin/sh\n")
+    # written to the database: the turn runs in a worker process of its own
+    bridge._save_settings("demo", {**bridge.get_project_settings("demo"), "mcp_servers": {
+        "broken": {"command": str(helper), "args": [], "allowed_tools": ["look"]}}})
+    done = say(client, new_chat(client), "helper please")
+    assert done["turns"][-1]["status"] == "DONE", done
+    assert any("broken" in text and "啟動失敗" in text for _, text in kinds(done))
+    first, second = calls()
+    assert "ccc-mcp" in " ".join(second["argv"]) and not any("mcp_servers.broken." in a for a in second["argv"])

@@ -1,10 +1,11 @@
 import json
 import platform
+import re
 import tempfile
 from pathlib import Path
 
 from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
-from ...infra.errors import BridgeError
+from ...infra.errors import AgentProcessError, BridgeError
 from ...infra.telemetry import record_output
 from .base import REPORT_MODELS, BaseAgentAdapter, parse_report, probe, run_process, schema_file
 
@@ -32,6 +33,27 @@ def codex_mcp_flags(name, spec):
         "startup_timeout_sec": "60",
     }
     return [item for key, value in pairs.items() for item in ("-c", f"{prefix}.{key}={value}")]
+
+
+# What Codex says when a `required` server does not come up: no session is created, so nothing has run yet.
+_SERVERS_DOWN = "required MCP servers failed to initialize"
+_LEFT_OUT_NOTE = {
+    "zh-TW": "（輔助工具 {names} 這次啟動失敗，已不帶它重跑，這份結果沒有用到它。）",
+    "ch": "（辅助工具 {names} 这次启动失败，已不带它重跑，这份结果没有用到它。）",
+    "en": "(The helper tool {names} did not start this time, so the step was run again without it.)",
+}
+
+
+def unstarted_servers(said, names):
+    """Which of `names` Codex reports it could not start; none when it failed for another reason."""
+    at = (said or "").find(_SERVERS_DOWN)
+    if at < 0:
+        return []
+    return [name for name in names if re.search(rf"(?<![\w.-]){re.escape(name)}: ", said[at:])]
+
+
+def left_out_note(names, language):
+    return _LEFT_OUT_NOTE.get(language, _LEFT_OUT_NOTE["en"]).format(names="、".join(names))
 
 
 class CodexAdapter(BaseAgentAdapter):
@@ -102,8 +124,6 @@ class CodexAdapter(BaseAgentAdapter):
                         f"MCP server '{name}' command is gone: {spec['command']}. Re-run "
                         f"`ccc-mcp skill install mcp {name}` in the environment where it works."
                     )
-            # Placed just before the "-" stdin marker, after every other option.
-            argv[-1:-1] = [flag for name, spec in mcp.items() for flag in codex_mcp_flags(name, spec)]
             # `--ignore-user-config` keeps their permissions and MCP servers out of a run, but it also drops
             # their model and thinking level: pass those, or "Default" is not what the console says it is.
             from ..model_catalog import own_defaults
@@ -118,8 +138,26 @@ class CodexAdapter(BaseAgentAdapter):
             # A rewording works from its text alone: it is not told to go and look through files.
             prompt = self.sent(self.prompt(package, instruction)
                                + ("" if report_schema == "plain_note" else self.EXTRA_INSTRUCTION))
-            stdout, stderr = run_process(argv, cwd, prompt, timeout, cancelled)
+
+            def attempt(servers):
+                # Placed just before the "-" stdin marker, after every other option.
+                flags = [flag for name, spec in servers.items() for flag in codex_mcp_flags(name, spec)]
+                return run_process([*argv[:-1], *flags, argv[-1]], cwd, prompt, timeout, cancelled)
+
+            left_out = []
+            try:
+                stdout, stderr = attempt(mcp)
+            except AgentProcessError as exc:
+                left_out = unstarted_servers(f"{exc.stdout}\n{exc.stderr}\n{exc}", mcp)
+                if not left_out:
+                    raise
+                # Once, without them: a helper that cannot start is no reason for the whole step not to happen. The
+                # same text goes out again (it already says to carry on when a graph tool is unavailable).
+                stdout, stderr = attempt({name: spec for name, spec in mcp.items() if name not in left_out})
             record_output("codex", stdout, stderr)
             if not output.is_file():
                 raise BridgeError("Codex produced no final structured report")
-            return parse_report(output.read_text(encoding="utf-8"), model)
+            report = parse_report(output.read_text(encoding="utf-8"), model)
+            if left_out and "summary" in report:
+                report["summary"] = f"{left_out_note(left_out, package.get('language'))}\n{report['summary']}"
+            return report

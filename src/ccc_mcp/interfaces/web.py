@@ -1819,11 +1819,31 @@ async def goal_run_accept_issue(request: Request):
 
 
 @endpoint
+async def goal_run_own_issue(request: Request):
+    """A card the person writes (or takes back). Console only: no AI tool can."""
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "text", "urgency", "remove")
+    where = (request.path_params["project_id"], request.path_params["run_id"])
+    if body.get("remove"):
+        return JSONResponse(await run(bridge.remove_goal_issue, *where, str(body["remove"])))
+    return JSONResponse(await run(bridge.add_goal_issue, *where, body.get("text"), body.get("urgency", 3)))
+
+
+@endpoint
 async def goal_run_defer(request: Request):
     bridge = bridge_of(request)
     _only(await _body(request))
     return JSONResponse(await run(
         bridge.defer_goal_issues, request.path_params["project_id"], request.path_params["run_id"]))
+
+
+@endpoint
+async def goal_run_skip_test(request: Request):
+    """The person skips a failing host test as this computer's problem. Console only: no AI tool can."""
+    bridge = bridge_of(request)
+    _only(await _body(request))
+    return JSONResponse(await run(
+        bridge.skip_host_test, request.path_params["project_id"], request.path_params["run_id"]))
 
 
 @endpoint
@@ -2101,7 +2121,9 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/solve", goal_run_solve, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/defer", goal_run_defer, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-issue", goal_run_accept_issue, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/own-issue", goal_run_own_issue, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/skip-test", goal_run_skip_test, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/deferred-issues", deferred_list, methods=["GET"]),
     Route("/api/projects/{project_id}/chat-options", chat_options_view, methods=["GET"]),
