@@ -442,3 +442,99 @@ def test_codex_runs_once_without_a_helper_that_cannot_start(monkeypatch, tmp_pat
     with pytest.raises(AgentProcessError):
         adapter.run({"role": "SA", "mcp_servers": {"codebase-memory-mcp": spec}}, "go", tmp_path, 30, lambda: False)
     assert len(runs) == 1
+
+
+def registry_answer(name, kind="npm", identifier="fake-mem", version="1.0.0", **package):
+    return {"server": {"name": name, "description": "Remembers things", "packages": [
+        {"registryType": kind, "identifier": identifier, "version": version, "transport": {"type": "stdio"},
+         **package}]}}
+
+
+def test_the_registry_search_offers_only_what_can_be_run_here():
+    from ccc_mcp.adapters import mcp_catalog
+
+    answer = {"servers": [
+        {"server": {"name": "a/remote", "remotes": [{"type": "streamable-http", "url": "https://x"}]}},
+        registry_answer("io.github.someone/mcp", environmentVariables=[{"name": "KEY", "isRequired": True}]),
+        registry_answer("a/sneaky", identifier="--registry=https://evil"),
+        registry_answer("a/files", packageArguments=[{"type": "positional", "valueHint": "folder", "isRequired": True},
+                                                     {"type": "named", "name": "port", "value": "8089"}]),
+    ]}
+    found = {item["registry_name"]: item for item in mcp_catalog.search("files", lambda q: answer)}
+
+    assert [name for name, item in found.items() if item["ok"]] == ["a/files"]
+    assert found["io.github.someone/mcp"]["name"] == "someone-mcp" and "environment" in found["io.github.someone/mcp"]["why"]
+    assert [a["label"] for a in found["a/files"]["arguments"]] == ["folder"]
+    with pytest.raises(BridgeError):
+        mcp_catalog.command_for("/tmp", found["a/files"], [])            # the folder was not filled in
+    with pytest.raises(BridgeError):
+        mcp_catalog.find("a/gone", lambda q: answer)
+
+
+def test_an_npm_server_is_started_with_npx_at_the_version_the_registry_names(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import mcp_catalog
+
+    monkeypatch.setattr(mcp_catalog.shutil, "which", lambda name: f"/usr/bin/{name}")
+    item = mcp_catalog.find("a/files", lambda q: {"servers": [registry_answer(
+        "a/files", identifier="@x/files", packageArguments=[{"type": "positional", "isRequired": True}])]})
+    assert mcp_catalog.command_for(tmp_path, item, [" /data "]) == ("/usr/bin/npx", ["-y", "@x/files@1.0.0", "/data"])
+
+
+def test_a_skill_that_is_only_writing_can_be_shared_with_chatgpt_and_one_with_programs_cannot(tmp_path):
+    from ccc_mcp.adapters.skills import available_skills, share_skill, text_only
+
+    home, words, tool = tmp_path / "home", tmp_path / "words", tmp_path / "tool"
+    for folder in (words, tool / "scripts"):
+        folder.mkdir(parents=True)
+    (words / "SKILL.md").write_text("---\nname: tidy\n---\nKeep it small.\n", encoding="utf-8")
+    (tool / "SKILL.md").write_text("---\nname: deck\n---\nRun scripts/make.py\n", encoding="utf-8")
+    (tool / "scripts" / "make.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert text_only(words) and not text_only(tool)
+    with pytest.raises(BridgeError):
+        share_skill(home, tool, True)
+    share_skill(home, words, True)
+    assert [s["content"] for s in available_skills(home)] == ["Keep it small."]     # what ChatGPT reads
+    kept = home / "skills" / "tidy" / "SKILL.md"
+    kept.write_text("edited by hand", encoding="utf-8")
+    with pytest.raises(BridgeError):
+        share_skill(home, words, False)                                             # never deletes another text
+    kept.write_bytes((words / "SKILL.md").read_bytes())
+    share_skill(home, words, False)
+    assert available_skills(home) == []
+
+
+def test_the_most_starred_server_of_its_own_publisher_comes_first():
+    from ccc_mcp.adapters import mcp_catalog
+
+    def entry(name, repo):
+        answer = registry_answer(name)
+        answer["server"]["repository"] = {"url": repo}
+        return answer
+
+    answer = {"servers": [
+        entry("io.github.small/tool", "https://github.com/small/tool"),
+        entry("io.github.stranger/copy", "https://github.com/famous/tool"),      # points at someone else's repository
+        entry("com.famous/tool", "https://github.com/famous/tool.git"),
+        {"server": {"name": "a/remote", "remotes": [{}]}},
+    ]}
+    stars = {"small/tool": 5, "famous/tool": 90000}
+    found = mcp_catalog.search("tool", lambda q: answer, lambda repos: stars)
+
+    assert [i["registry_name"] for i in found] == [
+        "com.famous/tool", "io.github.small/tool", "io.github.stranger/copy", "a/remote"]
+    assert found[0]["stars"] == 90000 and found[0]["own_repo"] and not found[2]["own_repo"]
+    # with no answer from GitHub the registry's own order stays
+    assert [i["stars"] for i in mcp_catalog.search("tool", lambda q: answer, lambda repos: {})] == [None] * 4
+
+
+def test_a_skill_is_judged_by_its_files_and_by_what_its_guide_tells_the_reader_to_run(tmp_path):
+    from ccc_mcp.adapters.skills import asks_for_commands, text_only
+
+    (tmp_path / "SKILL.md").write_text("Use Chart.js for slides. Keep functions short.\n", encoding="utf-8")
+    assert text_only(tmp_path) and not asks_for_commands(tmp_path)
+    for said in ("python3 .claude/skills/x/scripts/search.py \"a\"", "```bash\nls\n```", "Run npx some-tool"):
+        (tmp_path / "SKILL.md").write_text(said + "\n", encoding="utf-8")
+        assert asks_for_commands(tmp_path), said
+    (tmp_path / "convert").write_text("#!/usr/bin/env python\n", encoding="utf-8")     # a program with no ending
+    assert not text_only(tmp_path)

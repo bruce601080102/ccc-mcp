@@ -109,3 +109,11 @@ ChatGPT runs in a web page and cannot run a skill's scripts. On **Skills & MCP**
 - The skill that runs is the one you allowed; a project folder holding a skill of the same name does not take its place.
 - ChatGPT must refresh the connection's tools (restart `ccc-mcp connect`, then refresh in ChatGPT) before it sees the new tools.
 - ChatGPT cannot attach files to a run: it puts the data in the request. For files, use the Chat page's attachment button.
+
+## ChatGPT using a text-only skill directly
+
+A skill that is only writing, with nothing to run, has **ChatGPT can use it directly in the chat** on its card. After you confirm, its `SKILL.md` is given to ChatGPT and to every AI role in every project; nothing is run. A skill with programs (such as `ppt-master`) has no such switch, because ChatGPT cannot run programs on your computer; you can only let it ask the local AI to run it.
+
+## Searching and installing MCP servers
+
+The **Skills & MCP** page searches the official MCP registry (names only) and installs your pick into the chosen project: it is downloaded and started to check it, then you tick the tools the AI may use. Local stdio servers from npm (`npx`) and PyPI (`uvx`, or an environment of its own under ccc-mcp when uvx is missing) are supported; remote servers, containers and servers that require a key in environment variables are not yet. Anyone can publish to the registry, so look at the source before installing. Results are ordered by GitHub stars (installable ones first; stars count only when the publisher matches the repository owner). Whether a skill is only writing is judged from its files and guide: one with program files cannot be shared directly, and one whose guide asks for commands warns you. A tool described only in plain sentences can be missed.

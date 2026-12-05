@@ -12,6 +12,9 @@ window.cccSkills = function (ctx) {
     loadingView, errorView, rememberedProject, pageCard } = ctx;
   const T = (text) => esc(UI.translate(text));
   let chosenProject = "";
+  const marketChip = () => `<span class="pill is-market">${T("From the market")}</span>`;
+  let tab = "skills";                 // which half of the page is shown
+  const opened = new Set();           // rows and folds the person opened: a repaint keeps them open
 
   async function render() {
     const gen = getGen();
@@ -21,6 +24,8 @@ window.cccSkills = function (ctx) {
       [installed, discovered, projects, builtin] = await Promise.all([api("/skills"), api("/skills/discover"), api("/projects"), api("/skills/builtin")]);
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
+    // what is on this computer, by folder name: the cards ask whether a skill is only writing, and whether shared
+    builtin.local = Object.fromEntries(discovered.filter((item) => item.usable).map((item) => [baseName(item.path), item]));
     // who may have which skill run: read before the cards are drawn, so a ticked switch shows as ticked
     builtin.access = Object.fromEntries(discovered.filter((item) => item.chatgpt).map((item) => [baseName(item.path), item.chatgpt]));
     const wanted = chosenProject || rememberedProject();
@@ -35,26 +40,14 @@ window.cccSkills = function (ctx) {
       if (stale(gen)) return;
     }
 
-    // -- Skills
-    const installedRows = installed.map((skill) => `
-      <div class="skill-card has-action">
-        <div class="skill-card-head"><div><strong>${esc(skill.name || skill.id)}</strong><span class="skill-id mono">${esc(skill.id)}</span></div><button type="button" class="btn small danger" data-remove-skill="${esc(skill.id)}">${T("Remove")}</button></div>
-        <p>${esc(skill.description || "")}</p>
-      </div>`).join("");
-    const available = discovered.map((skill, index) => ({ skill, index })).filter(({ skill }) => skill.usable && !skill.already_installed);
-    const discoveredRows = discovered.map((skill, index) => `
-      <li class="pick-row ${skill.usable && !skill.already_installed ? "" : "is-muted"}">
-        <input type="checkbox" data-skill-choice="${index}" aria-label="${esc(`${UI.translate("Install for all projects")}: ${skill.name}`)}" ${skill.usable && !skill.already_installed ? "" : "disabled"} />
-        <div class="pick-main"><strong>${esc(skill.name)}</strong><span class="server-client">${esc(skill.provider)}</span><p>${esc(skill.description || "")}</p>${skill.usable ? chatgptSwitch(baseName(skill.path), skill.chatgpt) : ""}</div>
-        ${skill.already_installed ? `<span class="pill positive">${T("Installed")}</span>`
-          : skill.usable ? "" : `<span class="pill negative" title="${esc(skill.reason || "")}">${T("Not usable")}</span>`}
-      </li>`).join("");
+    // -- Skills: one row per skill, however many places it is in
+    const skillRows = mySkills(builtin, discovered, installed);
 
     // -- MCP servers
     const servers = Object.entries(mcp.installed || {});
     const serverRows = servers.map(([name, spec]) => `
       <tr>
-        <td><strong>${esc(name)}</strong><div class="table-sub mono">${esc(spec.command || "")}</div></td>
+        <td><strong>${esc(name)}</strong> ${String(spec.source || "").startsWith("registry:") ? marketChip() : ""}<div class="table-sub mono">${esc(spec.command || "")}</div></td>
         <td><span class="pill ${spec.scope === "global" ? "neutral" : "accent"}">${T(spec.scope === "global" ? "Global" : "Project only")}</span></td>
         <td class="num">${esc((spec.allowed_tools || []).length)}</td>
         <td>${spec.command_exists ? `<span class="pill positive">${T("found")}</span>` : `<span class="pill negative">${T("missing")}</span>`}</td>
@@ -77,45 +70,65 @@ window.cccSkills = function (ctx) {
       <div class="team-flow-row">
         <label class="team-flow-label" for="skills-project">${T("Project")}</label>
         <select id="skills-project">${projects.map((p) => `<option value="${esc(p.id)}"${p.id === projectId ? " selected" : ""} data-no-i18n>${esc(p.id)}</option>`).join("")}</select>
-      </div>
-      <p class="hint">${T("MCP servers are installed for one project. The servers below belong to the project chosen here.")}</p>` : "";
-    const mcpBody = !projectId
+      </div>` : "";
+    const mcpBody = servers.length
+      ? `<div class="table-wrap"><table><thead><tr><th>${T("Name")}</th><th>${T("Scope")}</th><th class="num">${T("Tools")}</th><th>${T("Status")}</th><th></th></tr></thead><tbody>${serverRows}</tbody></table></div>`
+      : `<div class="empty">${T("Nothing installed yet. Search below and press Install.")}</div>`;
+
+    const fold = (key, title, body) => `<details class="skill-fold" data-more="${key}"${opened.has(key) ? " open" : ""}><summary>${title}</summary><div class="skill-fold-body">${body}</div></details>`;
+    const tabButton = (key, label, count) => `<button type="button" class="tab${tab === key ? " active" : ""}" role="tab" id="skills-tab-${key}" aria-controls="skills-pane-${key}" aria-selected="${tab === key}" data-skills-tab="${key}">${label}${count ? ` <span class="tab-count" data-no-i18n>${count}</span>` : ""}</button>`;
+    const pane = (key, body) => `<div class="settings-stack" role="tabpanel" id="skills-pane-${key}" aria-labelledby="skills-tab-${key}" data-skills-pane="${key}"${tab === key ? "" : " hidden"}>${body}</div>`;
+    const mcpPane = !projectId
       ? `<div class="empty">${T("Add a project on the Projects page first. MCP servers are installed for a project.")} <a href="#/">${T("Open Projects")}</a></div>`
       : `${picker}
-        ${servers.length ? `<div class="table-wrap"><table><thead><tr><th>${T("Name")}</th><th>${T("Scope")}</th><th class="num">${T("Tools")}</th><th>${T("Status")}</th><th></th></tr></thead><tbody>${serverRows}</tbody></table></div>`
-          : `<div class="empty">${T("Nothing installed yet. Pick a server in the list below, click Install, choose which tools the AI may use, then come back here and click Tools to try one.")}</div>`}`;
+        ${pageCard("server", "Installed in this project", "", mcpBody, "", { flush: servers.length > 0 })}
+        ${pageCard("search", "Add a server", "", mcpSearchHtml())}
+        ${fold("mcp-found", `${T("Found on this computer")} <span class="tab-count" data-no-i18n>${found.length}</span>`,
+          `${found.length ? `<ul class="server-list">${foundRows}</ul>` : `<div class="empty">${T("No local MCP servers were discovered.")}</div>`}
+           <p class="skill-fold-foot"><button type="button" class="btn small" id="mcp-install-by-name">${T("Install by name…")}</button></p>`)}
+        ${recent.length ? fold("mcp-calls", `${T("Recent MCP calls")} <span class="tab-count" data-no-i18n>${recent.length}</span>`,
+          `<div class="table-wrap"><table><thead><tr><th>${T("Time")}</th><th>${T("Server")}</th><th>${T("Tool")}</th><th>${T("Status")}</th></tr></thead><tbody>${callRows}</tbody></table></div>`) : ""}`;
 
     layout(`
       <div class="title-row"><div><h1>Skills &amp; MCP</h1><div class="sub">${T("Extra guidance and local tools your AI team can use.")}</div></div>
         <div class="title-actions"><button type="button" class="btn" id="skills-refresh">${T("Refresh")}</button></div></div>
-      <div class="settings-stack">
-        ${pageCard("search", "Find and install skills", esc(UI.translate("Search the public skills directory, pick one and install it into Claude Code and Codex on this computer. Use it from the Chat page by typing /name, or in those tools themselves. The AI team's workflow roles cannot run a skill's scripts.")),
-          `${searchHtml()}<h4 class="skill-subhead">${T("Recommended and installed")}</h4>${builtinHtml(builtin)}`)}
-        ${pageCard("package", "Skills", esc(UI.translate("A Skill is a written guide (a SKILL.md file) added to every AI role's briefing, such as your team's coding style. Install it once and every project and role can use it.")),
-          installed.length ? `<div class="skill-grid wide">${installedRows}</div>` : `<div class="empty">${T("No Skills are installed yet. Pick some from the list below.")}</div>`)}
-        ${pageCard("search", "Skills found on this computer", esc(UI.translate("Skills already installed for Claude Code or Codex. Tick the ones to share with every project and role.")),
-          discovered.length ? `
-            <div class="skill-bulk-actions">
-              <label class="checkbox-row"><input type="checkbox" id="skills-select-all" ${available.length ? "" : "disabled"} /><span>${T("Select all available")}</span></label>
-              <button type="button" class="btn small primary" id="skills-install-selected" disabled>${T("Install selected")} (0)</button>
-            </div>
-            <ul class="server-list pick-list">${discoveredRows}</ul>`
-            : `<div class="empty">${T("No local Skills were found in ~/.claude/skills, ~/.codex/skills or ~/.agents/skills.")}</div>`)}
-        ${pageCard("server", "MCP servers", esc(UI.translate("An MCP server is a small local program that gives the AI extra abilities, such as searching a code index. You choose which of its tools the AI may use.")),
-          mcpBody, "", { flush: projectId && servers.length > 0 })}
-        ${projectId ? pageCard("search", "MCP servers found on this computer", esc(UI.translate("Found in other apps' settings and on your PATH. Install one to check its tools before the AI may use them.")),
-          found.length ? `<ul class="server-list">${foundRows}</ul>` : `<div class="empty">${T("No local MCP servers were discovered.")}</div>`,
-          `<span class="table-sub">${T("Not listed? Use Install by name to enter a command or an exact executable path.")}</span>`,
-          { actions: `<button type="button" class="btn small" id="mcp-install-by-name">${T("Install by name…")}</button>` }) : ""}
-        ${projectId ? pageCard("clock", "Recent MCP calls", esc(projectId),
-          recent.length ? `<div class="table-wrap"><table><thead><tr><th>${T("Time")}</th><th>${T("Server")}</th><th>${T("Tool")}</th><th>${T("Status")}</th></tr></thead><tbody>${callRows}</tbody></table></div>` : `<div class="empty">${T("No MCP calls for this project yet.")}</div>`,
-          "", { flush: recent.length > 0 }) : ""}
-      </div>`);
+      <div class="tabs skills-tabs" role="tablist">${tabButton("skills", T("Skills"), skillRows.count)}${tabButton("mcp", "MCP", servers.length)}</div>
+      ${pane("skills", `
+        ${pageCard("search", "Add a skill", "", searchHtml())}
+        ${pageCard("package", "My skills", esc(UI.translate("Blue ones were installed from the market; the others were already on this computer. Press one to choose who may use it.")),
+          `${skillRows.waiting}<div class="my-skills">${skillRows.html || `<div class="empty">${T("No Skills are installed yet. Search above to add one.")}</div>`}</div>`, "", { flush: true })}`)}
+      ${pane("mcp", mcpPane)}`);
 
+    document.querySelectorAll("[data-skills-tab]").forEach((button) => {
+      button.onclick = () => {
+        tab = button.dataset.skillsTab;
+        document.querySelectorAll("[data-skills-tab]").forEach((other) => {
+          other.classList.toggle("active", other === button);
+          other.setAttribute("aria-selected", String(other === button));
+        });
+        document.querySelectorAll("[data-skills-pane]").forEach((each) => { each.hidden = each.dataset.skillsPane !== tab; });
+      };
+    });
+    document.querySelectorAll("details[data-more]").forEach((box) => {
+      box.ontoggle = () => { if (box.open) opened.add(box.dataset.more); else opened.delete(box.dataset.more); };
+    });
+    document.querySelectorAll("[data-give-roles]").forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        const skill = discovered[Number(button.dataset.giveRoles)];
+        try {
+          await api("/skills/install-discovered", { method: "POST", body: { id: skill.id, path: skill.path } });
+          toast("Every AI role can now read this skill's guide.");
+        } catch (err) { toast(err.message, true); }
+        await render();
+      };
+    });
     document.getElementById("skills-refresh").onclick = render;
     bindBuiltin(builtin);
     bindSearch(builtin);
     bindChatgpt(render);
+    bindShare(render);
+    bindMcpSearch(projectId, mcp.installed || {});
     const picked = document.getElementById("skills-project");
     if (picked) picked.onchange = () => { chosenProject = picked.value; render(); };
 
@@ -134,35 +147,6 @@ window.cccSkills = function (ctx) {
         });
       };
     });
-
-    const all = document.getElementById("skills-select-all");
-    const install = document.getElementById("skills-install-selected");
-    const choices = [...document.querySelectorAll("[data-skill-choice]")];
-    const picks = () => choices.filter((input) => input.checked && !input.disabled);
-    const syncPicks = () => {
-      install.textContent = `${UI.translate("Install selected")} (${picks().length})`;
-      install.disabled = !picks().length;
-      all.checked = Boolean(available.length) && picks().length === available.length;
-    };
-    if (all) {
-      all.onchange = () => { choices.forEach((input) => { if (!input.disabled) input.checked = all.checked; }); syncPicks(); };
-      choices.forEach((input) => { input.onchange = syncPicks; });
-      install.onclick = async () => {
-        install.disabled = true;
-        let done = 0;
-        try {
-          for (const input of picks()) {
-            const skill = discovered[Number(input.dataset.skillChoice)];
-            await api("/skills/install-discovered", { method: "POST", body: { id: skill.id, path: skill.path } });
-            done += 1;
-          }
-          toast("Selected Skills installed for all projects.");
-        } catch (err) {
-          toast(done ? `${UI.translate("Some selected Skills were installed before an error.")} ${err.message}` : err.message, true);
-        }
-        await render();
-      };
-    }
 
     document.querySelectorAll("[data-install]").forEach((button) => {
       button.onclick = () => openMcpInstall(projectId, found[Number(button.dataset.install)]);
@@ -196,6 +180,39 @@ window.cccSkills = function (ctx) {
   function chatgptSwitch(name, access) {
     return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-chatgpt-skill="${esc(name)}" ${access ? "checked" : ""} />
       <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;
+  }
+
+  // A skill that is only writing can be read by ChatGPT itself; one with programs has to be run here.
+  function shareSwitch(item) {
+    if (!item) return "";
+    if (!item.text_only) return `<p class="muted skill-why">${T("This skill runs programs, so ChatGPT cannot use it by itself. It can ask the AI on this computer to run it.")}</p>`;
+    return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-share-skill="${esc(item.id)}" data-share-path="${esc(item.path)}" ${item.has_commands ? "data-share-commands" : ""} ${item.already_installed ? "checked" : ""} />
+      <span>${T("ChatGPT can use it directly in the chat")}</span></label>${item.has_commands ? `<p class="muted skill-why">${T("Its guide says to run some commands. ChatGPT can read them but cannot run them.")}</p>` : ""}`;
+  }
+
+  function bindShare(render) {
+    document.querySelectorAll("[data-share-skill]").forEach((box) => {
+      box.onchange = () => {
+        const body = { id: box.dataset.shareSkill, path: box.dataset.sharePath };
+        const share = (shared) => api("/skills/share", { method: "POST", body: { ...body, shared } });
+        if (!box.checked) {
+          share(false).then(() => { toast("ChatGPT no longer reads this skill."); return render(); })
+            .catch((err) => { toast(err.message, true); render(); });
+          return;
+        }
+        box.checked = false;      // it turns on only when the person says yes in the dialog
+        showModal({
+          title: "Let ChatGPT use this skill directly?",
+          body: `${body.id}\n\n${UI.translate("Its written instructions are given to ChatGPT and to every AI role, in every project. Nothing is run by this. Only its main guide (SKILL.md) is read.")}${box.hasAttribute("data-share-commands") ? `\n\n${UI.translate("Its guide says to run some commands. ChatGPT can read them but cannot run them.")}` : ""}`,
+          confirmLabel: "Allow",
+          onSubmit: async () => {
+            await share(true);
+            toast("ChatGPT can now use this skill. Start a new ChatGPT chat if it does not see it.");
+            await render();
+          },
+        });
+      };
+    });
   }
 
   function bindChatgpt(render) {
@@ -233,7 +250,7 @@ window.cccSkills = function (ctx) {
         <input type="search" id="skill-search-text" maxlength="100" value="${esc(found.query)}" placeholder="${esc(UI.translate("For example: ppt, pdf, code review"))}" aria-label="${esc(UI.translate("Search skills"))}" />
         <button type="submit" class="btn primary" ${found.busy ? "disabled" : ""}>${T(found.busy ? "Searching…" : "Search")}</button>
       </form>
-      <p class="hint">${T("The words you type are sent to skills.sh, a public directory. Anyone can publish there, so look at a skill before installing it.")}</p>
+      <p class="hint">${T("Searches skills.sh, where anyone can publish: look before installing.")}</p>
       <div id="skill-search-results">${resultsHtml()}</div>`;
   }
 
@@ -300,38 +317,86 @@ window.cccSkills = function (ctx) {
     });
   }
 
-  function builtinHtml(builtin) {
+  // The skills, one row each: what it is and who may use it. Everything else is inside the row.
+  function mySkills(builtin, discovered, stored) {
     const job = builtin.job || { state: "idle" };
+    const rows = new Map();
+    const row = (name) => rows.get(name) || rows.set(name, { name, found: [] }).get(name);
+    (builtin.skills || []).forEach((skill) => { row(skill.id).listed = skill; });
+    discovered.forEach((item, index) => {
+      if (item.usable) row(baseName(item.path)).found.push({ ...item, index });
+    });
+    const claimed = new Set([...rows.values()].flatMap((r) => r.found.map((item) => item.id)).concat([...rows.keys()]));
+    stored.filter((skill) => !claimed.has(skill.id)).forEach((skill) => { row(skill.id).stored = skill; });
+    rows.forEach((r) => { r.stored = r.stored || stored.find((skill) => skill.id === (r.found[0]?.id || r.name)); });
     const waiting = job.skill && !(builtin.skills || []).some((skill) => skill.id === job.skill) && job.state !== "idle"
-      ? `<div class="builtin-skill"><div class="builtin-head"><strong data-no-i18n>${esc(job.skill)}</strong></div>
+      ? `<div class="builtin-skill is-waiting"><div class="builtin-head"><strong data-no-i18n>${esc(job.skill)}</strong></div>
           <p class="builtin-note ${job.state === "failed" ? "is-bad" : ""}">${job.state === "failed" ? `${T("Not installed:")} <span data-no-i18n>${esc(job.error || "")}</span>` : T("Installing…")}</p>
           ${job.log?.length ? `<pre class="builtin-log mono" data-no-i18n>${esc(job.log.slice(-12).join("\n"))}</pre>` : ""}</div>` : "";
-    return waiting + (builtin.skills || []).map((skill) => {
-      const tools = Object.entries(builtin.tools);
-      const mine = job.skill === skill.id ? job : null;
-      const running = job.state === "running";
-      const how = skill.method === "npx"
-        ? UI.translate("Installed with the npx skills command.")
-        : UI.translate("This computer's Node ({node}) is older than {needed}, so ccc-mcp downloads the skill from GitHub itself and puts it in the same places.").replace("{node}", builtin.node || UI.translate("not found")).replace("{needed}", builtin.needed_node);
-      const packages = !skill.needs_python ? "" : skill.python ? UI.translate("Python packages: ready.") : UI.translate("Its Python packages are installed into their own environment; your own Python is not changed.");
-      const result = mine && mine.state === "done"
-        ? mine.result?.packages === false
-          ? `<p class="builtin-note is-bad">${esc(UI.translate("The skill was installed, but its Python packages were not:"))} <span data-no-i18n>${esc(mine.result.packages_error || "")}</span></p>`
-          : `<p class="builtin-note is-good">${T("Installed. Open the Chat page and type /{name}.".replace("{name}", skill.id))}</p>`
-        : mine && mine.state === "failed" ? `<p class="builtin-note is-bad">${T("Not installed:")} <span data-no-i18n>${esc(mine.error || "")}</span></p>` : "";
-      return `<div class="builtin-skill" data-builtin="${esc(skill.id)}">
-        <div class="builtin-head"><strong data-no-i18n>${esc(skill.name)}</strong><span class="skill-id mono">${esc(skill.id)}</span></div>
-        ${skill.summary ? `<p>${T(skill.summary)}</p>` : ""}
-        <p class="muted">${T("From")} <a href="https://github.com/${esc(skill.repo)}" target="_blank" rel="noreferrer noopener" data-no-i18n>github.com/${esc(skill.repo)}</a>${skill.license ? ` · ${T("License")} ${T(skill.license)}` : ""}</p>
-        <p class="muted" data-no-i18n>${esc(how)} ${esc(packages)}</p>
+    // what came from the market first, so it is not lost among what the computer already had
+    const list = [...rows.values()].sort((a, b) => Number(!!b.listed?.from_market) - Number(!!a.listed?.from_market) || a.name.localeCompare(b.name));
+    return { waiting, count: list.length, html: list.map((r) => skillRow(builtin, r, job)).join("") };
+  }
+
+  function skillRow(builtin, r, job) {
+    const { listed, found, stored } = r;
+    const item = found[0];
+    const names = builtin.tools || {};
+    const where = listed ? Object.keys(names).filter((tool) => listed.installed[tool]).map((tool) => names[tool])
+      : [...new Set(found.map((each) => each.provider))];
+    const access = builtin.access?.[r.name];
+    const missing = listed && !found.length && !where.length;
+    const chip = (kind, text) => `<span class="pill ${kind}">${text}</span>`;
+    const chips = [
+      listed?.from_market ? marketChip() : "",
+      ...where.map((name) => chip("neutral", `<span data-no-i18n>${esc(name)}</span>`)),
+      stored ? chip("positive", T(!item || item.text_only ? "ChatGPT can read it" : "AI roles read its guide")) : "",
+      access ? chip("accent", T("ChatGPT may ask to run it")) : "",
+      missing ? chip("neutral", T("Not installed")) : "",
+    ].join("");
+    const summary = listed?.summary ? UI.translate(listed.summary) : item?.description || stored?.description || "";
+    // sharing: the guide itself (everyone reads it), and running it here
+    const share = item ? shareSwitch(item) : "";
+    const guide = item && !item.text_only && !item.already_installed
+      ? `<p><button type="button" class="btn small" data-give-roles="${item.index}">${T("Let AI roles read its guide")}</button></p>` : "";
+    const unshare = stored && (!item || !item.text_only)
+      ? `<p><button type="button" class="btn small danger" data-remove-skill="${esc(stored.id)}">${T(item ? "Stop AI roles reading it" : "Remove")}</button></p>` : "";
+    const run = item || (listed && where.length) ? chatgptSwitch(r.name, access) : "";
+    const busy = job.skill === r.name && job.state !== "idle";
+    const key = r.name;
+    return `<details class="skill-row${listed?.from_market ? " is-market" : ""}" data-more="${esc(key)}"${listed ? ` data-builtin="${esc(listed.id)}"` : ""}${opened.has(key) || busy ? " open" : ""}>
+        <summary><span class="skill-row-main"><strong data-no-i18n>${esc(listed?.name || r.name)}</strong><span class="skill-row-summary" data-no-i18n>${esc(summary)}</span></span><span class="skill-row-chips">${chips}</span></summary>
+        <div class="skill-more">
+          ${summary ? `<p class="muted" data-no-i18n>${esc(summary)}</p>` : ""}
+          ${share}${guide}${run}${unshare}
+          ${listed ? builtinDetail(builtin, listed, job) : item ? `<p class="muted mono" data-no-i18n>${found.map((each) => esc(each.path)).join("<br>")}</p>` : ""}
+        </div>
+      </details>`;
+  }
+
+  // Installing, reinstalling and removing a skill ccc-mcp knows the source of.
+  function builtinDetail(builtin, skill, job) {
+    const tools = Object.entries(builtin.tools);
+    const mine = job.skill === skill.id ? job : null;
+    const running = job.state === "running";
+    const have = Object.values(skill.installed).some(Boolean);
+    const how = skill.method === "npx"
+      ? UI.translate("Installed with the npx skills command.")
+      : UI.translate("This computer's Node ({node}) is older than {needed}, so ccc-mcp downloads the skill from GitHub itself and puts it in the same places.").replace("{node}", builtin.node || UI.translate("not found")).replace("{needed}", builtin.needed_node);
+    const packages = !skill.needs_python ? "" : skill.python ? UI.translate("Python packages: ready.") : UI.translate("Its Python packages are installed into their own environment; your own Python is not changed.");
+    const result = mine && mine.state === "done"
+      ? mine.result?.packages === false
+        ? `<p class="builtin-note is-bad">${esc(UI.translate("The skill was installed, but its Python packages were not:"))} <span data-no-i18n>${esc(mine.result.packages_error || "")}</span></p>`
+        : `<p class="builtin-note is-good">${T("Installed. Open the Chat page and type /{name}.".replace("{name}", skill.id))}</p>`
+      : mine && mine.state === "failed" ? `<p class="builtin-note is-bad">${T("Not installed:")} <span data-no-i18n>${esc(mine.error || "")}</span></p>` : "";
+    return `<div class="skill-install">
         <div class="builtin-tools">${tools.map(([tool, name]) => `<label class="checkbox-row"><input type="checkbox" data-builtin-tool="${esc(tool)}" ${skill.installed[tool] ? "" : "checked"} ${running ? "disabled" : ""}/><span data-no-i18n>${esc(name)}</span> ${skill.installed[tool] ? `<span class="pill positive">${T("Installed")}</span>` : ""}</label>`).join("")}</div>
-        ${Object.values(skill.installed).some(Boolean) ? chatgptSwitch(skill.id, builtin.access?.[skill.id]) : ""}
-        <div class="builtin-actions"><button type="button" class="btn small primary" data-builtin-install ${running ? "disabled" : ""}>${T(running && mine ? "Installing…" : Object.values(skill.installed).some(Boolean) ? "Install or reinstall" : "Install")}</button>
-          ${Object.values(skill.installed).some(Boolean) ? `<button type="button" class="btn small danger" data-builtin-remove ${running ? "disabled" : ""}>${T("Remove")}</button>` : ""}</div>
+        <div class="builtin-actions"><button type="button" class="btn small primary" data-builtin-install ${running ? "disabled" : ""}>${T(running && mine ? "Installing…" : have ? "Install or reinstall" : "Install")}</button>
+          ${have ? `<button type="button" class="btn small danger" data-builtin-remove ${running ? "disabled" : ""}>${T("Remove")}</button>` : ""}</div>
+        <p class="muted skill-source">${T("From")} <a href="https://github.com/${esc(skill.repo)}" target="_blank" rel="noreferrer noopener" data-no-i18n>github.com/${esc(skill.repo)}</a>${skill.license ? ` · ${T("License")} ${T(skill.license)}` : ""} · <span data-no-i18n>${esc(how)} ${esc(packages)}</span></p>
         ${result}
         ${mine && mine.state !== "done" && mine.log?.length ? `<pre class="builtin-log mono" data-no-i18n>${esc(mine.log.slice(-12).join("\n"))}</pre>` : ""}
       </div>`;
-    }).join("");
   }
 
   function bindBuiltin(builtin) {
@@ -383,6 +448,101 @@ window.cccSkills = function (ctx) {
         setTimeout(watch, 2000);
       }, 2000);
     }
+  }
+
+  // ---- find an MCP server and install it -------------------------------------------------------------
+  const mcpFound = { query: "", results: null, error: "", busy: false };
+
+  function mcpSearchHtml() {
+    const list = mcpFound.error ? `<p class="builtin-note is-bad">${esc(UI.error(mcpFound.error))}</p>`
+      : !mcpFound.results ? ""
+        : !mcpFound.results.length ? `<div class="empty">${T("No MCP server matched. The registry searches names only (English).")}</div>`
+          : `${mcpFound.results.some((item) => item.stars !== null) ? "" : `<p class="muted">${T("GitHub gave no star counts just now, so these are not sorted by stars. Try again in a minute.")}</p>`}<ul class="server-list skill-results">${mcpFound.results.map((item, index) => `<li class="server-row">
+              <span class="server-avatar" aria-hidden="true">${esc(item.name.slice(0, 1).toUpperCase())}</span>
+              <div class="server-main"><strong data-no-i18n>${esc(item.name)}</strong>
+                <span class="server-client" data-no-i18n>${esc(item.registry_name)}</span>
+                <span class="muted" data-no-i18n>${esc(item.description)}</span>
+                ${item.stars === null || item.stars === undefined ? "" : `<span class="muted"><span data-no-i18n>★ ${esc(Number(item.stars).toLocaleString())}</span>${item.own_repo ? "" : ` ${T("(stars of a repository it points to; not confirmed to be the same author)")}`}</span>`}
+                ${item.ok ? "" : `<span class="muted">${T(item.why)}</span>`}
+                ${item.repo ? `<span class="skill-links"><a href="${esc(item.repo)}" target="_blank" rel="noreferrer noopener">${T("Read about it")}</a></span>` : ""}</div>
+              <button type="button" class="btn small" data-mcp-found="${index}" ${item.ok ? "" : "disabled"}>${T(item.ok ? "Install" : "Cannot install")}</button>
+            </li>`).join("")}</ul>`;
+    return `<form class="skill-search" id="mcp-search-form" role="search">
+        <input type="search" id="mcp-search-text" maxlength="100" value="${esc(mcpFound.query)}" placeholder="${esc(UI.translate("For example: playwright, filesystem, postgres"))}" aria-label="${esc(UI.translate("Search MCP servers"))}" />
+        <button type="submit" class="btn primary" ${mcpFound.busy ? "disabled" : ""}>${T(mcpFound.busy ? "Searching…" : "Search")}</button>
+      </form>
+      <p class="hint">${T("Searches the official MCP registry, ordered by GitHub stars. Anyone can publish there: look before installing.")}</p>
+      <div>${list}</div>`;
+  }
+
+  function bindMcpSearch(projectId, installed) {
+    const form = document.getElementById("mcp-search-form");
+    if (!form) return;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const words = document.getElementById("mcp-search-text").value.trim();
+      if (words.length < 2) { toast("Type at least two characters to search.", true); return; }
+      Object.assign(mcpFound, { query: words, busy: true, error: "" });
+      form.querySelector("button").disabled = true;
+      try { mcpFound.results = await api(`/mcp/search?q=${encodeURIComponent(words)}`); }
+      catch (err) { mcpFound.results = null; mcpFound.error = err.message; }
+      mcpFound.busy = false;
+      await render();
+    };
+    document.querySelectorAll("[data-mcp-found]").forEach((button) => {
+      button.onclick = () => installCatalogServer(projectId, mcpFound.results[Number(button.dataset.mcpFound)], installed);
+    });
+  }
+
+  function installCatalogServer(projectId, item, installed) {
+    const base = `/projects/${encodeURIComponent(projectId)}/mcp/catalog`;
+    let chosen = null;
+    showModal({
+      title: "Install this MCP server?",
+      body: `${item.registry_name}  (${item.kind}: ${item.identifier} ${item.version})\n${UI.translate("Project")}: ${projectId}\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")} ${UI.translate("After it starts you choose which of its tools the AI may use.")}${installed[item.name] ? `\n\n${UI.translate("A server of this name is already installed here and will be replaced.")}` : ""}`,
+      fields: item.arguments.map((arg) => ({ label: arg.label, hint: arg.description })),
+      confirmLabel: "Download and check",
+      pendingLabel: "Downloading and checking…",
+      onSubmit: async (values) => {
+        chosen = { registry_name: item.registry_name, values };
+        return api(`${base}/probe`, { method: "POST", body: chosen });
+      },
+      onSuccess: (preview) => pickTools(preview, async (tools) => {
+        await api(`${base}/install`, { method: "POST", body: { ...chosen, tools } });
+        closeModal();
+        toast("MCP server installed. Opening its tools now…");
+        await render();
+        openMcpTools(projectId, preview.name);
+      }),
+    });
+  }
+
+  // Which of a started server's tools the AI may use: nothing is ticked for the person.
+  function pickTools(preview, install) {
+    closeModal();
+    const tools = preview.tools || [];
+    const overlay = document.createElement("div");
+    overlay.id = "modal-overlay";
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal modal-wide" role="dialog" aria-modal="true">
+        <h2 data-no-i18n>${esc(preview.name)}</h2>
+        <div class="mcp-command mono" data-no-i18n>${esc(preview.command)}</div>
+        <div class="field"><label>${esc(UI.translate("Select tools to enable"))} <span class="muted">(${tools.length})</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="mcp-all" /><span>${T("Select all")}</span></label></div>
+        <div class="tool-list">${tools.length ? tools.map((tool, index) => `<label class="tool-choice"><input type="checkbox" data-tool="${index}" /><span><strong data-no-i18n>${esc(tool.name)} <em class="tool-risk ${tool.read_only ? "read" : "write"}">${esc(UI.translate(tool.read_only ? "Read only" : "Can change data"))}</em></strong><small data-no-i18n>${esc(tool.description || "")}</small></span></label>`).join("") : `<div class="empty">${esc(UI.translate("No tools were exposed by this server."))}</div>`}</div>
+        <div class="actions"><button class="btn" id="mcp-pick-cancel">${esc(UI.translate("Cancel"))}</button><button class="btn primary" id="mcp-pick-confirm" ${tools.length ? "" : "disabled"}>${esc(UI.translate("Install to project"))}</button></div>
+      </div>`;
+    mountModal(overlay);
+    overlay.querySelector("#mcp-pick-cancel").onclick = closeModal;
+    overlay.querySelector("#mcp-all").onchange = (event) => overlay.querySelectorAll("[data-tool]").forEach((box) => { box.checked = event.target.checked; });
+    overlay.querySelector("#mcp-pick-confirm").onclick = async (event) => {
+      const allowed = [...overlay.querySelectorAll("[data-tool]:checked")].map((input) => tools[Number(input.dataset.tool)].name);
+      if (!allowed.length) { toast("No tools are selected. Choose at least one.", true); return; }
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await install(allowed); } catch (err) { toast(err.message, true); button.disabled = false; }
+    };
   }
 
   // ---- install and try an MCP server ---------------------------------------------------------------

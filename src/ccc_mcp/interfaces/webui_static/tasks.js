@@ -64,7 +64,12 @@ window.cccTasks = function (ctx) {
   const saveChoices = () => {
     try { sessionStorage.setItem("ccc_open_groups", JSON.stringify(Object.fromEntries(openChoice))); } catch (e) { /* ignore */ }
   };
-  const isOpen = (group) => (openChoice.has(group.id) ? openChoice.get(group.id) : !group.finished);
+  const isOpen = (group) => (openChoice.has(group.id) ? openChoice.get(group.id) : Boolean(group.needs_user));
+
+  // ---- what the list shows: unfinished or ended, narrowed by what the person types ------------------
+  const DONE_STEP = 10;
+  const shown = { project: "", view: "open", search: "", done: DONE_STEP, form: null };
+  const nameOf = (item) => String(item.title || item.id).replace(/^#+\s*/, "");      // a pasted heading's marks
 
   const newKey = () => {
     try { return "ui-" + crypto.randomUUID().replace(/-/g, ""); }
@@ -79,6 +84,7 @@ window.cccTasks = function (ctx) {
     const { done, total } = group.progress;
     const percent = total ? Math.round((done / total) * 100) : 0;
     const open = isOpen(group);
+    const needs = group.needs_user && label !== "Needs you" ? `<span class="pill warning">${T("Needs you")}</span>` : "";
     const worker = group.working ? `<span class="work-worker"><span class="status-dot pending" aria-hidden="true"></span> ${esc(workerText(group.working))}</span>` : "";
     const steps = group.phases.map((phase) => {
       const [stepTone, stepLabel] = STEP_STATE[phase.state] || ["neutral", phase.state];
@@ -93,7 +99,7 @@ window.cccTasks = function (ctx) {
         <button type="button" class="work-toggle" data-toggle="${esc(group.id)}" aria-expanded="${open}" aria-label="${esc(UI.translate("Show or hide the steps"))}"><span aria-hidden="true">${open ? "▾" : "▸"}</span></button>
         <div class="work-group-main">
           <div class="work-group-titleline">
-            <a class="work-group-title" href="${link}" data-no-i18n>${esc(group.title)}</a>
+            <a class="work-group-title" href="${link}" data-no-i18n>${esc(nameOf(group))}</a>
             <button type="button" class="btn small quiet" data-rename="${esc(group.id)}" data-title="${esc(group.title)}">${T("Rename")}</button>
             <button type="button" class="btn small danger quiet" data-delete-goal="${esc(group.id)}" data-title="${esc(group.title)}"${group.removable ? "" : " data-active"}>${T("Delete")}</button>
           </div>
@@ -101,7 +107,7 @@ window.cccTasks = function (ctx) {
           ${worker}
         </div>
         <div class="work-group-side">
-          ${group.needs_user ? `<span class="pill warning">${T("Needs you")}</span>` : ""}
+          ${needs}
           <span class="pill ${tone}">${T(label)}</span>
           ${total ? `<span class="work-progress" role="img" aria-label="${done}/${total}"><span style="width:${percent}%"></span></span><span class="muted num">${done}/${total}</span>` : ""}
         </div>
@@ -116,7 +122,7 @@ window.cccTasks = function (ctx) {
     return `<div class="work-single" data-key="task:${esc(task.id)}">
       <div class="work-group-main">
         <div class="work-group-titleline">
-          <a class="work-group-title" href="${link}" title="${esc(task.title || task.id)}" data-no-i18n>${esc(task.title || task.id)}</a>
+          <a class="work-group-title" href="${link}" title="${esc(task.title || task.id)}" data-no-i18n>${esc(nameOf(task))}</a>
           <button type="button" class="btn small quiet" data-rename-task="${esc(task.id)}" data-title="${esc(task.title || "")}">${T("Rename")}</button>
         </div>
         <div class="muted"><span class="mono">${esc(task.id)}</span> · ${whenHtml(task.created)}</div>
@@ -130,17 +136,47 @@ window.cccTasks = function (ctx) {
     </div>`;
   }
 
+  const isDone = (item) => Boolean(item.finished) && !item.needs_user;
+
   function listHtml(data) {
-    const { project_id: project, groups, singles, needs_you: needs } = data;
-    if (!groups.length && !singles.length && !(data.skill_runs || []).length) {
+    const { project_id: project, groups, singles } = data;
+    const runs = data.skill_runs || [];
+    if (!groups.length && !singles.length && !runs.length) {
       return `<div class="empty" data-key="empty">${T("Nothing here yet. Tell ChatGPT what you want built, or describe it above.")}</div>`;
     }
-    const ordered = [...groups].sort((a, b) => Number(Boolean(b.needs_user)) - Number(Boolean(a.needs_user)) || Number(a.finished) - Number(b.finished) || String(b.updated).localeCompare(String(a.updated)));
-    return `${(data.skill_runs || []).length ? `<div class="work-singles" data-key="skill-runs">${runsHtml(project, data.skill_runs)}</div>` : ""}
-      ${needs ? `<div class="work-needs" data-key="needs"><span class="pill warning">${needs}</span> ${T("waiting for you")}</div>` : ""}
-      <div class="work-groups" data-key="groups">${ordered.map((g) => groupHtml(project, g)).join("")}</div>
-      ${singles.length ? `<h2 class="work-subhead" data-key="singles-head">${T("Single tasks")}</h2>
-        <div class="work-singles" data-key="singles">${[...singles].reverse().map((t) => singleHtml(project, t)).join("")}</div>` : ""}`;
+    const words = shown.search.trim().toLowerCase();
+    const match = (item) => !words || `${nameOf(item)} ${item.id}`.toLowerCase().includes(words);
+    const ordered = [...groups].sort((a, b) => Number(Boolean(b.needs_user)) - Number(Boolean(a.needs_user)) || String(b.updated).localeCompare(String(a.updated)));
+    const newest = [...singles].reverse().sort((a, b) => Number(Boolean(b.needs_user)) - Number(Boolean(a.needs_user)));
+    const half = (done) => ({
+      groups: ordered.filter((g) => isDone(g) === done && match(g)),
+      singles: newest.filter((t) => isDone(t) === done && match(t)),
+    });
+    const open = half(false);
+    const ended = half(true);
+    const count = (part) => part.groups.length + part.singles.length;
+    // searching looks in both, so nothing is missed for being in the other half
+    const view = words && !count(shown.view === "done" ? ended : open) && count(shown.view === "done" ? open : ended)
+      ? (shown.view === "done" ? "open" : "done") : shown.view;
+    const tab = (key, text, n) => `<button type="button" class="tab${view === key ? " active" : ""}" role="tab" aria-selected="${view === key}" data-work-view="${key}">${T(text)} <span class="tab-count" data-no-i18n>${n}</span></button>`;
+    const pane = (key, part, extra) => {
+      let left = key === "done" ? shown.done : Infinity;
+      const take = (items) => { const some = items.slice(0, Math.max(0, left)); left -= some.length; return some; };
+      const stages = take(part.groups);
+      const ones = take(part.singles);
+      const more = count(part) - stages.length - ones.length;
+      return `<div class="work-pane" data-key="pane-${key}" data-work-pane="${key}" role="tabpanel"${view === key ? "" : " hidden"}>
+        ${extra}
+        <div class="work-groups" data-key="groups-${key}">${stages.map((g) => groupHtml(project, g)).join("")}</div>
+        ${ones.length ? `<h2 class="work-subhead" data-key="singles-head-${key}">${T("Single tasks")}</h2>
+          <div class="work-singles" data-key="singles-${key}">${ones.map((t) => singleHtml(project, t)).join("")}</div>` : ""}
+        ${more > 0 ? `<button type="button" class="btn small work-more" data-key="more" data-work-more>${esc(UI.translate("Show more ({n})").replace("{n}", more))}</button>` : ""}
+        ${!count(part) && !extra ? `<div class="empty" data-key="none-${key}">${T(words ? "No task matches." : key === "done" ? "Nothing has ended yet." : "Nothing is in progress. Press “New task” to start one.")}</div>` : ""}
+      </div>`;
+    };
+    const running = runs.length ? `<div class="work-singles" data-key="skill-runs">${runsHtml(project, runs)}</div>` : "";
+    return `<div class="tabs work-tabs" data-key="work-tabs" role="tablist">${tab("open", "Unfinished", count(open))}${tab("done", "Ended", count(ended))}</div>
+      ${pane("open", open, running)}${pane("done", ended, "")}`;
   }
 
   // ---- skills ChatGPT has the AI on this computer run: is it working, for how long, and what it did last ----
@@ -206,11 +242,16 @@ window.cccTasks = function (ctx) {
     const picker = projects.length > 1
       ? `<select id="project-picker" aria-label="${esc(UI.translate("Project"))}">${projects.map((p) => `<option value="${esc(p.id)}"${p.id === project ? " selected" : ""} data-no-i18n>${esc(p.id)}</option>`).join("")}</select>`
       : `<span data-no-i18n>${esc(project)}</span>`;
+    if (shown.project !== project) Object.assign(shown, { project, view: "open", search: "", done: DONE_STEP, form: null });
+    const nothing = !data.groups.length && !data.singles.length;
+    const formOpen = () => (shown.form === null ? nothing : shown.form);
     layout(`
-      <div class="title-row"><div><h1>${T("Tasks")}</h1><div class="sub">${picker}</div></div>
-        <a class="btn" id="open-backlog" href="#/backlog/${esc(encodeURIComponent(project))}">${T("Problems to be solved later")}<span id="backlog-count"></span></a></div>
-      <section class="work-intro" aria-labelledby="work-intro-title">
-        <h2 id="work-intro-title">${T("What is this page for?")}</h2>
+      <div class="title-row work-head"><div><h1>${T("Tasks")}</h1><div class="sub">${picker}</div></div>
+        <div class="title-actions"><a class="btn" id="open-backlog" href="#/backlog/${esc(encodeURIComponent(project))}">${T("Problems to be solved later")}<span id="backlog-count"></span></a>
+          <button type="button" class="btn primary" id="work-new-toggle" aria-controls="work-panel" aria-expanded="${formOpen()}">${T("New task")}</button></div></div>
+      <div id="work-panel"${formOpen() ? "" : " hidden"}>
+      <details class="work-intro"${nothing ? " open" : ""}>
+        <summary>${T("What is this page for?")}</summary>
         <p>${T("Hand over a piece of work that takes several steps: a feature, a bug fix or a specification. A team of AI roles plans it, does it, tests it on your computer and asks you to confirm after each stage.")}</p>
         <ol class="work-flow" aria-label="${esc(UI.translate("How it goes"))}">
           <li>${T("You describe what you want")}</li><li>${T("The team plans it in stages")}</li>
@@ -218,7 +259,7 @@ window.cccTasks = function (ctx) {
         </ol>
         <p class="muted">${T("Already have a specification? Write: build what docs/your-file.md describes. The planner reads the file, and the language it names is set up for you.")}</p>
         <p class="muted">${T("For a quick question or a one-line change you do not need this page: just ask ChatGPT.")}</p>
-      </section>
+      </details>
       <section class="work-new">
         <label for="work-text">${T("What do you want done?")}</label>
         <textarea id="work-text" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
@@ -233,6 +274,8 @@ window.cccTasks = function (ctx) {
         </div>
         <div id="work-choice" data-morph-skip></div>
       </section>
+      </div>
+      <input type="search" id="work-search" class="work-search" value="${esc(shown.search)}" placeholder="${esc(UI.translate("Search tasks by name"))}" aria-label="${esc(UI.translate("Search tasks by name"))}"${data.groups.length + data.singles.length > 5 || shown.search ? "" : " hidden"} />
       <div id="work-list" aria-live="polite">${listHtml(data)}</div>
     `);
     // How many are waiting; the page works without it.
@@ -253,9 +296,24 @@ window.cccTasks = function (ctx) {
     }, 1000);
 
     let revision = data.revision;
+    const panel = document.getElementById("work-panel");
+    const newToggle = document.getElementById("work-new-toggle");
+    const showForm = (open) => {
+      shown.form = open;
+      panel.hidden = !open;
+      newToggle.setAttribute("aria-expanded", String(open));
+    };
+    newToggle.onclick = () => {
+      showForm(panel.hidden);
+      if (!panel.hidden) document.getElementById("work-text").focus();
+    };
+    const redraw = () => window.cccMorph.morph(list, listHtml(data), UI.localize);
+    const searchBox = document.getElementById("work-search");
+    searchBox.oninput = () => { shown.search = searchBox.value; redraw(); };
     const paint = (fresh) => {
       data = fresh;
       revision = fresh.revision;
+      searchBox.hidden = !(fresh.groups.length + fresh.singles.length > 5 || shown.search);
       window.cccMorph.morph(list, listHtml(fresh), UI.localize);
       paintBadge(fresh.needs_you);
     };
@@ -271,6 +329,9 @@ window.cccTasks = function (ctx) {
 
     // One handler for the whole list: nodes come and go as the list updates, the handler stays.
     list.onclick = async (event) => {
+      const view = event.target.closest("[data-work-view]");
+      if (view) { shown.view = view.dataset.workView; redraw(); return; }
+      if (event.target.closest("[data-work-more]")) { shown.done += DONE_STEP; redraw(); return; }
       const toggle = event.target.closest("[data-toggle]");
       if (toggle) {
         const id = toggle.dataset.toggle;
@@ -353,7 +414,7 @@ window.cccTasks = function (ctx) {
       if (prefill) {
         sessionStorage.removeItem("ccc-work-prefill");
         const box = document.getElementById("work-text");
-        if (box && !box.value) { box.value = prefill; box.focus(); }
+        if (box && !box.value) { showForm(true); box.value = prefill; box.focus(); }
       }
     } catch (err) { /* storage can be blocked; nothing is lost */ }
 

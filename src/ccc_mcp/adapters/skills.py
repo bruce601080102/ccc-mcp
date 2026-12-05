@@ -160,6 +160,59 @@ def available_skills(home: Path) -> list[dict]:
     return results
 
 
+_PROGRAMS = {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".ps1", ".bat", ".cmd", ".exe",
+             ".go", ".php", ".pl", ".r", ".java", ".rs", ".swift", ".lua"}
+# A guide with no program of its own can still tell its reader to run one.
+_COMMANDS = re.compile(
+    r"^```(?:bash|sh|shell|zsh|console|powershell|cmd)\b|^allowed-tools:.*\bBash\b"
+    r"|\b(?:python3?|node|bash|sh)\s+\S+\.(?:py|js|cjs|mjs|sh)\b|\b(?:npx|pip3? install|npm (?:run|install))\s+[\w@-]",
+    re.MULTILINE)
+
+
+def text_only(folder) -> bool:
+    """Whether a skill is only writing: nothing in it has to be run, so a chat that cannot run programs can
+    still follow it."""
+    for path in Path(folder).rglob("*"):
+        if path.suffix.lower() in _PROGRAMS or path.name in ("requirements.txt", "package.json"):
+            return False
+        if not path.suffix and path.is_file():
+            try:
+                with path.open("rb") as handle:
+                    if handle.read(2) == b"#!":
+                        return False
+            except OSError:
+                return False
+    return True
+
+
+def asks_for_commands(folder) -> bool:
+    """Whether the guide itself says to run commands. Judged from its words, so it can miss a plain sentence."""
+    try:
+        return bool(_COMMANDS.search((Path(folder) / "SKILL.md").read_text(encoding="utf-8")))
+    except (OSError, UnicodeError):
+        return False
+
+
+def share_skill(home: Path, source: str, shared: bool) -> dict:
+    """Put a text-only skill in ccc-mcp's own store, which ChatGPT and every AI role read, or take that copy out.
+    Taking it out removes only a copy that still equals the skill it came from."""
+    folder = Path(source)
+    meta, _ = _parse_skill_md((folder / "SKILL.md").read_text(encoding="utf-8"))
+    skill_id = identifier(_slug(meta.get("name", folder.name)))
+    kept = _skills_dir(home) / skill_id / "SKILL.md"
+    if shared:
+        if not text_only(folder):
+            raise BridgeError("This skill has programs to run, so ChatGPT cannot use it by reading it")
+        if kept.is_file() and kept.read_bytes() != (folder / "SKILL.md").read_bytes():
+            raise BridgeError("A different skill of this name is already shared. Remove it under Skills first")
+        return {**_install_from_path(home, folder), "shared": True}
+    if kept.is_file():
+        if kept.read_bytes() != (folder / "SKILL.md").read_bytes():
+            raise BridgeError("The shared copy differs from this skill. Remove it under Skills instead")
+        remove_skill(home, skill_id)
+    return {"id": skill_id, "shared": False}
+
+
 def _provider_skill_roots() -> list[tuple[str, Path]]:
     """Global skill directories other tools install into: `~/.claude/skills/<id>/SKILL.md`
     for Claude Code, `~/.codex/skills/<id>/SKILL.md` and `~/.agents/skills/<id>/SKILL.md` for Codex (the
@@ -236,6 +289,8 @@ def discover_skills(home: Path) -> list[dict]:
                     "provider": provider,
                     "path": str(entry),
                     "usable": usable,
+                    "text_only": usable and text_only(entry),
+                    "has_commands": usable and asks_for_commands(entry),
                     "reason": None if usable else "SKILL.md has no content below its frontmatter",
                     "already_installed": skill_id in installed_ids,
                 }

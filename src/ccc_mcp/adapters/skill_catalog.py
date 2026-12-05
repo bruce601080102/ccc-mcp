@@ -194,6 +194,7 @@ def plan(home, skill_id, tools, method=None, repo=None):
 def status(home):
     method, version = install_method(), node_version()
     found = []
+    installed_here = _records(home)     # what was installed from the page; the rest was already on the computer
     # the listed skills, then those installed from a search
     others = {skill_id: entry(skill_id, record.get("repo")) for skill_id, record in _records(home).items()
               if skill_id not in CATALOG and isinstance(record, dict) and _NAME.fullmatch(skill_id)
@@ -201,7 +202,7 @@ def status(home):
     for skill_id, item in {**CATALOG, **others}.items():
         installed = _installed(skill_id)
         found.append({
-            "id": skill_id, "listed": skill_id in CATALOG, "name": item["name"], "repo": item["repo"], "summary": item["summary"],
+            "id": skill_id, "listed": skill_id in CATALOG, "from_market": skill_id in installed_here and any(installed.values()), "name": item["name"], "repo": item["repo"], "summary": item["summary"],
             "license": item["license"], "method": method, "installed": installed,
             "paths": {tool: str(target(tool, skill_id)) for tool in TOOLS},
             "python": str(env_python(home, skill_id)) if env_python(home, skill_id).is_file() else None,

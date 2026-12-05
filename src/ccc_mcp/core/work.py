@@ -257,6 +257,7 @@ class WorkHub:
             "title": (titles or {}).get(task["id"]) or short_title(task.get("requirement")) or _first_line(task.get("requirement")),
             "state": state, "created": task["created"], "working": workers.get(task["id"]),
             "needs_user": "decision" if state in TASK_NEEDS_PERSON else None,
+            "finished": state in ("COMPLETED", "CANCELLED", "REJECTED"),      # nothing left to do: listed apart on the page
         }
         if owner:
             entry["goal_id"], entry["phase_id"] = owner["goal_id"], owner["phase_id"]

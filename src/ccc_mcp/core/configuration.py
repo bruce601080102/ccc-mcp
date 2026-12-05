@@ -959,7 +959,7 @@ class ConfigurationHub:
             "projects": by_project,
         }
 
-    def install_mcp_server(self, project_id, name, command=None, args=None, tools=None):
+    def install_mcp_server(self, project_id, name, command=None, args=None, tools=None, source=None):
         """Make a local stdio MCP server callable by dispatched agents.
 
         `project_id=None` installs it globally (every project); otherwise only for that
@@ -978,7 +978,7 @@ class ConfigurationHub:
             "command": found["command"],
             "args": found["args"],
             "allowed_tools": allowed,
-            "source": found["source"],
+            "source": source or found["source"],      # "registry:<name>" when it came from the market
         }
         if project_id:
             with self.lock(project_id):

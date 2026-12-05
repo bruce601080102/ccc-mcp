@@ -629,6 +629,17 @@ async def install_discovered_skill(request: Request):
 
 
 @endpoint
+async def share_discovered_skill(request: Request):
+    """Console only: let ChatGPT and every AI role read a text-only skill, or stop."""
+    from ..adapters.skills import share_skill
+
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "id", "path", "shared")
+    found = await run(_discovered_skill, bridge, body)
+    return JSONResponse(await run(share_skill, bridge.home, found["path"], body.get("shared") is True))
+
+
+@endpoint
 async def remove_global_skill(request: Request):
     from ..adapters.skills import remove_skill as _remove_skill
     from ..core.approval import confirm_web
@@ -747,6 +758,45 @@ async def install_mcp_by_name(request: Request):
         tools,
     )
     return JSONResponse(result)
+
+
+@endpoint
+async def search_mcp_catalog(request: Request):
+    from ..adapters import mcp_catalog
+
+    return JSONResponse(await run(mcp_catalog.search, request.query_params.get("q", "")))
+
+
+def _catalog_server(bridge: CCCMCP, body: dict):
+    """Look the server up again by its registry name and make it runnable: nothing runnable comes from the browser."""
+    from ..adapters import mcp_catalog
+
+    item = mcp_catalog.find(body.get("registry_name"))
+    command, args = mcp_catalog.command_for(bridge.home, item, body.get("values"))
+    return item["name"], command, args
+
+
+@endpoint
+async def probe_catalog_mcp(request: Request):
+    bridge = bridge_of(request)
+    bridge.project(request.path_params["project_id"])
+    body = _only(await _body(request), "registry_name", "values")
+    name, command, args = await run(_catalog_server, bridge, body)
+    tools = await run(mcp_registry.probe_tools, command, args, 240)      # the first start downloads the package
+    return JSONResponse({"name": name, "command": " ".join([command, *args]), "tools": tools})
+
+
+@endpoint
+async def install_catalog_mcp(request: Request):
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "registry_name", "values", "tools")
+    tools = body.get("tools")
+    if not isinstance(tools, list) or not tools or any(not isinstance(t, str) for t in tools):
+        raise BridgeError("Select at least one MCP tool to enable")
+    name, command, args = await run(_catalog_server, bridge, body)
+    return JSONResponse(await run(
+        bridge.install_mcp_server, request.path_params["project_id"], name, command, args, tools,
+        f"registry:{body['registry_name']}"))
 
 
 @endpoint
@@ -1985,6 +2035,9 @@ ROUTES = [
     Route("/api/provider-models", provider_model_catalog, methods=["GET"]),
     Route("/api/runtimes/discover", discover_installed_runtimes, methods=["GET"]),
     Route("/api/projects/{project_id}/mcp", list_mcp, methods=["GET"]),
+    Route("/api/mcp/search", search_mcp_catalog, methods=["GET"]),
+    Route("/api/projects/{project_id}/mcp/catalog/probe", probe_catalog_mcp, methods=["POST"]),
+    Route("/api/projects/{project_id}/mcp/catalog/install", install_catalog_mcp, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/probe", probe_mcp, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/install", install_mcp, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/probe-by-name", probe_mcp_by_name, methods=["POST"]),
@@ -2009,6 +2062,7 @@ ROUTES = [
     Route("/api/skills/builtin/{skill_id}/install", builtin_skill_install, methods=["POST"]),
     Route("/api/skills/builtin/{skill_id}/remove", builtin_skill_remove, methods=["POST"]),
     Route("/api/skills/install-discovered", install_discovered_skill, methods=["POST"]),
+    Route("/api/skills/share", share_discovered_skill, methods=["POST"]),
     Route("/api/skills/{skill_id}/remove", remove_global_skill, methods=["POST"]),
     Route("/api/mcp/calls", mcp_calls, methods=["GET"]),
     Route("/api/connect/providers/{provider}/install", provider_install, methods=["POST"]),

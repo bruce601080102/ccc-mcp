@@ -132,6 +132,7 @@ def test_tasks_page_updates_in_place_and_keeps_what_the_person_is_doing(env):
     page.wait_for("document.querySelector('[data-key=\"goal:%s\"]')" % first["id"])
     token = mark(page)
 
+    page.eval("document.getElementById('work-new-toggle').click(); return 1;")
     page.eval("document.getElementById('work-text').focus(); return 1;")
     page.key("half a request")
     page.eval("const e = document.getElementById('work-text'); e.setSelectionRange(2, 6); return 1;")
@@ -456,7 +457,9 @@ def test_a_delivery_pm_stop_shows_the_command_the_reason_and_asks_for_an_instruc
         # One thing to press, saying what it does; the rest is folded away.
         assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent;") == "讓團隊自己修"
         assert "不用打字" in text
-        assert page.eval("return document.querySelectorAll('.goal-next > .goal-next-actions .btn, .goal-next-actions .btn').length;") == 2
+        # the two ways to go on, and skipping a failed test that is this computer's fault
+        assert page.eval("return document.querySelectorAll('.goal-next > .goal-next-actions .btn, .goal-next-actions .btn').length;") == 3
+        assert page.eval("return document.querySelector('.goal-next-actions [data-skip-test]').classList.contains('primary');") is False
         assert page.eval("return document.querySelector('.goal-next-other').open;") is False
         page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('告訴團隊')).click();")
         page.wait_for("document.querySelector('#modal-overlay h2')?.textContent === '告訴團隊該怎麼做'")
@@ -490,7 +493,7 @@ def test_a_delivery_pm_whose_tool_failed_says_so_and_its_tool_can_be_changed_the
     try:
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('Delivery PM 沒有跑起來')")
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
-        assert labels == ["更換 AI 工具", "不更換，直接再試一次"], labels
+        assert labels == ["更換 AI 工具", "不更換，直接再試一次", "這是電腦環境問題，略過這個測試"], labels
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')")
         pm = "document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')"
@@ -2970,3 +2973,150 @@ def test_a_test_that_fails_because_of_this_computer_can_be_skipped_from_the_card
     finally:
         page.close()
         bg.cancel_goal_run(project, run["id"])
+
+
+def test_an_mcp_server_is_searched_for_checked_and_installed_from_the_page(env, tmp_path, monkeypatch):
+    from test_mcp_install import FAKE_SERVER, registry_answer
+
+    from ccc_mcp.adapters import mcp_catalog
+
+    server = tmp_path / "fake_mcp_server.py"
+    server.write_text(FAKE_SERVER, encoding="utf-8")
+    npx = tmp_path / "bin" / "npx"
+    npx.parent.mkdir()
+    npx.write_text(f"#!/bin/sh\nexec {sys.executable} {server}\n", encoding="utf-8")
+    npx.chmod(0o755)
+    if os.name == "nt":
+        pytest.skip("the stand-in npx is a POSIX script")
+    monkeypatch.setenv("PATH", f"{npx.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(mcp_catalog, "_fetch", lambda q: {"servers": [registry_answer("a/fake-mem")]})
+    monkeypatch.setattr(mcp_catalog, "_fetch_stars", lambda repos: {})
+    page = open_page(env, "#/skills")
+    try:
+        page.wait_for("document.getElementById('mcp-search-form')", 30)
+        page.eval("document.getElementById('mcp-search-text').value = 'mem';"
+                  "document.getElementById('mcp-search-form').requestSubmit(); return 1;")
+        page.wait_for("document.querySelector('[data-mcp-found]')", 20)
+        shot = os.environ.get("MCP_SHOT")
+        if shot:
+            page.eval("document.getElementById('mcp-search-form').scrollIntoView(); window.scrollBy(0, -120); return 1;")
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('[data-mcp-found]').click(); return 1;")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert "fake-mem 1.0.0" in page.eval("return document.querySelector('.modal .body').textContent;")
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for("document.querySelector('#mcp-pick-confirm')", 40)
+        assert page.eval("return document.querySelectorAll('[data-tool]:checked').length;") == 0    # nothing by itself
+        page.eval("document.querySelector('[data-tool]').click(); document.getElementById('mcp-pick-confirm').click(); return 1;")
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and "fake-mem" not in env["bg"].effective_mcp_servers("demo"):
+            time.sleep(0.2)
+        saved = env["bg"].effective_mcp_servers("demo")["fake-mem"]
+        assert saved["args"] == ["-y", "fake-mem@1.0.0"] and saved["allowed_tools"] == ["list_projects"]
+        assert saved["source"] == "registry:a/fake-mem"        # so the page can mark it as from the market
+    finally:
+        page.close()
+        if "fake-mem" in env["bg"].effective_mcp_servers("demo"):
+            env["bg"].remove_mcp_server("demo", "fake-mem")
+
+
+def test_a_skill_of_only_writing_is_given_to_chatgpt_directly_after_saying_yes(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import skills as skill_registry
+
+    for name, extra in (("tidy-words", None), ("deck-programs", "make.py")):
+        folder = tmp_path / "global" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\nbody\n", encoding="utf-8")
+        if extra:
+            (folder / extra).write_text("print(1)\n", encoding="utf-8")
+    monkeypatch.setattr(skill_registry, "_provider_skill_roots", lambda: [("Claude Code", tmp_path / "global")])
+    shared = lambda: [s["id"] for s in skill_registry.list_skills(env["home"])]      # noqa: E731
+    box = "document.querySelector('[data-share-skill=\"tidy-words\"]')"
+    page = open_page(env, "#/skills")
+    try:
+        page.wait_for(box, 30)
+        assert page.eval("return document.querySelector('[data-share-skill=\"deck-programs\"]');") is None
+        assert "ChatGPT 自己做不到" in page.eval("return document.querySelector('.my-skills').textContent;")
+        shot = os.environ.get("SHARE_SHOT")
+        if shot:
+            page.eval(f"{box}.scrollIntoView({{block: 'center'}}); return 1;")
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval(f"{box}.click(); return 1;")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert "tidy-words" not in shared(), "nothing before the dialog is confirmed"
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for(f"{box} && {box}.checked", 20)
+        assert "tidy-words" in shared()
+        page.eval(f"{box}.click(); return 1;")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and "tidy-words" in shared():
+            time.sleep(0.2)
+        assert "tidy-words" not in shared()
+    finally:
+        page.close()
+
+
+def test_skills_installed_from_the_market_are_marked_apart_from_those_already_there(env, tmp_path, monkeypatch):
+    import json
+
+    user = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("USERPROFILE", str(user))
+    for name in ("aaa-by-hand", "zzz-from-market"):
+        folder = user / ".claude" / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\nbody\n", encoding="utf-8")
+    record = Path(env["home"]) / "skill-installs.json"
+    before = record.read_text(encoding="utf-8") if record.is_file() else None
+    record.write_text(json.dumps({"zzz-from-market": {"repo": "someone/tools", "tools": ["claude-code"]}}), encoding="utf-8")
+    page = open_page(env, "#/skills")
+    try:
+        page.wait_for("document.querySelector('[data-more=\"zzz-from-market\"]')", 30)
+        rows = page.eval("return [...document.querySelectorAll('.my-skills .skill-row')]"
+                         ".map((r) => [r.dataset.more, r.classList.contains('is-market'), r.querySelector('summary').textContent]);")
+        mine = [row for row in rows if row[0] in ("aaa-by-hand", "zzz-from-market")]
+        assert [row[:2] for row in mine] == [["zzz-from-market", True], ["aaa-by-hand", False]], rows
+        assert "市集安裝" in mine[0][2] and "市集安裝" not in mine[1][2]
+    finally:
+        page.close()
+        record.write_text(before, encoding="utf-8") if before is not None else record.unlink()
+
+
+def test_the_tasks_list_stays_short_ended_work_apart_and_searchable(env):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    made = []
+    for n in range(14):                       # an untouched task would be reused by the next create
+        made.append(bg.create_task("demo", f"short list item {n}")["id"])
+        bg.store.execute("UPDATE tasks SET state='COMPLETED' WHERE project_id='demo' AND id=?", (made[-1],))
+    for task in made[12:]:
+        bg.store.execute("UPDATE tasks SET state='IMPLEMENTING' WHERE project_id='demo' AND id=?", (task,))
+    assert len(set(made)) == 14
+    page = open_page(env, "#/p/demo/tasks")
+    rows = "[...document.querySelectorAll('[data-work-pane=\"{}\"] .work-single[data-key^=\"task:\"]')]"
+    try:
+        page.wait_for(f"document.querySelector('[data-key=\"task:{made[-1]}\"]')", 30)
+        assert page.eval("return document.getElementById('work-panel').hidden;")       # the form is not in the way
+        assert page.eval("return document.querySelector('[data-work-pane=\"done\"]').hidden;")
+        keys = page.eval(f"return {rows.format('open')}.map((r) => r.dataset.key);")
+        assert f"task:{made[-1]}" in keys and f"task:{made[0]}" not in keys
+        page.eval("document.querySelector('[data-work-view=\"done\"]').click(); return 1;")
+        assert page.eval("return !document.querySelector('[data-work-pane=\"done\"]').hidden;")
+        before = page.eval(f"return {rows.format('done')}.length;")
+        assert before <= 10 and page.eval("return !!document.querySelector('[data-work-more]');")
+        page.eval("document.querySelector('[data-work-more]').click(); return 1;")
+        assert page.eval(f"return {rows.format('done')}.length;") > before
+        # a search finds it wherever it is
+        page.eval("document.querySelector('[data-work-view=\"open\"]').click();"
+                  "const box = document.getElementById('work-search'); box.value = 'short list item 3';"
+                  "box.dispatchEvent(new Event('input')); return 1;")
+        found = page.eval("return [...document.querySelectorAll('.work-pane:not([hidden]) .work-single')].map((r) => r.dataset.key);")
+        assert found == [f"task:{made[3]}"], found
+        page.eval("document.getElementById('work-new-toggle').click(); return 1;")
+        assert page.eval("return !document.getElementById('work-panel').hidden && document.activeElement.id === 'work-text';")
+    finally:
+        page.close()
+        for task in made:
+            bg.store.execute("UPDATE tasks SET state='CANCELLED' WHERE project_id='demo' AND id=?", (task,))

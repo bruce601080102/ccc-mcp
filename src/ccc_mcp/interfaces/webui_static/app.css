@@ -2029,3 +2029,75 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 .goal-kept-answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-small); }
 .goal-skipped > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .goal-skipped pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+/* Skills & MCP: two tabs, one row per skill; the rest opens on demand */
+.skills-tabs { margin: 22px 0 0; }
+.skills-tabs + .settings-stack, .skills-tabs ~ .settings-stack { margin-top: 18px; }
+.settings-stack[hidden] { display: none; }
+.tab-count { margin-left: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.skill-row + .skill-row { border-top: 1px solid var(--rule); }
+.skill-row > summary { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 10px 18px; cursor: pointer; list-style: none; }
+.skill-row > summary::-webkit-details-marker { display: none; }
+.skill-row > summary::after { content: "›"; color: var(--muted); font-size: 18px; transition: transform .18s ease; }
+.skill-row[open] > summary::after { transform: rotate(90deg); }
+.skill-row > summary:hover { background: var(--hover); }
+.skill-row-main { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.skill-row-main strong { font-size: 14px; overflow-wrap: anywhere; }
+.skill-row-summary { overflow: hidden; color: var(--muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-row-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.skill-more { display: grid; justify-items: start; gap: 8px; padding: 2px 18px 18px; font-size: 13px; }
+.skill-more p { margin: 0; }
+.skill-install { display: grid; gap: 10px; width: 100%; padding-top: 10px; border-top: 1px dashed var(--border); }
+.skill-source { font-size: 12px; overflow-wrap: anywhere; }
+.my-skills > .empty, .builtin-skill.is-waiting { margin: 12px 18px; }
+.skill-fold { border: 1px solid var(--border); border-radius: 14px; padding: 0 18px; }
+.skill-fold > summary { padding: 14px 0; cursor: pointer; font-weight: 600; }
+.skill-fold-body { padding-bottom: 16px; }
+.skill-fold-foot { margin: 12px 0 0; }
+@media (max-width: 640px) { .skill-row > summary { flex-wrap: wrap; } .skill-row-chips { order: 3; width: 100%; justify-content: flex-start; } .skill-row-main { flex-basis: calc(100% - 40px); } }
+@media (prefers-reduced-motion: reduce) { .skill-row > summary::after { transition: none; } }
+.skill-row[open] > summary .skill-row-summary { display: none; }
+.skill-more { grid-template-columns: minmax(0, 1fr); }
+.skill-more > * { max-width: 100%; overflow-wrap: anywhere; }
+/* installed from the market: its own colour, and always said in words too */
+:root { --market: #2563eb; --market-bg: #e3edff; --market-ink: #1b46a6; }
+:root[data-theme="dark"] { --market: #6ea8ff; --market-bg: #16294a; --market-ink: #b5d1ff; }
+.pill.is-market { background: var(--market-bg); color: var(--market-ink); font-weight: 650; }
+.skill-row.is-market { box-shadow: inset 4px 0 0 var(--market); }
+
+/* Tasks: one line per piece of work; the form and the explanation open only when asked */
+#work-panel[hidden], .work-pane[hidden], .work-search[hidden] { display: none; }
+#work-panel { margin-top: 16px; }
+.work-intro summary { cursor: pointer; font-weight: 650; }
+.work-search { width: 100%; max-width: 420px; margin: 16px 0 0; }
+.work-tabs { margin: 14px 0 12px; }
+.work-more { margin-top: 12px; }
+.work-pane .work-groups, .work-pane .work-singles { gap: 0; }
+.work-pane .work-groups:not(:empty), .work-pane .work-singles { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.work-pane .work-group, .work-pane .work-single { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.work-pane .work-group::after, .work-pane .work-single::after { display: none; }
+.work-pane .work-group:hover, .work-pane .work-single:hover { transform: none; box-shadow: none; background: var(--hover); }
+.work-pane .work-group + .work-group, .work-pane .work-single + .work-single { border-top: 1px solid var(--rule); }
+.work-pane .work-group.needs-you { box-shadow: inset 4px 0 0 var(--accent); }
+.work-pane .work-group.is-finished { opacity: 1; }
+.work-pane .work-group-head, .work-pane .work-single { align-items: center; padding: 9px 14px; }
+.work-pane .work-group-main { gap: 1px; }
+.work-pane .work-group-titleline { flex-wrap: nowrap; min-width: 0; }
+.work-pane .work-group-title { min-width: 0; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.work-pane .work-group-main > .muted, .work-pane .work-group-line { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.work-pane .work-group.is-finished .work-group-line { display: none; }
+.work-pane .work-subhead { margin: 16px 0 8px; }
+/* rename and delete appear where the person is looking; touch screens, with nothing to hover, always show them */
+@media (hover: hover) and (min-width: 641px) {
+  .work-pane .work-group-titleline .btn, .work-pane .work-single [data-delete-task] { opacity: 0; }
+  .work-pane .work-group:hover .btn, .work-pane .work-single:hover .btn, .work-pane .work-group:focus-within .btn, .work-pane .work-single:focus-within .btn { opacity: 1; }
+}
+@media (max-width: 640px) { .work-pane .work-group-title { white-space: normal; } .work-pane .work-group-titleline { flex-wrap: wrap; } }
+/* a one-off task is one line: its name, then its number and age */
+@media (min-width: 641px) {
+  .work-pane .work-single .work-group-main { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+  .work-pane .work-single .work-group-titleline { flex: 1 1 0; }
+  .work-pane .work-single .work-group-main > .muted { flex: none; }
+  .work-pane .work-single .work-worker { flex-basis: 100%; }
+}
+.work-pane .btn.small { min-height: 28px; padding-block: 2px; }
