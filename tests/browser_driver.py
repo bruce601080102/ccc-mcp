@@ -56,7 +56,9 @@ class Browser:
              "--disable-gpu", "--window-size=1280,900", "--disable-background-timer-throttling",
              "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
              *ci_flags, "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            # the tests run with a made-up home (clean_machine); Chrome on macOS only starts with the real one
+            env={**os.environ, "HOME": os.environ.get("CCC_TEST_REAL_HOME") or os.environ.get("HOME", "")})
         try:
             self.port = self._wait_for_port()
         except BaseException:
@@ -123,6 +125,10 @@ class Page:
         self._id = 0
         self.send("Runtime.enable")
         self.send("Page.enable")
+        # The tests read the console's Chinese. Its language follows the browser's, which is the machine's (English on
+        # the CI runners), so every page says which one it is.
+        agent = self.send("Browser.getVersion")["userAgent"]
+        self.send("Emulation.setUserAgentOverride", userAgent=agent, acceptLanguage="zh-TW")
 
     def send(self, method, **params):
         async def call():

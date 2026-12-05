@@ -3,6 +3,7 @@ import shutil
 import stat
 import subprocess
 
+import clean_machine
 import pytest
 
 from ccc_mcp.service import CCCMCP
@@ -16,6 +17,15 @@ try:
     _typer_rich_utils.FORCE_TERMINAL = False
 except ImportError:  # a Typer without rich help formatting has nothing to turn off
     pass
+
+
+def pytest_configure(config):
+    # Before any test is collected: they see a clean computer, as CI does (see clean_machine). The run of the real,
+    # signed-in tools (`-m real_agents`) is the one that must see this one.
+    if config.option.markexpr.strip() == "real_agents":
+        os.environ["CCC_TEST_REAL_MACHINE"] = "1"
+    if os.environ.get("CCC_TEST_REAL_MACHINE") != "1":
+        clean_machine.apply()
 
 
 def pytest_addoption(parser):

@@ -160,8 +160,8 @@ window.cccTasks = function (ctx) {
       ? (shown.view === "done" ? "open" : "done") : shown.view;
     const tab = (key, text, n) => `<button type="button" class="tab${view === key ? " active" : ""}" role="tab" aria-selected="${view === key}" data-work-view="${key}">${T(text)} <span class="tab-count" data-no-i18n>${n}</span></button>`;
     const pane = (key, part, extra) => {
-      let left = key === "done" ? shown.done : Infinity;
-      const take = (items) => { const some = items.slice(0, Math.max(0, left)); left -= some.length; return some; };
+      // each kind has its own share, so many ended stage tasks never hide every one-off task
+      const take = (items) => (key === "done" ? items.slice(0, shown.done) : items);
       const stages = take(part.groups);
       const ones = take(part.singles);
       const more = count(part) - stages.length - ones.length;
