@@ -3135,3 +3135,78 @@ def test_the_tasks_list_stays_short_ended_work_apart_and_searchable(env):
         page.close()
         for task in made:
             bg.store.execute("UPDATE tasks SET state='CANCELLED' WHERE project_id='demo' AND id=?", (task,))
+
+
+def test_a_server_that_could_not_download_is_not_reported_as_a_lost_console(env):
+    page = open_page(env, "#/p/demo/skills")
+    said = page.eval("""return window.cccI18n.error('/x/bin/some-mcp is not a working stdio MCP server: it printed:\\\\n'
+        + 'download failed (<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED]>)', 400);""")
+    assert said.startswith("some-mcp ") and "憑證" in said and "控制台" not in said
+    assert "控制台" in page.eval("return window.cccI18n.error('Failed to fetch');")
+    assert "控制台" in page.eval("return window.cccI18n.error('Load failed');")
+    page.close()
+
+
+def test_checking_a_new_server_shows_its_download_and_cancelling_stops_it(env, monkeypatch, tmp_path):
+    from ccc_mcp.adapters import mcp_servers
+
+    # a server that is still fetching its program: it says so, then holds a growing file open in a temporary folder
+    server = tmp_path / "slow-mcp.py"
+    server.write_text(
+        "import sys, tempfile, time\n"
+        "print('slow-mcp: downloading v1', file=sys.stderr, flush=True)\n"
+        "with tempfile.NamedTemporaryFile() as part:\n"
+        "    part.write(b'x' * 2_000_000); part.flush()\n"
+        "    time.sleep(120)\n", encoding="utf-8")
+    found = {"name": "slow-mcp", "client": "Claude Code", "source_file": str(server), "transport": "stdio",
+             "command": sys.executable, "args": [str(server)], "has_env": False}
+    monkeypatch.setattr(mcp_servers, "discover", lambda root=None: [found])
+    page = open_page(env, "#/skills")
+    page.wait_for("document.querySelector('[data-install]')", 30)
+    page.eval("document.querySelector('[data-install]').click(); return 1;")
+    page.wait_for("document.querySelector('.mcp-check-state')?.textContent.includes('1.9 MB')", 30)
+    shown = page.eval("return document.getElementById('modal-overlay').innerText;")
+    assert "正在下載" in shown and "slow-mcp: downloading v1" in shown and "4 分鐘" in shown
+    if shot := os.environ.get("MCP_SHOT"):
+        Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+
+    page.eval("document.getElementById('mcp-check-cancel').click(); return 1;")
+    deadline = time.time() + PATIENCE
+    while mcp_servers.checking() and time.time() < deadline:
+        time.sleep(0.2)
+    assert mcp_servers.checking() == {}                 # the download did not carry on behind the closed dialog
+    assert page.eval("return !!document.getElementById('modal-overlay');") is False
+    page.close()
+
+
+def test_a_server_prepared_in_the_background_offers_its_tools_when_ready(env, monkeypatch):
+    from ccc_mcp.adapters import mcp_servers
+
+    found = {"name": "away-mcp", "client": "Claude Code", "source_file": sys.executable, "transport": "stdio",
+             "command": sys.executable, "args": [], "has_env": False}
+    ready = threading.Event()
+
+    def probe(command, args):
+        ready.wait(PATIENCE)
+        return [{"name": "look", "description": "Look", "read_only": True}]
+
+    monkeypatch.setattr(mcp_servers, "discover", lambda root=None: [found])
+    monkeypatch.setattr(mcp_servers, "probe_tools", probe)
+    page = open_page(env, "#/skills")
+    page.wait_for("document.querySelector('[data-install]')", 30)
+    page.eval("document.querySelector('[data-install]').click(); return 1;")
+    page.wait_for("document.querySelector('.mcp-check-away')")
+    page.eval("document.querySelector('.mcp-check-away').click(); return 1;")
+    page.wait_for("document.querySelector('.mcp-dock') && !document.getElementById('modal-overlay')")
+    page.eval("location.hash = '#/tasks'; return 1;")           # the person gets on with something else
+    page.wait_for("document.querySelector('.mcp-dock .load-bar')")
+    if shot := os.environ.get("MCP_SHOT"):
+        time.sleep(1.5)
+        Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+
+    ready.set()
+    page.wait_for("document.querySelector('.mcp-dock').innerText.includes('準備好了')")
+    page.eval("document.querySelector('.mcp-dock .btn.primary').click(); return 1;")
+    page.wait_for("document.querySelector('#mcp-pick-confirm') && !document.querySelector('.mcp-dock')")
+    assert "look" in page.eval("return document.querySelector('.tool-list').innerText;")
+    page.close()

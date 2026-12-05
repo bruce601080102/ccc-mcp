@@ -678,6 +678,17 @@ def _discovered_mcp(bridge: CCCMCP, project_id: str, body: dict) -> dict:
 
 
 @endpoint
+async def mcp_checking(request: Request):
+    return JSONResponse(await run(mcp_registry.checking))
+
+
+@endpoint
+async def mcp_stop_checking(request: Request):
+    await run(mcp_registry.stop_checking)
+    return JSONResponse({"ok": True})
+
+
+@endpoint
 async def probe_mcp(request: Request):
     bridge = bridge_of(request)
     project_id = request.path_params["project_id"]
@@ -2037,6 +2048,8 @@ ROUTES = [
     Route("/api/runtimes/discover", discover_installed_runtimes, methods=["GET"]),
     Route("/api/projects/{project_id}/mcp", list_mcp, methods=["GET"]),
     Route("/api/mcp/search", search_mcp_catalog, methods=["GET"]),
+    Route("/api/mcp/checking", mcp_checking, methods=["GET"]),
+    Route("/api/mcp/checking/stop", mcp_stop_checking, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/catalog/probe", probe_catalog_mcp, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/catalog/install", install_catalog_mcp, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/probe", probe_mcp, methods=["POST"]),

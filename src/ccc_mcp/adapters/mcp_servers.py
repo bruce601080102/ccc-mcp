@@ -16,11 +16,15 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 
+import psutil
+
 from ..infra.errors import BridgeError
+from ..infra.net import certificate_env
 from ..infra.security import redact
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -111,9 +115,9 @@ def _discover_executables(project_root=None):
                     if os.name == "nt" and Path(name).suffix.lower() in {".exe", ".cmd", ".bat"}:
                         name = Path(name).stem
                     lower = name.lower()
-                    if not NAME.fullmatch(name) or not (
-                        lower.endswith("-mcp") or lower.startswith("mcp-")
-                        or lower.startswith("mcp_") or lower == "mcp"
+                    # ccc-mcp is this program, and "mcp" is the SDK's own command: neither can be added as a server
+                    if not NAME.fullmatch(name) or lower == "ccc-mcp" or not (
+                        lower.endswith("-mcp") or lower.startswith("mcp-") or lower.startswith("mcp_")
                     ):
                         continue
                     if not entry.is_file() or not os.access(entry.path, os.X_OK):
@@ -216,7 +220,7 @@ async def _list_tools(command, args, timeout, errlog):
     from mcp.client.stdio import stdio_client
 
     async with asyncio.timeout(timeout):
-        async with stdio_client(StdioServerParameters(command=command, args=args), errlog) as (
+        async with stdio_client(StdioServerParameters(command=command, args=args, env=certificate_env()), errlog) as (
             reader, writer,
         ):
             async with ClientSession(reader, writer) as session:
@@ -236,9 +240,74 @@ def _server_said(errlog):
     return redact("\n".join(lines[-6:]))[:1200]
 
 
-def probe_tools(command, args=(), timeout=45):
+# Some servers download their program (tens of MB) the first time they start; a returned answer ends the wait at once.
+FIRST_START_TIMEOUT = 240
+
+
+_CHECKING = []          # the servers being checked now, newest last: {"command", "args", "started", "log"}
+
+
+def _processes_of(entry):
+    """The processes started for one check: the child that runs the server, and whatever that one started."""
+    wanted, args, found = os.path.basename(entry["command"]).lower(), set(entry["args"]), []
+    for child in psutil.Process().children():
+        try:
+            line = child.cmdline()
+            # a script shows its own path; macOS renames Python itself, so its arguments tell it apart
+            if any(wanted == os.path.basename(part).lower() for part in line) or (args and args <= set(line)):
+                found += [child, *child.children(recursive=True)]
+        except psutil.Error:
+            pass
+    return found
+
+
+def _downloaded(processes):
+    """Size of the largest file these processes hold open in a temporary or cache folder. A server does not say how
+    big its download is, so this is how far it has got and never a percentage."""
+    places = {os.path.realpath(p) for p in (tempfile.gettempdir(), "/tmp", Path.home() / ".cache",
+                                            Path.home() / "Library" / "Caches")}
+    largest = 0
+    for process in processes:
+        try:
+            for opened in process.open_files():
+                path = os.path.realpath(opened.path)
+                if any(path.startswith(place + os.sep) for place in places):
+                    largest = max(largest, os.path.getsize(path))
+        except (psutil.Error, OSError):
+            pass
+    return largest if largest > 100_000 else 0           # smaller files are logs and locks, not the program
+
+
+def checking():
+    """What the newest check is doing, for the console to show while the person waits. {} when none runs."""
+    if not _CHECKING:
+        return {}
+    entry = _CHECKING[-1]
+    try:
+        lines = Path(entry["log"]).read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        lines = []
+    said = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    return {"seconds": int(time.monotonic() - entry["started"]), "said": redact(said)[:200],
+            "bytes": _downloaded(_processes_of(entry))}
+
+
+def stop_checking():
+    """The person stopped waiting: end the newest check, and its download with it."""
+    for process in _processes_of(_CHECKING[-1]) if _CHECKING else []:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+
+
+def probe_tools(command, args=(), timeout=FIRST_START_TIMEOUT):
     """Complete a real MCP handshake and return [{name, description, read_only}]."""
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog:
+    # a named file, so that what the server prints can be read while it is still starting
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, \
+            open(Path(folder) / "server.log", "w+", encoding="utf-8", errors="replace") as errlog:
+        entry = {"command": command, "args": list(args), "started": time.monotonic(), "log": errlog.name}
+        _CHECKING.append(entry)
         try:
             tools = asyncio.run(_list_tools(command, list(args), timeout, errlog))
         except TimeoutError:
@@ -253,6 +322,8 @@ def probe_tools(command, args=(), timeout=45):
                 f"{command} is not a working stdio MCP server: "
                 + (f"it printed:\n{said}" if said else str(exc))
             ) from None
+        finally:
+            _CHECKING.remove(entry)
     return [
         {
             "name": tool.name,
@@ -295,9 +366,8 @@ class _Session:
 
         try:
             with open(os.devnull, "w", encoding="utf-8") as quiet:
-                async with stdio_client(
-                    StdioServerParameters(command=self.command, args=self.args), quiet
-                ) as (reader, writer):
+                server = StdioServerParameters(command=self.command, args=self.args, env=certificate_env())
+                async with stdio_client(server, quiet) as (reader, writer):
                     async with ClientSession(reader, writer) as session:
                         await session.initialize()
                         self.ready.set_result(True)

@@ -5,6 +5,16 @@
     "About this tool": "工具說明",
     "Can change data": "可變更資料",
     "Checking server and tools…": "正在檢查伺服器與工具…",
+    "Preparing the server": "準備伺服器",
+    "Run in background": "背景執行",
+    "Another server is still being prepared in the background. Wait for it or stop it first.": "背景還有一個伺服器在準備中。請等它完成，或先停止它。",
+    "Ready. Choose which tools the AI may use.": "準備好了。請選擇 AI 可以用哪些工具。",
+    "Choose tools": "選擇工具",
+    "Dismiss": "不用了",
+    "Starting the server · {seconds} s": "正在啟動伺服器 · 已等 {seconds} 秒",
+    "Downloading: {done} so far · {seconds} s": "正在下載：已下載 {done} · 已等 {seconds} 秒",
+    "Downloading: {done} so far · {speed} KB/s · {seconds} s": "正在下載：已下載 {done} · 每秒 {speed} KB · 已等 {seconds} 秒",
+    "A server may download its program the first time, so this can take up to 4 minutes.": "有些伺服器第一次啟動要先下載程式，最多可能要等 4 分鐘。",
     "Choose a tool and fill in its required fields. The result appears here and is not saved by this page.": "選擇工具並填寫必填欄位。結果會顯示在這裡，頁面不會儲存結果。",
     "Choose a value": "請選擇",
     "Command path (optional)": "執行檔路徑（選填）",
@@ -2229,6 +2239,15 @@
     if (text.startsWith(zh["Could not complete the request. Check your input or try again."])) return text;
     if (Object.hasOwn(zh, text)) return zh[text];
     if (status === 401) return zh["The console session expired. Open the local console again."];
+    // An MCP server that would not start. What it printed is long, so say what happened rather than hide it all.
+    const server = /^(.+?) (is not a working stdio MCP server|did not finish the MCP handshake)/.exec(text);
+    if (server) {
+      const name = server[1].split(/[\\/]/).pop();
+      if (/CERTIFICATE_VERIFY_FAILED/.test(text)) return `${name} 第一次啟動要下載程式，但這台電腦的憑證檢查沒通過，所以沒有安裝任何東西。`;
+      if (/download failed|urlopen error/i.test(text)) return `${name} 第一次啟動要下載程式，但下載失敗，沒有安裝任何東西。請檢查網路後再試一次。`;
+      if (server[2].startsWith("did not")) return `${name} 太久沒有回應，沒有安裝任何東西。如果它第一次啟動要下載程式，可能是網路太慢；重按會從頭下載。`;
+      return `${name} 無法當作 MCP 伺服器啟動，沒有安裝任何東西。它可能不是 MCP 伺服器，或需要額外的啟動參數。`;
+    }
     if (/no longer the current plan/i.test(text)) return "此計畫已不是最新版本。請檢查計畫後再核准。";
     if (status === 409) return zh["The saved data changed. Check the latest version and try again."];
     if (/confirmation.*(match|incorrect)|typed.*(match|incorrect)/i.test(text)) return zh["Type the confirmation phrase exactly as shown."];
@@ -2250,7 +2269,7 @@
     if (/execution timed out/i.test(text)) return "這個角色執行太久，超過時限而停止。可以重新啟動這一步，或縮小任務範圍。";
     if (/stopped by user|execution cancelled/i.test(text)) return "這次執行已被停止，沒有產出結果。";
     if (/native (codex|claude) executable unavailable/i.test(text)) return "找不到這個 AI 的命令列工具。請確認 Codex 或 Claude Code 已安裝。";
-    if (/failed to fetch|networkerror|load failed/i.test(text)) return zh["Could not connect to the local console. Try again."];
+    if (/^(typeerror: )?(failed to fetch|load failed|networkerror when attempting to fetch resource)\.?( \(.*\))?$/i.test(text)) return zh["Could not connect to the local console. Try again."];
     if (/[\u3400-\u9fff]/.test(text) && !/[a-z]{4,} [a-z]{4,}/.test(text)) return text;
     if (/revised plan cannot continue this run/i.test(text)) return "新計畫無法接續這次執行：已經跑過的階段不能再跑一次，請再請 Delivery PM 修訂，並讓它用新的階段編號。";
     if (/already looked at this failure and asked for a person/i.test(text)) return "Delivery PM 已經看過這次失敗，並請你處理。沒有新資訊就恢復，只會得到一樣的答案：請寫下它該怎麼做，或先處理它無法修的原因（例如測試指令）。";

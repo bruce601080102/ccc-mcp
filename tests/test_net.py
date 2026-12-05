@@ -57,3 +57,22 @@ def test_a_certificate_nobody_vouches_for_is_refused(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_server_is_told_where_the_certificates_are_only_when_python_finds_none(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ccc_mcp.infra import net
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(net.sys, "platform", "darwin")
+    (tmp_path / ".keepme").write_text("", encoding="utf-8")             # all Homebrew's empty folder has
+    found = SimpleNamespace(cafile=None, capath=str(tmp_path))
+    monkeypatch.setattr(net.ssl, "get_default_verify_paths", lambda: found)
+    assert net.certificate_env()["SSL_CERT_FILE"].endswith(".pem")
+
+    (tmp_path / "root.0").write_text("x", encoding="utf-8")
+    assert net.certificate_env() == {}
+
+    monkeypatch.setenv("SSL_CERT_FILE", "/company/root.pem")
+    assert net.certificate_env() == {"SSL_CERT_FILE": "/company/root.pem"}

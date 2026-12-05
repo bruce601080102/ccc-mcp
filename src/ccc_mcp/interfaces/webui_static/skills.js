@@ -510,9 +510,11 @@ window.cccSkills = function (ctx) {
       pendingLabel: "Downloading and checking…",
       onSubmit: async (values) => {
         chosen = { registry_name: item.registry_name, values };
-        return api(`${base}/probe`, { method: "POST", body: chosen });
+        const asked = chosen;
+        return whileChecking(document.querySelector("#modal-overlay .modal"), item.name, () => api(`${base}/probe`, { method: "POST", body: asked }),
+          installLater(`${base}/install`, () => asked));
       },
-      onSuccess: (preview) => pickTools(preview, async (tools) => {
+      onSuccess: (preview) => preview && pickTools(preview, async (tools) => {
         await api(`${base}/install`, { method: "POST", body: { ...chosen, tools } });
         closeModal();
         toast("MCP server installed. Opening its tools now…");
@@ -552,20 +554,122 @@ window.cccSkills = function (ctx) {
 
   // ---- install and try an MCP server ---------------------------------------------------------------
 
+  const megabytes = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+
+  // Starting a server for the first time may mean downloading it. While it is checked, the dialog shows a moving bar,
+  // how much has arrived, and what the server says. Closing the dialog stops the check and its download; "Run in
+  // background" moves the bar to a corner of the console instead, and offers the tools when the server is ready.
+  let inBackground = false;          // one at a time: the console reports on one check
+
+  function whileChecking(dialog, name, request, later) {
+    if (inBackground) return Promise.reject(new Error(UI.translate("Another server is still being prepared in the background. Wait for it or stop it first.")));
+    const box = document.createElement("div");
+    box.className = "mcp-check";
+    box.innerHTML = `<div class="load-bar" role="progressbar" aria-label="${esc(UI.translate("Preparing the server"))}"><span></span></div>
+      <p class="mcp-check-state">${esc(UI.translate("Checking server and tools…"))}</p>
+      <p class="mcp-check-said muted mono" data-no-i18n></p>
+      <p class="muted">${esc(UI.translate("A server may download its program the first time, so this can take up to 4 minutes."))}</p>`;
+    const actions = dialog.querySelector(".actions");
+    dialog.insertBefore(box, actions);
+    const cancel = dialog.querySelector("#modal-cancel");
+    if (cancel) cancel.disabled = false;
+    const away = document.createElement("button");
+    away.type = "button";
+    away.className = "btn mcp-check-away";
+    away.textContent = UI.translate("Run in background");
+    actions.insertBefore(away, actions.lastElementChild);
+
+    let done = false, first = null, dock = null;
+    const button = (text, press, primary) => {
+      const made = document.createElement("button");
+      made.type = "button";
+      made.className = `btn small${primary ? " primary" : ""}`;
+      made.textContent = UI.translate(text);
+      made.onclick = press;
+      return made;
+    };
+    const leave = () => { dock.remove(); inBackground = false; };
+    const tick = async () => {
+      if (done) return;
+      if (!box.isConnected) { api("/mcp/checking/stop", { method: "POST" }).catch(() => {}); return; }
+      let now = {};
+      try { now = await api("/mcp/checking"); } catch (err) { /* the next second asks again */ }
+      if (done) return;
+      if (now.seconds !== undefined) {
+        if (now.bytes && !first) first = now;
+        const speed = first && now.seconds > first.seconds ? Math.max(0, now.bytes - first.bytes) / (now.seconds - first.seconds) : 0;
+        const words = !now.bytes ? UI.translate("Starting the server · {seconds} s")
+          : speed ? UI.translate("Downloading: {done} so far · {speed} KB/s · {seconds} s") : UI.translate("Downloading: {done} so far · {seconds} s");
+        box.querySelector(".mcp-check-state").textContent = words.replace("{done}", megabytes(now.bytes))
+          .replace("{speed}", Math.round(speed / 1024)).replace("{seconds}", now.seconds);
+        box.querySelector(".mcp-check-said").textContent = now.said;
+      }
+      setTimeout(tick, 1000);
+    };
+    setTimeout(tick, 500);
+
+    return new Promise((resolve, reject) => {
+      away.onclick = () => {
+        inBackground = true;
+        dock = document.createElement("aside");
+        dock.className = "mcp-dock";
+        dock.innerHTML = `<strong data-no-i18n>${esc(name)}</strong><div class="actions"></div>`;
+        dock.insertBefore(box, dock.lastElementChild);
+        dock.lastElementChild.appendChild(button("Stop", () => { done = true; leave(); api("/mcp/checking/stop", { method: "POST" }).catch(() => {}); }));
+        document.body.appendChild(dock);
+        resolve(null);                        // the dialog's part is over
+        closeModal();
+      };
+      request().then((preview) => {
+        done = true;
+        if (!dock) { box.remove(); away.remove(); resolve(preview); return; }
+        if (!dock.isConnected) return;        // stopped
+        box.remove();
+        const said = document.createElement("p");
+        said.textContent = UI.translate("Ready. Choose which tools the AI may use.");
+        dock.insertBefore(said, dock.lastElementChild);
+        dock.lastElementChild.replaceChildren(button("Dismiss", leave), button("Choose tools", () => { leave(); later(preview); }, true));
+      }, (err) => {
+        const stopped = done;
+        done = true;
+        if (!dock) { box.remove(); away.remove(); reject(err); return; }
+        if (!stopped) { leave(); toast(err.message, true); }
+      });
+    });
+  }
+
+  // After a check that ran in the background: pick the tools and install, wherever the person is by then.
+  function installLater(url, chosen) {
+    return (preview) => pickTools(preview, async (tools) => {
+      await api(url, { method: "POST", body: { ...chosen(preview), tools } });
+      closeModal();
+      toast("MCP server installed. Opening its tools now…");
+      if (location.hash.startsWith("#/skills")) await render();
+      openMcpTools(decodeURIComponent(url.split("/")[2]), preview.name);
+    });
+  }
+
   async function openMcpInstall(projectId, server) {
     if (!server) return;
     const overlay = document.createElement("div");
     overlay.id = "modal-overlay";
     overlay.className = "modal-overlay";
-    overlay.innerHTML = `<div class="modal modal-wide" role="dialog" aria-modal="true"><h2>${esc(UI.translate("Select tools to enable"))}</h2><div class="body">${esc(UI.translate("Checking server and tools…"))}</div></div>`;
+    overlay.innerHTML = `<div class="modal modal-wide" role="dialog" aria-modal="true"><h2>${esc(UI.translate("Preparing the server"))}</h2>
+      <div class="actions"><button class="btn" id="mcp-check-cancel">${esc(UI.translate("Cancel"))}</button></div></div>`;
     closeModal();
     mountModal(overlay);
+    document.getElementById("mcp-check-cancel").addEventListener("click", closeModal);
     const selected = { name: server.name, client: server.client, source_file: server.source_file };
     let preview;
     try {
-      preview = await api(`/projects/${encodeURIComponent(projectId)}/mcp/probe`, { method: "POST", body: selected });
-    } catch (err) { closeModal(); toast(err.message, true); return; }
-    if (!overlay.isConnected) return;
+      const base = `/projects/${encodeURIComponent(projectId)}`;
+      preview = await whileChecking(overlay.querySelector(".modal"), server.name, () => api(`${base}/mcp/probe`, { method: "POST", body: selected }),
+        installLater(`${base}/mcp/install`, () => selected));
+    } catch (err) {
+      if (overlay.isConnected) { closeModal(); toast(err.message, true); }      // not after the person cancelled
+      return;
+    }
+    if (!preview || !overlay.isConnected) return;
     const tools = preview.tools || [];
     overlay.innerHTML = `
       <div class="modal modal-wide" role="dialog" aria-modal="true">
@@ -626,9 +730,11 @@ window.cccSkills = function (ctx) {
       button.disabled = true;
       let preview;
       try {
-        preview = await api(`/projects/${encodeURIComponent(projectId)}/mcp/probe-by-name`, { method: "POST", body: { name, command } });
-      } catch (err) { toast(err.message, true); button.disabled = false; return; }
-      if (!overlay.isConnected) return;
+        const base = `/projects/${encodeURIComponent(projectId)}`;
+        preview = await whileChecking(overlay.querySelector(".modal"), name, () => api(`${base}/mcp/probe-by-name`, { method: "POST", body: { name, command } }),
+          installLater(`${base}/mcp/install-by-name`, (found) => ({ name: found.name, command })));
+      } catch (err) { if (overlay.isConnected) { toast(err.message, true); button.disabled = false; } return; }
+      if (!preview || !overlay.isConnected) return;
       const tools = preview.tools || [];
       overlay.innerHTML = `
         <div class="modal modal-wide" role="dialog" aria-modal="true">

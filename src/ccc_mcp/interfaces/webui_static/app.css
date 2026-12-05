@@ -2101,3 +2101,18 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
   .work-pane .work-single .work-worker { flex-basis: 100%; }
 }
 .work-pane .btn.small { min-height: 28px; padding-block: 2px; }
+
+/* a server being checked, maybe downloading: how far is not known, so the bar only moves */
+.mcp-check { margin: 14px 0; }
+.mcp-check p { margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.mcp-check-state { font-variant-numeric: tabular-nums; }
+.mcp-check-said:empty { display: none; }
+.load-bar { height: 8px; overflow: hidden; border-radius: 4px; background: var(--rule); }
+.load-bar > span { display: block; width: 35%; height: 100%; border-radius: 4px; background: var(--accent); animation: load-slide 1.4s ease-in-out infinite; }
+@keyframes load-slide { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
+@media (prefers-reduced-motion: reduce) { .load-bar > span { width: 100%; opacity: .45; animation: none; } }
+/* a check the person sent to the background: it stays in a corner, above the toasts' place */
+.mcp-dock { position: fixed; right: 16px; bottom: 96px; z-index: 40; width: min(340px, calc(100vw - 32px)); padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); box-shadow: 0 8px 28px rgba(0, 0, 0, .18); }
+.mcp-dock p { margin: 8px 0 0; font-size: 13px; }
+.mcp-dock .mcp-check { margin: 10px 0 0; }
+.mcp-dock .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

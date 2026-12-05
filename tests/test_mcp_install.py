@@ -101,7 +101,8 @@ def test_discover_finds_mcp_executables_in_path_and_running_venv(monkeypatch, tm
     from_path = path_bin / "codebase-memory-mcp"
     from_venv = venv_bin / "other-mcp"
     unrelated = path_bin / "regular-command"
-    for path in (from_path, from_venv, unrelated):
+    never_servers = (path_bin / "ccc-mcp", venv_bin / "mcp")      # this program, and the SDK's own command
+    for path in (from_path, from_venv, unrelated, *never_servers):
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
     monkeypatch.setattr(mcp_servers, "client_config_files", lambda root=None: [])
