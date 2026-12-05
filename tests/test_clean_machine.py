@@ -20,3 +20,14 @@ def test_a_run_sees_neither_the_developers_folder_nor_installed_ai_tools():
         assert shutil.which("git")                       # everything else is still there
         name = subprocess.run(["git", "config", "--global", "user.name"], capture_output=True, text=True, check=True)
         assert name.stdout.strip() == "ci"
+
+
+def test_only_the_browser_gets_the_real_user_folder_back_under_both_of_its_names(monkeypatch):
+    """Windows reads USERPROFILE: giving back only HOME left every browser test on Windows with no Chrome."""
+    import json
+
+    import clean_machine
+
+    monkeypatch.setenv("CCC_TEST_REAL_ENV", json.dumps({"HOME": None, "USERPROFILE": "C:/Users/someone"}))
+    env = clean_machine.real_environment()
+    assert env["USERPROFILE"] == "C:/Users/someone" and "HOME" not in env

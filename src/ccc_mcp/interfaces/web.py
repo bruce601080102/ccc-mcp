@@ -1987,18 +1987,19 @@ async def chat_attach(request: Request):
         raise BridgeError(f"A file can be at most {ATTACH_MAX_FILE // 1024 // 1024} MB")
     bridge = bridge_of(request)
     project_id = request.path_params["project_id"]
-    with tempfile.NamedTemporaryFile(prefix="ccc-attach-", delete=False) as handle:
-        size = 0
-        try:
+    handle = tempfile.NamedTemporaryFile(prefix="ccc-attach-", delete=False)
+    try:
+        # closed before it is used or removed: Windows lets neither happen to a file that is still open
+        with handle:
+            size = 0
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > ATTACH_MAX_FILE:
                     raise BridgeError(f"A file can be at most {ATTACH_MAX_FILE // 1024 // 1024} MB")
                 handle.write(chunk)
-            handle.flush()
-            return JSONResponse(await run(bridge.add_chat_attachment, project_id, request.query_params.get("name"), handle.name))
-        finally:
-            Path(handle.name).unlink(missing_ok=True)
+        return JSONResponse(await run(bridge.add_chat_attachment, project_id, request.query_params.get("name"), handle.name))
+    finally:
+        Path(handle.name).unlink(missing_ok=True)
 
 
 @endpoint

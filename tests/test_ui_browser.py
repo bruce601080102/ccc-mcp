@@ -56,6 +56,8 @@ def _leave_nothing_running(request):
             pass
     bg.store.execute("UPDATE chat_turns SET status='FAILED', finished=? WHERE status='RUNNING'", (now(),))
     bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    # an unfinished task would be taken up again by the next test's request, with the old steps still in it
+    bg.store.execute("UPDATE tasks SET state='CANCELLED' WHERE state NOT IN ('COMPLETED','CANCELLED','REJECTED')")
     # what one test allowed for ChatGPT or put off for later is not another test's starting point either
     (Path(request.getfixturevalue("env")["home"]) / "skill-chatgpt.json").unlink(missing_ok=True)
     for project in {item["project_id"] for item in bg.deferred_issues() if item["state"] == "waiting"}:
@@ -2706,8 +2708,12 @@ def test_a_step_stopped_by_the_safety_check_lists_the_lines_and_a_person_can_let
     bg.authorize_project_web("demo", "demo")
     chosen = bg.get_project_settings("demo")["workflow"]
     bg.configure_workflow("demo", "standard")
-    task = bg.start_project_request("demo", "Add the export button", adapter="fake")["workstream"]["id"]
-    execution = bg.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"]
+    # An earlier test of this file may leave a task unfinished, and the next request is a new round of that same
+    # task: its oldest step is then not the one just started.
+    bg.start_project_request("demo", "Left by an earlier test", adapter="fake")
+    bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    started = bg.start_project_request("demo", "Add the export button", adapter="fake")
+    task, execution = started["workstream"]["id"], started["first_execution"]["execution_id"]
     bg.store.execute("UPDATE agent_executions SET status='FAILED', finished=?, error=? WHERE id=?", (
         "2030-01-01T00:00:00Z", "CredentialDetected: Possible secret detected; remove credentials before saving", execution))
     line = "UPSTREAM_API_KEY = " + '"' + "abcd1234efgh5678ijkl" + '"'

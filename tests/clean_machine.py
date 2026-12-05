@@ -9,6 +9,7 @@ Not covered: what differs between operating systems, and Python versions. Only C
 "Package checks" workflow by hand."""
 
 import atexit
+import json
 import os
 import shutil
 import sys
@@ -46,6 +47,17 @@ def _without_tools(path, workdir):
     return os.pathsep.join(kept)
 
 
+def real_environment():
+    """The environment with the real user folder, for the one program that needs it: the browser."""
+    env = dict(os.environ)
+    for name, value in json.loads(env.get("CCC_TEST_REAL_ENV") or "{}").items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
+    return env
+
+
 def apply():
     """Once per run; the xdist workers inherit it from the process that started them."""
     if os.environ.get("CCC_TEST_HOME"):
@@ -56,8 +68,9 @@ def apply():
     home = workdir / "home"
     home.mkdir()
     (home / ".gitconfig").write_text(GITCONFIG, encoding="utf-8")
-    # Chrome does not start with a made-up home on macOS: the browser driver gives it the real one back.
-    os.environ["CCC_TEST_REAL_HOME"] = os.environ.get("HOME", "")
+    # Chrome does not start with a made-up user folder (macOS hangs, Windows never opens): the browser driver
+    # gives it the real one back.
+    os.environ["CCC_TEST_REAL_ENV"] = json.dumps({name: os.environ.get(name) for name in ("HOME", "USERPROFILE")})
     os.environ["CCC_TEST_HOME"] = str(home)
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     for name in list(os.environ):

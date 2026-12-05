@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 import aiohttp
+from clean_machine import real_environment
 
 CANDIDATES = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -57,8 +58,8 @@ class Browser:
              "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
              *ci_flags, "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            # the tests run with a made-up home (clean_machine); Chrome on macOS only starts with the real one
-            env={**os.environ, "HOME": os.environ.get("CCC_TEST_REAL_HOME") or os.environ.get("HOME", "")})
+            # the tests run with a made-up user folder (clean_machine); Chrome only starts with the real one
+            env=real_environment())
         try:
             self.port = self._wait_for_port()
         except BaseException:
