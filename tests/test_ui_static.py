@@ -250,3 +250,10 @@ def test_nothing_moves_behind_the_glass():
     css = text("app.css")
     for rule in re.findall(r"body(?:::before|::after)[^{}]*\{[^}]*\}", css):
         assert "animation" not in rule, rule
+
+
+def test_a_skill_is_known_by_its_folder_name_with_windows_paths_too():
+    """On Windows the page used the whole path as the name: every skill listed twice and ChatGPT's switch lost."""
+    source = (STATIC / "skills.js").read_text(encoding="utf-8")
+    line = next(line for line in source.splitlines() if line.strip().startswith("const baseName"))
+    assert "split(/[\\\\/]/)" in line, line

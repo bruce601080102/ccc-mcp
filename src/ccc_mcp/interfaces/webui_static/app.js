@@ -29,7 +29,12 @@
     const method = opts.method || "GET";
     // A stalled read must release the background poll. Mutating requests are never retried here.
     const signal = method === "GET" ? AbortSignal.timeout(opts.timeout || 8000) : undefined;
-    const res = await fetch("/api" + path, { method, headers, body, signal });
+    let res;
+    try { res = await fetch("/api" + path, { method, headers, body, signal }); }
+    catch (err) {
+      if (err.name === "TimeoutError") err = Object.assign(new Error(`signal timed out: /api${path}`), { name: "TimeoutError" });
+      throw err;
+    }
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
@@ -2120,7 +2125,7 @@
         teamUi.changeTaskTool({ choices, wanted, availableProviders: parts.availableProviders }, async ({ role, tool, redo, model, effort }) => {
           const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, model, effort, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
           toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
-          refresh();
+          await refresh();      // the dialog closes on a page that shows the new tool: reopened, it must not offer the old one
         });
       }; });
       const runTests = document.getElementById("task-run-tests");

@@ -2130,6 +2130,7 @@
     "Install this MCP server?": "安裝這個 MCP 伺服器嗎？",
     "After it starts you choose which of its tools the AI may use.": "啟動後由你勾選 AI 可以用它的哪些工具。",
     "Download and check": "下載並檢查",
+    "The MCP servers of this computer could not be listed. Press Refresh to try again.": "這台電腦的 MCP 伺服器清單讀不到。按「重新整理」再試一次。",
     "Unfinished": "進行中",
     "New task": "新任務",
     "Search tasks by name": "用名稱搜尋任務",

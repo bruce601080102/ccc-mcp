@@ -255,16 +255,18 @@ def test_discovery_rejects_an_unknown_language():
 @pytest.mark.skipif(os.name == "nt", reason="uses shell-script stand-ins for interpreters")
 def test_a_version_alone_finds_an_interpreter_that_is_not_on_path_such_as_a_conda_env(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    python = home / "miniconda3/envs/stock311/bin/python"
+    # A version no real interpreter has: ccc-mcp's own Python and the system's are looked at before conda's, so
+    # asking for 3.11 found the CI runner's own 3.11 instead of this one.
+    python = home / "miniconda3/envs/stock32/bin/python"
     python.parent.mkdir(parents=True)
-    python.write_text("#!/bin/sh\necho 3.11.13\n")
+    python.write_text("#!/bin/sh\necho 3.2.13\n")
     python.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
 
-    found = resolve_runtime({"language": "python", "version": "3.11", "executable": None})
+    found = resolve_runtime({"language": "python", "version": "3.2", "executable": None})
     assert found["available"] and found["matches"]
-    assert found["executable"] == str(python) and found["actual_version"] == "3.11.13"
+    assert found["executable"] == str(python) and found["actual_version"] == "3.2.13"
     missing = resolve_runtime({"language": "python", "version": "3.99", "executable": None})
     assert not missing["available"] or not missing["matches"]
 

@@ -12,6 +12,8 @@ window.cccSkills = function (ctx) {
     loadingView, errorView, rememberedProject, pageCard } = ctx;
   const T = (text) => esc(UI.translate(text));
   let chosenProject = "";
+  // Looking through the computer for skills and programs: far slower on some machines (Windows) than other reads.
+  const slow = { timeout: 90000 };
   const marketChip = () => `<span class="pill is-market">${T("From the market")}</span>`;
   let tab = "skills";                 // which half of the page is shown
   const opened = new Set();           // rows and folds the person opened: a repaint keeps them open
@@ -21,7 +23,7 @@ window.cccSkills = function (ctx) {
     layout(loadingView());
     let installed = [], discovered = [], projects = [], builtin = { skills: [], tools: {}, job: { state: "idle" } };
     try {
-      [installed, discovered, projects, builtin] = await Promise.all([api("/skills"), api("/skills/discover"), api("/projects"), api("/skills/builtin")]);
+      [installed, discovered, projects, builtin] = await Promise.all([api("/skills"), api("/skills/discover", slow), api("/projects"), api("/skills/builtin", slow)]);
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     // what is on this computer, by folder name: the cards ask whether a skill is only writing, and whether shared
@@ -33,10 +35,11 @@ window.cccSkills = function (ctx) {
     chosenProject = projectId;
     let mcp = { discovered: [], installed: {} };
     let calls = [];
+    let mcpFailed = "";
     if (projectId) {
       try {
-        [mcp, calls] = await Promise.all([api(`/projects/${encodeURIComponent(projectId)}/mcp`), api("/mcp/calls")]);
-      } catch (err) { if (!stale(gen)) errorView(err); return; }
+        [mcp, calls] = await Promise.all([api(`/projects/${encodeURIComponent(projectId)}/mcp`, slow), api("/mcp/calls")]);
+      } catch (err) { mcpFailed = err.message; }      // the skills half of the page still works
       if (stale(gen)) return;
     }
 
@@ -81,6 +84,7 @@ window.cccSkills = function (ctx) {
     const mcpPane = !projectId
       ? `<div class="empty">${T("Add a project on the Projects page first. MCP servers are installed for a project.")} <a href="#/">${T("Open Projects")}</a></div>`
       : `${picker}
+        ${mcpFailed ? `<p class="builtin-note is-bad">${T("The MCP servers of this computer could not be listed. Press Refresh to try again.")} <span data-no-i18n>${esc(mcpFailed)}</span></p>` : ""}
         ${pageCard("server", "Installed in this project", "", mcpBody, "", { flush: servers.length > 0 })}
         ${pageCard("search", "Add a server", "", mcpSearchHtml())}
         ${fold("mcp-found", `${T("Found on this computer")} <span class="tab-count" data-no-i18n>${found.length}</span>`,
@@ -176,7 +180,8 @@ window.cccSkills = function (ctx) {
 
   // ---- built-in skills ------------------------------------------------------------------------------
   // "ChatGPT may have this run by the AI on this computer": one switch per skill, with the tool that runs it.
-  const baseName = (path) => String(path || "").replace(/\/+$/, "").split("/").pop();
+  // the folder's name; Windows writes paths with backslashes
+  const baseName = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   function chatgptSwitch(name, access) {
     return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-chatgpt-skill="${esc(name)}" ${access ? "checked" : ""} />
       <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;

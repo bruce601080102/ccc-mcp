@@ -6,6 +6,10 @@ import zipfile
 
 import pytest
 
+# Imported before any test pretends to be another system: it picks its code by the system it is first imported on,
+# and the Mac one cannot read a Mac version on Windows.
+import truststore  # noqa: F401
+
 from ccc_mcp.adapters import tunnel_client
 from ccc_mcp.infra.errors import BridgeError
 

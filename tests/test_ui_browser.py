@@ -8,9 +8,11 @@ home, exactly what ChatGPT's tools or a worker would do. No model is called. If 
 or Edge is installed these tests skip.
 """
 
+import asyncio
 import base64
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -24,9 +26,10 @@ import portalocker
 import psutil
 import pytest
 import uvicorn
+from starlette.middleware.base import BaseHTTPMiddleware
 
 pytest.importorskip("aiohttp", reason="the browser driver needs aiohttp (pip install -e '.[dev]')")
-from browser_driver import Browser, find_chrome, free_port  # noqa: E402
+from browser_driver import PATIENCE, Browser, find_chrome, free_port  # noqa: E402
 from phase_support import drive_goal, install_fake_cli, plan_dict, scripted_test
 from test_goal_planner import good_plan
 
@@ -56,6 +59,8 @@ def _leave_nothing_running(request):
             pass
     bg.store.execute("UPDATE chat_turns SET status='FAILED', finished=? WHERE status='RUNNING'", (now(),))
     bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    # an unfinished task would be taken up again by the next test's request, with the old steps still in it
+    bg.store.execute("UPDATE tasks SET state='CANCELLED' WHERE state NOT IN ('COMPLETED','CANCELLED','REJECTED')")
     # what one test allowed for ChatGPT or put off for later is not another test's starting point either
     (Path(request.getfixturevalue("env")["home"]) / "skill-chatgpt.json").unlink(missing_ok=True)
     for project in {item["project_id"] for item in bg.deferred_issues() if item["state"] == "waiting"}:
@@ -83,11 +88,18 @@ def env(tmp_path_factory):
         for name in ("codex", "claude")})
     no_lists.start()
     app = create_app(home, token=TOKEN)
+    if delay := int(os.environ.get("CCC_TEST_SLOW") or 0):
+        # answers come late and out of order, as on a busy runner
+        async def slow(request, call_next):
+            await asyncio.sleep(random.uniform(0, delay) / 1000)
+            return await call_next(request)
+
+        app.add_middleware(BaseHTTPMiddleware, dispatch=slow)
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    deadline = time.time() + 10
+    deadline = time.time() + PATIENCE
     while not server.started and time.time() < deadline:
         time.sleep(0.05)
     browser = Browser(find_chrome())
@@ -518,7 +530,7 @@ def test_a_delivery_pm_whose_tool_failed_says_so_and_its_tool_can_be_changed_the
         page.wait_for("!!document.getElementById('modal-overlay') || true")
         if page.eval("return !!document.getElementById('modal-confirm');"):
             page.eval("document.getElementById('modal-confirm').click();")
-        deadline = time.time() + 20
+        deadline = time.time() + PATIENCE
         while bg.get_goal_run(project, run["id"])["status"] != "RUNNING":
             assert time.time() < deadline, bg.get_goal_run(project, run["id"])
             time.sleep(0.2)
@@ -699,7 +711,7 @@ def test_projects_are_put_in_groups_shown_as_cards_or_a_list(env):
         for target, members in (("-1", []), ("0", ["demo"])):
             page.eval(drag % target)
             page.wait_for(f"document.querySelector('[data-group=\"{target}\"] [data-project=\"demo\"]')")
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + PATIENCE
             while bg.project_groups()[0]["projects"] != members and time.monotonic() < deadline:
                 time.sleep(0.1)
             assert bg.project_groups() == [{"name": "工作", "projects": members}]
@@ -841,7 +853,7 @@ def test_a_role_that_flagged_something_is_named_with_its_words_and_can_be_answer
         # a developer that says "not done" can also be taken as it is, straight to test and review
         bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?",
                          (json.dumps({**detail, "asked_role": "RD"}), run["id"]))
-        page.eval("location.reload();")
+        page.reload()
         page.wait_for("[...document.querySelectorAll('.goal-next .btn')].some((b) => b.textContent.includes('去測試和審查'))")
         page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('去測試和審查')).click();")
         page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('去測試和審查')")
@@ -850,7 +862,7 @@ def test_a_role_that_flagged_something_is_named_with_its_words_and_can_be_answer
         # the analyst asking before it plans: the questions are on the card, with both ways on
         bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?", (json.dumps(
             {**detail, "phase_reason": "PLAN_REVIEW_NEEDED", "asked_role": "SA"}), run["id"]))
-        page.eval("location.reload();")
+        page.reload()
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('才能規劃')")
         assert "Please send the missing section" in page.eval(
             "return document.querySelector('.goal-next-report').textContent;")
@@ -862,7 +874,7 @@ def test_a_role_that_flagged_something_is_named_with_its_words_and_can_be_answer
         # tests that did not pass: one press lets the team work it out, nothing to type and no permission
         bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?", (json.dumps(
             {**detail, "phase_reason": "PM_NEEDS_HUMAN", "failing_lines": ["--- FAIL: TestX (0.00s)"]}), run["id"]))
-        page.eval("location.reload();")
+        page.reload()
         page.wait_for("document.querySelector('.goal-next .btn.primary')?.textContent === '讓團隊自己修'")
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
         assert not any("測試寫錯了" in label for label in labels), labels
@@ -951,7 +963,7 @@ def test_asking_for_a_revised_plan_shows_what_happens_next_at_every_step(env, tm
         page.eval("document.getElementById('modal-cancel').click();")
         planned = bg.draft_goal_revision(project, run["id"], fake_scenario="phases:2", spawn=False)
         # planning: the page says so, offers to stop it and no longer tells the person to ask again
-        page.wait_for("document.querySelector('.goal-revision-card #goal-stop-plan')")
+        page.wait_for("document.querySelector('.goal-revision-card #goal-stop-plan') && document.querySelector('.goal-run')")
         assert page.eval("return !document.querySelector('[data-grun-act=revise]');")
         assert "請要求修訂計畫" not in page.eval("return document.querySelector('.goal-run').textContent;")
         # the running box stays in view while the page is scrolled, and shows a clock that moves
@@ -969,7 +981,7 @@ def test_asking_for_a_revised_plan_shows_what_happens_next_at_every_step(env, tm
         assert page.eval("return !document.querySelector('[data-grun-act=resume]');")
         # the stop recorded before the new plan (here: waiting for acceptance) must not come back as a dead button
         bg.store.execute("UPDATE goal_runs SET reason='PHASE_AWAITING_ACCEPTANCE' WHERE id=?", (run["id"],))
-        page.eval("location.reload();")
+        page.reload()
         page.wait_for("document.querySelector('.goal-next')?.textContent.includes('無法接續')")
         assert page.eval("return document.querySelector('.goal-next').textContent.includes('交付協調者的說明') "
                          "&& !document.querySelector('.goal-next [data-next-click*=accept]');")
@@ -1730,7 +1742,7 @@ def test_issue_cards_are_dragged_into_the_box_answered_and_solved_together(env, 
         if shot:
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
         page.eval("document.querySelector('[data-solve-send]').click();")
-        deadline = time.time() + 30
+        deadline = time.time() + PATIENCE
         while bg.get_goal_run(project, run["id"])["status"] != "RUNNING":
             assert time.time() < deadline, bg.get_goal_run(project, run["id"])
             time.sleep(0.2)
@@ -2227,7 +2239,7 @@ def test_a_step_stopped_by_an_expired_sign_in_says_so_and_offers_the_button_that
 
         before = bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"]
         page.eval("document.getElementById('task-signin-redo').click(); return 1;")
-        deadline = time.time() + 20
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and bg.store.one(
                 "SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"] <= before:
             time.sleep(0.2)
@@ -2253,7 +2265,7 @@ def test_a_role_can_be_moved_to_chatgpt_after_a_thinking_level_was_chosen_for_it
         # nothing is left over from the old tool in the fields
         assert page.eval("return document.querySelector('#team-card [data-step=\"2\"] [data-field=effort]').value;") == ""
         page.eval("document.getElementById('team-save').click(); return 1;")
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and bg.get_project_settings("demo")["roles"]["RD"]["provider"] != "chatgpt":
             time.sleep(0.2)
         saved = bg.get_project_settings("demo")["roles"]["RD"]
@@ -2413,15 +2425,14 @@ def test_a_task_shows_its_own_ai_tools_and_one_role_can_be_moved_to_chatgpt(env,
         page.eval("document.querySelector('#task-model-fields [data-field=model]').value = 'opus';"
                   "document.querySelector('#task-model-fields [data-field=effort]').value = 'high';"
                   "document.getElementById('mf-2').checked = false; document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and bg._task_agent_settings("demo", task, "RD").get("effort") != "high":
             time.sleep(0.2)
         chosen = bg._task_agent_settings("demo", task, "RD")
         assert (chosen["provider"], chosen["model"], chosen["effort"]) == ("claude", "opus", "high")
         page.wait_for("!document.querySelector('#mf-0')")
         # and the dialog opens on what the role now uses
-        page.wait_for("document.querySelector('#task-change-tool')", 20)
-        time.sleep(1)
+        page.wait_for("document.querySelector('.task-tools')?.textContent.includes('開發者 · Claude')", 30)
         page.eval("document.getElementById('task-change-tool').click(); return 1;")
         page.wait_for("document.querySelector('#mf-0') && !document.getElementById('modal-confirm').disabled")
         page.eval("const r = document.getElementById('mf-0'); r.value = 'RD'; r.dispatchEvent(new Event('change'));"
@@ -2429,7 +2440,7 @@ def test_a_task_shows_its_own_ai_tools_and_one_role_can_be_moved_to_chatgpt(env,
         page.wait_for("document.querySelector('#task-model-fields [data-field=effort]').value === 'high'")
         page.eval("document.getElementById('mf-1').value = 'chatgpt'; document.getElementById('mf-1').dispatchEvent(new Event('change'));"
                   "document.getElementById('mf-2').checked = false; document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and bg._task_agent_settings("demo", task, "RD")["provider"] != "chatgpt":
             time.sleep(0.2)
         assert bg._task_agent_settings("demo", task, "RD")["provider"] == "chatgpt"
@@ -2466,7 +2477,7 @@ def test_a_skill_can_be_searched_for_picked_and_installed(env, monkeypatch):
         assert "github.com/someone/tools" in body and "~/.claude/skills/report-writer" in body
         assert page.eval("return document.querySelector('#mf-2').checked;") is False   # packages only when asked
         page.eval("document.getElementById('mf-1').checked = false; document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and not asked:
             time.sleep(0.2)
         assert asked == [("report-writer", "someone/tools", ["claude-code"], False, False)]
@@ -2501,7 +2512,7 @@ def test_the_settings_page_exports_a_harness_and_imports_one_back(env, monkeypat
         page.wait_for("document.querySelector('.modal') && document.querySelector('.modal').textContent.includes('ui-harness-demo')", 20)
         assert page.eval("return document.getElementById('mf-0').checked;") is True      # new here: ticked
         page.eval("document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 20
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and not (mine / "SKILL.md").is_file():
             time.sleep(0.2)
         assert (mine / "SKILL.md").is_file()
@@ -2541,7 +2552,7 @@ def test_a_file_is_attached_to_a_chat_message_from_the_picker_and_by_paste(env, 
 
         page.eval("const t = document.getElementById('chat-text'); t.value = 'read this'; t.dispatchEvent(new Event('input', {bubbles: true}));"
                   "document.getElementById('chat-send').click(); return 1;")
-        deadline = time.time() + 20
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and not bg.store.one("SELECT 1 FROM chat_turns WHERE chat_id=?", (chat,)):
             time.sleep(0.2)
         turn = bg.store.one("SELECT attachments FROM chat_turns WHERE chat_id=?", (chat,))
@@ -2565,20 +2576,20 @@ def test_a_skill_is_allowed_for_chatgpt_only_after_saying_yes_in_the_dialog(env,
     monkeypatch.setattr(Service, "_tool_installed", staticmethod(lambda provider: True))
     page = open_page(env, "#/skills")
     try:
-        page.wait_for("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]')", 30)
+        page.wait_for("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]')", 90)
         page.eval("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').click(); return 1;")
         page.wait_for("document.querySelector('#modal-confirm')")
         assert "沒有沙盒" in page.eval("return document.querySelector('.modal').textContent;")
         assert env["bg"].skill_access() == {}, "nothing is allowed until the dialog is confirmed"
         assert page.eval("return document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').checked;") is False
         page.eval("document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and "deck-maker" not in env["bg"].skill_access():
             time.sleep(0.2)
         assert env["bg"].skill_access()["deck-maker"]["tool"] == "claude"
         page.wait_for("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]') && document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').checked", 20)
         page.eval("document.querySelector('[data-chatgpt-skill=\"deck-maker\"]').click(); return 1;")      # turning off needs no dialog
-        deadline = time.time() + 15
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and env["bg"].skill_access():
             time.sleep(0.2)
         assert env["bg"].skill_access() == {}
@@ -2601,7 +2612,7 @@ def test_an_installed_listed_skill_shows_it_is_allowed_for_chatgpt_and_which_ai_
     page = open_page(env, "#/skills")
     card = "document.querySelector('[data-builtin=\"ppt-master\"] [data-chatgpt-skill]')"
     try:
-        page.wait_for(card, 30)
+        page.wait_for(card, 90)
         assert page.eval(f"return {card}.checked;") is True, "an allowed skill must show as ticked"
         label = page.eval(f"return {card}.closest('label').textContent;")
         assert "Codex" in label and "由這個 AI 執行" in label
@@ -2706,8 +2717,12 @@ def test_a_step_stopped_by_the_safety_check_lists_the_lines_and_a_person_can_let
     bg.authorize_project_web("demo", "demo")
     chosen = bg.get_project_settings("demo")["workflow"]
     bg.configure_workflow("demo", "standard")
-    task = bg.start_project_request("demo", "Add the export button", adapter="fake")["workstream"]["id"]
-    execution = bg.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"]
+    # An earlier test of this file may leave a task unfinished, and the next request is a new round of that same
+    # task: its oldest step is then not the one just started.
+    bg.start_project_request("demo", "Left by an earlier test", adapter="fake")
+    bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE status IN ('QUEUED','RUNNING')")
+    started = bg.start_project_request("demo", "Add the export button", adapter="fake")
+    task, execution = started["workstream"]["id"], started["first_execution"]["execution_id"]
     bg.store.execute("UPDATE agent_executions SET status='FAILED', finished=?, error=? WHERE id=?", (
         "2030-01-01T00:00:00Z", "CredentialDetected: Possible secret detected; remove credentials before saving", execution))
     line = "UPSTREAM_API_KEY = " + '"' + "abcd1234efgh5678ijkl" + '"'
@@ -2723,7 +2738,7 @@ def test_a_step_stopped_by_the_safety_check_lists_the_lines_and_a_person_can_let
         page.wait_for("document.querySelector('#modal-confirm')")
         assert not bg.allowed_credentials("demo"), "nothing passes until the person confirms"
         page.eval("document.getElementById('modal-confirm').click(); return 1;")
-        deadline = time.time() + 20
+        deadline = time.time() + PATIENCE
         while time.time() < deadline and bg.store.one(
                 "SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"] <= before:
             time.sleep(0.2)
@@ -2807,7 +2822,7 @@ def test_a_saved_connection_is_filled_in_and_connects_without_typing_the_key(env
         assert "已儲存" in page.eval(f"return {key}.placeholder;")
         assert "rk-saved-value" not in page.eval("return document.documentElement.outerHTML;")
         page.eval("document.querySelector('[data-connect-saved]').click();")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + PATIENCE
         while not used and time.monotonic() < deadline:
             time.sleep(0.1)
         assert used == [(tunnel, "rk-saved-value")]
@@ -2925,7 +2940,7 @@ def test_a_plan_that_failed_keeps_the_answer_and_sends_it_again_in_one_press(env
             time.sleep(1)
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
         page.eval("document.querySelector('[data-resend-cards]').click();")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + PATIENCE
         while not sent and time.monotonic() < deadline:
             time.sleep(0.1)
         assert sent == [[{"id": issue["id"], "mode": "mine", "text": answer}]]
@@ -2966,7 +2981,7 @@ def test_a_test_that_fails_because_of_this_computer_can_be_skipped_from_the_card
         page.eval("document.querySelector('[data-skip-test]').click();")
         page.wait_for("[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === '略過並繼續')")
         page.eval("[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '略過並繼續').click();")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + PATIENCE
         while not skipped and time.monotonic() < deadline:
             time.sleep(0.1)
         assert skipped == [run["id"]]
@@ -3009,7 +3024,7 @@ def test_an_mcp_server_is_searched_for_checked_and_installed_from_the_page(env, 
         page.wait_for("document.querySelector('#mcp-pick-confirm')", 40)
         assert page.eval("return document.querySelectorAll('[data-tool]:checked').length;") == 0    # nothing by itself
         page.eval("document.querySelector('[data-tool]').click(); document.getElementById('mcp-pick-confirm').click(); return 1;")
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + PATIENCE
         while time.monotonic() < deadline and "fake-mem" not in env["bg"].effective_mcp_servers("demo"):
             time.sleep(0.2)
         saved = env["bg"].effective_mcp_servers("demo")["fake-mem"]
@@ -3050,7 +3065,7 @@ def test_a_skill_of_only_writing_is_given_to_chatgpt_directly_after_saying_yes(e
         page.wait_for(f"{box} && {box}.checked", 20)
         assert "tidy-words" in shared()
         page.eval(f"{box}.click(); return 1;")
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + PATIENCE
         while time.monotonic() < deadline and "tidy-words" in shared():
             time.sleep(0.2)
         assert "tidy-words" not in shared()

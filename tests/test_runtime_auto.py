@@ -50,13 +50,14 @@ def test_the_project_runtime_is_set_from_the_language_the_specification_names(br
     (Path(root) / "docs" / "SPEC.md").write_text("開發語言為 Go。使用 Go 1.22 開發。", encoding="utf-8")
     (Path(root) / "go.mod").write_text("module demo\n", encoding="utf-8")
     seen = []
+    go = str(tmp_path / "go" / "bin" / "go")          # absolute on every system, which "/opt/go" is not on Windows
     monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: seen.append(language) or [
-        {"executable": "/opt/go/bin/go", "version": "1.22.4", "short_version": "1", "source": "PATH", "label": "PATH"},
+        {"executable": go, "version": "1.22.4", "short_version": "1", "source": "PATH", "label": "PATH"},
     ])
     result = bridge.auto_configure_runtime("demo", "請依照 docs/SPEC.md 實作")
     assert result["status"] == "configured" and result["language"] == "go"
     settings = bridge.get_project_settings("demo")
-    assert settings["runtime"]["language"] == "go" and settings["runtime"]["executable"] == "/opt/go/bin/go"
+    assert settings["runtime"]["language"] == "go" and settings["runtime"]["executable"] == go
     assert settings["test_command"] == ["go", "test", "./..."]
     assert seen == ["go"]
     # already set for that language: left alone

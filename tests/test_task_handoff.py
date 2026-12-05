@@ -355,6 +355,18 @@ def test_wait_for_task_stays_through_implementation_tests_and_review(bridge, hum
     assert completed["handoff"]["waiting_on"] == "COMPLETED"
 
 
+def test_wait_for_task_does_not_return_a_state_that_had_already_moved_on(bridge, human, monkeypatch):
+    task_id, _ = chatgpt_only_task(bridge)
+    real = bridge.task_handoff
+    current = real("demo", task_id)
+    outdated = [{**current, "waiting_on": "PM_REFINEMENT"}]     # read just before the worker finished
+    monkeypatch.setattr(bridge, "task_handoff", lambda *a: outdated.pop() if outdated else real(*a))
+
+    answer = bridge.wait_for_task("demo", task_id, timeout_seconds=5, poll_seconds=0.05)
+
+    assert answer["handoff"]["waiting_on"] == current["waiting_on"] != "PM_REFINEMENT"
+
+
 def test_handoff_defaults_to_the_project_workstream_task(bridge, human):
     task_id, _ = chatgpt_only_task(bridge)
     assert bridge.task_handoff("demo")["task_id"] == task_id

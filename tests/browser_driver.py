@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 import aiohttp
+from clean_machine import real_environment
 
 CANDIDATES = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -34,6 +35,11 @@ def find_chrome():
         if found:
             return found
     return next((c for c in CANDIDATES if os.path.exists(c)), None)
+
+
+# How long a test waits for the page to show something. A pass returns the moment it is there, so being patient costs
+# nothing; a short wait only turns a busy runner into a red one.
+PATIENCE = 60
 
 
 def free_port():
@@ -56,7 +62,9 @@ class Browser:
              "--disable-gpu", "--window-size=1280,900", "--disable-background-timer-throttling",
              "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
              *ci_flags, "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            # the tests run with a made-up user folder (clean_machine); Chrome only starts with the real one
+            env=real_environment())
         try:
             self.port = self._wait_for_port()
         except BaseException:
@@ -94,7 +102,8 @@ class Browser:
     def page(self, url):
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/json/new?{url}", method="PUT")
-        target = json.loads(urllib.request.urlopen(request, timeout=10).read())
+        # a Windows runner busy with other tests can take more than ten seconds to open a tab
+        target = json.loads(urllib.request.urlopen(request, timeout=PATIENCE).read())
         return Page(self, target)
 
     def close(self):
@@ -123,6 +132,14 @@ class Page:
         self._id = 0
         self.send("Runtime.enable")
         self.send("Page.enable")
+        # The tests read the console's Chinese. Its language follows the browser's, which is the machine's (English on
+        # the CI runners), so every page says which one it is.
+        agent = self.send("Browser.getVersion")["userAgent"]
+        self.send("Emulation.setUserAgentOverride", userAgent=agent, acceptLanguage="zh-TW")
+        # CCC_TEST_SLOW=<milliseconds>: behave like a busy CI runner, to find the tests that only pass on a fast
+        # machine. The page's processor is four times slower here; the test server answers up to that much later.
+        if os.environ.get("CCC_TEST_SLOW"):
+            self.send("Emulation.setCPUThrottlingRate", rate=4)
 
     def send(self, method, **params):
         async def call():
@@ -138,7 +155,38 @@ class Page:
         return self.browser.run(call())
 
     def eval(self, expression):
-        """Evaluate JavaScript (a promise is awaited) and return its JSON value."""
+        """Evaluate JavaScript (a promise is awaited) and return its JSON value.
+
+        The console draws parts of a page after others, so on a busy machine the element a test reads may not be there
+        yet. A plain read, or one single action, that finds nothing is tried again for a while; nothing happened the
+        first time, so trying again changes nothing. Several statements are never repeated."""
+        text = expression.strip()
+        repeatable = text.startswith("return ") or ";" not in text.rstrip(";")
+        deadline = time.time() + PATIENCE / 2
+        while True:
+            try:
+                return self._eval(expression)
+            except RuntimeError as error:
+                if not repeatable or not any(f"Cannot read properties of {kind}" in str(error)
+                                             for kind in ("null", "undefined")):
+                    raise
+                if time.time() >= deadline:
+                    raise RuntimeError(f"{error}\nreading: {text[:200]}\nthe page showed: {self._shown()}") from None
+                time.sleep(0.15)
+
+    def _shown(self):
+        try:
+            return self._eval("return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 900);")
+        except Exception as error:      # the page may be gone
+            return f"(the page could not be read: {error})"
+
+    def reload(self):
+        """Reload and wait until the new page is there: `location.reload()` only asks, and what is read straight
+        after it is still the old page."""
+        self._eval("window.__before_reload = true; location.reload();")
+        self.wait_for("!window.__before_reload && document.getElementById('sheet')", 30)
+
+    def _eval(self, expression):
         result = self.send("Runtime.evaluate", expression=f"(async () => {{ {expression} }})()",
                            awaitPromise=True, returnByValue=True)
         if "exceptionDetails" in result:
@@ -149,23 +197,20 @@ class Page:
         self.send("Page.navigate", url=url)
 
     def wait_for(self, expression, timeout=15):
-        """Poll a JavaScript boolean expression until it is true."""
+        """Poll a JavaScript boolean expression until it is true, for at least PATIENCE seconds."""
+        timeout = max(timeout, PATIENCE)
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
             try:
-                last = self.eval(f"return Boolean({expression});")
+                last = self._eval(f"return Boolean({expression});")
             except RuntimeError:
                 last = False
             if last:
                 return True
             time.sleep(0.15)
         # say what the page showed instead, so a failure on a machine nobody can look at explains itself
-        try:
-            shown = self.eval("return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 900);")
-        except Exception as error:      # the page may be gone
-            shown = f"(the page could not be read: {error})"
-        raise AssertionError(f"timed out waiting for: {expression}\nthe page showed: {shown}")
+        raise AssertionError(f"timed out waiting for: {expression}\nthe page showed: {self._shown()}")
 
     def key(self, text):
         """Type real key events into whatever has focus."""

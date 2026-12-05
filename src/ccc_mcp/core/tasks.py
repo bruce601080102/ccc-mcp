@@ -2151,6 +2151,8 @@ class TaskHub:
         logs = self.home / "logs"
         logs.mkdir(exist_ok=True)
         log = os.open(logs / f"{execution_id}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        # Windows does not hand "append" on to the child: start it at the end, or it writes over the earlier attempt
+        os.lseek(log, 0, os.SEEK_END)
         try:
             subprocess.Popen(
                 [
@@ -2732,13 +2734,11 @@ class TaskHub:
             raise BridgeError("poll_seconds must be between 0.05 and 10")
         started = time.monotonic()
         deadline = started + timeout_seconds
+        newest = ("SELECT id,adapter,status FROM agent_executions WHERE project_id=? "
+                  "AND task_id=? ORDER BY created DESC LIMIT 1")
         while True:
             handoff = self.task_handoff(project_id, task_id)
-            latest = self.store.one(
-                "SELECT id,adapter,status FROM agent_executions WHERE project_id=? "
-                "AND task_id=? ORDER BY created DESC LIMIT 1",
-                (project_id, task_id),
-            )
+            latest = self.store.one(newest, (project_id, task_id))
             settling_ids = []
             if latest and latest["adapter"] != "interactive" and latest["status"] not in {
                 "QUEUED",
@@ -2767,6 +2767,13 @@ class TaskHub:
                     worker_settling = True
                     break
             still_running = handoff["waiting_on"] == "AGENT_RUNNING" or worker_settling
+            if not still_running:
+                # The state was read before the leases were looked at, and a worker may have finished the
+                # chain in between. Only a state that is still the same afterwards is a settled one.
+                still_running = (
+                    self.task_handoff(project_id, task_id)["waiting_on"] != handoff["waiting_on"]
+                    or dict(self.store.one(newest, (project_id, task_id)) or {}) != dict(latest or {})
+                )
             elapsed = time.monotonic() - started
             if not still_running:
                 timed_out = False

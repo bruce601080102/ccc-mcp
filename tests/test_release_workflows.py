@@ -22,10 +22,11 @@ def test_all_workflows_are_manual_or_reusable_only():
         if path.suffix in {".yaml", ".yml"}:
             assert set(_workflow(path.name)["on"]) <= {"workflow_dispatch", "workflow_call"}
 
-    # Release is the only workflow a person starts; checks.yaml is reusable only.
+    # Two things a person starts by hand: Release, and the checks alone (which release nothing). Nothing starts itself.
     assert {path.name for path in WORKFLOWS.iterdir()} == {"checks.yaml", "release.yaml"}
 
-    assert set(checks["on"]) == {"workflow_call"}
+    assert set(checks["on"]) == {"workflow_dispatch", "workflow_call"}
+    assert not checks["on"]["workflow_dispatch"]                    # nothing to fill in, no version
     # Release always runs the whole suite; there is no reduced mode to select.
     assert set(checks["on"]["workflow_call"]["inputs"]) == {"release_version"}
     assert checks["on"]["workflow_call"]["inputs"]["release_version"]["default"] == ""
