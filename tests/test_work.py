@@ -289,7 +289,8 @@ async def test_the_tunnel_launches_this_exact_server_and_ships_the_goal_tools_wi
         async with ClientSession(reader, writer, read_timeout_seconds=60) as session:
             await session.initialize()
             tools = {t.name: t for t in (await session.list_tools()).tools}
-    assert len(tools) <= 37                      # few enough that a model is not left choosing between lookalikes (run_skill made it 37)
+    assert len(tools) <= 38                      # few enough that a model is not left choosing between lookalikes (run_skill made it 37, take_screenshot 38)
+    assert tools["take_screenshot"].annotations.read_only_hint is False
     reads = {"get_work_overview", "get_goal", "request_goal_approval"}
     writes = {"start_goal", "plan_goal", "control_goal"}
     for name in reads:
