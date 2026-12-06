@@ -1,5 +1,6 @@
 """ccc-mcp takes pictures of pages itself, only of this computer, and saves them only into the project."""
 
+import os
 import stat
 import sys
 
@@ -16,14 +17,20 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 200
 def stand_in_browser(tmp_path, monkeypatch):
     """A program that behaves like `chrome --screenshot=...`: it writes a picture and notes how it was started."""
     log = tmp_path / "started.txt"
-    script = tmp_path / "chrome"
+    script = tmp_path / "chrome.py"
     script.write_text(
         f"#!{sys.executable}\nimport sys\n"
         f"open({str(log)!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
         "out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--screenshot='))\n"
         f"open(out, 'wb').write({PNG!r})\n", encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setattr(screenshots, "find_chrome", lambda: str(script))
+    if os.name == "nt":
+        # Windows does not run a script by its #! line: a small batch file starts it, as a program of its own
+        program = tmp_path / "chrome.bat"
+        program.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        program = script
+        program.chmod(program.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(screenshots, "find_chrome", lambda: str(program))
     return log
 
 

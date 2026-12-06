@@ -188,7 +188,15 @@ def test_a_real_worker_that_is_killed_is_started_again_and_finishes(env, tmp_pat
         process.kill()
     wait_until(lambda: not [p for p in workers() if p.is_running() and p.status() != psutil.STATUS_ZOMBIE])
 
-    assert env.retry_dead_workers() == [{"execution_id": execution, "acted": "retried"}]
+    # The console's watchdog looks again every few seconds, so a dead worker is found on one of its next looks: on a slow
+    # machine its lock may take a moment to be let go of. One look is not how it works in use.
+    acted, deadline = [], time.monotonic() + 30
+    while not acted and time.monotonic() < deadline:
+        acted = env.retry_dead_workers()
+        time.sleep(0.2)
+    leftovers = [(p.pid, p.status(), p.info["cmdline"][-3:]) for p in workers()]
+    assert acted == [{"execution_id": execution, "acted": "retried"}], (
+        status(env, execution)["status"], leftovers, (env.home / "logs" / f"{execution}.log").read_text())
 
     wait_until(lambda: status(env, execution)["status"] == "SUCCEEDED")
     log = (env.home / "logs" / f"{execution}.log").read_text()
