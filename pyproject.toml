@@ -55,6 +55,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-m \"not real_agents\""
 markers = [
   "integration: real worker processes, real host-test subprocesses or a real browser; the fast core suite is `pytest -m \"not integration and not real_agents\"`, the full acceptance run is plain `pytest`",
+  "contract: what the project's shape must keep to (tools offered, files, workflow triggers); about 15 seconds, run before every commit by `python scripts/quick_check.py`",
   "real_agents: exercises actually-installed, logged-in Codex/Claude CLIs end to end; excluded by default (see docs/en/1-install-and-sign-in.md), run explicitly with `-m real_agents`",
 ]
 

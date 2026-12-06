@@ -118,10 +118,22 @@ INTEGRATION_FILES = {
 }
 
 
+# What the shape of the project must keep to: the tools ChatGPT is offered and their number, the console's files and
+# their order, the release workflow's triggers, the clean test machine. Quick, so that `scripts/quick_check.py` runs them
+# before every commit; the whole suite has to be a slower step of its own.
+CONTRACT_FILES = {
+    "test_ui_static.py", "test_release_workflows.py", "test_clean_machine.py", "test_net.py", "test_mcp_cli.py",
+    "test_screenshots.py",
+}
+CONTRACT_TESTS = {"test_the_tunnel_launches_this_exact_server_and_ships_the_goal_tools_with_honest_annotations"}
+
+
 def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.path.name in INTEGRATION_FILES:
             item.add_marker(pytest.mark.integration)
+        if item.path.name in CONTRACT_FILES or item.originalname in CONTRACT_TESTS:
+            item.add_marker(pytest.mark.contract)
     # `--shard INDEX/COUNT`: deal the tests out one by one, in a fixed order, so every part gets a share
     # of each slow file. The tests do not depend on one another (they already run on any worker under
     # xdist).
