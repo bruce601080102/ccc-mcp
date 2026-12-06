@@ -30,6 +30,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 pytest.importorskip("aiohttp", reason="the browser driver needs aiohttp (pip install -e '.[dev]')")
 from browser_driver import PATIENCE, Browser, find_chrome, free_port  # noqa: E402
+from clean_machine import real_environment  # noqa: E402
 from phase_support import drive_goal, install_fake_cli, plan_dict, scripted_test
 from test_goal_planner import good_plan
 
@@ -1166,7 +1167,6 @@ def test_team_editor_in_traditional_chinese_keeps_drafts_and_saves_one_request(e
     set_value("#role-name", "規格把關員")
     set_value("#role-base", "SR")
     set_value("#role-text", "檢查需求是否可以驗收。")
-    set_value("[data-field=role-provider]", "codex")
     click("#modal-confirm")
     page.wait_for("!document.querySelector('#modal-overlay') || document.querySelector('.team-dialog-error:not([hidden])')")
     assert page.eval("return document.querySelector('.team-dialog-error:not([hidden])')?.textContent ?? null;") is None
@@ -2252,6 +2252,47 @@ def test_a_step_stopped_by_an_expired_sign_in_says_so_and_offers_the_button_that
         bg.configure_workflow("demo", chosen)
 
 
+def test_a_step_whose_model_was_refused_says_so_and_changes_the_model_in_two_presses(env, monkeypatch):
+    bg = env["bg"]
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", lambda *args: True)
+    bg.authorize_project_web("demo", "demo")
+    chosen = bg.get_project_settings("demo")["workflow"]
+    bg.configure_workflow("demo", "standard")
+    task = bg.start_project_request("demo", "Add the print button", adapter="fake")["workstream"]["id"]
+    bg.store.execute("UPDATE agent_executions SET status='FAILED', agent='codex', finished=?, error=? WHERE task_id=?", (
+        "2030-01-01T00:00:00Z", "AgentProcessError: Agent exited 1: {\"message\":\"The 'gpt-9-sol' model is not "
+        "supported when using Codex with a ChatGPT account.\"}", task))
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('.task-next.bad-model')", 20)
+        said = page.eval("return document.querySelector('.task-next.bad-model').innerText;")
+        assert "Codex 用不了模型 gpt-9-sol" in said and "npm install -g @openai/codex@latest" in said
+        assert "invalid_request" not in page.eval("return document.querySelector('.conversation-feed').innerText;")
+        if shot := os.environ.get("MCP_SHOT"):
+            page.eval("document.querySelector('.task-next.bad-model').scrollIntoView({block: 'center'}); return 1;")
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('.task-next.bad-model [data-change-tool]').click(); return 1;")
+        page.wait_for("document.querySelector('#task-model-fields [data-field=model]') && !document.querySelector('#modal-confirm').disabled")
+        assert page.eval("return document.querySelector('#mf-1').value;") == "codex"       # the same tool to begin with
+        assert "不要停在「預設」" in page.eval("return document.getElementById('modal-overlay').innerText;")
+        before = bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"]
+        page.eval("document.querySelector('#task-model-fields [data-field=model]').value = 'gpt-ok';"
+                  "document.querySelector('#modal-confirm').click(); return 1;")
+        deadline = time.time() + PATIENCE
+        count = lambda: bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"]  # noqa: E731
+        while time.time() < deadline and count() <= before:
+            time.sleep(0.2)
+        latest = bg.store.one("SELECT options FROM agent_executions WHERE task_id=? ORDER BY created DESC LIMIT 1", (task,))
+        assert count() > before and '"model":"gpt-ok"' in latest["options"]      # done again, with the new model
+    finally:
+        page.close()
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? "
+                         "AND status IN ('QUEUED', 'RUNNING')", (task,))
+        bg.configure_workflow("demo", chosen)
+
+
 def test_a_role_can_be_moved_to_chatgpt_after_a_thinking_level_was_chosen_for_its_old_tool(env):
     bg = env["bg"]
     before = bg.get_project_settings("demo")
@@ -3210,3 +3251,91 @@ def test_a_server_prepared_in_the_background_offers_its_tools_when_ready(env, mo
     page.wait_for("document.querySelector('#mcp-pick-confirm') && !document.querySelector('.mcp-dock')")
     assert "look" in page.eval("return document.querySelector('.tool-list').innerText;")
     page.close()
+
+
+def test_adding_a_role_asks_only_what_the_role_is_and_leaves_the_ai_to_the_workflow(env):
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.getElementById('team-new-role')", 30)
+        page.eval("document.getElementById('team-new-role').click(); return 1;")
+        page.wait_for("document.getElementById('role-name')")
+        shown = page.eval("return document.getElementById('modal-overlay').innerText;")
+        assert "它做哪一種工作？" in shown and "要用哪個 AI 來做，之後在工作流裡選。" in shown
+        assert "Claude Code" not in shown and "Codex" not in shown and "進階" not in shown
+        if shot := os.environ.get("MCP_SHOT"):
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.getElementById('modal-cancel').click(); return 1;")
+    finally:
+        page.close()
+
+
+def test_the_project_memory_page_is_read_and_changed_in_plain_words(env):
+    bg = env["bg"]
+    before = bg.project_memory("demo")
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.querySelector('.project-tabs a[href=\\'#/p/demo/memory\\']')", 30)
+        page.eval("document.querySelector('.project-tabs a[href=\\'#/p/demo/memory\\']').click(); return 1;")
+        page.wait_for("document.querySelector('[data-memory=add-rule]')", 30)
+        shown = page.eval("return document.querySelector('#sheet .content').innerText;")
+        assert "AI 一定要遵守的事" in shown and "內建，不能刪" in shown and "現在做到哪" in shown
+
+        assert "共用上下文" in shown and "看下一個 AI 會收到什麼" in shown
+        page.eval("document.querySelector('[data-handoff]').click(); return 1;")
+        page.wait_for("document.getElementById('memory-document-close')", 30)
+        assert "交接摘要" in page.eval("return document.querySelector('.memory-document-body').innerText;")
+        page.eval("document.getElementById('memory-document-close').click(); return 1;")
+
+        page.eval("document.querySelector('[data-memory=add-rule]').click(); return 1;")
+        page.wait_for("document.querySelector('#modal-overlay textarea')")
+        page.eval("document.querySelector('#modal-overlay textarea').value = '畫面文字用白話中文 <b>x</b>';"
+                  "document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for("document.querySelector('[data-memory=edit-rule]')", 30)
+        assert "畫面文字用白話中文 <b>x</b>" in page.eval("return document.querySelector('#sheet .content').innerText;")
+        assert page.eval("return !!document.querySelector('.memory-list b');") is False
+        assert bg.project_memory("demo")["rules"][-1]["text"] == "畫面文字用白話中文 <b>x</b>"
+        if shot := os.environ.get("MCP_SHOT"):
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+
+        page.eval("document.querySelector('[data-memory=remove-rule]').click(); return 1;")
+        page.wait_for("document.getElementById('modal-confirm')")
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for("!document.querySelector('[data-memory=edit-rule]') && document.querySelector('[data-memory=add-rule]')", 30)
+        assert [r["id"] for r in bg.project_memory("demo")["rules"]] == [r["id"] for r in before["rules"]]
+        if shot := os.environ.get("MEMORY_TOP_SHOT"):
+            bg.create_task("demo", "Show what the roles saved")
+            page.eval("location.reload(); return 1;")
+            page.wait_for("document.querySelector('[data-document]')", 30)
+            time.sleep(1)
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+    finally:
+        page.close()
+
+
+def test_the_console_takes_a_real_picture_of_the_page_on_screen_and_saves_it_into_the_project(env):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    page = open_page(env, "#/p/demo/memory")
+    saved = Path(env["repo"]) / "docs" / "assets" / "screenshots" / "from-the-button-zh.png"
+    # the console under test starts the browser; a browser cannot start with the made-up user folder of these tests
+    with patch.dict(os.environ, real_environment(), clear=True):
+        _check_the_button(page, saved)
+
+
+def _check_the_button(page, saved):
+    try:
+        page.wait_for("document.getElementById('take-picture')", 30)
+        page.eval("document.getElementById('take-picture').click(); return 1;")
+        page.wait_for("document.getElementById('modal-overlay') && document.querySelectorAll('#modal-overlay input')[0]")
+        page.eval("document.querySelector('#modal-overlay input').value = 'docs/assets/screenshots/from-the-button-zh.png';"
+                  "document.getElementById('modal-confirm').click(); return 1;")
+        deadline = time.time() + 90
+        while not saved.is_file() and time.time() < deadline:
+            time.sleep(0.5)
+        assert saved.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and saved.stat().st_size > 20_000     # a real picture of a page
+        page.wait_for("document.querySelector('.toast')?.textContent.includes('已存進專案')", 30)
+    finally:
+        page.close()
+        saved.unlink(missing_ok=True)

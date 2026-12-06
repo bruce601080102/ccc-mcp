@@ -365,6 +365,8 @@ class FlowHub:
         if evidence["executed_by_host"]:
             verdict = "passed" if evidence.get("passed") else "FAILED"
             return f"Host-executed test command {verdict}: {' '.join(evidence['command'])}."
+        if evidence.get("documents_only"):
+            return "Only documents changed, so no code test was run. Judge the documents themselves."
         return f"No host test evidence was collected ({evidence['reason']}); treat completion as unverified."
 
     def _flow_continue(

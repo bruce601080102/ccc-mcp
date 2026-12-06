@@ -39,8 +39,9 @@ def _implementation_workspace(bridge, project_id, task_id):
 _PYTHON_MANIFESTS = {"requirements.txt", "pyproject.toml"}
 
 
-def _declares_test_extra(cwd):
-    """Use only a project's declared test extra; never guess package versions."""
+def _test_extra(cwd):
+    """The project's own extra that brings its tests, or None. "test" as before; "tests" or "dev" only when it
+    lists pytest. Only what the project declares is used; package versions are never guessed."""
     pyproject = Path(cwd) / "pyproject.toml"
     if pyproject.is_file():
         try:
@@ -48,18 +49,22 @@ def _declares_test_extra(cwd):
                 "project", {}
             ).get("optional-dependencies", {})
             if "test" in extras:
-                return True
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+                return "test"
+            for name in ("tests", "dev"):
+                if any(re.match(r"(?i)pytest(?![\w-])", str(item).strip()) for item in extras.get(name, [])):
+                    return name
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError, AttributeError, TypeError):
             pass
     setup_cfg = Path(cwd) / "setup.cfg"
     if setup_cfg.is_file():
         parser = configparser.ConfigParser(interpolation=None)
         try:
             parser.read(setup_cfg, encoding="utf-8")
-            return parser.has_option("options.extras_require", "test")
+            if parser.has_option("options.extras_require", "test"):
+                return "test"
         except (OSError, UnicodeError, configparser.Error):
             pass
-    return False
+    return None
 
 
 def detect_changed_python_tests(cwd):
@@ -183,7 +188,8 @@ def detect_dependency_setup(cwd, python_executable=None):
     if (Path(cwd) / "requirements.txt").is_file():
         return "requirements.txt", [python_executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"]
     if (Path(cwd) / "pyproject.toml").is_file():
-        target = ".[test]" if _declares_test_extra(cwd) else "."
+        extra = _test_extra(cwd)
+        target = f".[{extra}]" if extra else "."
         return "pyproject.toml", [python_executable, "-m", "pip", "install", "-q", "-e", target]
     if (Path(cwd) / "package-lock.json").is_file():
         return "package-lock.json", ["npm", "ci"]

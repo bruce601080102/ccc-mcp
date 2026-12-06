@@ -52,7 +52,7 @@ from ..adapters.usage import codex_quota
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
-from ..infra.telemetry import sign_in_tool
+from ..infra.telemetry import sign_in_tool, unusable_model
 from .context import identifier
 from .flows import (
     BUILDER_ROLES,
@@ -2180,6 +2180,9 @@ class GoalRunHub(GoalVerifyMixin):
             tool = sign_in_tool(stop.get("error"), agent)
             if tool:
                 summary["detail"] = {**summary["detail"], "sign_in": tool, "sign_in_role": stop.get("role")}
+            bad = unusable_model(stop.get("error"), agent)
+            if bad:
+                summary["detail"] = {**summary["detail"], "bad_model": bad}
         if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("files")
                 and self._phase_stop_reason(paused_phase) == "COMMENT_REVIEW_NEEDED"):
             # Stopped before the page learned to say it: not a failed run, files wait for a person.

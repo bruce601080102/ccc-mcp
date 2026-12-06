@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..adapters.agents.base import REPORT_MODELS
 from ..adapters.git import git, revision, worktree
-from ..adapters.storage import decode
+from ..adapters.storage import decode, event
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import (
     atomic_write,
@@ -49,6 +49,33 @@ def allowed_path(root, path):
 
 
 class WorkspaceHub:
+    def screenshot_target(self, project_id, path, task_id=None):
+        """Whether a picture may be saved at `path` of this project: the same authorization as a file the AI writes,
+        a .png inside the project, and none of the folders that are never exposed. Returns the full path."""
+        if self.get_project_access(project_id)["mode"] != "read-write":
+            raise PermissionDenied("Turn on write access for this project first: pictures are saved into it")
+        if task_id:
+            self.task(project_id, task_id)
+            self._require_task_runnable(project_id, task_id)
+        if not isinstance(path, str) or not path.lower().endswith(".png") or len(path) > 200:
+            raise BridgeError("A picture is saved as a .png file inside the project")
+        return allowed_path(Path(self.project(project_id)["root"]), path)
+
+    def save_screenshot(self, project_id, png, path, task_id=None):
+        target = self.screenshot_target(project_id, path, task_id)
+        if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 15_000_000:
+            raise BridgeError("That is not a usable picture")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+        temp.write_bytes(png)
+        temp.replace(target)
+        if task_id:
+            with self.store.transaction() as conn:
+                state = conn.execute("SELECT state FROM tasks WHERE project_id=? AND id=?",
+                                     (project_id, task_id)).fetchone()["state"]
+                event(conn, project_id, task_id, state, state, f"Picture saved: {path}")
+        return {"path": path, "bytes": len(png), "sha256": digest(png)}
+
     def _require_clean_project(self, project_id):
         root = Path(self.project(project_id)["root"])
         if revision(root) == "UNBORN":

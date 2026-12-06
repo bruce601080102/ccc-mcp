@@ -566,12 +566,14 @@ window.cccTeam = function (ctx) {
 
   // Move one role of a task to another AI tool, with the model and thinking level it should use there.
   // choices: [{role, name, tool, model, effort}]. onSave({role, tool, model, effort, redo}).
-  function changeTaskTool({ choices, wanted, availableProviders }, onSave) {
+  // `tool` is chosen to begin with; `avoid` is a model that was just refused.
+  function changeTaskTool({ choices, wanted, availableProviders, tool: preset, avoid }, onSave) {
     const overview = { available_providers: availableProviders };
     const overlay = dialog("Change this task's AI tool", `
       <p class="hint">${T("Only this task changes. The project's team setting stays as it is.")}</p>
       <label class="field" for="mf-0">${T("Role")}<select id="mf-0">${choices.map((item) => `<option value="${esc(item.role)}"${item.role === wanted ? " selected" : ""} data-no-i18n>${esc(item.name)}（${esc(PROVIDER_LABEL[item.tool] || item.tool)}）</option>`).join("")}</select></label>
-      <label class="field" for="mf-1">${T("Use this tool")}<select id="mf-1">${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === "chatgpt" ? " selected" : ""} data-no-i18n>${esc(label)}</option>`).join("")}</select></label>
+      <label class="field" for="mf-1">${T("Use this tool")}<select id="mf-1">${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === (preset || "chatgpt") ? " selected" : ""} data-no-i18n>${esc(label)}</option>`).join("")}</select></label>
+      ${avoid ? `<p class="hint" role="note">${esc(UI.translate("{model} cannot be used. Pick another model in the list; do not leave it on Default.").replace("{model}", avoid))}</p>` : ""}
       <div id="task-model-fields"><p role="status">${T("Reading the model list…")}</p></div>
       <div class="field"><div class="checkbox-row"><input type="checkbox" id="mf-2" checked /><label for="mf-2">${T("If that role is working now, stop it and do the step again with the new tool")}</label></div>
         <div class="hint">${T("Files it already changed stay. Left unticked, a step under way finishes with the old tool and the new one is used next time.")}</div></div>`,
@@ -594,7 +596,7 @@ window.cccTeam = function (ctx) {
       const tool = toolInput.value;
       const now = choices.find((item) => item.role === roleInput.value) || {};
       const same = now.tool === tool;      // keeping the tool: start from what the role uses today
-      const model = same ? now.model || "" : "";
+      const model = same && now.model !== avoid ? now.model || "" : "";
       const effort = same ? now.effort || "" : "";
       fields.dataset.tool = tool;
       fields.innerHTML = `<div class="field"><label>${T("Model")}</label><div class="team-model-field">${modelField(overview, tool, model)}</div></div>
@@ -893,55 +895,60 @@ window.cccTeam = function (ctx) {
     const initial = def.runtime || {};
     const overlay = dialog(existing ? "Edit role" : "New role", `
       <label class="field">${T("Name")}<input type="text" id="role-name" maxlength="24" value="${esc(def.name)}" placeholder="${esc(UI.translate("For example: Payments reviewer"))}" /></label>
-      <label class="field">${T("It works like")}<select id="role-base" ${existing ? "disabled" : ""}>${bases.map((b) => `<option value="${b}"${(existing ? existing.base_role : "REVIEW") === b ? " selected" : ""}>${esc(roleLabel(b))} (${b})</option>`).join("")}</select>
+      <label class="field">${T("What kind of work does it do?")}<select id="role-base" ${existing ? "disabled" : ""}>${bases.map((b) => `<option value="${b}"${(existing ? existing.base_role : "REVIEW") === b ? " selected" : ""}>${esc(roleLabel(b))} (${b})</option>`).join("")}</select>
         <small class="team-step-desc" id="role-base-desc">${esc(roleHelp(existing ? existing.base_role : "REVIEW"))}</small></label>
-      <p class="hint">${T("What a role may do (for example whether it can change files) comes from the role it works like, in ccc-mcp's own code. Nothing written below can widen it.")}</p>
+      <p class="hint">${T("This choice decides what it may do, such as whether it can change files. The instructions below cannot change that.")}</p>
       <label class="field">${T("Instructions")}<textarea id="role-text" rows="7" maxlength="16000" placeholder="${T("Tell this role what to focus on, what to avoid, and what its findings should contain.")}">${esc(text)}</textarea></label>
-      <label class="field">${T("AI tool")}${providerSelect(initial.provider, "role-provider", true, "Same as its base role")}</label>
-      <details class="settings-more"><summary>${T("Advanced")}</summary>
+      ${!existing ? `<p class="hint">${T("You choose which AI does this role later, in the workflow.")}</p>`
+        // a role's model belongs to the tool its workflow step uses: it is set when that step opens this dialog
+        : `<details class="settings-more"><summary>${T("Advanced")}</summary>
+        ${initial.provider ? "" : `<p class="hint">${T("Choose this role's AI tool in the workflow first; its model can then be set here.")}</p>`}
         <label class="field">${T("Model")}<span class="team-model-field" id="custom-model-field"></span></label>
         <label class="field">${T("Thinking level")}<select id="custom-effort"></select></label>
         <label class="field">${T("If quota runs out")}<select id="custom-fallback"><option value="">${T("No fallback")}</option>
           ${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === initial.quota_fallback ? " selected" : ""}>${label}</option>`).join("")}
         </select></label>
         <a href="#/settings">${T("CLI installation and sign-in")}</a>
-      </details>`, async (modal) => {
+      </details>`}`, async (modal) => {
       const name = modal.querySelector("#role-name").value.trim();
       const instructions = modal.querySelector("#role-text").value;
-      const values = runtime({ provider: modal.querySelector('[data-field="role-provider"]').value,
-        model: modelValue(modal.querySelector("#custom-model-field")),
-        effort: modal.querySelector("#custom-effort").value, quota_fallback: modal.querySelector("#custom-fallback").value });
       if (!name) throw new Error("Enter a role name.");
       if (existing) {
+        // the tool stays what the workflow chose; with none chosen yet there is nothing to change about it
+        const values = initial.provider ? runtime({ provider: initial.provider,
+          model: modelValue(modal.querySelector("#custom-model-field")),
+          effort: modal.querySelector("#custom-effort").value, quota_fallback: modal.querySelector("#custom-fallback").value }) : null;
         await api(`${base}/roles/${encodeURIComponent(roleRef)}/update`, { method: "POST", body: {
           expected_version: existing.current_version, name,
-          ...(instructions === text ? {} : { instructions }), runtime: values.provider ? values : null,
+          ...(instructions === text ? {} : { instructions }), ...(values ? { runtime: values } : {}),
         } });
       } else {
         await api(`${base}/roles`, { method: "POST", body: {
-          name, base_role: modal.querySelector("#role-base").value, instructions, runtime: values.provider ? values : null,
+          name, base_role: modal.querySelector("#role-base").value, instructions, runtime: null,
         } });
       }
       await refresh("#team-new-role", "Role saved.");
     });
-    const provider = overlay.querySelector('[data-field="role-provider"]');
+    const baseSelect = overlay.querySelector("#role-base");
+    baseSelect.onchange = () => { overlay.querySelector("#role-base-desc").textContent = roleHelp(baseSelect.value); };
+    if (!existing) return;
+    const provider = initial.provider || "";
     const effort = overlay.querySelector("#custom-effort");
     const modelBox = overlay.querySelector("#custom-model-field");
     const fallback = overlay.querySelector("#custom-fallback");
-    // Redraw the model and thinking-level choices for the chosen AI tool (and model).
-    function updateProvider(model, selectedEffort) {
-      modelBox.innerHTML = modelField(overview, provider.value || "chatgpt", model);
+    // Redraw the model and thinking-level choices for the role's AI tool (and model).
+    function updateModel(model, selectedEffort) {
+      modelBox.innerHTML = modelField(overview, provider || "chatgpt", model);
       UI.localize(modelBox);
-      if (!provider.value) modelBox.querySelectorAll("select, input").forEach((el) => { el.disabled = true; });
+      if (!provider) modelBox.querySelectorAll("select, input").forEach((el) => { el.disabled = true; });
       updateEffort(selectedEffort);
-      fallback.disabled = !provider.value;
+      fallback.disabled = !provider;
     }
     function updateEffort(selected) {
-      effort.innerHTML = effortOptions(overview, provider.value, modelValue(modelBox), selected);
+      effort.innerHTML = effortOptions(overview, provider, modelValue(modelBox), selected);
       UI.localize(effort);
-      effort.disabled = !provider.value || provider.value === "chatgpt";
+      effort.disabled = !provider || provider === "chatgpt";
     }
-    provider.onchange = () => updateProvider("", effort.value);
     modelBox.onchange = (event) => {
       if (!event.target.matches("[data-field=model]")) return;
       const custom = modelBox.querySelector("[data-field=model_custom]");
@@ -951,14 +958,12 @@ window.cccTeam = function (ctx) {
       }
       updateEffort(effort.value);
     };
-    const baseSelect = overlay.querySelector("#role-base");
-    baseSelect.onchange = () => { overlay.querySelector("#role-base-desc").textContent = roleHelp(baseSelect.value); };
-    updateProvider(initial.model || "", initial.effort);
+    updateModel(initial.model || "", initial.effort);
     // The model list may arrive while the dialog is open.
     if (catalog === null) {
       const wait = setInterval(() => {
         if (!overlay.isConnected) { clearInterval(wait); return; }
-        if (catalog !== null) { clearInterval(wait); updateProvider(modelValue(modelBox), effort.value); }
+        if (catalog !== null) { clearInterval(wait); updateModel(modelValue(modelBox), effort.value); }
       }, 400);
     }
   }

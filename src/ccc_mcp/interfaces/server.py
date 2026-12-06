@@ -57,6 +57,16 @@ WaitSeconds = Annotated[
     ),
 ]
 
+def _take_screenshot(bridge, project_id, page, url, path, language, width, height, task_id):
+    from .screenshots import take
+
+    try:
+        return take(bridge, project_id, page=page, url=url, path=path, task_id=task_id, language=language,
+                    width=width, height=height)
+    except BridgeError as exc:
+        raise ToolError(str(exc)) from None
+
+
 async def call(fn, *args):
     """Run bridge logic off the event loop; surface actionable BridgeError text to the model.
 
@@ -712,6 +722,45 @@ def create_server(
             change in an already registered project use start_project_request, and
             bootstrap_project to inspect it."""
             return await call(bridge.create_project, project_id, None, language)
+
+        @server.tool(annotations=mutation)
+        async def take_screenshot(
+            project_id: ProjectId,
+            page: Annotated[
+                str | None,
+                Field(
+                    description="A page of the ccc-mcp console by name: overview, memory, tasks, chat, skills, "
+                    "settings, or tasks/TASK-0001 for one task. Give this or url, not both."
+                ),
+            ] = None,
+            url: Annotated[
+                str | None,
+                Field(
+                    description="A page running on this computer, for example http://localhost:3000. Pages "
+                    "elsewhere are refused. Give this or page, not both."
+                ),
+            ] = None,
+            path: Annotated[
+                str | None,
+                Field(
+                    description="Where to save it in the project, a .png such as docs/assets/home.png. "
+                    "Omit it to use docs/assets/screenshots/<page>-<language>.png."
+                ),
+            ] = None,
+            language: Annotated[
+                str, Field(description="Language of the console page: zh-TW or en.")
+            ] = "zh-TW",
+            width: Annotated[int, Field(description="Width in pixels, 320 to 3000.")] = 1280,
+            height: Annotated[int, Field(description="Height in pixels, 240 to 4000.")] = 900,
+            task_id: WorkstreamTaskId = None,
+        ) -> dict[str, Any]:
+            """Take a real picture of a page with the computer's own browser and save it into the authorized
+            project, so a README or document can show the real screen. You cannot see the picture; the result
+            gives the saved path, size and SHA256. The console pages show this computer's real project data,
+            so tell the user to look at the picture before it is published. Needs write access to the project."""
+            resolved = task_id or await call(bridge.project_workstream_task, project_id)
+            return await asyncio.to_thread(
+                _take_screenshot, bridge, project_id, page, url, path, language, width, height, resolved)
 
         @server.tool(annotations=mutation)
         async def write_task_file(

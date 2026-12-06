@@ -22,7 +22,7 @@ from ..adapters.storage import (
     now,
     reads,
 )
-from ..infra.config import metadata_name
+from ..infra.config import LONG_TEXT, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import (
     atomic_write,
@@ -176,6 +176,36 @@ def context_policy(language):
         "Do not infer prior chat history. Cite code evidence and label unverified claims. "
         "Write all reports and explanations in English."
     )
+
+
+_REPORT_PARTS = (("content", ""), ("summary", "Summary"), ("document", "Full report"), ("findings", "Findings"),
+                 ("risks", "Risks"), ("next_action", "Next step"))
+
+
+def _readable_parts(body):
+    """A saved report or test result is JSON inside Markdown: take it apart into headed pieces of plain text."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return [{"title": "", "text": body}]
+
+    def words(value):
+        if isinstance(value, list):
+            return "\n".join(f"• {words(item)}" for item in value)
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    if isinstance(data, dict) and "executed_by_host" in data:
+        if not data["executed_by_host"]:
+            return [{"title": "No test was run", "text": words(data.get("reason") or "")}]
+        output = "\n".join(filter(None, (data.get("stdout"), data.get("stderr")))).strip()
+        return [{"title": "The tests passed" if data.get("passed") else "The tests failed",
+                 "text": " ".join(map(str, data.get("command") or []))},
+                *([{"title": "Output", "text": output[-3000:]}] if output else [])]
+    if isinstance(data, dict):
+        parts = [{"title": title, "text": words(data[key])} for key, title in _REPORT_PARTS if data.get(key)]
+        if parts:
+            return parts
+    return [{"title": "", "text": words(data) if isinstance(data, list) else json.dumps(data, ensure_ascii=False, indent=2)}]
 
 
 class ContextHub:
@@ -688,6 +718,133 @@ class ContextHub:
         # Pydantic defaults make snapshots written by older ccc-mcp versions forward-compatible.
         row["snapshot"] = ContextSnapshot.model_validate(row["snapshot"]).model_dump()
         return row
+
+    # ---- the memory page: what the person can read and change themselves (console only, never an MCP tool) ----
+
+    BUILT_IN_RULES = ("RULE-COMMENTS",)          # set up with every project; not removed from a page
+
+    def _memory_busy(self, project_id):
+        """Why the memory cannot be changed right now, or None. A step works against one version of it: changing
+        it under a step would stop that step."""
+        step = self.store.one(
+            "SELECT task_id,agent FROM agent_executions WHERE project_id=? AND status IN ('QUEUED','RUNNING') "
+            "ORDER BY created DESC LIMIT 1", (project_id,))
+        if step:
+            return {"task_id": step["task_id"], "waiting_for_chatgpt": step["agent"] == "chatgpt"}
+        run = self.store.one(
+            "SELECT goal_id FROM goal_runs WHERE project_id=? AND status IN ('RUNNING','VERIFYING') LIMIT 1",
+            (project_id,))
+        return {"task_id": run["goal_id"], "waiting_for_chatgpt": False} if run else None
+
+    def project_memory(self, project_id):
+        """The project's shared memory in the parts a person reads."""
+        latest = self.latest(project_id)
+        snapshot = latest["snapshot"]
+        history = []
+        for row in self.store.all("SELECT version,metadata,created FROM context_versions WHERE project_id=? "
+                                  "ORDER BY version DESC LIMIT 20", (project_id,)):
+            about = json.loads(row["metadata"])
+            history.append({"version": row["version"], "created": row["created"],
+                            "by": about.get("author_role"), "why": about.get("update_reason", "")})
+        return {
+            "version": latest["version"], "updated": latest["created"],
+            "purpose": snapshot["purpose"], "status": snapshot["status"], "summary": snapshot["summary"],
+            "next_action": snapshot["next_action"], "questions": snapshot["unresolved_questions"],
+            "rules": [{"id": item["id"], "text": item["text"], "locked": item["id"] in self.BUILT_IN_RULES}
+                      for item in snapshot["invariants"]],
+            "architecture": [fact["text"] for fact in snapshot["architecture"]],
+            "decisions": self.store.all(
+                "SELECT content,status,created FROM decisions WHERE project_id=? ORDER BY created DESC LIMIT 20",
+                (project_id,)),
+            "history": history, "busy": self._memory_busy(project_id), "tasks": self.shared_context(project_id),
+        }
+
+    def save_project_memory(self, project_id, base_version, changes):
+        """The person changes the memory: a new version, recorded as theirs. `changes` holds only what they
+        edited, among status, summary, next_action, questions (a list) and rules ([{id?, text}], the whole list)."""
+        if not isinstance(changes, dict) or not changes or set(changes) - {
+                "status", "summary", "next_action", "questions", "rules"}:
+            raise BridgeError("Nothing that can be changed was sent")
+
+        def text(value):
+            if not isinstance(value, str) or not value.strip() or len(value) > LONG_TEXT:
+                raise BridgeError("Write something here; it cannot be empty")
+            return value.strip()
+
+        with self.lock(project_id):
+            current = self.latest(project_id)
+            if current["version"] != base_version:
+                raise VersionConflict("Version Conflict: the memory changed while you were editing")
+            if self._memory_busy(project_id):
+                raise PermissionDenied("An AI is working on this project; wait for it, or stop it, first")
+            snapshot = dict(current["snapshot"])
+            new = {name: text(changes[name]) for name in ("status", "summary", "next_action") if name in changes}
+            if "questions" in changes:
+                if not isinstance(changes["questions"], list):
+                    raise BridgeError("Questions must be a list")
+                new["unresolved_questions"] = [text(item) for item in changes["questions"]]
+            if "rules" in changes:
+                if not isinstance(changes["rules"], list):
+                    raise BridgeError("Rules must be a list")
+                old = {item["id"]: item for item in snapshot["invariants"]}
+                rules = [old[key] for key in self.BUILT_IN_RULES if key in old]      # kept as they are
+                for item in changes["rules"]:
+                    key = item.get("id") if isinstance(item, dict) else None
+                    if key in self.BUILT_IN_RULES:
+                        continue
+                    kept = old.get(key)
+                    rules.append({"id": kept["id"] if kept else "RULE-" + uuid.uuid4().hex[:8],
+                                  "kind": kept["kind"] if kept else "constraint",
+                                  "text": text(item.get("text") if isinstance(item, dict) else None)})
+                if len({rule["id"] for rule in rules}) != len(rules):
+                    raise BridgeError("Duplicate invariant id")
+                new["invariants"] = rules
+            candidate = ContextSnapshot.model_validate(snapshot | new)
+            reject_secrets(new)
+            version = current["version"] + 1
+            about = {"base_context_version": current["version"], "new_context_version": version,
+                     "changed_sections": sorted(new), "source_task_ids": [], "source_document_refs": [],
+                     "update_reason": "Edited in the console", "author_role": "operator",
+                     "git_revision": self.git_revision(Path(self.project(project_id)["root"])), "timestamp": now()}
+            with self.store.transaction() as conn:
+                conn.execute("INSERT INTO context_versions VALUES(?,?,?,?,?)",
+                             (project_id, version, candidate.model_dump_json(), canonical(about), now()))
+            self.sync_documents(project_id)
+        return self.project_memory(project_id)
+
+    # What each Task saved for the next role to read: shown on the memory page, never changed there.
+    def _task_document_rows(self, project_id, task_id):
+        prefix = f"{metadata_name(Path(self.project(project_id)['root']))}/tasks/{task_id}/"
+        order = {name: index for index, name in enumerate(TASK_DOCUMENTS)}
+        rows = self.store.all("SELECT path,content FROM artifacts WHERE project_id=? AND path LIKE ?",
+                              (project_id, prefix + "%.md"))
+        found = {row["path"][len(prefix):]: row["content"] for row in rows if "/" not in row["path"][len(prefix):]}
+        return dict(sorted(found.items(), key=lambda item: (order.get(item[0], len(order)), item[0])))
+
+    def shared_context(self, project_id):
+        """The Tasks, newest first, and the names of what each one saved."""
+        tasks = sorted(self.list_tasks(project_id), key=lambda task: str(task.get("created") or ""), reverse=True)
+        return [{"id": task["id"], "requirement": str(task["requirement"])[:160], "state": task["state"],
+                 "documents": list(self._task_document_rows(project_id, task["id"]))} for task in tasks[:30]]
+
+    def shared_document(self, project_id, name, task_id=None):
+        """One saved document in readable parts: {"by", "parts": [{"title", "text"}]}. Without a Task, the handoff
+        the next AI is given."""
+        if task_id is None:
+            return {"by": None, "parts": [{"title": "", "text": self.projection(project_id)["handoffs/SESSION-HANDOFF.md"]}]}
+        content = self._task_document_rows(project_id, identifier(task_id)).get(name)
+        if content is None:
+            raise BridgeError("This task saved no such document")
+        head = re.match(r"# [^\n]*\n+(?:> [^\n：:]*[：:][ \t]*(?P<by>[^\n]*)\n+)?", content)
+        by, body = (head["by"], content[head.end():]) if head else (None, content)
+        parts = _readable_parts(body.strip())
+        if name == "REQUIREMENT.md":             # the acceptance criteria are kept beside the requirement
+            criteria = self.task(project_id, task_id).get("acceptance") or []
+            if isinstance(criteria, str):
+                criteria = json.loads(criteria)
+            if criteria:
+                parts.append({"title": "Acceptance criteria", "text": "\n".join(f"• {item}" for item in criteria)})
+        return {"by": by, "parts": parts}
 
     def record_workspace_context_change(self, project_id, edit):
         """Record an applied direct edit; caller holds the project lock."""

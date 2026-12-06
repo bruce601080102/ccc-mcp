@@ -52,8 +52,8 @@ class PlainHub:
         if view.get("status") != "WAITING_USER":
             return None
         detail = view.get("detail") or {}
-        if detail.get("sign_in"):
-            return None      # the tool cannot be asked to explain: it is the one that is signed out
+        if detail.get("sign_in") or detail.get("bad_model"):
+            return None      # the tool cannot be asked to explain: it is the one that cannot run
         reason = detail.get("phase_reason") or view.get("reason")
         report = {key: detail[key] for key in _FIELDS if detail.get(key)}
         finished = detail.get("finished") or {}

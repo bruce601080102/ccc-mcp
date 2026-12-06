@@ -2402,6 +2402,31 @@ def serve(
 
 
 @app.command(
+    "screenshot",
+    help=t(
+        "用本機的 Chrome 或 Edge 拍下一頁（控制台的頁面，或本機網址），存進專案。例如：screenshot memory",
+        "Take a picture of a page (a console page or a page on this computer) with the local Chrome or Edge and "
+        "save it into the project. For example: screenshot memory",
+    ),
+)
+def screenshot(
+    ctx: typer.Context,
+    page: Annotated[
+        str | None,
+        typer.Argument(help="overview, memory, tasks, chat, skills, settings, tasks/TASK-0001"),
+    ] = None,
+    url: Annotated[str | None, typer.Option(help="http://localhost:3000")] = None,
+    out: Annotated[str | None, typer.Option(help="docs/assets/home.png")] = None,
+    lang: str = "zh-TW",
+    width: int = 1280,
+    height: int = 900,
+):
+    from .screenshots import take
+
+    output(take(bridge(ctx), project_id(ctx), page=page, url=url, path=out, language=lang, width=width, height=height))
+
+
+@app.command(
     "ui",
     help=t(
         "啟動本機 Web 控制台：同一個行程同時提供 API 與介面，只綁定 127.0.0.1，"

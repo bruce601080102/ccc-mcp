@@ -10,7 +10,7 @@ from phase_support import (
     make_slug_project,
 )
 
-from ccc_mcp.infra.telemetry import sign_in_tool
+from ccc_mcp.infra.telemetry import sign_in_tool, unusable_model
 
 SIGNED_OUT = "Failed to authenticate: OAuth session expired and could not be refreshed"
 
@@ -76,3 +76,24 @@ def test_a_failure_that_is_not_about_signing_in_is_left_alone(stopped_on_sign_in
     assert "sign_in" not in done["detail"]
     failed = [e for e in bridge.get_task_status("demo", "GOAL-0001-P1")["executions"] if e["status"] == "FAILED"]
     assert failed and failed[-1]["sign_in"] is None
+
+
+NO_MODEL = "The 'gpt-9-sol' model is not supported when using Codex with a ChatGPT account."
+
+
+def test_only_a_refused_model_is_recognised_and_it_names_tool_and_model():
+    error = 'AgentProcessError: Agent exited 1: {"type":"error","status":400,"error":{"message":"' + NO_MODEL + '"}}'
+    assert unusable_model(error, "codex") == {"tool": "codex", "model": "gpt-9-sol"}
+    assert unusable_model(error, "chatgpt") is None
+    assert unusable_model("Agent exited 1: You've hit your usage limit", "codex") is None
+    assert unusable_model(None, "codex") is None
+
+
+def test_a_goal_stopped_on_a_refused_model_says_which_model(stopped_on_sign_in, bridge):
+    done = stopped_on_sign_in(NO_MODEL.replace("'", "\\'"))
+
+    assert done["status"] == "WAITING_USER", (done["status"], done["reason"])
+    assert done["detail"]["bad_model"] == {"tool": "claude", "model": "gpt-9-sol"}
+    assert bridge.plain_source("demo", done) is None      # the tool that cannot run is not asked to explain
+    failed = [e for e in bridge.get_task_status("demo", "GOAL-0001-P1")["executions"] if e["status"] == "FAILED"]
+    assert failed[-1]["bad_model"]["model"] == "gpt-9-sol"

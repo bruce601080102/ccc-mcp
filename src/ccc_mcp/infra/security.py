@@ -31,7 +31,7 @@ def safe_path(root: Path, relative: str) -> Path:
     for part in path.parts:
         current = current / part
         if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
-            raise BridgeError("Symlink/junction path is forbidden")
+            raise BridgeError(f"Symlink/junction path is forbidden: {relative}")
     resolved = current.resolve()
     if not resolved.is_relative_to(root):
         raise BridgeError("Path escapes registered root")

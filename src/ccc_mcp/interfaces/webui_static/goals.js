@@ -715,6 +715,15 @@ window.cccGoals = function (ctx) {
         buttons = [...(unsent.length ? [button("Send it again as it was", "data-resend-cards", true)] : []),
           button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), !unsent.length)];
         steps = 0;
+      } else if (run.detail?.bad_model) {
+        const { tool, model } = run.detail.bad_model, name = tool === "codex" ? "Codex" : "Claude Code";
+        const saved = Boolean(run.detail.tools_changed);
+        title = UI.translate("{tool} cannot use the model {model}").replace("{tool}", name).replace("{model}", model);
+        text = UI.translate("A step did not run. Usually the {tool} on this computer is too old for this model, or your account does not have it. Nothing is wrong with your request or your code.").replace("{tool}", name);
+        extra = `<p class="muted">${T("Choose another model for the role, then run the step again. Files already changed stay as they are.")}</p>${tool === "codex" ? `<p class="muted">${T("To keep this model, update Codex first. If it was installed with npm:")} <code data-no-i18n>npm install -g @openai/codex@latest</code></p>` : ""}`;
+        buttons = [...(has("switch_tools") ? [button("Change AI tool", via('[data-grun-act="switch-tools"]'), !saved)] : []),
+          button(saved ? "Try again with the new settings" : "Do the step again", via('[data-grun-act="resume"]'), saved)];
+        shown = 2;
       } else if (run.detail?.sign_in) {
         // The step did not run because the tool's sign-in is gone. Nothing was judged and nothing is lost.
         const tool = run.detail.sign_in, name = window.cccSignIn.name(tool);
@@ -953,7 +962,7 @@ window.cccGoals = function (ctx) {
       }
     }
     // Which AI does the work can be changed at any stop, not only by starting over.
-    if (run.status !== "PASSED" && has("switch_tools") && run.reason !== "CHATGPT_HANDOFF" && run.run_roles?.length && !live
+    if (run.status !== "PASSED" && has("switch_tools") && run.reason !== "CHATGPT_HANDOFF" && run.run_roles?.length && !live && !run.detail?.bad_model
         && !TOOL_STOPS.includes(run.detail?.phase_reason) && !(run.detail?.unfinished && run.detail.auto > 0)) {
       buttons.push(button("Change AI tool", via('[data-grun-act="switch-tools"]'), false));
     }
@@ -964,7 +973,7 @@ window.cccGoals = function (ctx) {
     }
     // Passing the current problems is offered on the card itself, not only beside it. It does what "test and
     // review what is done" did and keeps the problems on the list, so it takes that button's place.
-    if (run.can_defer?.ok && !live && !run.detail?.sign_in) {
+    if (run.can_defer?.ok && !live && !run.detail?.sign_in && !run.detail?.bad_model) {
       const asIs = buttons.findIndex((item) => item.includes('data-grun-act="take-as-is"'));
       const main = asIs >= 0 && buttons[asIs].includes('class="btn primary"');
       const pass = `<button class="btn ${main ? "primary" : "quiet"}" type="button" data-solve-defer${disabled}>${esc(UI.translate("Pass these problems and go on ({n})").replace("{n}", run.can_defer.count))}</button>`;

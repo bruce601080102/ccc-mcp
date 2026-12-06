@@ -45,17 +45,39 @@ def worktree(home, root, project_id, task_id, worktree_root=None):
     return target
 
 
+_LINK_MODE = "120000"
+
+
+def _committed(root):
+    """{path: mode} of every file in the last commit. {} before the first one."""
+    listed = git(root, "ls-tree", "-r", "-z", "HEAD", check=False).stdout.decode("utf-8")
+    return {entry.split("\t", 1)[1]: entry.split(" ", 1)[0] for entry in listed.split("\0") if entry}
+
+
+def _own_link(root, path, target):
+    """The content of a symlink the project itself committed, checked: it must stay inside the project (and out of
+    .git). It is recorded as the target text, as git stores it, and never followed."""
+    if len(Path(path).parts) > 1:
+        safe_path(Path(root), Path(path).parent.as_posix())
+    base = Path(root).resolve()
+    pointed = (base / path).parent / target.decode("utf-8", "surrogateescape")
+    resolved = pointed.resolve()
+    if not resolved.is_relative_to(base) or ".git" in resolved.relative_to(base).parts:
+        raise BridgeError(f"Symlink/junction path is forbidden: {path}")
+    return target
+
+
 def tracked_snapshot(root):
     # Always compare to the original commit, including after a blocked revision.
-    paths = (
-        git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD").stdout.decode("utf-8").split("\0")
-    )
+    git(root, "rev-parse", "--verify", "HEAD")          # a project with no commit has nothing to compare with
     result = {}
-    for path in filter(None, paths):
+    for path, mode in _committed(root).items():
         if path.startswith((".ccc-mcp/", ".agentbridge/")):
             continue
-        safe_path(Path(root), path)
-        result[path] = git(root, "show", f"HEAD:{path}").stdout
+        if mode != _LINK_MODE:
+            safe_path(Path(root), path)
+        content = git(root, "show", f"HEAD:{path}").stdout
+        result[path] = _own_link(root, path, content) if mode == _LINK_MODE else content
     return result
 
 
@@ -65,9 +87,18 @@ def working_snapshot(root):
         .stdout.decode("utf-8")
         .split("\0")
     )
-    result = {}
+    result, committed = {}, None
     for path in filter(None, paths):
         if path.startswith((".ccc-mcp/", ".agentbridge/")):
+            continue
+        link = Path(root) / path
+        if link.is_symlink():
+            # only a link the last commit already had, still pointing where it did: a new or changed one is refused
+            committed = _committed(root) if committed is None else committed
+            target_text = os.readlink(link).replace(os.sep, "/").encode("utf-8", "surrogateescape")
+            if committed.get(path) != _LINK_MODE or git(root, "show", f"HEAD:{path}").stdout != target_text:
+                raise BridgeError(f"Symlink/junction path is forbidden: {path}")
+            result[path] = _own_link(root, path, target_text)
             continue
         target = safe_path(Path(root), path)
         if target.is_file():

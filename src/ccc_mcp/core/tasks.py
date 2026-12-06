@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from pathlib import Path
 import portalocker
 
 from ..adapters.agents.base import native_executable
-from ..adapters.git import git, tracked_snapshot, working_snapshot
+from ..adapters.git import git, revision, tracked_snapshot, working_snapshot
 from ..adapters.storage import artifact, decode, event, now, reads
 from ..infra.config import LONG_TEXT, metadata_name, setting_env
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
@@ -26,7 +27,7 @@ from ..infra.security import (
     redact,
     reject_secrets,
 )
-from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool
+from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool, unusable_model
 from .approval import local_identity
 from .changes import nested_changes, nested_repositories, split_changes, touched
 from .context import identifier
@@ -178,6 +179,18 @@ REPORT_SCHEMAS = {
     "clarification_request": {"ask_question", "no_blocking_question", "error"},
     "clarification_response": {"confirmed", "recommendation", "pm_decision_required", "error"},
 }
+
+
+# Writing that no code test reads: documents at the top of the project, and documents and pictures under docs/.
+_DOCUMENT = re.compile(r"(?i)^(?:[^/]+\.(?:md|markdown|rst|adoc)|docs?/.*\.(?:md|markdown|rst|adoc|png|jpe?g|gif|webp))$")
+
+
+def _content_marks(root, paths):
+    marks = {}
+    for path in paths:
+        target = Path(root) / path
+        marks[path] = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+    return marks
 
 
 def _dependency_summary(test_result):
@@ -1174,6 +1187,8 @@ class TaskHub:
                 f"Host-executed test command {'passed' if test_evidence.get('passed') else 'FAILED'}: "
                 f"{' '.join(test_evidence['command'])}."
                 if test_evidence["executed_by_host"]
+                else "Only documents changed, so no code test was run. Judge the documents themselves."
+                if test_evidence.get("documents_only")
                 else f"No host test evidence was collected ({test_evidence['reason']}); "
                 "treat completion as unverified."
             )
@@ -2021,6 +2036,7 @@ class TaskHub:
             # Meeting Mode's clarification-ask keeps role="SD/RD" but must never be
             # treated as write-capable; only a normal report_schema="agent_report"
             # dispatch gets a worktree, pinning, and exclusivity enforcement.
+            files_before = None      # how the files were before this Task's first writing step
             if writes_files(role, {"read_only": read_only}, report_schema):
                 self.approved_plan(project_id, task_id)
                 if workspace_mode == "project":
@@ -2036,6 +2052,8 @@ class TaskHub:
                     != workspace_mode
                 ):
                     raise BridgeError("Existing task workspace mode is pinned; create a new task")
+                if prior is None:
+                    files_before = self._files_now(project_id, workspace_mode)
                 live = self.store.all(
                     f"SELECT options FROM agent_executions WHERE project_id=? AND role NOT IN ({_READ_ONLY_SQL}) "
                     "AND status IN ('QUEUED','RUNNING')",
@@ -2112,6 +2130,7 @@ class TaskHub:
                                 "flow_step": flow_step,
                                 "read_only": bool(read_only),
                                 "fake_script": fake_script,
+                                **({"files_before": files_before} if files_before else {}),
                                 **({"contract": contract} if contract else {}),
                             }
                         ),
@@ -2237,6 +2256,7 @@ class TaskHub:
                 # A step that did not run because its tool's sign-in is gone: the page says so and how to go on.
                 if row["status"] == "FAILED":
                     row["sign_in"] = sign_in_tool(row["error"], row["agent"])
+                    row["bad_model"] = unusable_model(row["error"], row["agent"])
                 found = row.pop("credential_findings", None)
                 if found:
                     row["credential_findings"] = json.loads(found)
@@ -2414,6 +2434,7 @@ class TaskHub:
                     ),
                     "dependencies": _dependency_summary(test_result),
                     "no_tests_collected": bool((test_result or {}).get("no_tests_collected")),
+                    **({"documents_only": True} if (test_result or {}).get("documents_only") else {}),
                     **({"selection": test_result["selection"]} if test_result and "selection" in test_result else {}),
                 },
                 "verification": verification_summary(
@@ -3296,7 +3317,43 @@ class TaskHub:
             "git": git_check,
         }
 
-    def run_configured_test_command(self, project_id, task_id):
+    def _files_now(self, project_id, workspace_mode):
+        """What differs from the last commit now, to tell later what this Task itself changed. None without git."""
+        from .goal_verify import changed_paths
+
+        root = self.project(project_id)["root"]
+        head = revision(root)
+        if head == "UNBORN":
+            return None
+        # a task worktree starts clean from the commit
+        paths = changed_paths(root) if workspace_mode == "project" else []
+        return {"head": head, "files": _content_marks(root, paths)}
+
+    def _only_documents_changed(self, project_id, task_id):
+        """Whether everything this one-off Task changed is a document, so that the code tests say nothing about it.
+        False whenever that cannot be told. A goal stage keeps its own rule: it was approved with its tests."""
+        from .goal_verify import changed_paths
+
+        if task_id.endswith("-VERIFY") or self._phase_run_of_task(project_id, task_id):
+            return False
+        for row in self.store.all("SELECT options,worktree FROM agent_executions WHERE project_id=? AND task_id=? "
+                                  "ORDER BY created", (project_id, task_id)):
+            options = json.loads(row["options"])
+            if options.get("files_before"):
+                break
+        else:
+            return False
+        before = options["files_before"]
+        root = (self.project(project_id)["root"] if options.get("workspace_mode") == "project"
+                else row["worktree"])
+        if not root or revision(root) != before["head"]:       # committed since: what changed can no longer be told
+            return False
+        paths = sorted(set(changed_paths(root)) | set(before["files"]))
+        now_marks = _content_marks(root, paths)
+        changed = [path for path in paths if path not in before["files"] or now_marks[path] != before["files"][path]]
+        return bool(changed) and all(_DOCUMENT.match(path) for path in changed)
+
+    def run_configured_test_command(self, project_id, task_id, *, requested=False):
         """Auto-run the project's test command before REVIEW is dispatched.
 
         `project authorize` (the durable read-write grant) is the consent for this — the
@@ -3324,6 +3381,13 @@ class TaskHub:
                     self, project_id, task_id,
                     {"executed_by_host": False,
                      "reason": "Project is not continuously authorized; run project authorize"},
+                )
+            elif not requested and self._only_documents_changed(project_id, task_id):
+                # the person can still press "Run host tests"
+                result = record_test_evidence(
+                    self, project_id, task_id,
+                    {"executed_by_host": False, "documents_only": True,
+                     "reason": "Only documents changed, so no code test was run"},
                 )
             else:
                 command = self.get_project_settings(project_id).get("test_command")
@@ -3358,7 +3422,7 @@ class TaskHub:
             from ..adapters.test_runner import record_test_evidence
 
             try:
-                self.run_configured_test_command(project_id, task_id)
+                self.run_configured_test_command(project_id, task_id, requested=True)
             except HostTestBusy:
                 pass
             except Exception as exc:  # recorded, never lost: the person is watching the page
@@ -3905,6 +3969,8 @@ class TaskHub:
                 result = {"executed_by_host": False, "reason": "Test evidence could not be parsed"}
             if result.get("executed_by_host"):
                 summary = "Host tests passed" if result.get("passed") else "Host tests failed"
+            elif result.get("documents_only"):
+                summary = "Only documents changed, so no code test was run"
             else:
                 summary = "Host tests not verified: " + str(result.get("reason") or "not run")
             events.append({"event_id": f"test-{row['path']}",

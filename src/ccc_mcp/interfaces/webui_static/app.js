@@ -253,7 +253,7 @@
         return { project, view: sub ? "task" : "tasks", sub };
       }
       if (view === "chat") return { project, view: "chat", sub };
-      return { project, view: "overview" };
+      return { project, view: view === "memory" ? "memory" : "overview" };
     }
     if (parts[0] === "chat") return { view: "chat-home" };
     if (parts[0] === "tasks") return { view: "tasks-home" };
@@ -381,6 +381,7 @@
           <a class="nav-item" data-nav="skills" href="#/skills">${ICON.skills}Skills &amp; MCP</a>
           <a class="nav-item" data-nav="settings" href="#/settings">${ICON.settings}Settings<span id="nav-connect-dot" class="${dotClass}"></span></a>
           <div class="sidebar-spacer"></div>
+          <button type="button" id="take-picture" class="nav-item" aria-label="Take a picture of this page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2h2.6l1-1.7h4.8l1 1.7H14v7.3H2z"/><circle cx="8" cy="8.7" r="2.2"/></svg><span>Take a picture of this page</span></button>
           <button type="button" id="theme-toggle" class="nav-item" aria-pressed="${currentTheme() === "dark"}" aria-label="Toggle dark mode">${currentTheme() === "dark" ? ICON.moon : ICON.sun}<span>Dark mode</span><span class="dot${currentTheme() === "dark" ? " on" : ""}"></span></button>
           <div class="sidebar-locale"><span>Interface language</span><select id="ui-locale" aria-label="Interface language"><option value="zh-TW">繁體中文</option><option value="en">English</option></select></div>
           <div class="sidebar-foot">LOCAL CONSOLE <span class="status-dot on"></span></div>
@@ -395,6 +396,7 @@
         closeModal();
         route();
       });
+      document.getElementById("take-picture").addEventListener("click", () => takePicture());
       const themeToggle = document.getElementById("theme-toggle");
       themeToggle.addEventListener("click", () => {
         const next = currentTheme() === "dark" ? "light" : "dark";
@@ -404,10 +406,29 @@
       });
       UI.localize(root);
     }
-    const active = r.view === "chat" || r.view === "chat-home" ? "chat" : r.view === "settings" ? "settings" : r.view === "skills" ? "skills" : ["projects", "overview"].includes(r.view) ? "projects" : "tasks";
+    const active = r.view === "chat" || r.view === "chat-home" ? "chat" : r.view === "settings" ? "settings" : r.view === "skills" ? "skills" : ["projects", "overview", "memory"].includes(r.view) ? "projects" : "tasks";
     root.querySelectorAll(".sidebar .nav-item[data-nav]").forEach((item) => item.classList.toggle("active", item.dataset.nav === active));
     const activeNav = root.querySelector(".sidebar .nav-item.active");
     if (activeNav && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+
+  // A picture of the page on screen, taken by ccc-mcp itself and saved into the project.
+  function takePicture() {
+    const here = parseRoute();
+    const project = here.project || rememberedProject();
+    if (!project) { toast("Open a project first; the picture is saved into it.", true); return; }
+    const where = location.hash.replace(/^#/, "").split("?")[0] || "/";
+    showModal({
+      title: "Take a picture of this page",
+      body: "ccc-mcp opens this page in the computer's own Chrome or Edge and saves the picture into the project. The page shows real project data: look at the picture before you publish it.",
+      fields: [
+        { label: "Language of the picture", type: "select", value: UI.getLocale() === "en" ? "en" : "zh-TW", options: [["zh-TW", "繁體中文"], ["en", "English"]] },
+        { label: "File name in the project (leave empty to name it automatically)", placeholder: "docs/assets/screenshots/…" },
+      ],
+      confirmLabel: "Take the picture", pendingLabel: "Taking the picture…",
+      onSubmit: ([language, path]) => api(`/projects/${encodeURIComponent(project)}/screenshot`, { method: "POST", body: { route: where, language, path: path.trim() } }),
+      onSuccess: (saved) => toast(UI.translate("Saved in the project: {path}").replace("{path}", saved.path)),
+    });
   }
 
   let lastRouteKey = "";
@@ -1021,6 +1042,10 @@
     };
   }
 
+  // The two halves of one project's page.
+  const projectTabs = (id, now) => `<nav class="tabs project-tabs">${[["overview", "", "Overview"], ["memory", "/memory", "Project memory"]].map(([view, path, label]) =>
+    `<a class="tab${view === now ? " active" : ""}"${view === now ? ' aria-current="page"' : ""} href="#/p/${encodeURIComponent(id)}${path}">${esc(UI.translate(label))}</a>`).join("")}</nav>`;
+
   async function renderProjectOverview() {
     const gen = renderGen;
     const route = parseRoute();
@@ -1056,6 +1081,7 @@
           <button class="btn" id="btn-export-project">Export backup</button>
         </div>
       </div>
+      ${projectTabs(id, "overview")}
       <div class="kpi-strip">
         <div class="kpi"><div class="v num">${tasks.length}</div><div class="l">Tasks</div></div>
         <div class="kpi"><div class="v num">${finished}</div><div class="l">Completed</div></div>
@@ -1214,6 +1240,7 @@
 
   function verificationLine(tests) {
     if (!tests) return "";
+    if (tests.documents_only) return `<span class="pill">${esc(UI.translate("Only documents changed: no code test is needed"))}</span>`;
     if (!tests.executed_by_host) return `<span class="pill warning">${esc(UI.translate("host tests not run"))}</span>`;
     if (tests.no_tests_collected) return `<span class="pill warning">${esc(UI.translate("no tests collected"))}</span>`;
     return tests.passed ? `<span class="pill positive">${esc(UI.translate("host tests passed"))}</span>` : `<span class="pill negative">${esc(UI.translate("host tests failed"))}</span>`;
@@ -1389,7 +1416,7 @@
       (event.summary ? `\n${UI.translate("Reason:")} ${event.summary}` : "");
     if (type === "task_created" && event.event_id !== latestCreate) summary = "A work round was started.";
     if (type === "host_test_completed") {
-      summary = event.detail?.executed_by_host ?
+      summary = event.detail?.documents_only ? "Only documents changed, so no code test was run" : event.detail?.executed_by_host ?
         (event.detail.no_tests_collected ? "The host ran the test command but collected no tests, so nothing was verified." :
           event.detail.passed ? "The host ran the test command and it passed." :
             setupFailed(event.detail) ? "The test environment could not be set up, so no test was run." : "The host ran the test command and it failed.") :
@@ -1397,11 +1424,11 @@
     }
     if (type === "agent_failed" && !summary) summary = "This execution ended without a verified result.";
     // Known failure reasons are explained in plain words instead of the raw English error.
-    if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable|MCP servers failed to initialize/i.test(summary)) summary = UI.error(summary);
+    if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable|MCP servers failed to initialize|model is not supported|junction path is forbidden/i.test(summary)) summary = UI.error(summary);
     const details = type !== "role_returned" && (event.detail || event.evidence_refs?.length || event.context_version) ? `<button class="chat-detail-trigger" type="button" data-chat-detail="${esc(event.event_id)}">${esc(UI.translate("View technical details"))} <span aria-hidden="true">↗</span></button>` : "";
     const date = event.timestamp ? new Date(event.timestamp).toLocaleString(UI.getLocale()) : "";
     if (type === "host_test_completed") {
-      const state = !event.detail?.executed_by_host || event.detail.no_tests_collected ? "pending" : event.detail.passed ? "pass" : "fail";
+      const state = event.detail?.documents_only ? "pass" : !event.detail?.executed_by_host || event.detail.no_tests_collected ? "pending" : event.detail.passed ? "pass" : "fail";
       const icons = { pass: "M20 6 9 17l-5-5", fail: "M18 6 6 18M6 6l12 12", pending: "M5 12h14" };
       return `<div class="chat-evidence is-${state}" data-event-id="${esc(event.event_id)}">
         <span class="chat-evidence-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[state]}"/></svg></span>
@@ -1689,7 +1716,7 @@
     const steps = flowSteps ? flowSteps.map((role, index) => [roleTitle(role), flowDone(index)]) : [
       ["Analysis", doneRoles.has("SA")],
       ["Development", ["SD", "RD", "SD/RD"].some((r) => doneRoles.has(r))],
-      ["Host tests", events.some((e) => e.event_type === "host_test_completed" && e.detail?.executed_by_host)],
+      ["Host tests", events.some((e) => e.event_type === "host_test_completed" && (e.detail?.executed_by_host || e.detail?.documents_only))],
       ["Review", doneRoles.has("REVIEW")],
     ];
     // Who has the ball. After a step finishes nothing runs until ChatGPT (the PM) says go on; saying that
@@ -1754,16 +1781,19 @@
     const reviewWantsFix = reviewedLatest && Boolean(completions[lastReview].detail?.report?.needs_revision);
     const reviewPassed = reviewedLatest && !reviewWantsFix;
     const testCardState = developerDone && !finalState && !runningExecution ? `${testsPassed ? 1 : 0}${reviewPassed ? 1 : 0}${reviewWantsFix ? "f" : ""}${testsRunning ? "r" : ""}${lastHostTest ? "t" : ""}` : "";
-    const showRunButton = !testsPassed && !testsRunning && canRunTests && !runningExecution;
+    const documentsOnly = Boolean(lastHostTest?.detail?.documents_only);      // nothing a code test could say
+    const showRunButton = !testsPassed && !documentsOnly && !testsRunning && canRunTests && !runningExecution;
     const checkItems = [
-      [testsPassed, testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
+      [testsPassed || documentsOnly, documentsOnly ? "Only documents changed: no code test is needed" : testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
       [reviewPassed, reviewPassed ? "The reviewer passed the latest changes" : reviewWantsFix ? "The reviewer asked for more changes" : "The reviewer has not looked at the latest changes yet"],
       [false, "ChatGPT (the PM) records the result in the project"],
     ];
     // The last step did not run because its tool's sign-in is gone: say that and what to press, not "see the record".
     const lastExecution = (status.executions || []).at(-1);
     const signInTool = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.sign_in : null;
-    const testCard = testCardState && !signInTool ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p></div>` : "";
+    // The tool could not use the model it was given: say which, and offer another model.
+    const badModel = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.bad_model : null;
+    const testCard = testCardState && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p></div>` : "";
     const driftCard = driftSteps.length && !terminal ? `<div class="task-next drift-card" role="alert"><strong>${esc(UI.translate("A fixed rule changed for this task"))}</strong>
       <p>${esc(UI.translate("Work stopped before the next step because ccc-mcp's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
       <ul class="drift-steps">${driftSteps.map((step) => `<li><span class="pill warning" data-no-i18n>${esc(step.name)}</span> <small class="mono">${esc(step.step_id)}</small> <button class="btn small primary" type="button" data-drift-review="${esc(step.step_id)}">${esc(UI.translate("Review the change"))}</button></li>`).join("")}</ul></div>` : "";
@@ -1808,6 +1838,17 @@
       ? window.cccSignIn.only(signInTool, "in", `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go on from the goal page"))}</a>`)
       : flowSteps && canCompose ? window.cccSignIn.only(signInTool, "in", `<button class="btn small primary" type="button" id="task-signin-redo" data-step="${restartDefault}">${esc(fillRole("Redo the {role} step"))}</button>`) : "";
     const signInCard = signInTool ? `<div class="task-next waiting sign-in" role="alert"><strong>${esc(fillRole("{tool} needs you to sign in again"))}</strong><p>${esc(fillRole("The {role} step did not run because {tool} could not sign in. Nothing is wrong with your request or your code."))}</p>${window.cccSignIn.box(signInTool, UI, esc)}<div class="signin-actions">${signInGo}${signInOn}</div><p class="note-muted">${esc(UI.translate(ofGoal ? "The goal page carries on from the step that did not run. Files already changed stay as they are." : "That step runs again and the steps after it follow. Files already changed stay as they are."))}</p></div>` : "";
+    const badRole = badModel ? lastExecution.role_ref || lastExecution.role : "";
+    const fillBad = (text) => UI.translate(text).replace("{tool}", badModel.tool === "codex" ? "Codex" : "Claude Code").replace("{model}", badModel.model).replace("{role}", roleTitle(badRole));
+    const badGo = !badModel ? "" : ofGoal
+      ? `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go to the goal page to change the model"))}</a>`
+      : flowSteps && canCompose ? `<button class="btn small primary" type="button" data-change-tool data-role="${esc(badRole)}" data-tool="${esc(badModel.tool)}" data-avoid="${esc(badModel.model)}" data-redo-step="${restartDefault}">${esc(UI.translate("Choose another model"))}</button>
+        <button class="btn small" type="button" id="task-model-redo" data-step="${restartDefault}">${esc(fillBad("I updated {tool}: redo the {role} step"))}</button>` : "";
+    const badCard = badModel ? `<div class="task-next waiting bad-model" role="alert"><strong>${esc(fillBad("{tool} cannot use the model {model}"))}</strong>
+      <p>${esc(fillBad("The {role} step did not run. Usually the {tool} on this computer is too old for this model, or your account does not have it. Nothing is wrong with your request or your code."))}</p>
+      <div class="signin-actions">${badGo}</div>
+      ${badModel.tool === "codex" ? `<p class="note-muted">${esc(UI.translate("To keep this model, update Codex first. If it was installed with npm:"))} <code data-no-i18n>npm install -g @openai/codex@latest</code></p>` : ""}
+      <p class="note-muted">${esc(UI.translate("Files already changed stay as they are."))}</p></div>` : "";
     // The last step was stopped by the secret check: say which lines, and give the two honest ways on.
     const secretStop = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" && /possible secret detected/i.test(lastExecution.error || "");
     const matches = secretStop ? lastExecution.credential_findings || [] : [];
@@ -1854,8 +1895,8 @@
       pill: { text: UI.translate(displayState), tone: stateTone },
       actions: `${pauseButton}${closeButton}${stopButton}${deleteButton}`,
       steps: steps.map(([, done]) => done),
-      nextText: (secretStop ? `secret:${lastExecution.id}:${matches.length}|` : "") + (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
-      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard) || Boolean(secretCard),
+      nextText: (secretStop ? `secret:${lastExecution.id}:${matches.length}|` : "") + (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (badModel ? `model:${badModel.model}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
+      hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard) || Boolean(badCard) || Boolean(secretCard),
       workflowRoles: flowSteps ? [...new Set(flowSteps)] : null,
       head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a>${
         /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
@@ -1864,7 +1905,7 @@
       feed: taskConversation(events, typingIds),
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
-      next: driftCard + reviewCard + (signInCard || secretCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
+      next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
       results: `${deliverableCard}${touchesCode ? `<section class="task-results">
       <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${changesUi.html(`${id}/${taskId}`, changes)}</div>
       <div class="task-result-card"><h2>${esc(UI.translate("Host test evidence"))}</h2><p class="muted">${esc(UI.translate("Run by the host on this machine — never taken from the agent's own word."))}</p>${verificationLine(brief.tests)}${latestTest ? `<details><summary>${esc(UI.translate("View saved test result"))}</summary><pre class="mono">${esc(latestTest.content)}</pre></details>` : `<p class="muted">${esc(UI.translate("No host test evidence yet."))}</p>`}</div>
@@ -2087,6 +2128,15 @@
           refresh();
         } catch (err) { toast(err.message, true); signInRedo.disabled = false; }
       };
+      const modelRedo = document.getElementById("task-model-redo");
+      if (modelRedo) modelRedo.onclick = async () => {
+        modelRedo.disabled = true;
+        try {
+          await api(`${taskBase}/restart`, { method: "POST", body: { step: Number(modelRedo.dataset.step), content: UI.translate("The AI tool has been updated. Do this step again, carrying on from the files as they are.") } });
+          toast("The step is starting again.");
+          refresh();
+        } catch (err) { toast(err.message, true); modelRedo.disabled = false; }
+      };
       const secretAllow = document.getElementById("task-secret-allow");
       if (secretAllow) secretAllow.onclick = () => showModal({
         title: "Let these lines through?",
@@ -2121,10 +2171,14 @@
       window.cccAlive.watch(api, UI, esc);
       document.querySelectorAll("#task-change-tool, [data-change-tool]").forEach((changeTool) => { changeTool.onclick = () => {
         const choices = parts.switchChoices;
-        const wanted = parts.busyRole || (choices.find((item) => ["RD", "SD/RD"].includes(baseOfRole(item.role))) || choices[0]).role;
-        teamUi.changeTaskTool({ choices, wanted, availableProviders: parts.availableProviders }, async ({ role, tool, redo, model, effort }) => {
+        const wanted = changeTool.dataset.role || parts.busyRole || (choices.find((item) => ["RD", "SD/RD"].includes(baseOfRole(item.role))) || choices[0]).role;
+        teamUi.changeTaskTool({ choices, wanted, availableProviders: parts.availableProviders, tool: changeTool.dataset.tool, avoid: changeTool.dataset.avoid }, async ({ role, tool, redo, model, effort }) => {
           const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, model, effort, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
-          toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
+          // a step that already failed is not "working now", so changing the tool does not start it by itself
+          if (redo && !result.redone && changeTool.dataset.redoStep !== undefined) {
+            await api(`${taskBase}/restart`, { method: "POST", body: { step: Number(changeTool.dataset.redoStep), content: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
+            toast("The step is starting again.");
+          } else toast(result.redone && tool === "chatgpt" ? "Changed. Now go back to your ChatGPT conversation and type “continue”." : "The tool was changed.");
           await refresh();      // the dialog closes on a page that shows the new tool: reopened, it must not offer the old one
         });
       }; });
@@ -2939,6 +2993,10 @@
       return data;
     },
   });
+  const memoryUi = window.cccMemory({
+    api, esc, UI, layout, toast, showModal, mountModal, closeModal, stale, getGen: () => renderGen, loadingView, errorView,
+    parseRoute, projectTabs,
+  });
   const goalsView = window.cccGoals({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
     morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings, automateDialog: teamUi.automateDialog,
@@ -2953,6 +3011,7 @@
     if (r.view === "settings") return renderConnect();
     if (r.view === "projects") return renderProjects();
     if (r.view === "skills") return skillsUi.render();
+    if (r.view === "memory") return memoryUi.render();
     if (r.view === "backlog") return goalsView.renderBacklog();
     if (r.view === "chat-home") return chatUi.renderHome();
     if (r.view === "chat") return chatUi.render();

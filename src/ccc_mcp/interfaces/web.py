@@ -678,6 +678,39 @@ def _discovered_mcp(bridge: CCCMCP, project_id: str, body: dict) -> dict:
 
 
 @endpoint
+async def get_memory(request: Request):
+    return JSONResponse(await run(bridge_of(request).project_memory, request.path_params["project_id"]))
+
+
+@endpoint
+async def memory_document(request: Request):
+    return JSONResponse(await run(bridge_of(request).shared_document, request.path_params["project_id"],
+                                  request.query_params.get("name", ""), request.query_params.get("task") or None))
+
+
+@endpoint(conflict_status=409)
+async def save_memory(request: Request):
+    body = _only(await _body(request), "base_version", "changes")
+    return JSONResponse(await run(bridge_of(request).save_project_memory, request.path_params["project_id"],
+                                  body.get("base_version"), body.get("changes")))
+
+
+@endpoint
+async def take_console_screenshot(request: Request):
+    """A picture of one console page, taken with this console's own address and key, saved into the project."""
+    from .screenshots import take
+
+    body = _only(await _body(request), "route", "path", "language", "width", "height")
+    project_id = request.path_params["project_id"]
+    console = (f"{request.url.scheme}://{request.url.netloc}", request.app.state.ui_token)
+    result = await run(lambda: take(
+        bridge_of(request), project_id, route=body.get("route"), path=body.get("path") or None,
+        language=body.get("language") or "zh-TW", width=body.get("width") or 1280, height=body.get("height") or 900,
+        console=console))
+    return JSONResponse(result)
+
+
+@endpoint
 async def mcp_checking(request: Request):
     return JSONResponse(await run(mcp_registry.checking))
 
@@ -2046,6 +2079,10 @@ ROUTES = [
     Route("/api/connect/providers", connect_providers, methods=["GET"]),
     Route("/api/provider-models", provider_model_catalog, methods=["GET"]),
     Route("/api/runtimes/discover", discover_installed_runtimes, methods=["GET"]),
+    Route("/api/projects/{project_id}/screenshot", take_console_screenshot, methods=["POST"]),
+    Route("/api/projects/{project_id}/memory", get_memory, methods=["GET"]),
+    Route("/api/projects/{project_id}/memory", save_memory, methods=["POST"]),
+    Route("/api/projects/{project_id}/memory/document", memory_document, methods=["GET"]),
     Route("/api/projects/{project_id}/mcp", list_mcp, methods=["GET"]),
     Route("/api/mcp/search", search_mcp_catalog, methods=["GET"]),
     Route("/api/mcp/checking", mcp_checking, methods=["GET"]),

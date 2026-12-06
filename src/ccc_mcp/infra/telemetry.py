@@ -613,6 +613,18 @@ def sign_in_tool(error, agent=None):
     return named.group(1).lower() if named else None
 
 
+_BAD_MODEL = re.compile(r"The '([A-Za-z0-9][\w.:/-]{0,80})' model is not supported")
+
+
+def unusable_model(error, agent=None):
+    """{"tool", "model"} when this error says the AI tool cannot use the model it was given (an old Codex
+    program meeting a newer model, or an account without it), else None."""
+    found = _BAD_MODEL.search(str(error or ""))
+    if not found or agent not in ("codex", "claude"):
+        return None
+    return {"tool": agent, "model": found[1]}
+
+
 def is_quota_error(message):
     message = message.lower()
     return any(

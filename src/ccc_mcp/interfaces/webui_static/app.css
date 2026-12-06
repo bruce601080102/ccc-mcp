@@ -2116,3 +2116,26 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 .mcp-dock p { margin: 8px 0 0; font-size: 13px; }
 .mcp-dock .mcp-check { margin: 10px 0 0; }
 .mcp-dock .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+/* the project's memory page */
+a.tab { text-decoration: none; }
+.memory-card { margin-bottom: 14px; padding: 16px 20px; }
+.memory-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.memory-head h2 { margin: 0; font-size: 16px; }
+.memory-head p { margin: 2px 0 0; font-size: 13px; }
+.memory-lead { margin: 10px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.memory-text { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.memory-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.memory-list li { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 8px 0; border-top: 1px solid var(--rule); }
+.memory-list li > span:first-child { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-actions { display: flex; flex: none; gap: 6px; }
+.memory-history li { justify-content: flex-start; }
+.memory-busy { margin-bottom: 14px; }
+.memory-more h3 { margin: 18px 0 0; font-size: 14px; }
+@media (max-width: 640px) { .memory-list li { flex-direction: column; gap: 6px; } }
+.memory-task { padding: 8px 0; border-top: 1px solid var(--rule); }
+.memory-task summary { cursor: pointer; display: flex; gap: 10px; align-items: center; min-width: 0; }
+.memory-task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-documents { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.memory-document-body { max-height: 60vh; overflow: auto; }
+.memory-document-body h3 { margin: 16px 0 0; font-size: 14px; }

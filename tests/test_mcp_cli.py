@@ -244,13 +244,13 @@ async def test_mcp_tool_schemas_and_no_fake_human_approval(bridge):
         "review_changes",
         "recover_workers",
     }
-    assert required <= names
+    assert required <= names and "take_screenshot" in names
     assert not {"approve", "register_project", "propose_plan", "request_approval"} & names
     read_only = create_server(bridge.home, http=True)
     readonly_names = {t.name for t in await read_only.list_tools()}
     assert "dispatch_agent" not in readonly_names
     assert {"read_workspace", "list_workspace", "get_project_settings"} <= readonly_names
-    assert not {"write_task_file", "submit_agent_report", "create_managed_project"} & readonly_names
+    assert not {"write_task_file", "submit_agent_report", "create_managed_project", "take_screenshot"} & readonly_names
     assert "bootstrap_project" in readonly_names
 
 
