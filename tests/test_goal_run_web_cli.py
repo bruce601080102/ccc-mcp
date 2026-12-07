@@ -1182,8 +1182,26 @@ def test_the_tool_can_be_changed_while_a_role_is_working_and_applies_from_the_ne
     assert ran[-2:] == [("RD", first), ("REVIEW", other)], ran       # the working step kept its tool
 
 
-def test_the_person_can_have_the_working_step_redone_at_once_with_the_new_tool(client, tmp_path, monkeypatch):
-    """A change saved while a step works applies from the next step; "redo it now" stops that step and does it again."""
+@pytest.mark.parametrize("who_records_first", ["the console", "the step's own worker"])
+def test_the_person_can_have_the_working_step_redone_at_once_with_the_new_tool(
+        client, tmp_path, monkeypatch, who_records_first):
+    """A change saved while a step works applies from the next step; "redo it now" stops that step and does it again.
+
+    Stopping the tool makes the step's worker record a failure of its own. Which of the two writes first differs from
+    one system to another (seen only on Linux), and the outcome must be the same either way."""
+    if who_records_first == "the step's own worker":
+        from ccc_mcp.core import goal_orchestrator
+        stop = goal_orchestrator.stop_process
+
+        def slow_to_return(child):
+            said = stop(child)
+            deadline = time.time() + 30                      # until the worker has written what it saw
+            while client.app.state.bridge.store.one(
+                    "SELECT 1 FROM agent_executions WHERE role='RD' AND status='RUNNING'") and time.time() < deadline:
+                time.sleep(0.1)
+            return said
+
+        monkeypatch.setattr(goal_orchestrator, "stop_process", slow_to_return)
     install_fake_cli(tmp_path, monkeypatch, sleep={"RD": 15},
                      phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
     service = client.app.state.bridge

@@ -91,12 +91,13 @@ jobs:
       # core that is done take over the queue of one that is still busy, so one slow test does not
       # leave the others idle. The slowest tests are listed so a slow platform shows where its time
       # goes.
+      # `look` tests only check how the console looks or is worded: they are run on the developer's computer.
       - name: Run the test shard
         env:
           # The suite also spawns pytest in sample projects. Only the outer run
           # needs the asyncio and xdist plugins.
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-        run: python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -q -n logical --dist worksteal --shard ${{ matrix.shard }} --durations=25
+        run: python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -q -n logical --dist worksteal --shard ${{ matrix.shard }} -m "not real_agents and not look" --durations=25
 
   build:
     name: build sdist + wheel

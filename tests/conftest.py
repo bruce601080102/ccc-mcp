@@ -126,6 +126,19 @@ CONTRACT_FILES = {
     "test_screenshots.py",
 }
 CONTRACT_TESTS = {"test_the_tunnel_launches_this_exact_server_and_ships_the_goal_tools_with_honest_annotations"}
+# Only how the console looks or is worded: colour, position, what is folded, a phrase. Run on this computer, not on
+# GitHub (`Package checks` leaves `look` out). A test that also shows something works or is protected does not belong
+# here, even if it looks at the page too.
+LOOK_TESTS = {
+    "test_the_stop_page_says_where_the_run_is_and_shows_urgency_as_a_lamp",
+    "test_a_stop_is_said_in_plain_words_with_the_original_folded_beneath",
+    "test_a_card_shows_its_plain_wording_with_the_original_under_it",
+    "test_an_error_that_is_translated_twice_says_it_once",
+    "test_solved_problems_sit_closed_under_the_open_ones",
+    "test_skills_installed_from_the_market_are_marked_apart_from_those_already_there",
+    "test_the_chat_room_grows_so_alerts_and_the_composer_never_squeeze_the_messages_out",
+    "test_nothing_moves_behind_the_glass",
+}
 
 
 def pytest_collection_modifyitems(config, items):
@@ -134,6 +147,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.integration)
         if item.path.name in CONTRACT_FILES or item.originalname in CONTRACT_TESTS:
             item.add_marker(pytest.mark.contract)
+        if item.originalname in LOOK_TESTS:
+            item.add_marker(pytest.mark.look)
     # `--shard INDEX/COUNT`: deal the tests out one by one, in a fixed order, so every part gets a share
     # of each slow file. The tests do not depend on one another (they already run on any worker under
     # xdist).

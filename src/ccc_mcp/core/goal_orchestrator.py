@@ -70,6 +70,7 @@ from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
 from .host_test_run import stop_process
 from .phase_runner import AUTO_CONTINUE_MAX, BudgetExhausted, asks_the_person, phase_requirement
 from .phase_runner import REASONS as PHASE_REASONS
+from .tasks import REDO_NOW_ERROR
 
 ACTIVE = ("RUNNING", "VERIFYING")
 LIVE = ("RUNNING", "VERIFYING", "WAITING_USER", "PAUSED")
@@ -553,21 +554,24 @@ class GoalRunHub(GoalVerifyMixin):
         already wrote stays in the files) and, once it has stopped, it is done again with the new tool, as if the
         person had pressed "try again". It is closed as interrupted, which is not an attempt and does not end the
         task as a person stopping it would. False when it did not stop in time: the stop then waits for that press."""
+        # Said on the step before anything is stopped: from here on, however its end is recorded, and by whom, it
+        # is recorded as this. cancel_requested also makes its worker stop the tool itself.
+        self.store.execute(
+            "UPDATE agent_executions SET options=json_set(options,'$.redo_requested',1),cancel_requested=1 "
+            "WHERE id=? AND status IN ('QUEUED','RUNNING')", (execution_id,))
         row = self.store.one("SELECT * FROM agent_executions WHERE id=?", (execution_id,))
-        if not row or row["status"] not in ("QUEUED", "RUNNING"):
-            return False
+        if not row or not json.loads(row["options"]).get("redo_requested"):
+            return False                                  # it had already finished
         if stop_process(json.loads(row["options"]).get("child")) == "failed":
             return False                                  # its AI tool still runs and could not be stopped
-        self.finish_execution(
-            execution_id, state="BLOCKED",
-            error="Interrupted worker: the person changed the tool and asked for this step to be done again now.")
+        self.finish_execution(execution_id, state="BLOCKED", error=REDO_NOW_ERROR)   # nothing, if the worker did
         self.notify_phase_runner(execution_id)
         deadline = time.time() + patience
         while time.time() < deadline:
             step = self.store.one("SELECT status FROM agent_executions WHERE id=?", (execution_id,))
             current = self._goal_run(run_id)
-            if current["status"] not in LIVE:
-                return False
+            if current["status"] not in LIVE or step["status"] == "SUCCEEDED":
+                return False                              # it finished before it could be stopped
             if step["status"] not in ("QUEUED", "RUNNING") and current["status"] == "WAITING_USER":
                 self.resume_goal_run(project_id, run_id)
                 return True

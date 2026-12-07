@@ -589,6 +589,11 @@ def meeting_mode_notice(clarification, language):
     )
 
 
+# Recorded on a step the person had stopped to be done again at once (core/goal_orchestrator.py). It starts like a dead
+# worker's, which is what the counting of tries and the stop that follows go by.
+REDO_NOW_ERROR = "Interrupted worker: the person changed the tool and asked for this step to be done again now."
+
+
 class TaskHub:
     @contextmanager
     def _status_read_scope(self, project_id):
@@ -4579,7 +4584,14 @@ class TaskHub:
                     "SELECT stop_requested FROM task_controls WHERE project_id=? AND task_id=?",
                     (project_id, task_id),
                 ).fetchone()
-                cancelled = bool(current["cancel_requested"] or (control and control["stop_requested"]))
+                # The person stopped this step to have it done again with another tool. Its worker and the console
+                # both try to record how it ended, in an order that differs between systems: whoever is first, and
+                # however the tool's process died, it is an interrupted step (not a try, not a stopped task).
+                redo = bool(json.loads(current["options"]).get("redo_requested"))
+                if redo and error:
+                    error, state = REDO_NOW_ERROR, "BLOCKED"
+                    extras = {key: value for key, value in (extras or {}).items() if key != "failure_kind"}
+                cancelled = bool((current["cancel_requested"] and not redo) or (control and control["stop_requested"]))
                 is_clarification = report and not cancelled and not error and report_schema != "agent_report"
                 if is_clarification:
                     target = self._record_clarification_result(

@@ -23,4 +23,5 @@
 - **Text a person reads in the console**: it needs a Chinese translation in `i18n.js` and plain words a first-time user understands. A raw error from a program is never shown alone.
 - **A test that starts a program or reads a path**: it must also pass on Windows, or skip there on purpose with a reason. A script started by its `#!` line does not run on Windows. Look for an existing helper in `tests/` first (`phase_support.install_fake_cli` skips on Windows; `tests/test_screenshots.py` shows a stand-in that runs on every system).
 - **Timing**: a check that a process has finished is made by looking again for a while, as the product's own watchdog does, never by one look right after the event.
+- **A test of only how the console looks or is worded**: add its name to `LOOK_TESTS` in `tests/conftest.py`, so GitHub leaves it out. A test that also shows something works or is protected stays on GitHub.
 - **Anything that needs a real browser**: use `tests/browser_driver.py`; the user's tests run with an empty user folder, and a browser needs the real one (`real_environment()`).
