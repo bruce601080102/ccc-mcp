@@ -12,8 +12,13 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--translate", action="store_true")
     args = parser.parse_args()
-    CCCMCP(args.home).write_plain(args.project, identifier(args.run))
+    bridge = CCCMCP(args.home)
+    if args.translate:
+        bridge.write_translations(args.project, identifier(args.run))
+    else:
+        bridge.write_plain(args.project, identifier(args.run))
 
 
 if __name__ == "__main__":

@@ -377,6 +377,22 @@ window.cccGoalRun = function (ctx) {
       }
     });
     const url = (action) => `${base}/goal-runs/${encodeURIComponent(run.id)}/${action}`;
+    // The box of problems on the page and the main button are one send: what is in the box goes with the answer.
+    const picks = () => (ctx.boxPicks ? ctx.boxPicks(run.id) : []);
+    const sendWithBox = async (note) => {
+      const answers = picks();
+      if (!answers.length) return api(url("resume"), { method: "POST", body: { note } });
+      const sent = await api(url("solve"), { method: "POST", body: { answers, note } });
+      ctx.boxClear(run.id);
+      return sent;
+    };
+    const askResume = (options) => {
+      const ids = new Set(picks().map((pick) => pick.id));
+      const cards = (run.issues || []).filter((item) => ids.has(item.id));
+      const along = cards.length ? [UI.translate("These problems from the box on the right are sent together with it:"),
+        ...cards.map((item) => "• " + item.text.slice(0, 140))].join("\n") : "";
+      return showModal({ ...options, body: [UI.translate(options.body), along].filter(Boolean).join("\n\n") });
+    };
     const send = async (target, body) => {
       try { await api(target, { method: "POST", body: body || {} }); }
       catch (err) { toast(err.message, true); }
@@ -473,6 +489,21 @@ window.cccGoalRun = function (ctx) {
             toast(changedNow?.running_role ? "The tools were changed. The step working now finishes first; the new tool is used from the next step."
               : run.status === "RUNNING" ? "Saved." : "Saved. Nothing runs until you press the next step.");
             if (await reload()) focusSection("goal-next-title");
+            // The step working now still uses the old tool: offer to do it again with the new one right away.
+            if (changedNow?.stale) {
+              const mine = byRole[changedNow.running_role];
+              showModal({
+                title: "The step that is working still uses the old tool",
+                body: UI.translate("Your change is saved, but a step that has already started finishes with the tool it began with. To use the new tool now, ccc-mcp can stop that step and do it again from the files as they are now. What it already wrote stays. This takes a short moment."),
+                confirmLabel: "Stop it and redo it with the new tool", pendingLabel: "Redoing…", cancelLabel: "Keep waiting for it",
+                onSubmit: async () => {
+                  const done = await api(url("tools"), { method: "POST", body: { redo_now: true, roles: { [changedNow.running_role]: mine } } });
+                  toast(done.redone ? "Done: the step is running again with the new tool." : "The step is stopping. Press the green button when the page asks.");
+                  return await reload();
+                },
+                onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
+              });
+            }
           });
         } else if (act === "restart-rest") {
           const open = (id) => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`);
@@ -533,32 +564,32 @@ window.cccGoalRun = function (ctx) {
         }
         else if (act === "resume" && run.reason === "PHASE_NEEDS_PERSON" && run.detail?.gate
           && !["PM_NEEDS_HUMAN", "ATTEMPTS_EXHAUSTED", ...TOOL_STOPS].includes(run.detail?.phase_reason)) {
-          showModal({
+          askResume({
             title: "Add an instruction",
             body: "The Delivery PM reads the reviewer's findings and what you write, then the writer redoes the work. Leave it empty to let the team decide.",
             fields: [{ type: "textarea", label: UI.translate("Your instruction (optional)"), placeholder: "" }],
             confirmLabel: "Send", pendingLabel: "Sending…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: (note || "").trim() } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox((note || "").trim()); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume" && run.detail?.phase_reason === "ATTEMPTS_EXHAUSTED") {
-          showModal({
+          askResume({
             title: "Tell it what to do",
             body: "The stage gets a fresh set of tries and carries on with what you write. Leave it empty to let it try again as before.",
             fields: [{ type: "textarea", label: UI.translate("What should it do differently? (optional)"), placeholder: "" }],
             confirmLabel: "Send", pendingLabel: "Sending…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: (note || "").trim() } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox((note || "").trim()); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume" && run.detail?.phase_reason === "PM_NEEDS_HUMAN") {
-          showModal({
+          askResume({
             title: "Tell the team what to do",
             body: "The Delivery PM reads what you write and tries again. A short instruction is enough, for example what to change or that you fixed the cause.",
             fields: [{ type: "textarea", label: UI.translate("What should it do?"), placeholder: "" }],
             confirmLabel: "Send", pendingLabel: "Sending…",
             onSubmit: async ([note]) => {
               if (!(note || "").trim()) throw new Error(UI.translate("Write what it should do first."));
-              await api(url("resume"), { method: "POST", body: { note: note.trim() } });
+              await sendWithBox(note.trim());
               return await reload();
             },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
@@ -566,7 +597,7 @@ window.cccGoalRun = function (ctx) {
         } else if (act === "resume" && ["TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"].includes(run.detail?.phase_reason) && askedRole) {
           const role = askedRole;
           const tries = (run.phases || []).find((phase) => phase.phase_run_id === run.detail.phase_run_id)?.attempts;
-          showModal({
+          askResume({
             title: UI.translate("Answer {role}").replace("{role}", role),
             // What it is asking about stays in view while the answer is typed.
             body: [UI.translate("Your answer goes to the {role}, who redoes its step with it. Leave it empty to let the {role} carry on with its own assumptions.").split("{role}").join(role),
@@ -578,7 +609,7 @@ window.cccGoalRun = function (ctx) {
             fields: [{ type: "textarea", label: UI.translate("Your answer (optional)"),
               placeholder: UI.translate("For example: finish what you can, and mark what is missing as BLOCKED with what it needs.") }],
             confirmLabel: "Send answer", pendingLabel: "Sending…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: note || "" } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox(note || ""); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume" && run.reason === "PHASE_CHECKPOINT") {
@@ -587,30 +618,30 @@ window.cccGoalRun = function (ctx) {
             .catch(async (err) => { toast(err.message, true); await reload(); });
         } else if (act === "resume" && run.reason === "PRE_IMPLEMENTATION_REVIEW" && sendBackTo) {
           const role = sendBackTo;
-          showModal({
+          askResume({
             title: "Reply to the reviewer",
             body: UI.translate("The reviewer's findings go back to the {role} together with what you write below. The same phase carries on; nothing starts over and no plan changes.").replace("{role}", role),
             fields: [{ type: "textarea", label: UI.translate("Your reply to the {role} (optional)").replace("{role}", role), placeholder: "" }],
             confirmLabel: "Send back", pendingLabel: "Sending back…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: note || "" } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox(note || ""); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume" && goal.plan && goal.plan.version !== run.plan_version) {
-          showModal({
+          askResume({
             title: "Resume the run",
             body: UI.translate("The run continues under plan version {version}. Phases that already passed are not run again, and the stopped phase is not rerun.").replace("{version}", goal.plan.version),
             fields: [{ type: "textarea", label: UI.translate("A note for the Delivery PM (optional)"), placeholder: "" }],
             confirmLabel: "Resume the run", pendingLabel: "Rechecking execution…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: note || "" } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox(note || ""); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume") {
-          showModal({
+          askResume({
             title: "Resume the goal",
             body: "The console will recheck the goal and show whether work can continue.",
             fields: [{ type: "textarea", label: UI.translate("A note for the Delivery PM (optional)"), placeholder: "" }],
             confirmLabel: "Resume", pendingLabel: "Rechecking execution…",
-            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: note || "" } }); return await reload(); },
+            onSubmit: async ([note]) => { await sendWithBox(note || ""); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "revise" && run.revision && !run.revision.problems.length) {
@@ -651,18 +682,28 @@ window.cccGoalRun = function (ctx) {
             onSubmit: async ([reason]) => { await api(url("cancel"), { method: "POST", body: { reason } }); await reload(); },
           });
         } else if (act === "accept") {
+          // The verification is out of date (the stages changed): ccc-mcp checks again by itself.
+          const checkingAgain = async () => {
+            toast("The project changed after the last check. Checking everything again now; accept once it has passed.");
+            await reload();
+          };
           api(url("accept-preview")).then((info) => {
+            if (info.reverifying) return checkingAgain();
             const challenge = info.challenge;
             const list = (info.criteria || []).map((c) => c.id + " " + c.statement)
               .concat((info.problems || []).map((p) => UI.translate(PROBLEM[p.code] || "The operation reported a problem."))).join("; ");
             showModal({
               title: "Accept the final result",
-              body: UI.translate("Every phase passed and the host test passed on the whole project. By accepting you say that you decided on the following yourself: ") + list,
+              // Edited after the check (by you, usually): said plainly, and you may still accept.
+              body: UI.translate("Every phase passed and the host test passed on the whole project. By accepting you say that you decided on the following yourself: ") + list
+                + (info.changed_since ? "\n\n" + UI.translate("Note: files were changed after that check{files}. The tests ran on the version before the change. You can still accept; this is written to the history.")
+                  .replace("{files}", info.changed_since.length ? ` (${info.changed_since.join(", ")})` : "") : ""),
               fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],
               confirmLabel: "Accept",
               onSubmit: async ([typed]) => {
                 if (typed !== challenge) throw new Error(UI.translate("Confirmation text did not match."));
-                await api(url("accept"), { method: "POST", body: { confirm: typed } });
+                const done = await api(url("accept"), { method: "POST", body: { confirm: typed } });
+                if (done.reverifying) return checkingAgain();
                 toast("The goal was accepted.");
                 await reload();
               },

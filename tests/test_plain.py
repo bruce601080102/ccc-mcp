@@ -78,3 +78,55 @@ def test_the_page_asks_through_the_console(env, tmp_path, monkeypatch):
     answered = client.post(url, json={}, headers={"X-CCC-UI-Token": "t"})
 
     assert answered.status_code == 200 and answered.json()["status"] == "pending", answered.text
+
+
+@pytest.mark.parametrize("text, language, expected", [
+    ("帳號驗證與資料庫安全性尚未經獨立審查；請由審查代理檢查。", "en", True),
+    ("套件在指定 Python 3.14 環境的安裝與程式行為尚未驗證", "en", True),
+    ("Account checks are not reviewed yet", "en", False),
+    ("Python 3.14 與 FastAPI 的設定", "en", False),          # a few Chinese words among code names: left as it is
+    ("Account checks have not been reviewed by anyone yet.", "zh-TW", True),
+    ("帳號驗證尚未審查", "zh-TW", False),
+    ("pytest", "zh-TW", False),                              # too short to be a sentence
+])
+def test_only_a_text_in_another_language_than_the_projects_is_translated(text, language, expected):
+    from ccc_mcp.core.plain import needs_translation
+
+    assert needs_translation(text, language) is expected
+
+
+def test_cards_are_put_into_plain_words_once_in_the_background_and_the_original_stays(env, tmp_path, monkeypatch):
+    from ccc_mcp.core import plain
+
+    view = stopped(env, tmp_path)
+    cards = [item for item in view["issues"] if plain.wants_plain(item)]
+    assert cards and view["translating"]["status"] == "none" and all("translation" not in c for c in cards)
+    started = []
+    monkeypatch.setattr(plain.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+
+    assert env.request_translation("demo", view["id"])["status"] == "pending"
+    assert started and "--translate" in started[0]
+    env.write_translations("demo", view["id"])             # what the spawned process does
+
+    shown = env.get_goal_run("demo", view["id"])
+    assert shown["translating"] is None
+    assert all(item["translation"] == f"[translated] {item['text']}" for item in shown["issues"]
+               if plain.wants_plain(item))
+    env.request_translation("demo", view["id"])
+    assert len(started) == 1, "what was translated is not translated again"
+
+
+def test_a_translation_that_fails_is_not_tried_again_at_once_and_the_cards_stay_as_written(env, tmp_path, monkeypatch):
+    from ccc_mcp.core import plain
+
+    view = stopped(env, tmp_path)
+    monkeypatch.setattr(type(env), "_ask_translation", lambda *args: (_ for _ in ()).throw(RuntimeError("no tool")))
+    started = []
+    monkeypatch.setattr(plain.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+
+    env.write_translations("demo", view["id"])
+
+    shown = env.get_goal_run("demo", view["id"])
+    assert shown["translating"]["status"] == "failed" and not any("translation" in i for i in shown["issues"])
+    env.request_translation("demo", view["id"])
+    assert not started

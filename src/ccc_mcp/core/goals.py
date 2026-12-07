@@ -342,7 +342,7 @@ class GoalHub:
         problems = []
         if preflight and not fake and plan and not goal["goal_run"] and goal.get("state") != "CANCELLED":
             problems = self._goal_start_problems(
-                project_id, plan, version, saved, project, list(workflows.values()), tools,
+                project_id, goal["id"], plan, version, saved, project, list(workflows.values()), tools,
             )
         return {
             "planner": saved.get("planner"), "roles": saved.get("roles", {}),
@@ -353,7 +353,8 @@ class GoalHub:
             },
             "available_providers": {provider: sorted(levels) for provider, levels in EFFORTS.items()},
             "workflows": list(workflows.values()), "phase_teams": phase_teams,
-            "test_command_configured": bool(project["test_command"]),
+            "test_command_configured": bool(project["test_command"]) or bool(
+                plan and self.pick_test_command(project_id, goal["requirement"], plan)),
             "project_writable": self.get_project_access(project_id)["mode"] == "read-write",
             "git_baseline": self.goal_has_git_baseline(project_id) if plan and not goal["goal_run"] else None,
         }
@@ -366,7 +367,7 @@ class GoalHub:
             return False
         return True
 
-    def _goal_start_problems(self, project_id, plan, version, saved, project, workflows, tools):
+    def _goal_start_problems(self, project_id, goal_id, plan, version, saved, project, workflows, tools):
         """What would make "Start execution" fail, as codes the console turns into plain words.
         It only reads: it repeats the start's own checks for the tools and the workflows so a person
         sees the reason and the fix before pressing the button, not after."""
@@ -385,6 +386,16 @@ class GoalHub:
                 provider = provider_of(overrides.get(role["id"]), role["provider"])
                 if provider in tools and not tools[provider]:
                     problems.append({"code": "role_tool_missing", "tool": provider, "role": role["id"]})
+        # One goal at a time works on the project's files. Another one that is only waiting for its person looks
+        # like "running" to the start, so say which one it is and let the person stop it from here.
+        other = self.store.one(
+            "SELECT r.id AS run_id, r.goal_id, r.status, g.title FROM goal_runs r JOIN goals g "
+            "ON g.project_id=r.project_id AND g.id=r.goal_id WHERE r.project_id=? AND r.goal_id<>? AND r.status IN "
+            "('RUNNING','WAITING_USER','PAUSED','VERIFYING') ORDER BY r.created LIMIT 1",
+            (project_id, goal_id))
+        if other:
+            problems.append({"code": "other_goal_open", "goal_id": other["goal_id"], "run_id": other["run_id"],
+                             "title": other["title"], "status": other["status"]})
         seen = set()
         for phase in plan["plan"]["phases"]:
             try:

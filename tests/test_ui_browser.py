@@ -1572,7 +1572,7 @@ def test_open_issues_sit_beside_the_stage_as_cards_with_their_urgency(env, tmp_p
     bg.authorize_project_web(project, project)
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
-    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True, also_second=True)
     gid = bg.create_goal(project, "A reviewer that always finds more")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -1585,14 +1585,13 @@ def test_open_issues_sit_beside_the_stage_as_cards_with_their_urgency(env, tmp_p
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
     try:
         page.wait_for("document.querySelector('.goal-issue.is-fix')")
-        assert "需要修" in page.eval("return document.querySelector('.goal-issue.is-fix').textContent;")
-        assert "急迫 3" in page.eval("return document.querySelector('.goal-issue.is-fix').textContent;")
-        env_card = page.eval("return document.querySelector('.goal-issue.is-environment').textContent;")
-        assert "急迫 4" in env_card and "環境問題" in env_card and "已先通過" in env_card, env_card
-        # Beside the stage on a wide window, most urgent first, and orange where the environment is the cause.
-        assert page.eval("return document.querySelector('.goal-issue').classList.contains('is-environment');")
-        assert page.eval("return getComputedStyle(document.querySelector('.goal-issue.is-environment'))"
-                         ".borderLeftColor;") == "rgb(217, 119, 6)"
+        assert "修好之前" in page.eval("return document.querySelector('.goal-issue.is-fix').textContent;")
+        # urgency is a lamp, most urgent first
+        assert page.eval("return [...document.querySelectorAll('.goal-issue-list .goal-lamp')].map((e) => e.dataset.lamp);") == ["3", "2"]
+        # what this computer cannot give is not a problem to solve: it is a folded note, never a card in the list
+        assert page.eval("return document.querySelectorAll('.goal-issue-list .goal-issue.is-environment').length;") == 0
+        notes = page.eval("return document.querySelector('.goal-fyi').textContent;")
+        assert "不需要你做任何事" in notes and "Not run on Windows" in notes, notes
         shot = os.environ.get("ISSUES_SHOT")
         if shot:
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
@@ -1706,7 +1705,7 @@ def test_issue_cards_are_dragged_into_the_box_answered_and_solved_together(env, 
     bg.authorize_project_web(project, project)
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
-    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_second=True)
     gid = bg.create_goal(project, "Cards to solve")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -1720,6 +1719,10 @@ def test_issue_cards_are_dragged_into_the_box_answered_and_solved_together(env, 
     try:
         page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 2")
         assert page.eval("return document.querySelector('[data-solve-send]').disabled;") is True
+        # the order is said on the page, in numbered steps
+        steps = page.eval("return [...document.querySelectorAll('.goal-send-steps li')].map((li) => li.innerText);")
+        assert len(steps) == 2 and "右邊的區塊" in steps[0] and "綠色按鈕" in steps[1] and "一起送出" in steps[1]
+        assert "跟你的回答一起送出" in page.eval("return document.querySelector('.goal-solve-guide').innerText;")
         # A real drag and drop of the first card into the box.
         page.eval("const data = new DataTransfer(); const card = document.querySelector('[data-issue]');"
                   "const box = document.querySelector('[data-solve-drop]');"
@@ -1759,7 +1762,7 @@ def test_problems_passed_for_now_wait_on_their_own_page_and_can_be_solved_from_t
     bg.authorize_project_web(project, project)
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
-    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_second=True)
     gid = bg.create_goal(project, "Put off then solve")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -1954,7 +1957,7 @@ def test_a_text_box_made_bigger_stays_bigger_stays_inside_its_card_and_cuts_noth
     bg.authorize_project_web(project, project)
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
-    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_second=True)
     gid = bg.create_goal(project, "A long answer")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -2963,7 +2966,7 @@ def test_a_plan_that_failed_keeps_the_answer_and_sends_it_again_in_one_press(env
         (project, gid, "Invalid Goal Plan: phase 2: 'bash' is a shell; give the program and its arguments directly",
          now(), now()))
     sent = []
-    monkeypatch.setattr(CCCMCP, "solve_goal_issues", lambda self, p, r, answers: sent.append(answers) or
+    monkeypatch.setattr(CCCMCP, "solve_goal_issues", lambda self, p, r, answers, note="": sent.append(answers) or
                         {"sent": "plan"})
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
     try:
@@ -3339,3 +3342,171 @@ def _check_the_button(page, saved):
     finally:
         page.close()
         saved.unlink(missing_ok=True)
+
+
+def test_an_english_console_with_a_chinese_writing_project_says_so_and_switches_it_in_one_press(env):
+    bg = env["bg"]
+    bg.configure_language("demo", "zh-TW")
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.getElementById('ui-locale')", 30)
+        page.eval("const s = document.getElementById('ui-locale'); s.value = 'en';"
+                  "s.dispatchEvent(new Event('change')); return 1;")
+        page.wait_for("document.getElementById('language-switch')", 30)
+        said = page.eval("return document.getElementById('language-notice').innerText;")
+        assert "writes in 繁體中文" in said and "Switch the AI team to English" in said
+        assert bg.console_language() == "en"                    # the console told the server which language it is in
+        page.eval("document.getElementById('language-switch').click(); return 1;")
+        deadline = time.time() + 30
+        while bg.get_project_settings("demo")["language"] != "en" and time.time() < deadline:
+            time.sleep(0.2)
+        assert bg.get_project_settings("demo")["language"] == "en"
+        page.wait_for("!document.getElementById('language-notice')", 30)
+    finally:
+        page.eval("const s = document.getElementById('ui-locale'); s.value = 'zh-TW';"
+                  "s.dispatchEvent(new Event('change')); return 1;")
+        bg.configure_language("demo", "zh-TW")
+        bg.set_console_language("zh-TW")
+        page.close()
+
+
+def test_a_card_shows_its_plain_wording_with_the_original_under_it(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "Cards in English")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    language = bg.get_project_settings(project)["language"]
+    # the cards are English and the project writes Chinese: each has been translated already
+    cards = bg.get_goal_run(project, run["id"])["issues"]
+    stored = {bg._translation_key(language, card["text"]): f"譯文：{card['text'][:20]}" for card in cards}
+    path, _ = bg._translation_files(project)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 1")
+        from ccc_mcp.core.plain import wants_plain
+
+        wanted = sum(wants_plain(card) for card in cards)
+        assert wanted >= 1
+        assert page.eval("return [...document.querySelectorAll('.goal-issue-text')].filter((e) => e.textContent.startsWith('譯文：')).length;") == wanted
+        page.eval("document.querySelector('.goal-issue-original').closest('details').open = true;")
+        assert "AI 的原話" in page.eval("return document.querySelector('.goal-issue-original').innerText;")
+    finally:
+        page.close()
+        path.unlink(missing_ok=True)
+
+
+def test_the_stop_page_says_where_the_run_is_and_shows_urgency_as_a_lamp(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "Where am I")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 1")
+        # where the run is: which stage, how many are left, how many tries before it stops
+        progress = page.eval("return document.querySelector('.goal-progress').innerText;")
+        assert "第 1 / 1 個階段" in progress and "已試" in progress and "不會一直自己跑" in progress
+        assert page.eval("return document.querySelectorAll('.goal-progress-bar li').length;") == 1
+        # urgency is a lamp of four lights that goes from orange to red, with its words
+        lamps = page.eval("return [...document.querySelectorAll('.goal-issue-list .goal-lamp[data-lamp]')].map((e) => [e.dataset.lamp, e.querySelectorAll('i.on').length, e.innerText.trim()]);")
+        assert lamps and all(int(level) == lit and words for level, lit, words in lamps)
+        colours = page.eval("return [...document.querySelectorAll('.goal-issue-list .goal-lamp[data-lamp]')].map((e) => getComputedStyle(e).color);")
+        assert len(set(colours)) == len(set(level for level, _, _ in lamps))
+        # each card says in words whether it holds the stage
+        kinds = page.eval("return [...document.querySelectorAll('.goal-issue-kind')].map((e) => e.innerText);")
+        assert any("修好之前" in kind or "不會卡住" in kind for kind in kinds)
+    finally:
+        page.close()
+
+
+def test_a_text_that_looks_like_a_secret_is_a_warning_that_says_where_and_the_person_sends_it_anyway(env):
+    bg = env["bg"]
+    key = "sk-" + "abcdefghijklmnopqrstuvwxyz123456"
+    page = open_page(env, "#/p/demo/memory")
+    try:
+        page.wait_for("document.querySelector('[data-memory=add-rule]')", 30)
+        page.eval("document.querySelector('[data-memory=add-rule]').click(); return 1;")
+        page.wait_for("document.querySelector('#modal-overlay textarea')")
+        page.eval(f"document.querySelector('#modal-overlay textarea').value = 'Keep the setup note short.\\nexport KEY={key} before starting.';"
+                  "document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for("document.getElementById('secret-send')", 30)
+        shown = page.eval("return document.getElementById('secret-overlay').innerText;")
+        assert "可能含有密碼或金鑰" in shown and "API 金鑰（sk-）" in shown and "export KEY=" in shown
+        assert key not in shown and "仍要送出" in shown and "回去修改" in shown
+        # "Go back and edit" lands on the place in the text that was being written
+        page.eval("document.getElementById('secret-edit').click(); return 1;")
+        page.wait_for("!document.getElementById('secret-overlay')")
+        selected = page.eval("const box = document.querySelector('#modal-overlay textarea');"
+                             "return box.value.slice(box.selectionStart, box.selectionEnd);")
+        assert selected.strip() == key                        # exactly the part to take out
+        page.eval("document.getElementById('modal-confirm').click(); return 1;")
+        page.wait_for("document.getElementById('secret-send')", 30)
+        page.eval("document.getElementById('secret-send').click(); return 1;")
+        deadline = time.time() + 30
+        while not any(key in rule["text"] for rule in bg.project_memory("demo")["rules"]) and time.time() < deadline:
+            time.sleep(0.2)
+        assert any(key in rule["text"] for rule in bg.project_memory("demo")["rules"])
+    finally:
+        page.close()
+        memory = bg.project_memory("demo")
+        bg.save_project_memory("demo", memory["version"], {"rules": [r for r in memory["rules"] if not r["locked"] and key not in r["text"]]})
+
+
+
+def test_the_green_button_sends_the_answer_and_the_cards_in_the_box_in_one_press(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch, always_revises=["REVIEW"], also_env=True)
+    gid = bg.create_goal(project, "One press")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "PHASE_NEEDS_PERSON"
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 1")
+        page.eval("document.querySelector('[data-solve-add]').click();")
+        page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 1")
+        card = page.eval("return document.querySelector('.goal-solve .goal-issue-text').textContent;")
+        # this stop's green button carries the stage on by itself: the box goes with that very press
+        page.eval("document.querySelector('[data-next-assume]').click();")
+        deadline = time.time() + 30
+        notes = []
+        while not notes and time.time() < deadline:
+            notes = [r["content"] for r in bg.store.all("SELECT content FROM task_interventions WHERE action='user_message'")
+                     if card.split()[0] in r["content"] and "Deal with these items now" in r["content"]]
+            time.sleep(0.2)
+        assert notes, "the card in the box was sent by the green button"
+        page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 0", 30)   # looked at again, not once
+    finally:
+        page.close()

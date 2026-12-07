@@ -137,7 +137,7 @@ class CodexAdapter(BaseAgentAdapter):
                 argv[4:4] = ["-c", "model_reasoning_effort=" + effort]
             # A rewording works from its text alone: it is not told to go and look through files.
             prompt = self.sent(self.prompt(package, instruction)
-                               + ("" if report_schema == "plain_note" else self.EXTRA_INSTRUCTION))
+                               + ("" if report_schema in ("plain_note", "translation_note", "environment_fix") else self.EXTRA_INSTRUCTION))
 
             def attempt(servers):
                 # Placed just before the "-" stdin marker, after every other option.

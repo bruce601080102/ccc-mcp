@@ -2206,6 +2206,37 @@ class TaskHub:
                 "UPDATE agent_executions SET options=json_set(options,'$.credential_findings',json(?)) WHERE id=?",
                 (canonical(findings), execution_id))
 
+    def auto_fix_secret(self, execution_id, findings):
+        """An AI's output was stopped because it looks like it holds a secret. A person is not asked to read lines and
+        explain: the same step is given back to its AI once, told which lines (their matched text hidden) and to
+        rewrite them so that nothing looks like a credential. True when that has been set up and the step is to run
+        again; False when it was already tried or there is nothing to tell, and the usual stop applies."""
+        row = self.store.one(
+            "SELECT project_id,task_id,options,adapter FROM agent_executions WHERE id=? AND status='RUNNING'",
+            (execution_id,))
+        if not row or row["adapter"] == "interactive" or not findings or json.loads(row["options"]).get("secret_autofix"):
+            return False
+        lines = "\n".join(f"- {item.get('file') or 'the report'}: {item['rule']}: {item['preview']}"
+                          for item in findings[:12])
+        note = (
+            "\n\nYour last answer was stopped by the secret check: it holds text that looks like a password or a key. "
+            f"These are the lines (what matched is hidden):\n{lines}\n"
+            "Optimize and fix it now. Rewrite exactly those lines so that nothing looks like a real credential: use an "
+            "obvious placeholder such as <your-api-key>, read the value from an environment variable, or say it in words. "
+            "Keep everything else as it is, and never write a real secret.")
+        with self.store.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE agent_executions SET status='QUEUED',instruction=instruction||?,"
+                "options=json_set(options,'$.secret_autofix',1) WHERE id=? AND status='RUNNING'",
+                (note, execution_id)).rowcount
+            if changed != 1:
+                return False
+            state = conn.execute("SELECT state FROM tasks WHERE project_id=? AND id=?",
+                                 (row["project_id"], row["task_id"])).fetchone()["state"]
+            event(conn, row["project_id"], row["task_id"], state, state,
+                  "The safety check found text that looks like a secret; the AI was asked to rewrite those lines")
+        return True
+
     def find_credential_matches(self, project_id, task_id, execution_id):
         """Console only: for a step stopped before the matches were kept, look at its changes again (no AI runs)
         and keep which lines match. What was only in the step's report cannot be found again this way."""
@@ -4272,6 +4303,30 @@ class TaskHub:
                 self.finish_execution(row["id"], error="Execution stopped by user", state="CANCELLED")
         return self.get_task_status(project_id, task_id)["brief"]["control"]
 
+    def _stop_running_work_for_close(self, project_id, task_id, patience=30):
+        """Closing a task the person has decided is finished must not ask them to go and stop it first: a step that
+        is still working is asked to stop, and closing goes on once it has. True when that was done here."""
+        def working():
+            return self.store.one(
+                "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? AND status IN ('QUEUED','RUNNING')",
+                (project_id, task_id))
+
+        if not working():
+            return False
+        if self.task_control(project_id, task_id).get("host_test_running"):
+            raise BridgeError(
+                "The tests are running on this computer right now. Close the task when they have finished "
+                "(a minute or two); they cannot be cut off half way")
+        self.cancel_task(project_id, task_id, "Stopped because the person closed the task")
+        deadline = time.time() + patience
+        while working() and time.time() < deadline:
+            time.sleep(0.25)
+        if working():
+            raise BridgeError(
+                "The step that is working is being stopped and has not finished yet. Press Close task again in a "
+                "few seconds")
+        return True
+
     def close_task_by_user(self, project_id, task_id, note=""):
         """The person ends this task as finished, by their own decision.
 
@@ -4282,17 +4337,15 @@ class TaskHub:
         if not isinstance(note, str) or len(note) > LONG_TEXT:
             raise BridgeError(f"The note must be at most {LONG_TEXT} characters")
         reject_secrets(note)
+        stopped_here = self._stop_running_work_for_close(project_id, task_id)
         with self.lock(project_id):
             task = self.task(project_id, task_id)
-            if task["state"] in TERMINAL_TASK_STATES:
+            if task["state"] in TERMINAL_TASK_STATES and not (stopped_here and task["state"] == "CANCELLED"):
                 raise PermissionDenied("This task is already finished")
-            control = self.task_control(project_id, task_id)
-            if control.get("host_test_running") or self.store.one(
-                "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
-                "AND status IN ('QUEUED','RUNNING')",
-                (project_id, task_id),
-            ):
-                raise BridgeError("Work is still running on this task; wait for it or stop the task first")
+            if self.task_control(project_id, task_id).get("host_test_running"):
+                raise BridgeError(
+                    "The tests are running on this computer right now. Close the task when they have finished "
+                    "(a minute or two); they cannot be cut off half way")
             reason = "Closed by the user" + (f": {note.strip()}" if note.strip() else "")
             with self.store.transaction() as conn:
                 self._record_intervention(conn, project_id, task_id, "closed_by_user", note.strip())

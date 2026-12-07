@@ -1308,12 +1308,19 @@ def test_the_person_can_close_a_task_from_the_console_and_it_is_recorded_as_thei
     url = f"/api/projects/closing/tasks/{task_id}/close"
 
     assert TestClient(client.app).post(url, json={}).status_code == 401
-    running = client.post(url, json={})
-    assert running.status_code >= 400 and "still running" in running.text
-
+    # A host test that is running cannot be cut off: the person is told so in plain words, and nothing is stopped
     bridge.store.execute(
-        "UPDATE agent_executions SET status='SUCCEEDED' WHERE project_id='closing' AND task_id=?", (task_id,))
-    bridge.store.execute("UPDATE tasks SET state='BLOCKED' WHERE project_id='closing' AND id=?", (task_id,))
+        "INSERT INTO task_controls(project_id,task_id,host_test_running) VALUES('closing',?,1) "
+        "ON CONFLICT(project_id,task_id) DO UPDATE SET host_test_running=1", (task_id,))
+    running = client.post(url, json={})
+    assert running.status_code >= 400 and "tests are running on this computer" in running.text
+    assert not bridge.task_control("closing", task_id)["stop_requested"]
+    bridge.store.execute("UPDATE task_controls SET host_test_running=0 WHERE project_id='closing'")
+
+    # A step that is still working is stopped by the close itself: nobody has to go and stop it first
+    assert bridge.store.one(
+        "SELECT 1 FROM agent_executions WHERE project_id='closing' AND task_id=? AND status IN ('QUEUED','RUNNING')",
+        (task_id,))
     done = client.post(url, json={"note": "I ran the tests myself"})
     assert done.status_code == 200
     assert bridge.task("closing", task_id)["state"] == "COMPLETED"

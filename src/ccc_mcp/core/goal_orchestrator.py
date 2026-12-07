@@ -58,6 +58,7 @@ from .flows import (
     BUILDER_ROLES,
     GATE_ROLES,
     SEVERITY_RANK,
+    finding_kind,
     is_accepted,
     is_environment,
     parse_findings,
@@ -66,6 +67,7 @@ from .flows import (
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
 from .goal_repair import failure_signature
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
+from .host_test_run import stop_process
 from .phase_runner import AUTO_CONTINUE_MAX, BudgetExhausted, asks_the_person, phase_requirement
 from .phase_runner import REASONS as PHASE_REASONS
 
@@ -159,6 +161,25 @@ def _note(value):
         raise BridgeError(f"Note must be at most {NOTE_MAX} characters")
     reject_secrets(text)
     return text
+
+
+class StaleVerification(BridgeError):
+    """What was verified is not what is in the project now. `changed` names some files edited since."""
+
+    def __init__(self, message, changed=()):
+        super().__init__(message)
+        self.changed = list(changed)
+
+
+def _changed_after(root, finished):
+    """Up to five changed files that were written after the verification finished, to tell the person which."""
+    try:
+        since = datetime.fromisoformat(finished).timestamp()
+        names = [path for path in changed_paths(root)
+                 if (Path(root) / path).is_file() and (Path(root) / path).stat().st_mtime > since]
+    except (TypeError, ValueError, OSError, BridgeError):
+        return []
+    return names[:5]
 
 
 class GoalRunHub(GoalVerifyMixin):
@@ -267,12 +288,15 @@ class GoalRunHub(GoalVerifyMixin):
         saved = json.loads(goal["role_settings"] or "{}")
         overrides = saved.get("roles", {})
         others = self.store.one(
-            "SELECT goal_id FROM goal_runs WHERE project_id=? AND goal_id<>? AND status IN "
+            "SELECT r.goal_id, r.status, g.title FROM goal_runs r JOIN goals g ON g.project_id=r.project_id "
+            "AND g.id=r.goal_id WHERE r.project_id=? AND r.goal_id<>? AND r.status IN "
             "('RUNNING','WAITING_USER','PAUSED','VERIFYING')", (project_id, goal_id))
         if others:
+            waiting = others["status"] in ("WAITING_USER", "PAUSED")
             raise BridgeError(
-                f"Goal {others['goal_id']} is running in this project. One goal at a time works on "
-                "the project's files; finish or cancel it first")
+                f"Goal {others['goal_id']} ({others['title']}) is still open in this project"
+                f"{', waiting for you' if waiting else ''}. One goal at a time works on "
+                "the project's files; stop it first (the Start execution page has a button for that)")
         open_phase = self.store.one(
             "SELECT goal_id,phase_id,status FROM goal_phase_runs WHERE project_id=? AND status IN "
             "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')", (project_id,))
@@ -288,9 +312,10 @@ class GoalRunHub(GoalVerifyMixin):
                 "only on the plan that run was approved under")
         # What the request or the specification says about the language decides the project's runtime
         # before anything is checked against it. Document-only goals run no code, so they leave it be.
-        runtime_auto = None
+        runtime_auto = test_auto = None
         if not all(skips_code_test(phase) for phase in plan["phases"]):
             runtime_auto = self.auto_configure_runtime(project_id, goal["requirement"], plan)
+            test_auto = self.auto_configure_test_command(project_id, goal["requirement"], plan)
         access, test_command = None, None
         for phase in plan["phases"]:
             try:
@@ -333,7 +358,8 @@ class GoalRunHub(GoalVerifyMixin):
                      "budget": budget, "test_command": list(test_command or []),
                      "project_authorization": access["authorization_id"],
                      "phases": [p["id"] for p in plan["phases"]], "base": base,
-                     **({"runtime_auto": runtime_auto} if runtime_auto and runtime_auto["status"] == "configured" else {})})
+                     **({"runtime_auto": runtime_auto} if runtime_auto and runtime_auto["status"] == "configured" else {}),
+                     **({"test_command_auto": test_auto} if test_auto and test_auto["status"] == "configured" else {})})
         except sqlite3.IntegrityError:
             winner = self.store.one(
                 "SELECT id FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
@@ -419,7 +445,7 @@ class GoalRunHub(GoalVerifyMixin):
                 return {**saved, **detail["pm"]}
         return saved
 
-    def switch_goal_run_tools(self, project_id, run_id, roles=None, pm=None, start=False):
+    def switch_goal_run_tools(self, project_id, run_id, roles=None, pm=None, start=False, redo_now=False):
         """Change which AI tool (ChatGPT, Codex or Claude Code, with a model and thinking level) runs some
         roles of a live goal run, from the open stage's next step onwards: a step that is already working
         finishes with the tool it was sent with, and `running_role` names it. A person's decision (console
@@ -452,8 +478,8 @@ class GoalRunHub(GoalVerifyMixin):
         open_phase = self._open_phase_run(project_id, run["goal_id"])
         # Roles take turns with hardly a gap, so a change made only between steps could not be made at all.
         working = self.store.one(
-            "SELECT role,role_ref FROM agent_executions WHERE project_id=? AND task_id=? AND adapter<>'interactive' "
-            "AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1",
+            "SELECT id,role,role_ref,options FROM agent_executions WHERE project_id=? AND task_id=? "
+            "AND adapter<>'interactive' AND status IN ('QUEUED','RUNNING') ORDER BY created DESC LIMIT 1",
             (project_id, open_phase["task_id"])) if open_phase else None
         switched = {}
         for key, value in roles.items():
@@ -510,8 +536,43 @@ class GoalRunHub(GoalVerifyMixin):
             self.wake_phase_run(open_phase["id"])
             self.wake_goal_run(run_id)
         self._remember_team_tools(project_id, switched)
+        # A step that is working keeps the tool it was sent with. Say so when the person changed that very role,
+        # and do it again with the new tool at once when they ask for that.
+        stale = False
+        if working:
+            key = working["role_ref"] or working["role"]
+            now_using = (json.loads(working["options"]).get("agent_settings") or {}).get("provider")
+            stale = key in tools and tools[key] != now_using
+        redone = self._redo_step_now(project_id, run_id, working["id"]) if redo_now and stale and not moved else None
         return {**self.get_goal_run(project_id, run_id),
-                "running_role": (working["role_ref"] or working["role"]) if working else None}
+                "running_role": (working["role_ref"] or working["role"]) if working else None,
+                "stale": stale and redone is None, "redone": redone}
+
+    def _redo_step_now(self, project_id, run_id, execution_id, patience=60):
+        """The person changed the tool of the step that is working and wants it now: that step is stopped (what it
+        already wrote stays in the files) and, once it has stopped, it is done again with the new tool, as if the
+        person had pressed "try again". It is closed as interrupted, which is not an attempt and does not end the
+        task as a person stopping it would. False when it did not stop in time: the stop then waits for that press."""
+        row = self.store.one("SELECT * FROM agent_executions WHERE id=?", (execution_id,))
+        if not row or row["status"] not in ("QUEUED", "RUNNING"):
+            return False
+        if stop_process(json.loads(row["options"]).get("child")) == "failed":
+            return False                                  # its AI tool still runs and could not be stopped
+        self.finish_execution(
+            execution_id, state="BLOCKED",
+            error="Interrupted worker: the person changed the tool and asked for this step to be done again now.")
+        self.notify_phase_runner(execution_id)
+        deadline = time.time() + patience
+        while time.time() < deadline:
+            step = self.store.one("SELECT status FROM agent_executions WHERE id=?", (execution_id,))
+            current = self._goal_run(run_id)
+            if current["status"] not in LIVE:
+                return False
+            if step["status"] not in ("QUEUED", "RUNNING") and current["status"] == "WAITING_USER":
+                self.resume_goal_run(project_id, run_id)
+                return True
+            time.sleep(0.5)
+        return False
 
     def _remember_team_tools(self, project_id, choices):
         """What the person chose for a role is also kept as the project's team setting, so later work
@@ -948,7 +1009,7 @@ class GoalRunHub(GoalVerifyMixin):
         else:
             code = "PHASE_NEEDS_PERSON"
             if reason in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
-                base.update(self._flagged_step(row))
+                base.update(self._shown_to_a_person(self._flagged_step(row)))
             elif reason == "PM_NEEDS_HUMAN":
                 base.update(self._pm_stop_facts(row))
             elif reason == "ATTEMPTS_EXHAUSTED":
@@ -1064,7 +1125,7 @@ class GoalRunHub(GoalVerifyMixin):
         said = self._flagged_step(phase)
         return {"tries": len(attempts), "failing_lines": failing, "objections": gate.get("findings") or [],
                 "said": said.get("said", ""), "next_action": said.get("next_action", ""),
-                "risks": said.get("risks", [])}
+                "risks": [item for item in said.get("risks", []) if not is_environment(str(item))]}
 
     def _changed_tests_card(self, run):
         """One short text for a stage whose tests changed after they failed, or None."""
@@ -1080,14 +1141,14 @@ class GoalRunHub(GoalVerifyMixin):
                  if (names := [item["path"] for item in files if item["change"] == kind])]
         return words["lead"] + words["join"].join(parts)
 
-    def _issues(self, runs, stopped=None, stop=None):
+    def _issues(self, runs, stopped=None, stop=None, accepting=False):
         """What a person may still have to deal with, most urgent first: what a reviewer could not settle on
         this machine ([env], never blocking), what can be fixed here and is not yet, either still being
         worked on or let through by the person, and for the stage that is stopped, what its last step says is
         missing and the failing test."""
         found = []
 
-        def add(phase_id, role, claim, severity, environment, state, evidence=None, rated=True):
+        def add(phase_id, role, claim, severity, environment, state, evidence=None, rated=True, kind=None):
             claim = redact(str(claim or "")).strip()[:600]
             if not claim or any(i["phase_id"] == phase_id and i["text"] == claim for i in found):
                 return
@@ -1095,7 +1156,9 @@ class GoalRunHub(GoalVerifyMixin):
                 "id": self._issue_id(phase_id, role, claim),
                 "phase_id": phase_id, "role": role, "environment": environment, "state": state,
                 "rated": rated, "urgency": SEVERITY_RANK.get(severity, 3), "text": claim,
-                "evidence": redact(str(evidence or ""))[:300]})
+                "evidence": redact(str(evidence or ""))[:300],
+                # what nobody has to fix: "env" (this computer), "host" (ccc-mcp does it), "note" (only a remark)
+                "kind": (kind or "env") if environment else (kind or "fix")})
 
         for run in runs:
             if run["status"] == "CANCELLED":
@@ -1111,7 +1174,7 @@ class GoalRunHub(GoalVerifyMixin):
                 detail = gate["detail"]
                 for item in detail.get("environment") or []:
                     add(run["phase_id"], key, item.get("claim"), item.get("severity"), True, "passed",
-                        item.get("evidence"))
+                        item.get("evidence"), kind=item.get("kind"))
                 if gate["verdict"] != "PASS":
                     state = "let_through" if gate["role"] in passed_over else "open"
                     for item in detail.get("blocking") or []:
@@ -1125,8 +1188,12 @@ class GoalRunHub(GoalVerifyMixin):
             if role and role not in {i["role"] for i in found if i["phase_id"] == stopped["phase_id"]}:
                 for risk in facts.get("risks") or []:
                     severity, claim, evidence = parse_findings([risk])[0]
+                    # The stage is done, tested and reviewed and only waits for the person: what its developer lists
+                    # as unfinished is something to look at before accepting, not something that holds the stage.
+                    heads_up = accepting and not is_environment(risk)
                     add(stopped["phase_id"], role, claim, severity, is_environment(risk),
-                        "passed" if is_environment(risk) else "open", evidence, rated=bool(severity))
+                        "passed" if heads_up or is_environment(risk) else "open", evidence, rated=bool(severity),
+                        kind="heads_up" if heads_up else finding_kind(risk))
             failing = (stop or {}).get("failing_lines") or []
             attempts = self._attempt_rows(stopped)
             # The same field carries a reviewer's words after a failed review; only a failed test is one.
@@ -1489,6 +1556,9 @@ class GoalRunHub(GoalVerifyMixin):
                                  "urgency": SEVERITY_RANK.get(severity or item.get("severity"), 3)},
                                 "review", history[-1]["created"])
         passed = {phase["phase_id"]: phase for phase in runs if phase["status"] == "PASSED"}
+        # A stage that is done, tested and reviewed and only waits for the person's acceptance has passed everything
+        # the program can check: a card of the person's own that was sent to it is settled as well.
+        awaiting = {phase["phase_id"]: phase for phase in runs if phase["status"] == "AWAITING_ACCEPTANCE"}
         for row in self.store.all(
                 "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_issues_sent' "
                 "ORDER BY seq", (project_id, goal_id)):
@@ -1499,6 +1569,8 @@ class GoalRunHub(GoalVerifyMixin):
                 where = item.get("target") if own else item["phase_id"]
                 if where in passed:
                     add(item, "sent", passed[where]["updated"], note=item.get("answer") or "")
+                elif own and where in awaiting:
+                    add(item, "sent", awaiting[where]["updated"], note=item.get("answer") or "")
                 elif own and run["status"] == "PASSED":
                     add(item, "sent", run["updated"], note=item.get("answer") or "")
         for item in self.deferred_issues():
@@ -1509,7 +1581,7 @@ class GoalRunHub(GoalVerifyMixin):
                     add(item, "task", item.get("solved_at"), solver=item["solver"])
         return sorted(found.values(), key=lambda item: item["at"] or "", reverse=True)[:100]
 
-    def solve_goal_issues(self, project_id, run_id, answers):
+    def solve_goal_issues(self, project_id, run_id, answers, note=""):
         """The person picked cards and said how each is to be dealt with: their own words, or "let the AI
         decide". A stopped stage is sent back with them; with no stage to send back, a revised plan is asked
         for, which the person approves. Console only."""
@@ -1518,7 +1590,9 @@ class GoalRunHub(GoalVerifyMixin):
             raise BridgeError("The run is not waiting; send these when it has stopped")
         view = self.get_goal_run(project_id, run_id)
         issues = {item["id"]: item for item in view["issues"]}
-        if (not isinstance(answers, list) or not answers or len(answers) > 30
+        # the person's own words about the stop, sent in the same press as the items they chose (or alone)
+        said = _note(note)
+        if (not isinstance(answers, list) or (not answers and not said) or len(answers) > 30
                 or any(not isinstance(a, dict) or a.get("id") not in issues
                        or a.get("mode") not in {"ai", "mine"} for a in answers)):
             raise BridgeError("Choose at least one of the listed items and how to deal with it")
@@ -1526,10 +1600,11 @@ class GoalRunHub(GoalVerifyMixin):
         if any(not text for text in words.values()):
             raise BridgeError("Write how to deal with each item you chose to answer yourself")
         head = "Deal with these items now. The person chose how:"
-        room = (NOTE_MAX - len(head) - sum(len(t) for t in words.values()) - 190 * len(answers)) // len(answers)
+        room = (NOTE_MAX - len(head) - len(said) - sum(len(t) for t in words.values()) - 190 * len(answers)) // max(len(answers), 1)
         if room < 40:
             raise BridgeError("Too much for one send: pick fewer items or write shorter answers")
-        lines = [head]
+        lines = [f"The person's answer:\n{said}"] if said else []
+        lines += [head] if answers else []
         for number, answer in enumerate(answers, 1):
             issue = issues[answer["id"]]
             claim = " ".join(issue["text"].split())
@@ -1597,6 +1672,12 @@ class GoalRunHub(GoalVerifyMixin):
                       if document or item["coverage"] != "host_test"][:6],
         }
 
+    @staticmethod
+    def _shown_to_a_person(facts):
+        """What the stop card lists as missing: not what nobody has to fix (ccc-mcp does it itself, only a remark,
+        this computer's limit). Those stay on the page as folded notes."""
+        return {**facts, "risks": [item for item in facts.get("risks") or [] if not is_environment(str(item))]}
+
     def _flagged_step(self, phase):
         """Which role stopped the phase with something to settle, and what it said: its summary, what is
         still missing or at risk, the next step it proposes, and what it did (all short and redacted), so
@@ -1625,7 +1706,8 @@ class GoalRunHub(GoalVerifyMixin):
         return {"unfinished": latest["role"] in BUILDER_ROLES and not asked, "times": times,
                 "auto": len(self._auto_continues(phase)),
                 "asked_role": latest["role_ref"] or latest["role"], "said": short(report.get("summary")),
-                "risks": items("risks"), "next_action": short(report.get("next_action")),
+                "risks": items("risks"),
+                "next_action": short(report.get("next_action")),
                 "done": items("findings")}
 
     def _fail_for_cancelled_phase(self, run, phase):
@@ -1831,8 +1913,12 @@ class GoalRunHub(GoalVerifyMixin):
                  "The host tests passed on the whole project. You are accepting the following yourself:"]
         lines += [f"- {c['id']}: {c['statement']} ({c['kind']})" for c in pending]
         lines += [f"- {p['code']}: {p['detail']}" for p in last["evidence"]["problems"]]
+        changed = self._changed_since_verification(run, last)
+        if changed is not None:
+            lines += ["", "Files were changed after that check" + (f": {', '.join(changed)}" if changed else "")
+                      + ". The tests ran on the earlier version; you may still accept."]
         return {"challenge": f"ACCEPT {run['goal_id']}", "description": "\n".join(lines),
-                "criteria": pending, "problems": last["evidence"]["problems"]}
+                "criteria": pending, "problems": last["evidence"]["problems"], "changed_since": changed}
 
     def _latest_acceptable(self, run):
         if run["status"] != "WAITING_USER" or run["reason"] not in (
@@ -1845,12 +1931,28 @@ class GoalRunHub(GoalVerifyMixin):
             raise BridgeError("There is no passing verification to accept")
         if (last["evidence"].get("ledger_count") != len(self._ledger(run["id"]))
                 or last["evidence"].get("plan_sha256") != run["plan_sha256"]):
-            raise BridgeError("The verification is out of date; resume the run to verify again")
-        root = Path(self.project(run["project_id"])["root"])
-        if tree_digest(root)["digest"] != last["evidence"]["tree"]["digest"]:
-            raise BridgeError(
-                "The files changed since the verification. Resume the run to verify them again")
+            raise StaleVerification("The verification is out of date; resume the run to verify again")
         return last
+
+    def _changed_since_verification(self, run, last):
+        """None when the files are as verified, else some names of those written since (possibly none to name, as for
+        a deleted file). Editing afterwards is the person's right: it is said before they accept, never a wall."""
+        root = Path(self.project(run["project_id"])["root"])
+        if tree_digest(root)["digest"] == last["evidence"]["tree"]["digest"]:
+            return None
+        return _changed_after(root, last["finished"])
+
+    def verify_again_instead_of_accepting(self, project_id, run_id, stale):
+        """The person pressed accept, but the stages or the plan changed since the verification, so what was verified
+        is not this goal's work any more: the whole project is tested again at once. (Files edited afterwards by hand
+        do not come here: the person is told and may still accept.) Console only."""
+        # A run waiting for acceptance is not one that "resume" applies to: it goes straight back to verifying.
+        self._set_goal_status(
+            run_id, "VERIFYING", expect=("WAITING_USER",), kind="goal_run_resumed", actor=self._goal_actor(),
+            detail={"was": "FINAL_ACCEPTANCE_NEEDED", "by": "the verification was out of date",
+                    "changed": stale.changed})
+        self.wake_goal_run(run_id)
+        return {"reverifying": True, "changed": stale.changed}
 
     def accept_goal_local(self, project_id, run_id):
         from .approval import confirm_local
@@ -1868,10 +1970,13 @@ class GoalRunHub(GoalVerifyMixin):
     def _accept_goal(self, project_id, run_id, identity):
         run = self._owned(project_id, run_id)
         last = self._latest_acceptable(run)
+        changed = self._changed_since_verification(run, last)
         self._set_goal_status(
             run_id, "PASSED", expect=("WAITING_USER",), reason="PASSED_WITH_ACCEPTANCE", actor=identity,
             kind="goal_run_passed",
             detail={"accepted_by": identity, "verification": last["id"],
+                    # honest history: the person accepted although these were edited after the tests ran
+                    **({"changed_after_verification": changed} if changed is not None else {}),
                     "acceptance": self.acceptance_matrix(last, identity),
                     "criteria": [c["id"] for c in last["evidence"]["criteria"]
                                  if c["coverage"] != "host_test"],
@@ -2161,7 +2266,7 @@ class GoalRunHub(GoalVerifyMixin):
                 and self._phase_stop_reason(paused_phase) in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED")):
             # Runs stopped before the page learned to name the role: say who flagged what, now.
             summary["detail"] = {**summary["detail"], "phase_reason": self._phase_stop_reason(paused_phase),
-                                 **self._flagged_step(paused_phase)}
+                                 **self._shown_to_a_person(self._flagged_step(paused_phase))}
         if (row["status"] == "WAITING_USER" and paused_phase
                 and paused_phase["reason"] in TOOL_STOPS):
             # An AI tool did not run: say which stop this is and what the tool itself reported.
@@ -2215,10 +2320,12 @@ class GoalRunHub(GoalVerifyMixin):
         accepted = self.accepted_issues(project_id, row["goal_id"])
         claims = {code: item["text"] for code, item in accepted.items()}
         summary["issues"] = [
-            item for item in self._issues(runs, paused_phase if row["status"] == "WAITING_USER" else None, stop)
+            item for item in self._issues(
+                runs, paused_phase if row["status"] == "WAITING_USER" else None, stop,
+                accepting=row["status"] == "WAITING_USER" and row["reason"] == "PHASE_AWAITING_ACCEPTANCE")
             if item["id"] not in accepted and not is_accepted(item["text"], claims)]
         summary["accepted"] = list(accepted.values())
-        done = {r["phase_id"] for r in runs if r["status"] == "PASSED"}
+        done = {r["phase_id"] for r in runs if r["status"] in ("PASSED", "AWAITING_ACCEPTANCE")}
         for card in self.own_issues(project_id, row["goal_id"]).values():
             sent = card.pop("sent")
             if card["id"] in accepted or (sent and (sent.get("target") in done or row["status"] == "PASSED")):
@@ -2230,6 +2337,7 @@ class GoalRunHub(GoalVerifyMixin):
         if row["status"] not in TERMINAL:
             summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done)
         summary["issues"].sort(key=lambda item: (-item["urgency"], item["environment"]))
+        self.attach_translations(project_id, summary)         # cards written in another language than the project's
         if (row["status"] == "WAITING_USER" and paused_phase
                 and summary["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED"):
             latest = self.store.one(
@@ -2240,7 +2348,8 @@ class GoalRunHub(GoalVerifyMixin):
             # What the developer says it did: without it a stop after a card was sent looks like nothing happened.
             report = saved.get("report") or {}
             summary["detail"] = {**summary["detail"], "said": redact(str(report.get("summary") or ""))[:600],
-                                 "left": [redact(str(item))[:300] for item in (report.get("risks") or [])[:5]],
+                                 "left": [redact(str(item))[:300] for item in (report.get("risks") or [])
+                                          if not is_environment(str(item))][:5],
                                  "removed": [
                 f"{redact(str(path))[:200]}: {redact(str(text))[:200]}" for path, texts in gone.items()
                 for text in texts][:30]}
@@ -2252,7 +2361,8 @@ class GoalRunHub(GoalVerifyMixin):
                 (project_id, row["goal_id"], paused_phase["updated"], row["id"])))}
         summary["resolved"] = self._resolved(row, runs, {item["id"] for item in summary["issues"]} | set(accepted))
         way, why = self._defer_way(row, paused_phase)
-        count = sum(1 for item in summary["issues"] if paused_phase and item["phase_id"] == paused_phase["phase_id"])
+        count = sum(1 for item in summary["issues"]
+                    if paused_phase and item["phase_id"] == paused_phase["phase_id"] and not item["environment"])
         summary["can_defer"] = {"ok": bool(way and count), "count": count, "reason": why}
         found = self._skippable_test(row, paused_phase)
         summary["can_skip_test"] = {"lines": found[1]} if found else None

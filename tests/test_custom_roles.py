@@ -198,7 +198,7 @@ def test_instruction_limits_and_secrets(bridge):
     with pytest.raises(BridgeError, match="at most"):
         make_role(bridge, prompt={"mode": "freeform", "freeform": "x" * 16001})
     with pytest.raises(BridgeError):
-        make_role(bridge, prompt={"mode": "freeform", "freeform": "password = hunter2hunter2"})
+        make_role(bridge, prompt={"mode": "freeform", "freeform": "key sk-abcdefghijklmnopqrstuvwxyz123456"})
     with pytest.raises(BridgeError):
         make_role(bridge, prompt={"mode": "freeform", "freeform": "line‮evil"})
     with pytest.raises(BridgeError):

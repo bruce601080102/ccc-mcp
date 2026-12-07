@@ -43,6 +43,20 @@ class FakeAgentAdapter(BaseAgentAdapter):
             return scripted_goal_plan(self.scenario, package)
         if report_schema == "goal_repair":
             return scripted_goal_repair(self.scenario, package)
+        if report_schema == "translation_note":
+            return {"texts": [f"[translated] {text}" for text in package["content"]["texts"]]}
+        if report_schema == "environment_fix":
+            # What a careful reader would do: use an installed copy when there is one, otherwise ask for the install.
+            offered = package["content"].get("candidates") or {}
+            language = next((name for name, items in offered.items() if items), None)
+            if language is not None:
+                return {"cause": "environment", "explanation": "The tests ran with the wrong program.",
+                        "fix": "set_runtime", "language": language, "executable": offered[language][0]["executable"]}
+            wanted = next(iter(offered), None)
+            if wanted and package["content"].get("can_install"):
+                return {"cause": "environment", "explanation": "The program the tests need is not installed.",
+                        "fix": "install", "language": wanted, "install_command": ["brew", "install", wanted]}
+            return {"cause": "unknown", "explanation": "Nothing to choose from.", "fix": "none"}
         if report_schema == "plain_note":
             return {"summary": "Plain: something is not finished yet.", "items": [
                 {"level": "no_action", "title": "Cannot be done here", "effect": "Nothing changes.", "action": "None."},

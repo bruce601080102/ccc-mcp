@@ -57,6 +57,7 @@ from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
+from .environment_doctor import EnvironmentDoctorMixin
 from .flows import BUILDER_ROLES, GATE_ROLES, SKIPPED_TEST_NOTE, goal_blocker, is_document_flow
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
 from .goal_repair import TEST_RULE, coverage
@@ -197,7 +198,7 @@ def phase_requirement(goal, phase, handoff=None):
     return text
 
 
-class PhaseHub(PhaseRepairMixin):
+class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
     # Which adapter phase runs use when the caller does not say. Tests and demos set "fake".
     phase_adapter_default = "real"
 
@@ -272,7 +273,10 @@ class PhaseHub(PhaseRepairMixin):
                 "(another operating system or machine, a company network or service, an account, a permission, a "
                 "tool that cannot be installed), write it as `[severity] [env] <claim> | evidence: ...`, the "
                 "severity saying how urgent it is. It never blocks, so do not set needs_revision for it; the person "
-                "is shown it. Whatever can be fixed here is not [env].")
+                "is shown it. Whatever can be fixed here is not [env]. Two more tags mean nobody has anything to fix: "
+                "`[host]` for what ccc-mcp itself does after your step (it installs the project's packages and runs "
+                "the tests, so never report that you could not install or run them as a problem) and `[note]` for a "
+                "remark or a limit of a check that changes nothing in the project.")
         if accepted := self.accepted_claims(project_id, task_id):
             parts.append(
                 "The person has ACCEPTED the items below for this goal. They are settled: spend no work on them, "
@@ -283,7 +287,9 @@ class PhaseHub(PhaseRepairMixin):
         # What a person reads as cards beside the stage.
         parts.append(
             "Write each item of risks as `[blocker|major|minor] <what is missing or unverified>`, the tag saying how "
-            "urgent it is, and add `[env]` right after it when it cannot be fixed or checked from this machine.")
+            "urgent it is, and add `[env]` right after it when it cannot be fixed or checked from this machine. "
+            "Do not list what ccc-mcp does after your step (installing packages, running tests) or a plain remark "
+            "that changes nothing as a risk of its own; if you must mention it, tag it `[host]` or `[note]`.")
         # The person reading those cards may not be a programmer.
         parts.append(
             "A person who may not be a programmer reads your summary, next_action, risks and findings. Write them in "
@@ -748,9 +754,9 @@ class PhaseHub(PhaseRepairMixin):
         asks_for_test = any(item["verify"]["kind"] == "host_test" for item in phase["acceptance"])
         if not test_command and (asks_for_test or not is_document_flow(flow)):
             raise BridgeError(
-                "Configure the project's test command first (`ccc-mcp config test-command`). A phase "
-                "is accepted only on a test command the operator chose, never on one picked "
-                "automatically or proposed by a model"
+                "ccc-mcp could not tell how to test this project (no go.mod, package.json, pyproject.toml "
+                "or similar yet, and the goal names no language). Set the test command once "
+                "(`ccc-mcp config test-command`); a phase is accepted only on a command a person can see"
             )
         if adapter == "real":
             if not allow_chatgpt:

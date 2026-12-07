@@ -123,3 +123,55 @@ def test_lost_python_comments_are_never_accepted_that_way(bridge):
     with pytest.raises(Exception, match="put them back"):
         bridge.accept_unchecked_comments("demo", task)
     assert bridge.task("demo", task)["state"] == "BLOCKED"
+
+
+def test_the_test_command_is_filled_in_from_the_project_files_so_nobody_has_to_know_it(bridge):
+    from pathlib import Path
+    root = Path(bridge.project("demo")["root"])
+    bridge.configure_test_command("demo", None)
+    assert bridge.pick_test_command("demo", "") is None                     # nothing to go on yet: undecided, no guess
+    assert bridge.auto_configure_test_command("demo", "")["status"] == "undecided"
+
+    (root / "package.json").write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}', encoding="utf-8")
+    assert bridge.pick_test_command("demo", "") is None                     # npm's empty placeholder is not a test
+    (root / "package.json").write_text('{"scripts": {"test": "vitest run"}}', encoding="utf-8")
+    done = bridge.auto_configure_test_command("demo", "")
+    assert done["status"] == "configured" and done["command"] == ["npm", "test"]
+    assert bridge.get_project_settings("demo")["test_command"] == ["npm", "test"]
+
+    # a person's own choice is never replaced
+    bridge.configure_test_command("demo", ["make", "check"])
+    assert bridge.auto_configure_test_command("demo", "請用 Go 開發")["status"] == "unchanged"
+    assert bridge.get_project_settings("demo")["test_command"] == ["make", "check"]
+
+
+def test_a_new_empty_project_gets_its_test_command_from_the_language_the_goal_asks_for(bridge):
+    bridge.configure_test_command("demo", None)
+    picked = bridge.pick_test_command("demo", "請用 Python 語言開發一個筆記 API")
+    assert picked[0] == "python" and picked[1] == ["python", "-m", "pytest"]
+    assert bridge.auto_configure_test_command("demo", "written in Rust")["command"] == ["cargo", "test"]
+
+
+def test_a_go_project_is_tested_with_a_go_that_is_new_enough_even_when_the_goal_talks_about_python(bridge, monkeypatch):
+    """Seen: a Go repository whose goal said "FastAPI skills" was set to Python, so `go test` ran with the first Go on the
+    PATH, version 1.16, and failed on files that need 1.18 or newer."""
+    from pathlib import Path
+    root = Path(bridge.project("demo")["root"])
+    (root / "go.mod").write_text("module demo\n\ngo 1.20\n", encoding="utf-8")
+    bridge.configure_test_command("demo", ["go", "test", "./..."])
+    bridge.configure_runtime("demo", {"language": "python", "version": "3.14", "executable": __import__("sys").executable})
+    found = [{"executable": "/usr/local/go/bin/go", "version": "1.16.1", "short_version": "1", "source": "PATH", "label": "PATH"},
+             {"executable": "/opt/homebrew/bin/go", "version": "1.27.4", "short_version": "1", "source": "PATH", "label": "PATH"}]
+    monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: found if language == "go" else [])
+
+    done = bridge.auto_configure_runtime("demo", "調整 da4-fastapi-skills，用 Python 範本產生 FastAPI 專案")
+
+    assert done["status"] == "configured" and done["language"] == "go" and done["evidence"] == "the project's test command"
+    assert bridge.get_project_settings("demo")["runtime"]["executable"] == "/opt/homebrew/bin/go"
+
+    # only an older Go installed: say so plainly and change nothing
+    bridge.configure_runtime("demo", {"language": "python", "version": "3.14", "executable": __import__("sys").executable})
+    monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: found[:1])
+    old = bridge.auto_configure_runtime("demo", "請用 Python 開發")
+    assert old["status"] == "not_found" and "go.mod asks for Go 1.20 or newer" in old["reason"]
+    assert bridge.get_project_settings("demo")["runtime"]["language"] == "python"

@@ -414,6 +414,11 @@ class PhaseRepairMixin:
         current = attempts[-1] if attempts else None
         if current and not open_attempt:
             observation = {**current["evidence"], **{k: v for k, v in observation.items() if v}}
+        # A test that failed because of the computer (a wrong or too old program) is put right and run again here,
+        # before anybody is asked and before a writer is sent to "fix" code that is not wrong.
+        healed = self._heal_test_environment(run, escalation, failure)
+        if healed is not None:
+            return healed
         if kind in NOT_A_CODE_PROBLEM:
             self._stop_for_person(run_id, NOT_A_CODE_PROBLEM[kind], {"failure": kind})
             return {"status": "NEEDS_HUMAN", "acted": kind}

@@ -33,7 +33,8 @@ def test_direct_edit_requires_allowlist_and_exact_local_approval(bridge, human):
     bridge.configure_write_file("demo", "readme.md")
     edit = bridge.propose_workspace_edit("demo", "readme.md", content, sha)
     assert edit["status"] == "PENDING"
-    assert edit["comment_check"]["requires_human_review"] == ["readme.md"]
+    # a Markdown file with no comment lost has nothing a person has to look at
+    assert edit["comment_check"]["requires_human_review"] == []
     assert "--project demo workspace approve " + edit["id"] in edit["approval_command"]
     assert file.read_bytes() == b"original\r\n"
     with pytest.raises(PermissionDenied):

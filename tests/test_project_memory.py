@@ -68,3 +68,14 @@ def test_what_each_task_saved_is_listed_and_read_in_plain_parts(bridge, human):
     for name in ("../CONTEXT.md", "executions/x.md", "nothing.md"):
         with pytest.raises(BridgeError):
             bridge.shared_document("demo", name, "TASK-0001")
+
+
+def test_a_new_project_writes_in_the_language_the_console_is_used_in(bridge, tmp_path):
+    assert bridge.console_language() == "zh-TW"
+    bridge.set_console_language("en")
+    created = bridge.create_project("english-demo")
+    assert bridge.get_project_settings(created["id"])["language"] == "en"
+    kept = bridge.create_project("pinned-demo", language="zh-TW")         # said outright: not changed
+    assert bridge.get_project_settings(kept["id"])["language"] == "zh-TW"
+    with pytest.raises(BridgeError):
+        bridge.set_console_language("fr")

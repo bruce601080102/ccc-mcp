@@ -2139,3 +2139,42 @@ a.tab { text-decoration: none; }
 .memory-documents { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .memory-document-body { max-height: 60vh; overflow: auto; }
 .memory-document-body h3 { margin: 16px 0 0; font-size: 14px; }
+.language-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 24px 0; font-size: 13px; }
+.language-notice span { flex: 1 1 280px; }
+.secret-overlay { z-index: 3000; }
+.secret-found { margin: 8px 0 12px; padding-left: 18px; }
+.secret-found li { margin: 6px 0; overflow-wrap: anywhere; }
+.secret-found code { display: block; margin-top: 3px; font-size: 12.5px; white-space: pre-wrap; }
+.goal-send-steps { margin: 10px 0 0; padding-left: 20px; font-size: 13px; }
+.goal-send-steps li { margin: 4px 0; }
+
+/* Urgency as a lamp that goes from orange to red, and where the run is */
+.goal-lamp { --lamp: #e0a100; display: inline-flex; align-items: center; gap: 3px; font-weight: 650; color: var(--lamp); }
+.goal-lamp i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--lamp); background: transparent; display: inline-block; }
+.goal-lamp i.on { background: var(--lamp); box-shadow: 0 0 6px color-mix(in srgb, var(--lamp) 70%, transparent); }
+.goal-lamp b { margin-left: 4px; font-weight: 650; }
+.goal-lamp[data-lamp="1"] { --lamp: #d99a00; }
+.goal-lamp[data-lamp="2"] { --lamp: #ee7d00; }
+.goal-lamp[data-lamp="3"] { --lamp: #e0460f; }
+.goal-lamp[data-lamp="4"] { --lamp: #c4242a; }
+.goal-lamp.is-none { color: var(--muted); font-weight: 500; }
+:root[data-theme="dark"] .goal-lamp[data-lamp="1"] { --lamp: #f2bd3d; }
+:root[data-theme="dark"] .goal-lamp[data-lamp="2"] { --lamp: #ff9a3c; }
+:root[data-theme="dark"] .goal-lamp[data-lamp="3"] { --lamp: #ff6a3d; }
+:root[data-theme="dark"] .goal-lamp[data-lamp="4"] { --lamp: #ff7a7a; }
+.goal-issue.lamp-1 { --issue: #d99a00; }
+.goal-issue.lamp-2 { --issue: #ee7d00; }
+.goal-issue.lamp-3 { --issue: #e0460f; }
+.goal-issue.lamp-4 { --issue: #c4242a; }
+.goal-progress { margin: 4px 0 12px; }
+.goal-progress-bar { display: flex; gap: 4px; margin: 0 0 6px; padding: 0; list-style: none; }
+.goal-progress-bar li { flex: 1 1 0; height: 8px; border-radius: 4px; background: var(--control); }
+.goal-progress-bar li.is-done { background: var(--positive); }
+.goal-progress-bar li.is-now { background: var(--accent); }
+.goal-progress-text { margin: 0; }
+.goal-progress-text .muted { margin-left: 8px; }
+.goal-progress-tries { margin: 2px 0 0; font-size: var(--fs-small); }
+.goal-fyi { margin: 10px 0; font-size: var(--fs-small); }
+.goal-fyi summary { cursor: pointer; color: var(--muted); }
+.goal-fyi ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+.goal-fyi li span.muted { display: block; font-weight: 650; }

@@ -15,3 +15,18 @@ class PlainItem(StrictModel):
 class PlainNote(StrictModel):
     summary: str
     items: list[PlainItem]
+
+
+class TranslationNote(StrictModel):
+    texts: list[str]
+
+
+class EnvironmentFix(StrictModel):
+    """What a test that failed to run says about the computer it ran on, and the one change that would let it run."""
+
+    cause: Literal["environment", "code", "unknown"]
+    explanation: str
+    fix: Literal["set_runtime", "install", "none"]
+    language: str | None = None
+    executable: str | None = None
+    install_command: list[str] | None = None

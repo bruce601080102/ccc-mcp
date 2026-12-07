@@ -76,3 +76,4 @@ def test_a_task_that_changed_nothing_or_has_no_record_is_tested(writing_task, mo
 def test_the_projects_own_extra_that_brings_pytest_is_installed(tmp_path, extras, expected):
     (tmp_path / "pyproject.toml").write_text(f"[project.optional-dependencies]\n{extras}\n", encoding="utf-8")
     assert _test_extra(tmp_path) == expected
+

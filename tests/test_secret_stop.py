@@ -90,3 +90,67 @@ def test_no_mcp_tool_can_let_anything_through(bridge):
 
     names = [tool.name for tool in asyncio.run(create_server(bridge.home).list_tools())]
     assert not any("credential" in name or "allow" in name for name in names), names
+
+
+def test_a_step_stopped_by_the_secret_check_is_given_back_to_its_ai_once_and_nobody_is_asked(bridge, human, monkeypatch):
+    """The person is not made to read lines and explain: the AI is told which lines and rewrites them."""
+    from conftest import approve, dispatch
+
+    from ccc_mcp.adapters.agents import FakeAgentAdapter
+    from ccc_mcp.worker import run_execution
+
+    bridge.create_task("demo", "look around")
+    approve(bridge)
+    asked = []
+    real = FakeAgentAdapter.run
+
+    def leaks_the_first_time(self, package, instruction, cwd, timeout, cancelled):
+        asked.append(instruction)
+        report = real(self, package, instruction, cwd, timeout, cancelled)
+        if len(asked) == 1:
+            report = {**report, "summary": "Set the key: api_key = sk-abcdefghijklmnopqrstuvwxyz123456"}
+        return report
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", leaks_the_first_time)
+    spawned = []
+    monkeypatch.setattr(bridge, "spawn_worker", lambda execution_id: spawned.append(execution_id))
+    execution = dispatch(bridge, "SA")["execution_id"]
+    spawned.clear()
+
+    run_execution(bridge, execution)
+
+    row = bridge.store.one("SELECT status,instruction,options FROM agent_executions WHERE id=?", (execution,))
+    assert row["status"] == "QUEUED" and spawned == [execution], "given back, not failed"
+    assert "Optimize and fix it now" in row["instruction"] and "sk-abcdefghij" not in row["instruction"]
+    assert '"secret_autofix":1' in row["options"].replace(" ", "")
+
+    run_execution(bridge, execution)                          # the worker that was started again
+    assert bridge.store.one("SELECT status FROM agent_executions WHERE id=?", (execution,))["status"] == "SUCCEEDED"
+    assert len(asked) == 2 and "Optimize and fix it now" in asked[1] and "Optimize and fix it now" not in asked[0]
+
+
+def test_when_the_ai_leaks_again_after_being_told_the_usual_stop_applies(bridge, human, monkeypatch):
+    from conftest import approve, dispatch
+
+    from ccc_mcp.adapters.agents import FakeAgentAdapter
+    from ccc_mcp.worker import run_execution
+
+    bridge.create_task("demo", "look around")
+    approve(bridge)
+    real = FakeAgentAdapter.run
+
+    def always_leaks(self, package, instruction, cwd, timeout, cancelled):
+        report = real(self, package, instruction, cwd, timeout, cancelled)
+        return {**report, "summary": "api_key = sk-abcdefghijklmnopqrstuvwxyz123456"}
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", always_leaks)
+    spawned = []
+    monkeypatch.setattr(bridge, "spawn_worker", lambda execution_id: spawned.append(execution_id))
+    execution = dispatch(bridge, "SA")["execution_id"]
+    spawned.clear()
+
+    run_execution(bridge, execution)
+    run_execution(bridge, execution)
+
+    row = bridge.store.one("SELECT status,error FROM agent_executions WHERE id=?", (execution,))
+    assert row["status"] == "FAILED" and "Possible secret" in row["error"] and spawned == [execution], "tried once only"

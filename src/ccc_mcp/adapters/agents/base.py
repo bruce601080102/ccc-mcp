@@ -18,7 +18,7 @@ from ...core.models import (
     ClarificationResponse,
     strict_json_schema,
 )
-from ...core.plain_model import PlainNote
+from ...core.plain_model import EnvironmentFix, PlainNote, TranslationNote
 from ...infra.errors import AgentCancelled, AgentProcessError, AgentTimeout, BridgeError
 from ...infra.security import canonical, redact
 from ...infra.telemetry import (
@@ -311,6 +311,12 @@ def meeting_mode_policy(report_schema, language):
 
 def delivery_pm_policy(report_schema, language):
     """Tells a native CLI that a goal_plan run is a planning answer, not a delivery report."""
+    if report_schema == "translation_note":
+        return ("This is only a translation of short texts, not an AgentReport. Return only texts; read no file and "
+                "change nothing.\n\n")
+    if report_schema == "environment_fix":
+        return ("This is only a reading of a failed test run, not an AgentReport. Return only the requested fields; "
+                "read no file, run nothing and change nothing.\n\n")
     if report_schema == "plain_note":
         return ("This is only a rewording of a report into plain words, not an AgentReport. Return only summary and "
                 "items; read no file and change nothing.\n\n")
@@ -377,6 +383,10 @@ REPORT_MODELS = {
     "goal_repair": DeliveryPMRepair,
     # A stopped stage said again in plain words (core/plain.py); read-only like every other.
     "plain_note": PlainNote,
+    # Texts a person cannot read in the language they use said again in it (core/plain.py); read-only too.
+    "translation_note": TranslationNote,
+    # A failed test run read for what is wrong with the computer, not the code (core/test_doctor.py); read-only too.
+    "environment_fix": EnvironmentFix,
 }
 
 

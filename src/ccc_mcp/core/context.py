@@ -597,7 +597,8 @@ class ContextHub:
                 "authorization_preserved": self.get_project_access(project_id)["mode"],
             }
 
-    def register_project(self, path, project_id=None, purpose=None, language="zh-TW"):
+    def register_project(self, path, project_id=None, purpose=None, language=None):
+        language = language or self.console_language()
         if language not in {"zh-TW", "ch", "en"}:
             raise BridgeError("Language must be zh-TW, ch or en")
         purpose = (

@@ -406,12 +406,43 @@ _EVIDENCE = re.compile(r"evidence\s*[:：]\s*(\S.{6,})", re.IGNORECASE | re.DOTA
 
 
 # A finding tagged [env] cannot be fixed or checked from here (another system, network, account or tool):
-# it never holds the work, and the person is shown how urgent it is.
-_ENV_TAG = re.compile(r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(?:env|environment)\]\s*", re.IGNORECASE)
+# it never holds the work, and the person is shown how urgent it is. Two more tags say that nothing is left for
+# anybody to fix: [host] is what ccc-mcp itself does (installing packages, running the tests) and [note] is
+# a remark or a limit of a check, with nothing to change. None of the three is a card to solve.
+_ENV_TAG = re.compile(
+    r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(env|environment|host|note)\]\s*", re.IGNORECASE)
+
+# The same, said without the tag. A step often cannot run the tests or install the packages itself (its own
+# policy or sandbox) and says so as a problem; ccc-mcp runs the tests and installs the packages itself, so it is not.
+_HANDLED_BY_HOST = tuple(re.compile(pattern, re.IGNORECASE | re.DOTALL) for pattern in (
+    r"\b(?:operator|role|sandbox)\b.{0,40}\bpolic(?:y|ies)\b.{0,60}\b(?:prohibit|forbid|not allow|disallow)",
+    r"\bhost\s+(?:can|will|should|runs?)\s+(?:run|install|execute|verif|the)",
+    r"\b(?:dependenc\w+|packages?|requirements?)\b.{0,80}\b(?:could not|cannot|can't|unable to|were not|was not|not been)\b.{0,20}\binstall",
+    r"\b(?:tests?|test suite|suite)\b.{0,60}\b(?:were|was|have|has|is|are)?\s*not\s+(?:been\s+)?(?:executed|run)\b",
+))
+_JUST_A_NOTE = tuple(re.compile(pattern, re.IGNORECASE | re.DOTALL) for pattern in (
+    r"\b(?:cannot|can't|can not)\s+(?:prove|guarantee)\b.{0,60}\b(?:random|secure|safe|strong)",
+))
+
+
+def finding_kind(text):
+    """"env", "host" or "note" for a finding nobody has to fix, else None."""
+    text = text or ""
+    tag = _ENV_TAG.match(text)
+    word = tag.group(2).lower() if tag else None
+    if word in ("host", "note"):
+        return word
+    bare = _ENV_TAG.sub(r"\1", text)
+    # even a finding tagged [env] is not one of this computer's when it says ccc-mcp does the thing itself
+    if any(pattern.search(bare) for pattern in _HANDLED_BY_HOST):
+        return "host"
+    if any(pattern.search(bare) for pattern in _JUST_A_NOTE):
+        return "note"
+    return "env" if tag else None
 
 
 def is_environment(text):
-    return bool(_ENV_TAG.match(text or ""))
+    return finding_kind(text) is not None
 
 
 # "[accepted <code>]": the person said they accept that item. Only a code they really accepted counts.
@@ -431,8 +462,9 @@ def is_accepted(text, accepted):
 
 def environment_items(findings):
     return [
-        {"severity": severity or "major", "claim": claim, "evidence": evidence}
-        for severity, claim, evidence in parse_findings([t for t in findings or [] if is_environment(t)])
+        {"severity": severity or "major", "claim": claim, "evidence": evidence, "kind": finding_kind(text)}
+        for text, (severity, claim, evidence) in (
+            (t, parse_findings([t])[0]) for t in findings or [] if is_environment(t))
     ]
 
 

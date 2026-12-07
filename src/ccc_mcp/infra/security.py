@@ -1,3 +1,4 @@
+import contextvars
 import hashlib
 import io
 import json
@@ -85,10 +86,36 @@ def redact(text: str) -> str:
     )
 
 
+def secret_message(findings) -> str:
+    """Why text was refused: what it looked like and the line it was in, its matched part hidden."""
+    first = findings[0]
+    where = f" Found in: \u201c{first['preview']}\u201d." if first.get("preview") else ""
+    return (f"Possible secret detected: it looks like a {first['rule']}.{where} "
+            "Remove or change it, or send it anyway if it is not a real secret.")
+
+
+class SecretWarning(BridgeError):
+    """Text that looks like it holds a secret. In the console the person is told where and may send it anyway; text
+    that arrives any other way (from an AI through MCP, say) has nobody to ask and is refused."""
+
+    def __init__(self, findings):
+        super().__init__(secret_message(findings))
+        # what a page shows: the kind and the line, nothing that was matched
+        self.found = [{"rule": item["rule"], "text": item.get("preview", "")} for item in findings[:3]]
+
+
+# Set for one console request whose person said "send it anyway" after the warning: that text is theirs to decide on.
+SECRET_CONFIRMED = contextvars.ContextVar("secret_confirmed", default=False)
+
+
 def reject_secrets(value) -> None:
-    serialized = canonical(value)
-    if redact(serialized) != serialized:
-        raise BridgeError("Possible secret detected; remove credentials before saving")
+    """Text that holds what looks like a real credential (a private key, an sk- or ghp_ key, a long Bearer token, a
+    password written out with a long value). A word such as "bearer sessions" or "token: JWT" is only a word."""
+    if SECRET_CONFIRMED.get():
+        return
+    findings = credential_findings(value)
+    if findings:
+        raise SecretWarning(findings)
 
 
 # Output written by an AI role or produced by its edits is mostly source code and prose, where a
@@ -153,8 +180,11 @@ def credential_findings(value, allowed=frozenset()):
             hidden = text
             for other in _CREDENTIAL_PATTERNS:
                 hidden = other.sub("«…»", hidden)
+            # what a person reads: the line without the braces and quotes of the JSON it was found in
+            shown = re.sub(r'^[\[{]*"?[\w-]+"?\s*:\s*"?(?=.)', "", hidden) if re.match(r'^[\[{]+"', hidden) else hidden
+            shown = re.sub(r'["\\\]},\s]+$', "", shown)
             found[mark] = {"rule": rule, "fingerprint": mark, "file": file.strip()[:300],
-                           "preview": redact(hidden)[:160], "allowable": not real_key}
+                           "preview": redact(shown)[:160], "allowable": not real_key}
             if len(found) >= 40:
                 return list(found.values())
     return list(found.values())
@@ -206,6 +236,47 @@ def go_comments(data: bytes) -> Counter:
     return found
 
 
+# Files that have no way to write a comment: nothing in them can be lost.
+_NO_COMMENTS = {".json", ".csv", ".lock", ".svg_", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp"}
+# Comment styles of the other formats, by file name or ending. A line is a comment from the marker to its end.
+_HASH = {".gitignore", ".dockerignore", ".gitattributes", ".editorconfig", "makefile", "dockerfile", ".env.example"}
+_HASH_ENDINGS = {".yml", ".yaml", ".toml", ".cfg", ".ini", ".conf", ".sh", ".bash", ".zsh", ".rb", ".txt", ".env"}
+_SLASH_ENDINGS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".rs",
+                  ".swift", ".kt", ".css", ".scss"}
+_HTML_ENDINGS = {".md", ".markdown", ".html", ".htm", ".xml", ".svg"}
+_DASH_ENDINGS = {".sql"}
+_HASH_LINE = re.compile(r"(?:^|(?<=\s))#(?!!)(.*)$", re.MULTILINE)
+_SLASH_PARTS = re.compile(r"(?<![:\w])//([^\n]*)|/\*(.*?)\*/", re.DOTALL)
+_HTML_BLOCK = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_DASH_LINE = re.compile(r"(?:^|(?<=\s))--(.*)$", re.MULTILINE)
+
+
+def other_comments(path: str, data: bytes):
+    """The text of each comment in a file of another format, laid out as `go_comments` does, or None when this
+    format's comments are not known (a person has to look). ValueError for a file that cannot be read as text."""
+    name, suffix = Path(path).name.lower(), Path(path).suffix.lower()
+    if suffix in _NO_COMMENTS:
+        return Counter()
+    if name in _HASH or suffix in _HASH_ENDINGS:
+        pattern = _HASH_LINE
+    elif suffix in _SLASH_ENDINGS:
+        pattern = _SLASH_PARTS
+    elif suffix in _HTML_ENDINGS:
+        pattern = _HTML_BLOCK
+    elif suffix in _DASH_ENDINGS:
+        pattern = _DASH_LINE
+    else:
+        return None
+    text = data.decode("utf-8")
+    found = Counter()
+    for match in pattern.finditer(text):
+        for line in "".join(part or "" for part in match.groups()).split("\n"):
+            said = " ".join(line.strip().lstrip("*").split())
+            if said:
+                found[said] += 1
+    return found
+
+
 def change_mark(before: dict[str, bytes], after: dict[str, bytes], path: str) -> str:
     """One exact change to one file: what it was in the original commit and what it is now."""
     return ":".join(
@@ -226,7 +297,9 @@ def without_accepted(check: dict, before, after, accepted) -> dict:
 def comment_check(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
     """Comments must survive a change. Python is checked exactly and a lost comment is a violation. Go is
     checked too: nothing to look at when every comment is still there, and a person looks (and is told what
-    is gone) when one is not. Other changed languages always need a person."""
+    is gone) when one is not. The same goes for the formats whose comment style is known (shell, YAML, TOML,
+    .gitignore, JavaScript, Markdown ...); a format with no comments (JSON) has nothing to lose. Any other
+    changed file needs a person."""
     violations, uncertain, removed = [], [], {}
     for path, old in before.items():
         new = after.get(path, b"")
@@ -243,7 +316,19 @@ def comment_check(before: dict[str, bytes], after: dict[str, bytes]) -> dict:
                 removed[path] = [redact(text)[:200] for text in list(lost)[:10]]
             continue
         if Path(path).suffix != ".py":
-            uncertain.append(path)
+            # Another format: when its comment style is known every comment still there is nothing to look at,
+            # as for Go; a file whose comments cannot be read this way is left to a person.
+            try:
+                lost = other_comments(path, old)
+                lost = None if lost is None else lost - other_comments(path, new)
+            except (ValueError, UnicodeError):
+                uncertain.append(path)
+                continue
+            if lost is None:
+                uncertain.append(path)
+            elif lost:
+                uncertain.append(path)
+                removed[path] = [redact(text)[:200] for text in list(lost)[:10]]
             continue
         try:
 

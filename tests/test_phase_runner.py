@@ -502,11 +502,11 @@ def test_a_read_only_project_is_refused(bridge, human, tmp_path):
     assert bridge.list_tasks("demo") == []
 
 
-def test_a_test_command_picked_automatically_is_not_good_enough(env, tmp_path):
+def test_starting_a_single_phase_still_needs_a_test_command_someone_can_see(env, tmp_path):
     command = scripted_test(tmp_path, ["pass"])
     goal = make_ready_goal(env, command)
     env.configure_test_command("demo", None)
-    with pytest.raises(BridgeError, match="Configure the project's test command"):
+    with pytest.raises(BridgeError, match="could not tell how to test this project"):
         start(env, goal)
 
 

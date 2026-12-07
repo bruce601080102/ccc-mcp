@@ -241,10 +241,11 @@ report = {{
                   "[minor] [env] No company network here | evidence: app.py:1"] if only_env else
                  [f"[major] Edge case {{nth}} is not handled | evidence: app.py:1"]
                  + (["[blocker] [env] Not run on Windows | evidence: app.py:1"] if config.get("also_env") else [])
+                 + ([f"[minor] Error message {{nth}} is missing | evidence: app.py:2"] if config.get("also_second") else [])
                  if sends_back else
                  ["[major] The retry is missing | evidence: app.py:1"]
                  if role == "REVIEW" and role in cfg("flags", []) and nth == 1 else []),
-    "risks": cfg("risks", []) if role == "RD" else [], "next_action": ("1. Which name should it use?" if asks
+    "risks": cfg("risks", []) if role in cfg("risks_for", ["RD"]) else [], "next_action": ("1. Which name should it use?" if asks
                                  else "Keep writing the rest." if unfinished else "Run the host tests"),
     "tests": [], "needs_revision": asks or unfinished or sends_back or only_env, "simulated": False, "context_updates": [],
     "document": "",
@@ -283,7 +284,7 @@ def install_fake_cli(tmp_path, monkeypatch, **config):
     unfinished (how many developer turns end unfinished, asking nothing), idle (those turns change no file),
     replan (the plan the scripted planner answers a planning request with), always_revises (roles whose every report
     sends the work back with a new finding), env_only (roles that ask for a revision over [env] findings only),
-    also_env (a role that always revises reports one [env] finding as well), risks (what RD lists as risks)."""
+    also_env (a role that always revises reports one [env] finding as well), also_second (and a second finding that can be fixed), risks (what RD lists as risks), risks_for (the roles that list them; RD by default)."""
     import os
     import stat
 

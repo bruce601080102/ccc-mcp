@@ -479,13 +479,20 @@ def test_accepting_the_final_result_needs_the_typed_phrase(client, tmp_path, mon
     seen = wait_for(client, run["id"], lambda r: r["status"] not in ("RUNNING", "VERIFYING"))
     assert seen["status"] == "WAITING_USER" and seen["reason"] == "FINAL_ACCEPTANCE_NEEDED", seen["detail"]
     preview = client.get(f"/api/projects/demo/goal-runs/{run['id']}/accept-preview").json()
-    assert preview["challenge"] == f"ACCEPT {goal}" and preview["criteria"][0]["id"] == "FM"
+    assert preview["challenge"] == f"ACCEPT {goal}" and preview["criteria"][0]["id"] == "FM" and preview["changed_since"] is None
     assert client.post(f"/api/projects/demo/goal-runs/{run['id']}/accept", json={"confirm": "yes"}
                        ).status_code >= 400
     assert client.get(f"/api/projects/demo/goal-runs/{run['id']}").json()["status"] == "WAITING_USER"
+    # a file edited by hand after the check is said before accepting, never a wall, and is written to the history
+    root = Path(service.project("demo")["root"])
+    (root / "notes_after_check.py").write_text("VALUE = 1\n", encoding="utf-8")
+    again = client.get(f"/api/projects/demo/goal-runs/{run['id']}/accept-preview").json()
+    assert again["changed_since"] == ["notes_after_check.py"] and "you may still accept" in again["description"], again
     right = client.post(f"/api/projects/demo/goal-runs/{run['id']}/accept",
                         json={"confirm": preview["challenge"]})
-    assert right.status_code == 200 and right.json()["status"] == "PASSED"
+    assert right.status_code == 200 and right.json()["status"] == "PASSED", right.text
+    passed = service.store.one("SELECT detail FROM goal_events WHERE kind='goal_run_passed'")["detail"]
+    assert json.loads(passed)["detail"]["changed_after_verification"] == ["notes_after_check.py"], passed
 
 
 # the CLI -----------------------------------------------------------------------------------------------------
@@ -1175,6 +1182,40 @@ def test_the_tool_can_be_changed_while_a_role_is_working_and_applies_from_the_ne
     assert ran[-2:] == [("RD", first), ("REVIEW", other)], ran       # the working step kept its tool
 
 
+def test_the_person_can_have_the_working_step_redone_at_once_with_the_new_tool(client, tmp_path, monkeypatch):
+    """A change saved while a step works applies from the next step; "redo it now" stops that step and does it again."""
+    install_fake_cli(tmp_path, monkeypatch, sleep={"RD": 15},
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    deadline = time.time() + 60
+    while not service.store.one("SELECT 1 FROM agent_executions WHERE role='RD' AND status='RUNNING'"):
+        assert time.time() < deadline, "the developer never started"
+        time.sleep(0.2)
+    first = service.store.one("SELECT agent FROM agent_executions WHERE role='RD'")["agent"]
+    other = "codex" if first == "claude" else "claude"
+    change = {"RD": {"provider": other}, "REVIEW": {"provider": other}}
+
+    # saving says the working step is still on the old tool
+    saved = client.post(f"/api/projects/demo/goal-runs/{run_id}/tools", json={"roles": change})
+    assert saved.status_code == 200 and saved.json()["stale"] is True and saved.json()["redone"] is None
+
+    again = client.post(f"/api/projects/demo/goal-runs/{run_id}/tools", json={"roles": change, "redo_now": True})
+    assert again.status_code == 200, again.text
+    assert again.json()["redone"] is True
+
+    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=150)
+    assert done["status"] == "PASSED", done
+    ran = [(r["role"], r["agent"], r["status"]) for r in service.store.all(
+        "SELECT role,agent,status FROM agent_executions ORDER BY created")]
+    developers = [item for item in ran if item[0] == "RD"]
+    # the stopped step is on record as interrupted (not as the person stopping the task), and the next one used the new tool
+    assert developers[0][1:] == (first, "FAILED") and developers[-1][1:] == (other, "SUCCEEDED"), ran
+    assert "Interrupted worker" in service.store.one(
+        "SELECT error FROM agent_executions WHERE role='RD' ORDER BY created")["error"]
+
+
 def test_what_only_the_environment_can_settle_never_holds_a_stage_and_is_listed_by_urgency(
         client, tmp_path, monkeypatch):
     """Blocked again and again over another machine: that is passed, however urgent, but never hidden."""
@@ -1292,6 +1333,33 @@ def test_a_cancelled_goal_does_not_hold_up_the_next_one(client, tmp_path, monkey
     run_id = client.post(f"/api/projects/demo/goals/{second}/run", json={}).json()["id"]
     done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
     assert done["status"] == "PASSED", done
+
+
+def test_the_answer_and_the_chosen_cards_go_in_one_send_and_an_answer_alone_is_enough(client, tmp_path, monkeypatch):
+    _, log = install_fake_cli(tmp_path, monkeypatch, flags=["RD"],
+                              phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=60)
+    task = service.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (goal,))["task_id"]
+    row = service.store.one("SELECT id,result FROM agent_executions WHERE task_id=? AND role='RD'", (task,))
+    result = json.loads(row["result"])
+    result["report"]["risks"] = ["[blocker] The retry is missing"]
+    service.store.execute("UPDATE agent_executions SET result=? WHERE id=?", (json.dumps(result), row["id"]))
+    shown = client.get(f"/api/projects/demo/goal-runs/{run_id}").json()["issues"]
+    url = f"/api/projects/demo/goal-runs/{run_id}/solve"
+
+    assert client.post(url, json={"answers": [], "note": " "}).status_code == 400, "nothing at all is refused"
+    sent = client.post(url, json={"answers": [{"id": shown[0]["id"], "mode": "ai"}],
+                                  "note": "Use bearer sessions that expire after a day."})
+
+    assert sent.status_code == 200, sent.text
+    wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED"), timeout=90)
+    developer = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    redo = [c for c in developer if c["role"] == "RD"][-1]["instruction"]
+    assert "The person's answer:\nUse bearer sessions that expire after a day." in redo
+    assert "The retry is missing" in redo, "the card came in the same message as the answer"
 
 
 def test_cards_are_solved_in_one_send_each_with_its_own_way(client, tmp_path, monkeypatch):
@@ -1423,18 +1491,18 @@ def test_what_was_sent_to_be_solved_counts_only_once_its_stage_passed(client, tm
 def stopped_on_unchecked_files(client, tmp_path, monkeypatch):
     """A developer that changes an existing file whose comments cannot be checked (neither Python nor Go)."""
     repo = tmp_path / "repo"
-    (repo / "notes.js").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
-    for args in (["add", "notes.js"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
+    (repo / "notes.xyz").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
+    for args in (["add", "notes.xyz"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
                                        "commit", "-q", "-m", "notes"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     install_fake_cli(tmp_path, monkeypatch, phases={"P1": {"initial": [
-        {"file": "app.py", "content": FIXED}, {"file": "notes.js", "content": "// keep me\nconst x = 0\n\n"
+        {"file": "app.py", "content": FIXED}, {"file": "notes.xyz", "content": "// keep me\nconst x = 0\n\n"
                                                                               "const A = 1\n"}]}})
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
     assert stopped["detail"]["phase_reason"] == "COMMENT_REVIEW_NEEDED", stopped
-    assert stopped["detail"]["files"] == ["notes.js"], stopped["detail"]
+    assert stopped["detail"]["files"] == ["notes.xyz"], stopped["detail"]
     return goal, run_id
 
 
@@ -1461,25 +1529,25 @@ def test_looking_at_the_changed_files_and_accepting_them_carries_the_stage_on(cl
 def test_files_a_person_accepted_are_not_asked_about_again_while_unchanged(client, tmp_path, monkeypatch):
     """The same untouched README stopped every later developer step."""
     repo = tmp_path / "repo"
-    (repo / "notes.js").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
-    for args in (["add", "notes.js"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
+    (repo / "notes.xyz").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
+    for args in (["add", "notes.xyz"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
                                        "commit", "-q", "-m", "notes"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     install_fake_cli(tmp_path, monkeypatch, phases={
         "P1": {"initial": [{"file": "app.py", "content": FIXED},
-                           {"file": "notes.js", "content": "// keep me\nconst x = 1\n"}]},
+                           {"file": "notes.xyz", "content": "// keep me\nconst x = 1\n"}]},
         "P2": {"initial": [{"file": "extra.py", "content": "VALUE = 1\n"}]}})
     goal = ready(client, phases=2)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
-    assert stopped["detail"]["files"] == ["notes.js"], stopped
+    assert stopped["detail"]["files"] == ["notes.xyz"], stopped
     client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={"acknowledge": "comment-review"})
     done = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED") or (
         r["status"] == "WAITING_USER" and r["detail"].get("phase_id") != "P1"), timeout=150)
     assert done["detail"].get("phase_reason") != "COMMENT_REVIEW_NEEDED", done
     checks = [json.loads(row["result"])["comment_check"] for row in client.app.state.bridge.store.all(
         "SELECT result FROM agent_executions WHERE role='RD' ORDER BY created")]
-    assert checks[-1]["ok"] and checks[-1]["already_accepted"] == ["notes.js"], checks
+    assert checks[-1]["ok"] and checks[-1]["already_accepted"] == ["notes.xyz"], checks
 
 
 def test_files_accepted_by_a_press_that_then_failed_can_still_be_carried_on(client, tmp_path, monkeypatch):
@@ -1517,13 +1585,13 @@ def test_unfinished_work_whose_files_a_person_accepted_can_still_be_taken_on(cli
     """The developer said it was not done and had also changed a file nobody can check for comments.
     After the person accepted the file, "let these through" answered that no such step existed."""
     repo = tmp_path / "repo"
-    (repo / "run.sh").write_text("# keep me\necho one\n", encoding="utf-8")
+    (repo / "run.xyz").write_text("# keep me\necho one\n", encoding="utf-8")
     for args in (["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "sh"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     install_fake_cli(tmp_path, monkeypatch, flags=["RD"], risks=["[major] The second half is not written"],
                      phases={"P1": {"initial": [
                          {"file": "app.py", "content": FIXED},
-                         {"file": "run.sh", "content": "# keep me\necho two\n"}]}})
+                         {"file": "run.xyz", "content": "# keep me\necho two\n"}]}})
     service = client.app.state.bridge
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
@@ -1655,7 +1723,7 @@ def test_a_card_on_a_finished_stage_goes_straight_back_to_its_developer_without_
     service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     waiting = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
-    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", waiting
+    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", (waiting, waiting["detail"])
     card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
                        json={"text": "請修正路徑"}).json()["added"]
 
@@ -1664,8 +1732,56 @@ def test_a_card_on_a_finished_stage_goes_straight_back_to_its_developer_without_
     assert sent.status_code == 200 and sent.json()["sent"] == "stage", sent.text
     again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
     assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE", again       # done, reviewed, tested: back to accept
+    # the stage passed everything that can be checked: the person's card is settled, not "worked on, not checked yet"
+    assert card not in [item["id"] for item in again["issues"]], again["issues"]
+    assert [(item["id"], item["how"]) for item in again["resolved"]] == [(card, "sent")], again["resolved"]
     assert service.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs")["n"] == 0
     assert service.store.one("SELECT COUNT(*) AS n FROM goal_phase_runs")["n"] == 1
     told = service.store.all("SELECT instruction FROM agent_executions WHERE role='RD' ORDER BY created")
     assert len(told) == 2 and "統一路徑規則" in told[-1]["instruction"], told
     client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
+
+
+def test_what_a_developer_lists_as_unfinished_does_not_hold_a_stage_that_only_waits_for_acceptance(
+        client, tmp_path, monkeypatch):
+    """Seen: "tests passed, reviewers passed" beside a card saying "holds the stage until it is fixed"."""
+    install_fake_cli(tmp_path, monkeypatch, risks=["[major] The handoff cannot be proven safe"],
+                     risks_for=["RD", "REVIEW", "PM", "SD", "SA"],
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    service.authorize_project_local("demo")
+    service.configure_test_command("demo", PYTEST)
+    goal = service.create_goal("demo", "Build a slug tool")["id"]
+    service.import_goal_plan("demo", goal, plan_dict(PYTEST, 1, manual_in=1), 0)
+    saved = service.get_goal("demo", goal)["plan"]
+    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    waiting = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
+    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", waiting
+    cards = [(i["kind"], i["state"], i["environment"], i["text"]) for i in waiting["issues"]]
+    assert cards == [("heads_up", "passed", False, "The handoff cannot be proven safe")], cards
+    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
+
+
+def test_a_goal_that_is_only_waiting_blocks_the_next_one_by_name_and_can_be_stopped_from_the_start_page(
+        client, tmp_path, monkeypatch):
+    install_fake_cli(tmp_path, monkeypatch, flags=["RD"], phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    first = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{first}/run", json={}).json()["id"]
+    wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=60)
+    second = ready(client, phases=1)
+
+    # starting says which goal is in the way, and the start page lists it with a way to stop it
+    refused = client.post(f"/api/projects/demo/goals/{second}/run", json={})
+    assert refused.status_code >= 400 and first in refused.text and "Build a slug tool" in refused.text
+    monkeypatch.setattr(type(service), "goal_adapter_default", "real")
+    monkeypatch.setattr(type(service), "_tool_installed", staticmethod(lambda provider: True))
+    problems = client.get(f"/api/projects/demo/goals/{second}").json()["role_settings"]["start_problems"]
+    other = [p for p in problems if p["code"] == "other_goal_open"]
+    assert other and other[0]["goal_id"] == first and other[0]["run_id"] == run_id and other[0]["status"] == "WAITING_USER"
+
+    # stopping it clears the problem
+    assert client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={}).status_code == 200
+    problems = client.get(f"/api/projects/demo/goals/{second}").json()["role_settings"]["start_problems"]
+    assert not [p for p in problems if p["code"] == "other_goal_open"]

@@ -910,10 +910,34 @@ def test_an_environment_finding_never_blocks_whatever_its_severity_but_a_fixable
     only = judge_gate("REVIEW", {"needs_revision": True, "findings": [env]}, "normal")
     assert only["verdict"] == "PASS" and only["blocking"] == []
     assert only["environment"] == [{"severity": "blocker", "claim": "Not run on Windows",
-                                    "evidence": "no Windows here"}]
+                                    "evidence": "no Windows here", "kind": "env"}]
     mixed = judge_gate("REVIEW", {"needs_revision": True, "findings": [env, fix]}, "normal")
     assert mixed["verdict"] == "NEEDS_REVISION" and [i["claim"] for i in mixed["blocking"]] == [fix]
     # A revision asked for without saying why is still one.
     assert judge_gate("REVIEW", {"needs_revision": True, "findings": []}, "normal")["verdict"] == "NEEDS_REVISION"
     adversarial = judge_adversarial({"needs_revision": True, "findings": [env]}, "extreme")
     assert adversarial["verdict"] == "PASS" and adversarial["environment"], adversarial
+
+
+def test_what_ccc_mcp_does_itself_and_plain_remarks_are_never_a_problem_to_fix():
+    from ccc_mcp.core.flows import finding_kind
+
+    host = [
+        "Authentication tests were not executed because the operator policy prohibits this role from running tests. "
+        "The host can run the suite after this report.",
+        "[major] [env] The dependencies could not be installed, so their compatibility remains unverified. "
+        "The host can install requirements.txt when package network access is available.",
+        "[minor] [host] Packages are installed after this step.",
+    ]
+    assert [finding_kind(text) for text in host] == ["host"] * 3
+    assert finding_kind("[minor] A format check cannot prove that a secret is random. The person configuring the "
+                        "service should use the generator documented in the README.") == "note"
+    assert finding_kind("[minor] [note] Only a remark.") == "note"
+    assert finding_kind("[major] [env] Not run on Windows") == "env"
+    # a real defect stays one
+    assert finding_kind("[major] The retry is missing | evidence: app.py:1") is None
+    assert finding_kind("[major] Login accepts an empty password | evidence: auth.py:12") is None
+
+    # a reviewer who only says it could not run the tests does not hold the stage back
+    verdict = judge_gate("REVIEW", {"needs_revision": True, "findings": [host[0]]}, "normal")
+    assert verdict["verdict"] == "PASS" and verdict["blocking"] == [] and verdict["environment"][0]["kind"] == "host"

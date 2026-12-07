@@ -81,3 +81,17 @@ def test_a_removed_link_is_simply_a_change(project):
     (project / "bin" / "tool").unlink()
 
     assert "bin/tool" in tracked_snapshot(project) and "bin/tool" not in working_snapshot(project)
+
+
+def test_a_folder_that_is_another_git_repository_does_not_stop_a_step(project):
+    """Seen: a developer step died with "fatal: bad object HEAD:java_project/..." because the project's last commit listed
+    a nested repository as one entry, and its content cannot be read from the outer repository."""
+    commit(project)
+    sha = "1" * 40                                          # a commit that is not in this repository, as in a nested one
+    git(project, "update-index", "--add", "--cacheinfo", f"160000,{sha},java_project/skills")
+    git(project, "commit", "-q", "-m", "register the nested repository")
+
+    snapshot = tracked_snapshot(project)
+
+    assert "lib/tool.js" in snapshot and not any(path.startswith("java_project") for path in snapshot)
+    assert "lib/tool.js" in working_snapshot(project)

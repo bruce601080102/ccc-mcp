@@ -708,12 +708,13 @@ def create_server(
                 ),
             ],
             language: Annotated[
-                str,
+                str | None,
                 Field(
-                    description="Language for the project's generated documents and "
-                    "messages: 'zh-TW' (default), 'ch' or 'en'."
+                    description="Language the project's AI team writes its reports in: 'zh-TW', 'ch' or 'en'. "
+                    "Use 'en' when the user writes to you in English. Omit it to use the language the user has "
+                    "chosen for the ccc-mcp console."
                 ),
-            ] = "zh-TW",
+            ] = None,
         ) -> dict[str, Any]:
             """Create and register a brand-new project in a new folder under the operator's
             configured projects directory, initialised with a Git baseline. It refuses an

@@ -14,6 +14,7 @@
     history.replaceState(null, "", location.pathname + location.search + (route ? `#${route}` : ""));
   }
   captureTokenFromHash();
+  setTimeout(() => { if (typeof rememberConsoleLanguage === "function") rememberConsoleLanguage(); }, 0);
   if (!TOKEN) {
     try { TOKEN = sessionStorage.getItem("ccc_ui_token") || ""; } catch (e) {}
   }
@@ -39,6 +40,10 @@
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
     if (res.status === 401) sessionExpired();
+    // Text that looks like a secret is a warning, not a wall: the person decides, and is not made to rewrite it.
+    if (!res.ok && data?.secret_warning && method === "POST" && !opts.secretConfirmed) {
+      if (await confirmSecret(data.error, data.found)) return api(path, { ...opts, body: { ...opts.body, confirm_secret: true }, secretConfirmed: true });
+    }
     if (!res.ok) {
       const err = new Error(UI.error(data?.error || ("Request failed: " + res.status), res.status));
       err.status = res.status;
@@ -46,6 +51,51 @@
       throw err;
     }
     return data;
+  }
+
+  // A box of its own over whatever the person was writing, which stays as it is behind it. It says what looked like a
+  // secret and in which line; "Go back and edit" takes the person to that place in the text they were writing.
+  const SECRET_KIND = { "private key": "私密金鑰", "API key (sk-)": "API 金鑰（sk-）", "GitHub token": "GitHub 權杖",
+    "AWS access key": "AWS 存取金鑰", "Slack token": "Slack 權杖", "bearer token": "Bearer 權杖",
+    "webhook address": "Webhook 網址", "password or key written as text": "寫成文字的密碼或金鑰" };
+  function confirmSecret(message, found) {
+    const zh = UI.getLocale() === "zh-TW";
+    const lines = (found || []).map((item) => `<li><strong>${esc(zh ? (SECRET_KIND[item.rule] || item.rule) : item.rule)}</strong>${item.text ? ` <code data-no-i18n>${esc(item.text)}</code>` : ""}</li>`).join("");
+    return new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      overlay.id = "secret-overlay";
+      overlay.className = "modal-overlay secret-overlay";
+      overlay.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="secret-title">
+        <h2 id="secret-title">${esc(UI.translate("This may contain a password or key"))}</h2>
+        <div class="body">${lines ? `<p>${esc(UI.translate("It looks like this, in this line (what matched is hidden):"))}</p><ul class="secret-found">${lines}</ul>` : `<p data-no-i18n>${esc(UI.error(message))}</p>`}
+        <p>${esc(UI.translate("If it is a real secret, take that part out. If it is only a word that looks like one, send it as it is."))}</p></div>
+        <div class="actions"><button type="button" class="btn" id="secret-edit">${esc(UI.translate("Go back and edit"))}</button>
+        <button type="button" class="btn primary" id="secret-send">${esc(UI.translate("Send it anyway"))}</button></div></div>`;
+      const done = (answer) => { overlay.remove(); resolve(answer); };
+      document.body.appendChild(overlay);
+      UI.localize(overlay);
+      overlay.querySelector("#secret-edit").onclick = () => {
+        done(false);
+        // select, in the text being written, the very part that looked like a secret: what stands between the words
+        // before it and after it in the line the server showed (its matched part is hidden there)
+        const box = document.querySelector("#modal-overlay textarea, #modal-overlay input[type=text]");
+        if (box) {
+          box.focus();
+          for (const item of found || []) {
+            const [before = "", after = ""] = String(item.text || "").split("«…»").map((part) => part.trim());
+            const from = before ? box.value.indexOf(before) : 0;
+            if (from < 0) continue;
+            const start = from + before.length;
+            const stop = after ? box.value.indexOf(after, start) : -1;
+            const lineEnd = box.value.indexOf("\n", start);
+            const end = stop >= 0 ? stop : lineEnd >= 0 ? lineEnd : box.value.length;
+            if (end > start) { box.setSelectionRange(start, end); box.scrollIntoView({ block: "center" }); break; }
+          }
+        }
+      };
+      overlay.querySelector("#secret-send").onclick = () => done(true);
+      overlay.querySelector("#secret-send").focus();
+    });
   }
 
   function esc(value) {
@@ -393,6 +443,7 @@
       localeSelect.value = UI.getLocale();
       localeSelect.addEventListener("change", () => {
         UI.setLocale(localeSelect.value);
+        rememberConsoleLanguage();
         closeModal();
         route();
       });
@@ -3003,7 +3054,53 @@
     editWorkflowSteps: teamUi.editWorkflowSteps, confirmDeleteGoal,
   });
 
+  // The AI team writes in the project's language. When that is not the language this console is in, say so and offer
+  // one press to change it: otherwise an English console is full of Chinese reports and nobody knows why.
+  const CHINESE = new Set(["zh-TW", "ch"]);
+  async function updateLanguageNotice() {
+    const sheet = document.getElementById("sheet");
+    const old = document.getElementById("language-notice");
+    const project = parseRoute().project;
+    const asked = renderGen;
+    if (!sheet || !project) { old?.remove(); return; }
+    let language;
+    try { language = (await api(`/projects/${encodeURIComponent(project)}/settings`)).editable.language; } catch (err) { return; }
+    if (asked !== renderGen) return;
+    const ui = UI.getLocale();
+    const same = ui === "zh-TW" ? CHINESE.has(language) : language === "en";
+    const dismissed = (() => { try { return sessionStorage.getItem(`ccc_lang_notice:${project}:${ui}`); } catch (_) { return null; } })();
+    if (same || dismissed || !sheet) { old?.remove(); return; }
+    const names = { "zh-TW": "繁體中文", ch: "简体中文", en: "English" };
+    const notice = old || document.createElement("div");
+    notice.id = "language-notice";
+    notice.className = "notice language-notice";
+    notice.setAttribute("role", "status");
+    notice.innerHTML = `<span>${esc(UI.translate("This project's AI team writes in {language}, but this console is in {ui}.").replace("{language}", names[language]).replace("{ui}", names[ui]))}</span>
+      <button type="button" class="btn small primary" id="language-switch">${esc(UI.translate("Switch the AI team to {language}").replace("{language}", names[ui]))}</button>
+      <button type="button" class="btn small quiet" id="language-later">${esc(UI.translate("Not now"))}</button>`;
+    if (!old) sheet.insertBefore(notice, sheet.querySelector(".content"));
+    notice.querySelector("#language-switch").onclick = async () => {
+      try {
+        await api(`/projects/${encodeURIComponent(project)}/config/language`, { method: "POST", body: { language: ui } });
+        toast(UI.translate("From its next step the AI team writes in {language}. What it already wrote stays as it is.").replace("{language}", names[ui]));
+        notice.remove();
+      } catch (err) { toast(err.message, true); }
+    };
+    notice.querySelector("#language-later").onclick = () => {
+      try { sessionStorage.setItem(`ccc_lang_notice:${project}:${ui}`, "1"); } catch (_) { /* the notice only comes back later */ }
+      notice.remove();
+    };
+  }
+  // What a project created from now on writes in: the console's own language.
+  const rememberConsoleLanguage = () => api("/ui-language", { method: "POST", body: { language: UI.getLocale() } }).catch(() => {});
+
   function route() {
+    const shown = routeView();
+    updateLanguageNotice();
+    return shown;
+  }
+
+  function routeView() {
     renderGen += 1;
     captureTokenFromHash();
     const r = parseRoute();

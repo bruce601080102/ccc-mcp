@@ -105,6 +105,74 @@ def _referenced_documents(root, text):
     return found
 
 
+# The program a test command starts, and the language whose tools that is. A project whose test command is
+# `go test` is a Go project whatever a goal's wording says about other languages (a goal about "FastAPI skills"
+# in a Go repository is still tested with Go).
+_COMMAND_LANGUAGE = {"go": "go", "cargo": "rust", "dotnet": "csharp", "npm": "javascript", "npx": "javascript",
+                     "yarn": "javascript", "pnpm": "javascript", "node": "javascript", "python": "python",
+                     "python3": "python", "pytest": "python"}
+
+
+def language_of_command(command):
+    if not command or not isinstance(command, list):
+        return None
+    return _COMMAND_LANGUAGE.get(Path(str(command[0])).name.lower().removesuffix(".exe"))
+
+
+def _numbers(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version or "")[:3])
+
+
+def go_minimum_version(root):
+    """The Go version go.mod asks for ("go 1.20"), or None."""
+    try:
+        match = re.search(r"(?m)^\s*go\s+(\d+\.\d+(?:\.\d+)?)\s*$", (root / "go.mod").read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    return match.group(1) if match else None
+
+
+def best_runtime(root, language, version=None):
+    """(installed runtime or None, plain reason): the newest installed copy that the project can be built with. A Go
+    project says the oldest Go it accepts in go.mod; an older one on the PATH fails on its very files."""
+    installed = discover_runtimes(language)
+    if version:
+        installed = [item for item in installed if version_matches(item["version"], version)] or installed
+    name = RUNTIMES[language][0]
+    if not installed:
+        return None, f"no installed copy of {name} was found"
+    needed = go_minimum_version(root) if language == "go" else None
+    if needed:
+        fitting = [item for item in installed if _numbers(item["version"]) >= _numbers(needed)]
+        if not fitting:
+            return None, f"go.mod asks for Go {needed} or newer, but only Go {installed[0]['version']} was found on this computer"
+        installed = fitting
+    return installed[0], ""
+
+
+def _js_has_test_script(root):
+    """package.json says what `npm test` runs. npm's own placeholder ("no test specified") is not a test."""
+    try:
+        scripts = json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    text = scripts.get("test") if isinstance(scripts, dict) else None
+    return isinstance(text, str) and bool(text.strip()) and "no test specified" not in text
+
+
+def test_command_from_files(root):
+    """(language, command) the project's own files point to, or None. Looks only at the file names that
+    each language's tools create, so it is the same answer a person would give by opening the folder."""
+    for language in ("go", "rust", "csharp", "javascript", "python"):
+        command, manifests = _TESTS[language]
+        if not _has_manifest(root, manifests):
+            continue
+        if language == "javascript" and not _js_has_test_script(root):
+            continue
+        return language, list(command)
+    return None
+
+
 def _has_manifest(root, names):
     for name in names:
         if "*" in name:
@@ -116,6 +184,48 @@ def _has_manifest(root, names):
 
 
 class RuntimeAutoHub:
+    def auto_configure_test_command(self, project_id, requirement, plan=None):
+        """Fill in the project's test command when it has none, so nobody has to know it.
+
+        The answer comes from the project's own files first (go.mod, Cargo.toml, package.json with a test
+        script, pyproject.toml / tests/ ...), then from the runtime the project is set to, then from the
+        language the goal asks for. It is a fixed table (not a model's guess) and the person can still
+        change it. Returns `status` configured, unchanged or undecided, with a plain `reason`; it never
+        raises, because a project that could not be filled in automatically is still configurable by hand."""
+        try:
+            return self._auto_test_command(project_id, requirement, plan)
+        except (BridgeError, OSError) as exc:
+            return {"status": "failed", "reason": str(exc)}
+
+    def pick_test_command(self, project_id, requirement, plan=None):
+        """(language, command, why) the project would be tested with, or None. Only reads."""
+        settings = self.get_project_settings(project_id)
+        root = Path(self.project(project_id)["root"])
+        found = test_command_from_files(root)
+        if found:
+            return found[0], found[1], "found by the project's own files"
+        language = (settings.get("runtime") or {}).get("language")
+        why = "the project's language setting"
+        if language not in _TESTS:
+            plan_text = json.dumps(plan, ensure_ascii=False) if plan else ""
+            own = f"{requirement or ''}\n{plan_text}"
+            language, _version, _evidence = detect_language([own, *_referenced_documents(root, own)])
+            why = "the language the goal asks for"
+        if language not in _TESTS:
+            return None
+        return language, list(_TESTS[language][0]), why
+
+    def _auto_test_command(self, project_id, requirement, plan):
+        settings = self.get_project_settings(project_id)
+        if settings.get("test_command"):
+            return {"status": "unchanged", "command": settings["test_command"], "reason": "already set"}
+        picked = self.pick_test_command(project_id, requirement, plan)
+        if picked is None:
+            return {"status": "undecided", "reason": "no programming language could be told from the project"}
+        language, command, why = picked
+        self.configure_test_command(project_id, command)
+        return {"status": "configured", "language": language, "command": command, "reason": why}
+
     def auto_configure_runtime(self, project_id, requirement, plan=None):
         """Detect the language a goal asks for and set the project's runtime to an installed copy.
 
@@ -132,20 +242,31 @@ class RuntimeAutoHub:
         plan_text = json.dumps(plan, ensure_ascii=False) if plan else ""
         own = f"{requirement or ''}\n{plan_text}"
         language, version, why = detect_language([own, *_referenced_documents(root, own)])
+        settings = self.get_project_settings(project_id)
+        # What the project itself says beats the goal's wording: its test command, then the files it has.
+        own_language = language_of_command(settings.get("test_command"))
+        if own_language:
+            reason = "the project's test command"
+        else:
+            own_language = (test_command_from_files(root) or (None,))[0]
+            reason = "the project's own files"
+        # Only to correct the goal's wording, never to invent a runtime: a project with none set is tested with what is on
+        # the PATH (a Python project, say, with its own packages installed), and that stays so unless the words said otherwise.
+        # A runtime already set to another language than the test command's is a mismatch whatever the words say.
+        current_language = (settings.get("runtime") or {}).get("language")
+        mismatch = bool(current_language) and own_language in RUNTIMES and own_language != current_language
+        if own_language in RUNTIMES and own_language != language and (language is not None or mismatch):
+            language, version, why = own_language, None, reason
         if language is None:
             return {"status": "undecided", "reason": why}
-        settings = self.get_project_settings(project_id)
         current = settings.get("runtime") or {}
         if current.get("language") == language:
             return {"status": "unchanged", "language": language, "reason": "already set for this language"}
-        installed = discover_runtimes(language)
-        if version:
-            installed = [item for item in installed if version_matches(item["version"], version)] or installed
+        pick, missing = best_runtime(root, language, version)
         name = RUNTIMES[language][0]
-        if not installed:
+        if pick is None:
             return {"status": "not_found", "language": language,
-                    "reason": f"{name} is asked for ({why}) but no installed copy was found"}
-        pick = installed[0]
+                    "reason": missing if "go.mod" in missing else f"{name} is asked for ({why}) but {missing}"}
         self.configure_runtime(project_id, {
             "language": language, "version": pick["short_version"], "executable": pick["executable"]})
         result = {"status": "configured", "language": language, "executable": pick["executable"],

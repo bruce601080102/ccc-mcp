@@ -201,7 +201,7 @@ def test_every_problem_is_reported_not_just_the_first():
     (lambda p: p["phases"][0]["acceptance"][0].update(
         verify={"kind": "manual", "description": "look", "command": ["ls"]}), "only a host check"),
     (lambda p: p["phases"][0].update(scope="x‮y"), "unsupported characters"),
-    (lambda p: p["phases"][0].update(scope="password: hunter2hunter2"), "secret"),
+    (lambda p: p["phases"][0].update(scope="key sk-abcdefghijklmnopqrstuvwxyz123456"), "secret"),
     (lambda p: p["budget"].update(enforced=True) if "budget" in p else p.update(
         budget={"enforced": True}), "enforced"),
     (lambda p: p.update(budget={"max_attempts_per_phase": 99}), "budget.max_attempts_per_phase"),

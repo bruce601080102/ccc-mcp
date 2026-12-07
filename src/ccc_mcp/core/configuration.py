@@ -1136,7 +1136,22 @@ class ConfigurationHub:
         )
         return {"projects_dir": str(root)}
 
-    def create_project(self, project_id, path=None, language="zh-TW", profile=None):
+    def console_language(self):
+        """The language the person uses the console in ("zh-TW" or "en"): what a new project's AI team writes in unless
+        told otherwise, so that an English console does not get Chinese reports."""
+        row = self.store.one("SELECT value FROM operator_settings WHERE key='ui_language'")
+        return row["value"] if row and row["value"] in ("zh-TW", "en") else "zh-TW"
+
+    def set_console_language(self, language):
+        if language not in ("zh-TW", "en"):
+            raise BridgeError("The console language is zh-TW or en")
+        self.store.execute(
+            "INSERT INTO operator_settings VALUES('ui_language',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (language,))
+        return {"language": language}
+
+    def create_project(self, project_id, path=None, language=None, profile=None):
+        language = language or self.console_language()
         if language not in LANGUAGES:
             raise BridgeError("Language must be zh-TW, ch or en")
         if profile is not None and profile_roles(profile) is None:

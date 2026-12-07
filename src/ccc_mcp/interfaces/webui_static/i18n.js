@@ -6,6 +6,22 @@
     "Can change data": "可變更資料",
     "Checking server and tools…": "正在檢查伺服器與工具…",
     "Preparing the server": "準備伺服器",
+    "These are sent when you press the green button on the left, together with your answer. “Solve these” below sends only the box, without an answer.": "這些會在你按左邊綠色按鈕時，跟你的回答一起送出。下面的「解決問題」只送出這個區塊，不帶回答。",
+    "Optional: put the problems you want solved in a particular way into the box on the right (drag a card, or press “Add to the box”). Leave it empty and the team decides.": "選用：如果有問題想指定怎麼解決，先把它放進右邊的區塊（拖曳卡片，或按「加入盒子」）。不放的話，團隊會自己決定。",
+    "Press the green button. It sends your answer together with what is in the box.": "按綠色按鈕。它會把你的回答和區塊裡的問題一起送出。",
+    "These problems from the box on the right are sent together with it:": "右邊區塊裡的這些問題會一起送出：",
+    "Optional. Sending these also carries the work on, so you do not need the green button on the left as well. Not sure? Use the green button and leave this box.": "這個區塊是選用的。把這些卡片送出，工作也會一併繼續，所以不用再按左邊的綠色按鈕。不確定的話，只按左邊的綠色按鈕，這個區塊不用管。",
+    "The cards on the right are not sent with this button. They are sent only when you press “Solve these”.": "右邊的卡片不會跟著這顆按鈕一起送出，要按「解決問題」才會送出。",
+    "It looks like this, in this line (what matched is hidden):": "看起來像下面這種東西，出現在這一行（比對到的部分已遮起來）：",
+    "If it is a real secret, take that part out. If it is only a word that looks like one, send it as it is.": "如果是真的密碼或金鑰，請把那一段拿掉；如果只是長得像的普通字詞，直接送出就好。",
+    "This may contain a password or key": "這段文字可能含有密碼或金鑰",
+    "Go back and edit": "回去修改",
+    "Send it anyway": "仍要送出",
+    "Original": "原文",
+    "This project's AI team writes in {language}, but this console is in {ui}.": "這個專案的 AI 團隊目前用「{language}」寫報告，但控制台是「{ui}」。",
+    "Switch the AI team to {language}": "改成用「{language}」",
+    "From its next step the AI team writes in {language}. What it already wrote stays as it is.": "從下一步開始，AI 團隊會用「{language}」寫報告。已經寫好的內容不會改變。",
+    "Not now": "先不要",
     "Take a picture of this page": "拍下這一頁",
     "Take the picture": "拍下來",
     "Taking the picture…": "拍照中…",
@@ -1415,7 +1431,7 @@
     "The developer finished, but a person has to look at some files": "開發者做完了，但有些檔案需要你看過",
     "ccc-mcp can only check that comments were kept in Python files. Changes to other existing files wait for you. Nothing failed.": "ccc-mcp 只能檢查 Python 檔案的註解有沒有被保留。其他既有檔案的修改要由你確認。這一步沒有失敗。",
     "Look at the change in your project. If it is right, accept it: the developer's result is kept, the phase goes on, and these files are not asked about again until they change. If it is wrong, restore the file (git checkout -- file) and redo the step.": "請在你的專案裡看這個修改。沒問題就按「接受」：開發者的結果會保留，階段繼續往下走；這些檔案沒有再被修改就不會再問。不對的話，請還原該檔案（git checkout -- 檔名），再重做這一步。",
-    "Redo the step without changing existing files": "重做這一步（不要改既有檔案）",
+    "Write this step again (uses more AI time)": "整步重寫一次（會多花 AI 時間）",
     "Accept these changes": "接受這些修改",
     "ccc-mcp could not check whether these existing files lost comments. You looked at the changes and accept them. The developer's result is kept and the phase goes on from there. This is written to the history.": "ccc-mcp 無法檢查這些既有檔案有沒有被刪掉註解。你已看過修改並接受。開發者的結果會保留，階段從這裡繼續。這個動作會寫進紀錄。",
     "A note for the history (optional)": "寫進紀錄的備註（選填）",
@@ -1688,6 +1704,44 @@
     "A new task was made. Plan and approve it to start.": "已建立新任務，規劃並核准後開始。",
     "The host test did not pass, so this cannot be put off. If the cause is this computer, use the skip button on the card.": "主機測試沒有通過，問題不能直接放行。如果是這台電腦造成的，按左邊卡片的「略過這個測試」。",
     "Not graded": "未分級",
+    "Note: files were changed after that check{files}. The tests ran on the version before the change. You can still accept; this is written to the history.": "注意：上次檢查之後，有檔案被改過{files}。測試跑的是改之前的版本。你仍然可以驗收；這件事會記在歷史裡。",
+    "The project changed after the last check. Checking everything again now; accept once it has passed.": "上次檢查之後專案有變動。現在自動重新檢查整個專案，通過後再按一次驗收。",
+    "Worth a look before you accept: it does not hold the stage": "驗收前值得看一下：它不會卡住這個階段",
+    "Worth a look before you accept ({n})": "驗收前值得看一下（{n}）",
+    "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”.": "這個階段已經做完、測試過、審查也通過了：這裡沒有任何東西卡住它。看過之後就可以驗收。想先讓其中一項被修好，就把它放進盒子，再按「解決問題」。",
+    "This stage is done: the tests passed and the reviewers passed it. Only your acceptance is left.": "這個階段已完成：測試通過，審查也通過了。只剩你驗收。",
+    "The step that is working still uses the old tool": "正在工作的那一步還在用舊的工具",
+    "Your change is saved, but a step that has already started finishes with the tool it began with. To use the new tool now, ccc-mcp can stop that step and do it again from the files as they are now. What it already wrote stays. This takes a short moment.": "你的更改已經存下來了，但已經開始的那一步會用它開始時的工具做完。如果想馬上用新工具，ccc-mcp 可以把那一步停掉，從現在的檔案狀態重做一次；它已經寫好的內容會留著。需要一小段時間。",
+    "Stop it and redo it with the new tool": "停掉它，用新工具重做",
+    "Keep waiting for it": "繼續等它做完",
+    "Done: the step is running again with the new tool.": "完成：這一步已用新工具重新開始。",
+    "The step is stopping. Press the green button when the page asks.": "這一步正在停下來。頁面出現綠色按鈕時請按它。",
+    "Another goal is still open: {title}": "另一個目標還沒結束：{title}",
+    "It is only waiting for you, but ccc-mcp lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files.": "它其實只是在等你，但 ccc-mcp 同一時間只讓一個目標改專案的檔案。把它停掉才能開始這個；它已經寫好的內容會留在你的檔案裡。",
+    "It is working right now, and ccc-mcp lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files.": "它正在執行，而 ccc-mcp 同一時間只讓一個目標改專案的檔案。把它停掉才能開始這個；它已經寫好的內容會留在你的檔案裡。",
+    "Look at that goal first": "先去看那個目標",
+    "Stop that goal, then start this one": "停掉那個目標，再開始這個",
+    "The other goal is stopped. You can start this one now.": "另一個目標已停止，現在可以開始這個了。",
+    "Nothing here for you to solve": "這裡沒有需要你處理的問題",
+    "Notes, nothing for you to do ({n})": "備註，不需要你做任何事（{n}）",
+    "ccc-mcp does this itself after the step: nothing to do": "這步結束後 ccc-mcp 會自己做：不用處理",
+    "Only a remark: nothing to change": "只是一則備註：沒有東西要改",
+    "This computer lacks something ccc-mcp cannot change: it does not hold the stage": "這台電腦缺少某樣 ccc-mcp 改不了的東西：不會卡住這個階段",
+    "Can wait": "可以晚點再處理",
+    "Should be fixed": "該修",
+    "Fix soon": "盡快修",
+    "Stops the work": "卡住了，要先修",
+    "Urgency {n} of 4": "急迫程度 {n} / 4",
+    "Test files were changed: please look": "測試檔被改過，請看一下",
+    "Does not hold the stage: this computer's problem": "不會卡住這個階段：是這台電腦的問題",
+    "Holds the stage until it is fixed": "修好之前，這個階段過不了",
+    "The AI's own words": "AI 的原話",
+    "Orange can wait; red stops the work. The green button on the left already works on all of these, most urgent first, so you do not have to sort them. Use the box only to say how one of them should be solved.": "橘色可以晚點處理，紅色表示卡住了。左邊的綠色按鈕會自己從最急的開始處理這些問題，你不用先排序；只有想指定某一題要怎麼解，才用下面的盒子。",
+    "Stage {i} of {n}: {title}": "第 {i} / {n} 個階段：{title}",
+    "{n} more after this one": "這個階段之後還有 {n} 個",
+    "Try {used} of {max} on this stage. Past the last try it stops and waits for you: nothing keeps running by itself.": "這個階段已試 {used} / {max} 次。用完最後一次就會停下來等你，不會一直自己跑下去。",
+    "Stages": "階段",
+    "Costs more AI time: the developer writes the whole step again. Use it only if the files above are wrong.": "會多花 AI 的時間：開發者要把整個步驟重寫一遍。只有上面的檔案不對時才用。",
     "Not sorted yet": "未分類",
     "Host test": "主機測試",
     "To solve ({n})": "解決區（{n}）",
@@ -2355,12 +2409,14 @@
     if (/[\u3400-\u9fff]/.test(text) && !/[a-z]{4,} [a-z]{4,}/.test(text)) return text;
     if (/revised plan cannot continue this run/i.test(text)) return "新計畫無法接續這次執行：已經跑過的階段不能再跑一次，請再請 Delivery PM 修訂，並讓它用新的階段編號。";
     if (/already looked at this failure and asked for a person/i.test(text)) return "Delivery PM 已經看過這次失敗，並請你處理。沒有新資訊就恢復，只會得到一樣的答案：請寫下它該怎麼做，或先處理它無法修的原因（例如測試指令）。";
+    if (/tests are running on this computer right now/i.test(text)) return "測試正在這台電腦上跑，不能中途切斷。等它跑完（通常一兩分鐘）再結案。";
+    if (/being stopped and has not finished yet/i.test(text)) return "正在工作的那一步還在停下來，請幾秒後再按一次「結案」。";
     if (/Stop this work before deleting it/i.test(text)) return "這項工作還在進行，請先停止它再刪除。";
     if (/step of a goal. Delete the goal instead/i.test(text)) return "這個任務是某項工作的其中一步，請刪除整項工作，不能單獨刪除。";
     if (/Approve a revised plan before resuming/i.test(text)) return "請先核准修訂後的計畫，再按恢復。";
     if (/still drafting the revised plan/i.test(text)) return "Delivery PM 還在寫新計畫，請等它完成。";
     if (/Plan version \d+ is not approved/i.test(text)) return "這個計畫版本還沒核准。請核准後再按恢復。";
-    if (/is still open; finish or cancel it first|is running in this project/i.test(text)) return "這個專案還有另一個執行中的階段或目標。請先等它結束或停止它。";
+    if (/is still open; finish or cancel it first|is running in this project|is still open in this project/i.test(text)) return "這個專案還有另一個沒結束的階段或目標（可能只是在等你）。請到「開始執行」頁，按「停掉那個目標，再開始這個」。";
     // An unknown reason is still shown, so the person is never left with only "something went wrong".
     return zh["Could not complete the request. Check your input or try again."] + (text && text.length <= 240 ? `（${text}）` : "");
   }

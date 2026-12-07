@@ -60,6 +60,7 @@ def run_execution(bridge, execution_id):
         return
     with bridge._inprocess_worker_lock:
         bridge._inprocess_worker_ids.add(execution_id)
+    respawn = False
     try:
         with bridge.store.transaction() as conn:
             row = conn.execute(
@@ -252,10 +253,16 @@ def run_execution(bridge, execution_id):
                 state="FAILED",
                 extras={"failure_kind": "TIMEOUT", "invocation": audit},
             )
+        except CredentialDetected as exc:
+            # keep what was matched (hidden) and where, in case the person has to look at it after all
+            bridge.keep_credential_findings(execution_id, exc.findings)
+            if bridge.auto_fix_secret(execution_id, exc.findings):
+                respawn = True            # the same step runs again, told to rewrite those lines: nobody is asked
+            else:
+                bridge.finish_execution(
+                    execution_id, error=redact(f"{type(exc).__name__}: {exc}")[:2000], state="FAILED",
+                    extras={"invocation": audit, "failure_kind": "ERROR"})
         except Exception as exc:
-            if isinstance(exc, CredentialDetected):
-                # keep what was matched (hidden) and where, so the person can see it and judge it
-                bridge.keep_credential_findings(execution_id, exc.findings)
             quota = is_quota_error(str(exc) + " " + getattr(exc, "stdout", ""))
             bridge.finish_execution(
                 execution_id,
@@ -333,6 +340,11 @@ def run_execution(bridge, execution_id):
         finally:
             with bridge._inprocess_worker_lock:
                 bridge._inprocess_worker_ids.discard(execution_id)
+    if respawn:
+        # Its lock is let go of now, so the worker that takes the step again can have it. The step is not finished:
+        # nothing is told about an end.
+        bridge.spawn_worker(execution_id)
+        return
     # Whatever happened, a phase run that supervises this Task wants to look at it now, once this worker
     # has let go. A no-op for any other Task, and it never raises: the execution is already recorded.
     bridge.notify_phase_runner(execution_id)

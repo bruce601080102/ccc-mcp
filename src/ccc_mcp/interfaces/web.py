@@ -49,8 +49,10 @@ from ..adapters.tunnel_client import (
     tunnel_client_path,
 )
 from ..core.flows import BUILTIN_FLOWS, goal_blocker
+from ..core.goal_orchestrator import StaleVerification
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, VersionConflict
+from ..infra.security import SECRET_CONFIRMED, SecretWarning
 from ..service import CCCMCP
 
 STATIC_DIR = Path(__file__).parent / "webui_static"
@@ -66,14 +68,28 @@ def endpoint(fn=None, *, conflict_status=400):
         return lambda handler: endpoint(handler, conflict_status=conflict_status)
 
     async def handler(request: Request):
+        # A person who was warned that their text looks like a secret and chose to send it anyway: not asked again
+        confirmed = None
+        if request.method == "POST" and "json" in request.headers.get("content-type", ""):
+            try:
+                body = await request.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and "confirm_secret" in body:
+                confirmed = SECRET_CONFIRMED.set(body.pop("confirm_secret") is True)
         try:
             return await fn(request)
         except VersionConflict as exc:
             return JSONResponse({"error": str(exc)}, status_code=conflict_status)
+        except SecretWarning as exc:
+            return JSONResponse({"error": str(exc), "secret_warning": True, "found": exc.found}, status_code=400)
         except BridgeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except (KeyError, ValueError, TypeError) as exc:
             return JSONResponse({"error": f"Invalid request: {exc}"}, status_code=400)
+        finally:
+            if confirmed is not None:
+                SECRET_CONFIRMED.reset(confirmed)
 
     return handler
 
@@ -321,7 +337,7 @@ async def add_project(request: Request):
         path,
         body.get("id"),
         body.get("purpose"),
-        body.get("language", "zh-TW"),
+        body.get("language"),
     )
     await run(bridge.apply_new_project_workflow, registered["id"])
     if body.get("enable_write"):
@@ -344,7 +360,7 @@ async def create_project(request: Request):
         bridge.create_project,
         project_id,
         body.get("path"),
-        body.get("language", "zh-TW"),
+        body.get("language"),
         body.get("profile"),
     )
     await run(bridge.apply_new_project_workflow, created["id"])
@@ -708,6 +724,12 @@ async def take_console_screenshot(request: Request):
         language=body.get("language") or "zh-TW", width=body.get("width") or 1280, height=body.get("height") or 900,
         console=console))
     return JSONResponse(result)
+
+
+@endpoint
+async def set_console_language(request: Request):
+    body = _only(await _body(request), "language")
+    return JSONResponse(await run(bridge_of(request).set_console_language, body.get("language")))
 
 
 @endpoint
@@ -1844,10 +1866,10 @@ async def goal_run_automate(request: Request):
 @endpoint
 async def goal_run_tools(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "roles", "pm", "start")
+    body = _only(await _body(request), "roles", "pm", "start", "redo_now")
     return JSONResponse(await run(
         bridge.switch_goal_run_tools, request.path_params["project_id"], request.path_params["run_id"],
-        body.get("roles"), body.get("pm"), body.get("start") is True,
+        body.get("roles"), body.get("pm"), body.get("start") is True, body.get("redo_now") is True,
     ))
 
 
@@ -1865,19 +1887,22 @@ async def goal_run_cancel(request: Request):
 async def goal_run_accept(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "confirm")
-    return JSONResponse(await run(
-        bridge.accept_goal_web, request.path_params["project_id"], request.path_params["run_id"],
-        body.get("confirm", ""),
-    ))
+    project_id, run_id = request.path_params["project_id"], request.path_params["run_id"]
+    try:
+        return JSONResponse(await run(bridge.accept_goal_web, project_id, run_id, body.get("confirm", "")))
+    except StaleVerification as stale:
+        return JSONResponse(await run(bridge.verify_again_instead_of_accepting, project_id, run_id, stale))
 
 
 @endpoint
 async def goal_run_accept_preview(request: Request):
     bridge = bridge_of(request)
-    return JSONResponse(await run(
-        bridge.accept_goal_description, request.path_params["project_id"],
-        request.path_params["run_id"],
-    ))
+    project_id, run_id = request.path_params["project_id"], request.path_params["run_id"]
+    try:
+        return JSONResponse(await run(bridge.accept_goal_description, project_id, run_id))
+    except StaleVerification as stale:
+        # The person is about to accept: check the current files first, instead of sending them to find "resume".
+        return JSONResponse(await run(bridge.verify_again_instead_of_accepting, project_id, run_id, stale))
 
 
 @endpoint
@@ -1895,10 +1920,10 @@ async def goal_run_revise(request: Request):
 @endpoint
 async def goal_run_solve(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "answers")
+    body = _only(await _body(request), "answers", "note")
     return JSONResponse(await run(
         bridge.solve_goal_issues, request.path_params["project_id"], request.path_params["run_id"],
-        body.get("answers"),
+        body.get("answers"), body.get("note") or "",
     ))
 
 
@@ -1955,6 +1980,13 @@ async def goal_run_plain(request: Request):
     return JSONResponse(await run(
         bridge.request_plain, request.path_params["project_id"], request.path_params["run_id"],
         bool(body.get("retry"))))
+
+
+@endpoint
+async def goal_run_translate(request: Request):
+    """Have the cards written in another language said in the project's. Started by the page by itself."""
+    return JSONResponse(await run(
+        bridge_of(request).request_translation, request.path_params["project_id"], request.path_params["run_id"]))
 
 
 @endpoint
@@ -2085,6 +2117,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/memory/document", memory_document, methods=["GET"]),
     Route("/api/projects/{project_id}/mcp", list_mcp, methods=["GET"]),
     Route("/api/mcp/search", search_mcp_catalog, methods=["GET"]),
+    Route("/api/ui-language", set_console_language, methods=["POST"]),
     Route("/api/mcp/checking", mcp_checking, methods=["GET"]),
     Route("/api/mcp/checking/stop", mcp_stop_checking, methods=["POST"]),
     Route("/api/projects/{project_id}/mcp/catalog/probe", probe_catalog_mcp, methods=["POST"]),
@@ -2228,6 +2261,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-issue", goal_run_accept_issue, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/own-issue", goal_run_own_issue, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/translate", goal_run_translate, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/skip-test", goal_run_skip_test, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/deferred-issues", deferred_list, methods=["GET"]),

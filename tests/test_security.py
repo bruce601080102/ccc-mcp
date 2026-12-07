@@ -189,7 +189,7 @@ def test_secret_filters_and_context_rejection(bridge):
     ]:
         assert "REDACTED" in redact(text)
     with pytest.raises(BridgeError, match="secret"):
-        bridge.create_task("demo", "password=super-secret")
+        bridge.create_task("demo", "use sk-abcdefghijklmnopqrstuvwxyz123456 here")
 
 
 def test_subprocess_timeout_and_cancel(tmp_path):

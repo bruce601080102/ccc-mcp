@@ -46,6 +46,7 @@ def worktree(home, root, project_id, task_id, worktree_root=None):
 
 
 _LINK_MODE = "120000"
+_NESTED_REPOSITORY_MODE = "160000"      # a folder that is another git repository (a submodule): not a file of this one
 
 
 def _committed(root):
@@ -74,6 +75,8 @@ def tracked_snapshot(root):
     for path, mode in _committed(root).items():
         if path.startswith((".ccc-mcp/", ".agentbridge/")):
             continue
+        if mode == _NESTED_REPOSITORY_MODE:
+            continue            # `git show HEAD:<it>` is a "bad object": its files belong to the repository inside it
         if mode != _LINK_MODE:
             safe_path(Path(root), path)
         content = git(root, "show", f"HEAD:{path}").stdout
