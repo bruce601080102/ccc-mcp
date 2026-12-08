@@ -152,7 +152,8 @@ def test_a_new_empty_project_gets_its_test_command_from_the_language_the_goal_as
     assert bridge.auto_configure_test_command("demo", "written in Rust")["command"] == ["cargo", "test"]
 
 
-def test_a_go_project_is_tested_with_a_go_that_is_new_enough_even_when_the_goal_talks_about_python(bridge, monkeypatch):
+def test_a_go_project_is_tested_with_a_go_that_is_new_enough_even_when_the_goal_talks_about_python(
+        bridge, tmp_path, monkeypatch):
     """Seen: a Go repository whose goal said "FastAPI skills" was set to Python, so `go test` ran with the first Go on the
     PATH, version 1.16, and failed on files that need 1.18 or newer."""
     from pathlib import Path
@@ -160,14 +161,15 @@ def test_a_go_project_is_tested_with_a_go_that_is_new_enough_even_when_the_goal_
     (root / "go.mod").write_text("module demo\n\ngo 1.20\n", encoding="utf-8")
     bridge.configure_test_command("demo", ["go", "test", "./..."])
     bridge.configure_runtime("demo", {"language": "python", "version": "3.14", "executable": __import__("sys").executable})
-    found = [{"executable": "/usr/local/go/bin/go", "version": "1.16.1", "short_version": "1", "source": "PATH", "label": "PATH"},
-             {"executable": "/opt/homebrew/bin/go", "version": "1.27.4", "short_version": "1", "source": "PATH", "label": "PATH"}]
+    older, newer = str(tmp_path / "old" / "go"), str(tmp_path / "new" / "go")   # absolute on every system
+    found = [{"executable": older, "version": "1.16.1", "short_version": "1", "source": "PATH", "label": "PATH"},
+             {"executable": newer, "version": "1.27.4", "short_version": "1", "source": "PATH", "label": "PATH"}]
     monkeypatch.setattr(runtime_auto, "discover_runtimes", lambda language: found if language == "go" else [])
 
     done = bridge.auto_configure_runtime("demo", "調整 da4-fastapi-skills，用 Python 範本產生 FastAPI 專案")
 
     assert done["status"] == "configured" and done["language"] == "go" and done["evidence"] == "the project's test command"
-    assert bridge.get_project_settings("demo")["runtime"]["executable"] == "/opt/homebrew/bin/go"
+    assert bridge.get_project_settings("demo")["runtime"]["executable"] == newer
 
     # only an older Go installed: say so plainly and change nothing
     bridge.configure_runtime("demo", {"language": "python", "version": "3.14", "executable": __import__("sys").executable})
