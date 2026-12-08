@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 from ccc_mcp.core.goal_orchestrator import GOAL_REASONS
 from ccc_mcp.core.models import AgentReport
-from ccc_mcp.infra.errors import PermissionDenied
+from ccc_mcp.infra.errors import BridgeError, PermissionDenied
 from ccc_mcp.interfaces.cli import app as cli_app
 from ccc_mcp.interfaces.web import create_app
 
@@ -1803,3 +1803,100 @@ def test_a_goal_that_is_only_waiting_blocks_the_next_one_by_name_and_can_be_stop
     assert client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={}).status_code == 200
     problems = client.get(f"/api/projects/demo/goals/{second}").json()["role_settings"]["start_problems"]
     assert not [p for p in problems if p["code"] == "other_goal_open"]
+
+
+def _waiting_for_acceptance(client, tmp_path, monkeypatch, tools):
+    """A one-stage goal with a criterion only a person can judge, run until it waits to be accepted."""
+    install_fake_cli(tmp_path, monkeypatch, phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    service.authorize_project_local("demo")
+    service.configure_test_command("demo", PYTEST)
+    goal = service.create_goal("demo", "Build a slug tool")["id"]
+    service.import_goal_plan("demo", goal, plan_dict(PYTEST, 1, manual_in=1), 0)
+    saved = service.get_goal("demo", goal)["plan"]
+    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
+    path = f"/api/projects/demo/goals/{goal}"
+    roles = {"SA": "codex", "SD": "codex", "RD": "codex", "REVIEW": "codex", **tools}
+    assert client.post(path + "/role-settings", json={"planner": "codex", "roles": roles}).status_code == 200
+    run_id = client.post(path + "/run", json={"allow_chatgpt": "chatgpt" in roles.values()}).json()["id"]
+    return service, run_id
+
+
+def test_changing_the_tool_while_a_stage_waits_for_acceptance_reaches_that_stage(client, tmp_path, monkeypatch):
+    """Seen: ChatGPT was changed to Codex while the stage waited for acceptance, then a card was sent. The stage
+    still had ChatGPT, nothing could start, and the page showed the card "being worked on" for good."""
+    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {"REVIEW": "chatgpt"})
+    handed = wait_for(client, run_id, lambda r: r["reason"] == "CHATGPT_HANDOFF" and r["chatgpt_handoff"], timeout=90)
+    report = AgentReport(summary="Reviewed", next_action="Continue the phase").model_dump()
+    service.submit_agent_report("demo", handed["chatgpt_handoff"]["execution_id"], report)
+    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
+    base = f"/api/projects/demo/goal-runs/{run_id}"
+    switched = client.post(base + "/tools", json={"roles": {"REVIEW": {"provider": "codex"}}})
+    assert switched.status_code == 200, switched.text
+    sent = client.post(base + "/solve", json={"answers": [], "note": "Look at the test again."})
+    assert sent.status_code == 200, sent.text
+    task_id = service._phase_run(sent.json()["phases"][0]["phase_run_id"])["task_id"]
+
+    def reviewed_by_codex():
+        return bool(service.store.all("SELECT id FROM agent_executions WHERE task_id=? AND role='REVIEW' "
+                                      "AND agent='codex' AND status='SUCCEEDED'", (task_id,)))
+
+    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER" and (
+        r["reason"] == "PHASE_NEEDS_PERSON" or reviewed_by_codex()), timeout=120)
+    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE" and reviewed_by_codex(), again
+    client.post(base + "/cancel", json={})
+
+
+def test_a_stage_sent_back_that_cannot_start_does_not_still_read_as_waiting_for_acceptance(
+        client, tmp_path, monkeypatch):
+    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {})
+    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
+
+    def refuse(*args, **kwargs):
+        raise BridgeError("The tool cannot be started")
+
+    monkeypatch.setattr(type(service), "restart_from_step", refuse)
+    base = f"/api/projects/demo/goal-runs/{run_id}"
+    assert client.post(base + "/solve", json={"answers": [], "note": "Look again."}).status_code == 200
+    stopped = wait_for(client, run_id, lambda r: r["reason"] == "PHASE_NEEDS_PERSON", timeout=60)
+    assert (stopped["status"], stopped["reason"]) == ("WAITING_USER", "PHASE_NEEDS_PERSON"), stopped
+    assert stopped["detail"]["phase_reason"] == "PROVIDER_UNAVAILABLE", stopped
+    client.post(base + "/cancel", json={})
+
+
+def test_asking_for_a_new_plan_at_acceptance_leaves_nothing_of_the_old_stop_and_the_goal_can_go_on(
+        client, tmp_path, monkeypatch):
+    """Seen: the stage was withdrawn for a new plan, and the page still said "done, only your acceptance is
+    left", kept a card spinning as "being worked on" and counted 2 of 2 stages passed."""
+    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {})
+    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
+    base = f"/api/projects/demo/goal-runs/{run_id}"
+    card = client.post(base + "/own-issue", json={"text": "請修正路徑"}).json()["added"]
+
+    # as it was found: the card had been sent to the stage, and then a new plan was asked for
+    run = dict(service.store.one("SELECT * FROM goal_runs WHERE id=?", (run_id,)))
+    item = {"id": card, "phase_id": "P1", "role": "person", "text": "請修正路徑", "urgency": 3, "rated": True,
+            "environment": False, "answer": "", "target": "P1"}
+    service._event_now(run, "goal_issues_sent", {"goal_run_id": run_id, "sent": "stage", "answers": [], "items": [item]})
+    # the plan comes the way a person's own tool would bring it, with a new name for the withdrawn stage
+    monkeypatch.setattr(type(service), "request_goal_plan", lambda self, *args, **kwargs: {"id": "GRUN-none"})
+    assert client.post(base + "/revise", json={}).status_code == 200
+    goal = service.get_goal_run("demo", run_id)["goal_id"]
+    plan = plan_dict(PYTEST, 1, manual_in=1)
+    plan["phases"][0]["id"] = "P1A"
+    service.import_goal_plan("demo", goal, plan, 1)
+    view = client.get(base).json()
+
+    assert (view["status"], view["reason"]) == ("WAITING_USER", "STAGE_REPLACED") and view["stage_replaced"], view
+    assert "finished" not in view["detail"] and not view["plain"], view
+    assert [i["state"] for i in view["issues"] if i["id"] == card] in (["yours"], ["open"]), view["issues"]
+    assert not [i for i in view["issues"] if i["state"] in ("sent", "tried")], view["issues"]
+
+    # and from here the goal goes on: approve that version, resume, and the new stage is done
+    saved = service.get_goal("demo", goal)["plan"]
+    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v2")
+    resumed = client.post(base + "/resume", json={})
+    assert resumed.status_code == 200, resumed.text
+    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER" and r["plan_version"] == 2, timeout=120)
+    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE" and again["detail"]["phase_id"] == "P1A", again
+    client.post(base + "/cancel", json={})

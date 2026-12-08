@@ -91,6 +91,10 @@ GOAL_REASONS = {
     "PHASE_NEEDS_PERSON": ("A phase stopped and needs a person. Deal with it, then resume.", True),
     "PHASE_AWAITING_ACCEPTANCE": (
         "A phase passed its tests, and some of its criteria can only be judged by a person.", False),
+    # Only what a page is told, never stored: asking for a new plan ended the stage the run was stopped on.
+    "STAGE_REPLACED": (
+        "The stage this run was stopped on was withdrawn for a new plan. Nothing is running until a plan "
+        "is approved and the run is resumed.", False),
     "PLAN_CHANGED": (
         "The goal's plan is not the version this run was started with, so the approval it runs under "
         "no longer covers it. A person has to approve the new version.", True),
@@ -372,9 +376,11 @@ class GoalRunHub(GoalVerifyMixin):
         return {**self.get_goal_run(project_id, run_id), "already_started": False}
 
     def _open_phase_run(self, project_id, goal_id):
+        """The stage that is not over yet. One waiting for acceptance counts: it can still be sent back to its
+        developer, so a change of tool has to reach it."""
         return self.store.one(
             "SELECT * FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status IN "
-            "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN')", (project_id, goal_id))
+            "('STARTING','RUNNING','PAUSED','NEEDS_HUMAN','AWAITING_ACCEPTANCE')", (project_id, goal_id))
 
     def _chatgpt_roles(self, run, plan):
         """The roles ChatGPT still plays in this run, in team order: {id, name, custom, this_stage}.
@@ -1290,7 +1296,7 @@ class GoalRunHub(GoalVerifyMixin):
 
     # ---- put off now, solved later ---------------------------------------------------------------------------
 
-    def _sent_since_it_stopped(self, run, issues, accepted, done):
+    def _sent_since_it_stopped(self, run, issues, accepted, done, withdrawn=None):
         """`issues` with what the person sent, and the work has not stopped over since, marked as such: being
         worked on ("sent"), written into a new plan that waits for them ("planned"), or never taken because that
         plan failed ("send_failed"). Taken from what was sent, so a card neither looks untouched nor vanishes."""
@@ -1321,7 +1327,8 @@ class GoalRunHub(GoalVerifyMixin):
         for issue_id, (item, how) in sent.items():
             if issue_id in accepted or item.get("target") in done:
                 continue
-            marked.append({**item, "evidence": "", **listed.get(issue_id, {}), "state": state(how),
+            gone = how == "stage" and withdrawn and item.get("target") == withdrawn
+            marked.append({**item, "evidence": "", **listed.get(issue_id, {}), "state": "open" if gone else state(how),
                            "last_answer": item.get("answer") or ""})
         return marked
 
@@ -1777,7 +1784,9 @@ class GoalRunHub(GoalVerifyMixin):
             if execution and execution["status"] == "SUCCEEDED":
                 self._continue_phase_chatgpt_handoff(row, execution_id)
             row = self._phase_run(phase_run)
-        if row and (row["status"] in ("STARTING", "RUNNING", "PASSED") or (
+        # A stage sent back from acceptance can stop again before anyone looks: it no longer waits to be accepted.
+        stopped_again = reason == "PHASE_AWAITING_ACCEPTANCE" and row and row["status"] in ("NEEDS_HUMAN", "PAUSED")
+        if row and (stopped_again or row["status"] in ("STARTING", "RUNNING", "PASSED") or (
             reason == "CHATGPT_HANDOFF" and row["reason"] != reason
         )):
             moved = self._set_goal_status(
@@ -2245,6 +2254,16 @@ class GoalRunHub(GoalVerifyMixin):
         if blocked_review and row["status"] == "WAITING_USER":
             summary.update(reason="PRE_IMPLEMENTATION_REVIEW", reason_text=reason_text("PRE_IMPLEMENTATION_REVIEW"),
                            resumable=True)
+        # Asking for a new plan ends the stage the run was stopped on: nobody is working on what was sent to it.
+        replaced = (paused_phase["phase_id"] if row["status"] == "WAITING_USER" and paused_phase
+                    and paused_phase["status"] == "CANCELLED" and not self._phase_stopped_by_user(paused_phase)
+                    else None)
+        summary["stage_replaced"] = bool(replaced)
+        if replaced and summary["reason"] == "PHASE_AWAITING_ACCEPTANCE":
+            # "Done, accept it" is not true of a withdrawn stage, so nothing recorded about that stop is told.
+            summary.update(reason="STAGE_REPLACED", reason_text=reason_text("STAGE_REPLACED"), resumable=False)
+            summary["detail"] = {"phase_id": replaced, "phase_run_id": paused_phase["id"],
+                                 "message": reason_text("STAGE_REPLACED")}
         revision = None
         if row["status"] in ("PAUSED", "WAITING_USER"):
             current = self.store.one(
@@ -2257,27 +2276,28 @@ class GoalRunHub(GoalVerifyMixin):
                 revision = {"version": newer["version"], "problems": self._revision_problems(
                     row, {p["id"]: p for p in plan["phases"]},
                     {p["id"]: p for p in json.loads(newer["content"])["phases"]})}
-        if row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("gate"):
+        stopped_phase = None if summary["reason"] == "STAGE_REPLACED" else paused_phase
+        if row["status"] == "WAITING_USER" and stopped_phase and not summary["detail"].get("gate"):
             facts = self._gate_facts(paused_phase)
             if facts:
                 summary["detail"] = {**summary["detail"], "gate": facts,
                                      "phase_reason": summary["detail"].get("phase_reason") or paused_phase["reason"]}
-        if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("test_command")
+        if (row["status"] == "WAITING_USER" and stopped_phase and not summary["detail"].get("test_command")
                 and paused_phase["reason"] == "PM_NEEDS_HUMAN"):
             summary["detail"] = {**summary["detail"], "phase_reason": "PM_NEEDS_HUMAN",
                                  **self._pm_stop_facts(paused_phase)}
-        if (row["status"] == "WAITING_USER" and paused_phase and "unfinished" not in summary["detail"]
+        if (row["status"] == "WAITING_USER" and stopped_phase and "unfinished" not in summary["detail"]
                 and self._phase_stop_reason(paused_phase) in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED")):
             # Runs stopped before the page learned to name the role: say who flagged what, now.
             summary["detail"] = {**summary["detail"], "phase_reason": self._phase_stop_reason(paused_phase),
                                  **self._shown_to_a_person(self._flagged_step(paused_phase))}
-        if (row["status"] == "WAITING_USER" and paused_phase
+        if (row["status"] == "WAITING_USER" and stopped_phase
                 and paused_phase["reason"] in TOOL_STOPS):
             # An AI tool did not run: say which stop this is and what the tool itself reported.
             summary["detail"] = {
                 **summary["detail"], "phase_reason": paused_phase["reason"],
                 "error": redact(str((_json(paused_phase["detail"], {}) or {}).get("error") or ""))[:400]}
-        if row["status"] == "WAITING_USER" and paused_phase and paused_phase["reason"] in (*TOOL_STOPS, "EXECUTION_ERROR"):
+        if row["status"] == "WAITING_USER" and stopped_phase and paused_phase["reason"] in (*TOOL_STOPS, "EXECUTION_ERROR"):
             # The step did not run because the tool's sign-in is gone: the page tells the person to sign in
             # again instead of showing the tool's own words.
             stop = _json(paused_phase["detail"], {}) or {}
@@ -2292,7 +2312,7 @@ class GoalRunHub(GoalVerifyMixin):
             bad = unusable_model(stop.get("error"), agent)
             if bad:
                 summary["detail"] = {**summary["detail"], "bad_model": bad}
-        if (row["status"] == "WAITING_USER" and paused_phase and not summary["detail"].get("files")
+        if (row["status"] == "WAITING_USER" and stopped_phase and not summary["detail"].get("files")
                 and self._phase_stop_reason(paused_phase) == "COMMENT_REVIEW_NEEDED"):
             # Stopped before the page learned to say it: not a failed run, files wait for a person.
             summary["detail"] = {
@@ -2318,7 +2338,7 @@ class GoalRunHub(GoalVerifyMixin):
                 summary["detail"] = {**summary["detail"],
                                      "tested": self._host_test_passed(project_id, waiting["task_id"]),
                                      "finished": self._finished_facts(waiting, plan)}
-        if row["status"] == "WAITING_USER" and paused_phase and self._review_waiting_only(paused_phase):
+        if stopped_phase and row["status"] == "WAITING_USER" and self._review_waiting_only(stopped_phase):
             summary["detail"] = {**summary["detail"], "review_can_go_on": True}
         stop = summary["detail"] if row["status"] == "WAITING_USER" else {}
         accepted = self.accepted_issues(project_id, row["goal_id"])
@@ -2326,7 +2346,7 @@ class GoalRunHub(GoalVerifyMixin):
         summary["issues"] = [
             item for item in self._issues(
                 runs, paused_phase if row["status"] == "WAITING_USER" else None, stop,
-                accepting=row["status"] == "WAITING_USER" and row["reason"] == "PHASE_AWAITING_ACCEPTANCE")
+                accepting=summary["reason"] == "PHASE_AWAITING_ACCEPTANCE" and row["status"] == "WAITING_USER")
             if item["id"] not in accepted and not is_accepted(item["text"], claims)]
         summary["accepted"] = list(accepted.values())
         done = {r["phase_id"] for r in runs if r["status"] in ("PASSED", "AWAITING_ACCEPTANCE")}
@@ -2336,10 +2356,12 @@ class GoalRunHub(GoalVerifyMixin):
                 continue
             if not sent and row["status"] in TERMINAL:
                 continue                                  # kept on the list to be solved later
-            state = "yours" if not sent else "tried" if row["status"] == "WAITING_USER" else "sent"
+            # sent to a stage that was then withdrawn: nobody is working on it, and it can be sent again
+            withdrawn = sent and replaced and sent.get("target") == replaced
+            state = "yours" if not sent or withdrawn else "tried" if row["status"] == "WAITING_USER" else "sent"
             summary["issues"].append({**card, "state": state})
         if row["status"] not in TERMINAL:
-            summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done)
+            summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done, replaced)
         summary["issues"].sort(key=lambda item: (-item["urgency"], item["environment"]))
         self.attach_translations(project_id, summary)         # cards written in another language than the project's
         if (row["status"] == "WAITING_USER" and paused_phase

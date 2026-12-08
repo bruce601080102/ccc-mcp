@@ -476,12 +476,12 @@ window.cccGoals = function (ctx) {
         ${blocked ? `<p class="muted">${T(blocked)}</p>` : ""}${more}
       </section>`;
   }
-  function cardsHtml(goal, key, items, extra = () => "", listed = () => true) {
+  function cardsHtml(goal, key, items, extra = () => "", listed = () => true, { sendable = true } = {}) {
     const draft = draftOf(key, items);
     return `<ul class="goal-issue-list">${items.filter((item) => !draft.has(item.id) && listed(item)).map((item) =>
-      `<li class="${issueClass(item)}" data-key="issue-${esc(item.id)}" draggable="true" data-issue="${esc(item.id)}" data-urgency="${esc(item.urgency)}">
+      `<li class="${issueClass(item)}" data-key="issue-${esc(item.id)}"${sendable ? ' draggable="true"' : ""} data-issue="${esc(item.id)}" data-urgency="${esc(item.urgency)}">
         ${issueHead(item)}${issueBody(goal, item)}
-        <button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Add to the box")}</button>${extra(item)}</li>`).join("")}</ul>`;
+        ${sendable ? `<button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Add to the box")}</button>` : ""}${extra(item)}</li>`).join("")}</ul>`;
   }
   // Handlers are properties, so binding again after a repaint is harmless.
   function bindBox(root, key, items, redraw, onSend) {
@@ -604,6 +604,8 @@ window.cccGoals = function (ctx) {
       : item.role === "person" ? `<button type="button" class="btn small quiet" data-remove-issue="${esc(item.id)}">${T("Delete this card")}</button>`
       : `<button type="button" class="btn small quiet" data-accept-issue="${esc(item.id)}">${T("Accept it, no fix needed")}</button>`;
     const has = (name) => run.actions.includes(name);
+    // with a new plan waiting, approving it is the one thing to do: no box to fill first
+    const replaced = Boolean(run.stage_replaced && (run.revision || run.reason === "STAGE_REPLACED"));
     const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
       : run.status === "WAITING_USER" && (has("resume") || has("revise")) ? ""
         : ["RUNNING", "VERIFYING", "PAUSED"].includes(run.status) ? "The work is running. You can send these once it stops."
@@ -615,13 +617,14 @@ window.cccGoals = function (ctx) {
       + `<p><a href="#/backlog/${encodeURIComponent(goal.project_id)}">${T("Problems to be solved later")}</a></p>`;
     return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
       <h3 id="goal-issues-title">${esc(UI.translate(accepting ? "Worth a look before you accept ({n})" : "Open issues ({n})").replace("{n}", issues.length))}</h3>
-      <p class="muted">${T(accepting ? "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”."
+      <p class="muted">${T(replaced ? "The old stage was withdrawn and nothing is running. These are what it left behind: you do not have to do anything with them first."
+        : accepting ? "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”."
         : "The more lights are lit, the more urgent it is. The green button on the left already works on all of these, most urgent first, so you do not have to sort them. Use the box only to say how one of them should be solved.")}</p>
       ${addCardHtml()}
       ${inflightHtml(goal, inflight)}
-      ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
+      ${replaced ? more : sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
       ${triedHtml(goal, run.id, tried)}
-      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried")}
+      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried", { sendable: !replaced })}
       ${fyiHtml(fyi)}
       ${accepted}${solvedHtml(goal, solved)}</aside>`;
   }
@@ -682,7 +685,8 @@ window.cccGoals = function (ctx) {
   // Where the run is: which stage, how many are left, and how many tries are left before it stops and waits.
   function progressHtml(run) {
     const stages = (run.phases || []).filter((phase) => phase.state !== "CANCELLED");
-    if (!stages.length || run.status === "PASSED") return "";
+    // a withdrawn stage is not counted, so "2 of 2 passed" would read as finished
+    if (!stages.length || run.status === "PASSED" || run.stage_replaced) return "";
     const passed = stages.filter((phase) => phase.state === "PASSED").length;
     const nowAt = stages.findIndex((phase) => phase.state !== "PASSED" && phase.state !== "BLOCKED");
     const at = nowAt >= 0 ? nowAt : stages.findIndex((phase) => phase.state !== "PASSED");
@@ -789,6 +793,12 @@ window.cccGoals = function (ctx) {
           ${unsent.filter((item) => item.last_answer).map((item) => `<details><summary>${T("What you wrote")}</summary><p class="goal-kept-answer" data-no-i18n>${esc(item.last_answer)}</p></details>`).join("")}`;
         buttons = [...(unsent.length ? [button("Send it again as it was", "data-resend-cards", true)] : []),
           button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), !unsent.length)];
+        steps = 0;
+      } else if (run.reason === "STAGE_REPLACED") {
+        title = "The old stage was withdrawn and there is no new plan yet";
+        text = "Nothing is running. Ask the Delivery PM for a plan, or stop the whole goal.";
+        buttons = [button("Ask the Delivery PM again", via('[data-grun-act="revise"]'), true),
+          button("Stop the whole goal", via('[data-grun-act="cancel"]'), false)];
         steps = 0;
       } else if (run.detail?.bad_model) {
         const { tool, model } = run.detail.bad_model, name = tool === "codex" ? "Codex" : "Claude Code";
