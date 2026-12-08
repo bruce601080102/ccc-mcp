@@ -51,6 +51,8 @@ window.cccMorph = (function () {
     morphChildren(live, next);
   }
 
+  const holdsFocus = (node) => node.nodeType === 1 && node !== document.body && node.contains(document.activeElement);
+
   function morphChildren(live, next) {
     const keyed = new Map();
     for (const node of Array.from(live.childNodes)) {
@@ -74,7 +76,18 @@ window.cccMorph = (function () {
       if (match) {
         used.add(match);
         if (match === cursor) cursor = cursor.nextSibling;
-        else live.insertBefore(match, cursor);
+        else if (holdsFocus(match)) {
+          // Moving a node takes the focus out of it, so what stands in front of it is moved behind it instead.
+          const after = match.nextSibling;
+          let first = null;
+          while (cursor !== match) {
+            const following = cursor.nextSibling;
+            live.insertBefore(cursor, after);
+            first = first || cursor;
+            cursor = following;
+          }
+          cursor = first || after;
+        } else live.insertBefore(match, cursor);
         morphNode(match, wanted);
       } else {
         const fresh = wanted.cloneNode(true);

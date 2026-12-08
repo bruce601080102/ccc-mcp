@@ -2066,6 +2066,16 @@ def test_a_button_just_pressed_does_not_stay_behind_when_the_card_changes(env):
             "cccMorph.morph(box, '<p>something else</p>');"
             "const found = box.querySelector('textarea')?.value || null; box.remove(); return found;")
         assert kept == "half a sentence", kept
+        # a line above it going away (the model list arriving) does not take the cursor out of the box
+        still, order = page.eval(
+            "const box = document.createElement('div'); document.body.appendChild(box);"
+            "const form = '<div id=\\'log\\'></div><form id=\\'f\\'><textarea></textarea></form>';"
+            "box.innerHTML = '<p>reading</p><p>tool</p>' + form;"
+            "const field = box.querySelector('textarea'); field.focus();"
+            "cccMorph.morph(box, '<p>tool</p>' + form);"
+            "const found = [document.activeElement === field, [...box.children].map((e) => e.tagName)];"
+            "box.remove(); return found;")
+        assert still and order == ["P", "DIV", "FORM"], (still, order)
     finally:
         page.close()
 
