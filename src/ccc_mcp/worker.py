@@ -9,6 +9,7 @@ import portalocker
 
 from .adapters.agents import ADAPTERS, FakeAgentAdapter
 from .adapters.git import git, tracked_snapshot, working_snapshot, worktree
+from .core.evidence import warning_only
 from .core.goal_verify import tree_digest
 from .core.host_test_run import child_identity
 from .core.role_prompt import describe_sent
@@ -202,7 +203,7 @@ def run_execution(bridge, execution_id):
                 after = working_snapshot(cwd)
                 check = without_accepted(
                     comment_check(before, after), before, after, bridge.accepted_changes(row["project_id"]))
-                extras["comment_check"] = check
+                extras["comment_check"] = warning_only(check)
                 # Git diff is observed evidence; add untracked files explicitly so new code is visible.
                 diff = git(cwd, "diff", "HEAD", "--no-ext-diff", "--no-textconv").stdout.decode(
                     "utf-8", "replace"
@@ -227,8 +228,6 @@ def run_execution(bridge, execution_id):
                     for p in extras["untracked_files"]
                     if len(after[p]) < 200_000
                 }
-                if not check["ok"]:
-                    state = "BLOCKED"
                 if bridge.latest(project_id)["version"] != row["context_version"]:
                     state = "BLOCKED"
                     extras["context_changed_during_execution"] = True

@@ -489,6 +489,8 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 .connect-state.is-on .status-dot { box-shadow: 0 0 0 4px rgba(61, 219, 154, .22); }
 .connect-state.is-err { border-color: var(--danger-border); background: var(--pill-negative-bg); }
 .connect-state.is-pending { border-color: var(--pill-warning-border); background: var(--pill-warning-bg); }
+.chatgpt-steps { display: grid; gap: 10px; margin: 0; padding-left: 20px; }
+.chatgpt-steps .mono { overflow-wrap: anywhere; user-select: all; }
 #connect-log-wrap:not(:empty) { margin-top: 14px; }
 .settings-card .saved-connection { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; justify-content: normal; gap: 14px; padding: 12px 0; }
 .settings-card .saved-connection:first-child { padding-top: 0; }

@@ -328,7 +328,8 @@ class PhaseRepairMixin:
         files = [*(saved.get("changed_files") or []), *(saved.get("untracked_files") or [])]
         touched = protected_changes(files)
         for attempt in self._attempt_rows(run):
-            touched += attempt["evidence"].get("protected") or []
+            # asked again of what was recorded: an older rule also held back test and CI settings
+            touched += protected_changes([item["path"] for item in attempt["evidence"].get("protected") or []])
         if touched and not self._resumed_past(run, "PROTECTED_PATH", run["created"]):
             self._close_open_attempt(
                 run, "FAILED", "protected_path", {"protected": touched, "kind": "protected_path"})
@@ -422,6 +423,7 @@ class PhaseRepairMixin:
         if kind in NOT_A_CODE_PROBLEM:
             self._stop_for_person(run_id, NOT_A_CODE_PROBLEM[kind], {"failure": kind})
             return {"status": "NEEDS_HUMAN", "acted": kind}
+        observation["protected"] = protected_changes([item["path"] for item in observation.get("protected") or []])
         if observation["protected"] and not self._resumed_past(
             run, "PROTECTED_PATH", current["finished"] if current else None
         ):

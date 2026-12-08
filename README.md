@@ -107,7 +107,11 @@ Claude Code implemented `slugify`. The user brought the handoff prompt to a new 
    ```
 
 2. **Add a project.** Create one or add an existing folder on the Projects page. Enable write access when you're ready to allow changes and host tests. [Project setup guide](docs/en/3-first-project.md)
-3. **Connect ChatGPT.** Create a Tunnel on the OpenAI Platform and connect it from Settings. [Connection guide](docs/en/2-connect-chatgpt.md)
+3. **Connect ChatGPT (both sides need setting up).** [Connection guide](docs/en/2-connect-chatgpt.md)
+   1. On the [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels), create a Tunnel, copy its `tunnel_...` ID, and get a [runtime API key](https://platform.openai.com/settings/organization/api-keys).
+   2. In the console, open Settings, paste both and press Connect. Keep the terminal running `ccc-mcp ui` open.
+   3. In [ChatGPT Plugins](https://chatgpt.com/plugins), add a custom MCP server named `ccc-mcp`: set Connection to **Tunnel**, pick the same ID, choose no authentication, create it, then install it.
+   4. Start a **new conversation** and pick it with `@ccc-mcp`.
 4. **Send a request.** In the connected ChatGPT conversation, try “Add name search to the member list, limited to members I can already see.” Open Tasks to follow it. Approve the plan locally for multi-phase Goals.
 
 Start with the `chatgpt-only` profile, or install and sign in to Codex or Claude Code in Settings or with `ccc-mcp setup all`. ChatGPT, the Tunnel runtime key, and the optional CLIs follow their respective plan and usage terms. [Installation and sign-in](docs/en/1-install-and-sign-in.md)

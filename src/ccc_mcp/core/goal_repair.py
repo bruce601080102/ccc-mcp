@@ -10,8 +10,8 @@ When a phase's host test or review fails, the Delivery PM reads the evidence and
      command or any permission could be changed, and it must account for every approved criterion
      by its id, neither dropping nor inventing one;
    * the tests to re-run are the project's configured test command, exactly, or the spec is refused;
-   * the files it wants changed are relative paths that are not protected (git metadata, ccc-mcp
-     metadata, CI definitions, the test runner's own configuration);
+   * the files it wants changed are relative paths inside the project, outside git's and ccc-mcp's
+     own folders;
    * a root cause called "confirmed" must quote the evidence it was given. A quote that is not in
      the evidence is not evidence, and the cause is recorded as a hypothesis instead.
 
@@ -34,10 +34,12 @@ INSTRUCTIONS_MAX = 3000
 EVIDENCE_TEXT_MAX = 12_000
 DIFF_TEXT_MAX = 30_000
 
-# What a repair attempt may not touch, whoever asks. The test runner's own configuration is here
-# because weakening it is the cheapest way for an automatic loop to make a failing test pass.
-PROTECTED_DIRECTORIES = (".git", ".ccc-mcp", ".github", ".gitlab")
-PROTECTED_FILES = (
+# What nothing may touch, whoever asks: git's own data and ccc-mcp's own records.
+PROTECTED_DIRECTORIES = (".git", ".ccc-mcp")
+# Test and CI settings may be changed: the owner does not want work stopped for them. Because such a change
+# can make a failing test pass, it is listed for them afterwards.
+SETTINGS_DIRECTORIES = (".github", ".gitlab")
+SETTINGS_FILES = (
     "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml", "conftest.py", ".coveragerc",
     "noxfile.py", ".gitlab-ci.yml", "Jenkinsfile",
 )
@@ -127,9 +129,17 @@ def protected_reason(path):
         return "empty path"
     if parts[0] in PROTECTED_DIRECTORIES:
         return f"{parts[0]}/ is protected"
-    if parts[-1] in PROTECTED_FILES:
-        return f"{parts[-1]} is protected (test and CI configuration)"
     return None
+
+
+def settings_changes(paths):
+    """The test and CI settings among `paths`, to be told to the owner. Nothing is stopped for them."""
+    found = []
+    for path in paths or []:
+        parts = [part for part in PurePosixPath(str(path).replace("\\", "/")).parts if part != "."]
+        if parts and (parts[0] in SETTINGS_DIRECTORIES or parts[-1] in SETTINGS_FILES):
+            found.append(str(path))
+    return sorted(set(found))
 
 
 def protected_changes(paths):

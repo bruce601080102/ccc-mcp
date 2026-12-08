@@ -2547,6 +2547,14 @@
           ${!status.tunnel_client_installed ? `<div class="hint">tunnel-client is not installed yet — it downloads and verifies automatically on first connect.</div>` : ""}
           <div id="connect-log-wrap" data-morph-skip ${live ? 'style="margin-top:16px"' : ""}></div>`,
           live ? `<button class="btn small danger" id="btn-disconnect">Disconnect</button>` : "")}
+        ${status.state === "connected" ? pageCard("link", "One more step in ChatGPT", "Only needed the first time for each Tunnel. If you have already done it, there is nothing to do here.", `
+          <ol class="chatgpt-steps">
+            <li>Add a custom MCP server in ChatGPT Plugins and name it ccc-mcp.</li>
+            <li><span>Set Connection to Tunnel and pick this ID:</span> <span class="mono">${esc(status.tunnel_id || "")}</span></li>
+            <li>Choose no authentication, create it, then install it.</li>
+            <li>Start a new conversation and type @ccc-mcp to use it.</li>
+          </ol>`,
+          `<a class="btn small primary" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Open ChatGPT Plugins</a>`) : ""}
         ${!live && savedConnections.length ? pageCard("download", "Saved connections", "The key is kept in ~/.ccc-mcp/tunnel/credentials.json, readable only by your OS account. Press Connect: nothing needs typing again.",
           savedConnections.map((profile) => `
             <div class="saved-connection">

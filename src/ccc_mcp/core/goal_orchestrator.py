@@ -65,7 +65,7 @@ from .flows import (
     skips_code_test,
 )
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
-from .goal_repair import failure_signature
+from .goal_repair import failure_signature, protected_changes, settings_changes
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
 from .host_test_run import stop_process
 from .phase_runner import AUTO_CONTINUE_MAX, BudgetExhausted, asks_the_person, phase_requirement
@@ -148,6 +148,17 @@ _TEST_CHANGE_WORDS = {
            "added": "新增：", "join": "；"},
     "en": {"lead": "Tests changed after they failed; check none was weakened. ", "changed": "Changed: ",
            "removed": "Removed: ", "added": "Added: ", "join": "; "},
+}
+
+
+# What a stage changed that used to stop it. Now it carries on and the owner is only told.
+_FILE_NOTE_WORDS = {
+    "zh-TW": {"settings": "這一階段改了測試或 CI 設定，工作沒有停下來：",
+              "comments": "這些檔案的原有註解不見了，或沒辦法自動檢查，工作沒有停下來："},
+    "ch": {"settings": "这一阶段改了测试或 CI 设置，工作没有停下来：",
+           "comments": "这些文件的原有注释不见了，或没办法自动检查，工作没有停下来："},
+    "en": {"settings": "This stage changed test or CI settings; the work was not stopped: ",
+           "comments": "Comments in these files are gone or could not be checked; the work was not stopped: "},
 }
 
 
@@ -1151,6 +1162,21 @@ class GoalRunHub(GoalVerifyMixin):
                  if (names := [item["path"] for item in files if item["change"] == kind])]
         return words["lead"] + words["join"].join(parts)
 
+    def _file_notes(self, run):
+        """Lines telling the owner about files the stage's last developer step changed."""
+        builders = self._builder_rows(run)
+        saved = (decode(builders[-1], "result").get("result") or {}) if builders else {}
+        check = saved.get("comment_check") or {}
+        found = {
+            "settings": settings_changes(
+                [*(saved.get("changed_files") or []), *(saved.get("untracked_files") or [])]),
+            "comments": [*(check.get("violations") or []), *(check.get("requires_human_review") or [])]
+            if check.get("warning_only") else [],
+        }
+        language = self.get_project_settings(run["project_id"])["language"]
+        words = _FILE_NOTE_WORDS.get(language, _FILE_NOTE_WORDS["en"])
+        return [words[kind] + ", ".join(paths[:10]) for kind, paths in found.items() if paths]
+
     def _issues(self, runs, stopped=None, stop=None, accepting=False):
         """What a person may still have to deal with, most urgent first: what a reviewer could not settle on
         this machine ([env], never blocking), what can be fixed here and is not yet, either still being
@@ -1179,6 +1205,8 @@ class GoalRunHub(GoalVerifyMixin):
             changed = self._changed_tests_card(run)
             if changed:
                 add(run["phase_id"], "test_change", changed, "major", False, "passed")
+            for line in self._file_notes(run):
+                add(run["phase_id"], "files", line, "minor", True, "passed", kind="note")
             passed_over = {item["role"] for item in self.let_through(run)}
             for key, gate in latest.items():
                 detail = gate["detail"]
@@ -2319,6 +2347,15 @@ class GoalRunHub(GoalVerifyMixin):
                 **summary["detail"], "phase_reason": "COMMENT_REVIEW_NEEDED",
                 "phase_message": reason_text("COMMENT_REVIEW_NEEDED"),
                 "files": [redact(str(name))[:200] for name in self._latest_unchecked_files(paused_phase)[:20]]}
+        if row["status"] == "WAITING_USER" and stopped_phase and paused_phase["reason"] == "PROTECTED_PATH":
+            paths = (_json(paused_phase["detail"], {}) or {}).get("paths") or []
+            still = protected_changes([item["path"] for item in paths])
+            summary["detail"] = {
+                **summary["detail"],
+                "phase_message": reason_text("PROTECTED_PATH") if still else
+                "This stop came from a rule that no longer exists. Nothing to check: resume the run.",
+                "needs_acknowledgement": bool(still),
+                "files": [redact(str(item["path"]))[:200] for item in (still or paths)[:20]]}
         if row["status"] == "WAITING_USER" and summary["detail"].get("phase_run_id"):
             # A developer that could not finish: was smaller stages asked for, and may it still be done by itself?
             stopped = summary["detail"]["phase_run_id"]

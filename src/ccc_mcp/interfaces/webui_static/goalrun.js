@@ -572,6 +572,16 @@ window.cccGoalRun = function (ctx) {
             onSubmit: async ([note]) => { await sendWithBox((note || "").trim()); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
+        } else if (act === "resume" && run.detail?.needs_acknowledgement) {
+          askResume({
+            title: "Resume the run",
+            body: [UI.translate("A change touched git's or ccc-mcp's own files. Look at them before you continue."),
+              ...(run.detail.files || []).map((name) => "• " + name)].join("\n"),
+            fields: [{ type: "textarea", label: UI.translate("A note for the Delivery PM (optional)"), placeholder: "" }],
+            confirmLabel: "I looked at the files: continue", pendingLabel: "Sending…",
+            onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: (note || "").trim(), acknowledge: "protected-paths" } }); return await reload(); },
+            onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
+          });
         } else if (act === "resume" && run.detail?.phase_reason === "ATTEMPTS_EXHAUSTED") {
           askResume({
             title: "Tell it what to do",

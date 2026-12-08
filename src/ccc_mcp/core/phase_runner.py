@@ -17,7 +17,7 @@ What it will not do, however it is asked or whatever a model answers:
 * change the requirement, the acceptance criteria, the test command, a role, a provider or a
   permission. The repair spec has no field for any of them and the developer is told so;
 * mark a phase PASSED unless the Task finished through its own Review Gate *and* the host observed
-  the tests pass, none of the changes touched protected paths, and every criterion is accounted for;
+  the tests pass, no change touched git's or ccc-mcp's own folders, and every criterion is accounted for;
 * go on when it cannot tell what is safe. Budget exhausted, no progress, an unreachable provider,
   an unsafe leftover host test: it stops, says why, and waits for a person.
 
@@ -60,7 +60,7 @@ from .context import identifier
 from .environment_doctor import EnvironmentDoctorMixin
 from .flows import BUILDER_ROLES, GATE_ROLES, SKIPPED_TEST_NOTE, goal_blocker, is_document_flow
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
-from .goal_repair import TEST_RULE, coverage
+from .goal_repair import TEST_RULE, coverage, protected_changes
 from .host_test_run import HostTestBusy
 from .phase_repair import PhaseRepairMixin, _json
 
@@ -97,7 +97,7 @@ REASONS = {
     "HOST_TEST_UNSAFE": ("A host test may still be running; it was not run again.", True),
     "HOST_TEST_INTERRUPTED": ("The host test was interrupted, so nothing is verified.", True),
     "ENVIRONMENT_BLOCKED": ("The test environment is blocked; a code change cannot fix it.", True),
-    "PROTECTED_PATH": ("A change touched protected files (git, ccc-mcp, CI or test configuration).", True),
+    "PROTECTED_PATH": ("A change touched git's or ccc-mcp's own files.", True),
     "TASK_NEEDS_DECISION": ("The task is waiting for a decision that is not the runner's to make.", True),
     "PLAN_REVIEW_NEEDED": ("The analyst asked for a decision instead of giving a plan.", True),
     "REVIEW_NOT_PASSED": ("A reviewer asked for changes. The team can fix it: resume.", True),
@@ -1113,7 +1113,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 return answered
         if reason in REASONS and not REASONS[reason][1]:
             raise BridgeError(f"This run cannot be resumed: {REASONS[reason][0]}")
-        if run["reason"] == "PROTECTED_PATH" and acknowledge != "protected-paths":
+        if (run["reason"] == "PROTECTED_PATH" and acknowledge != "protected-paths"
+                # a run stopped by the older, wider rule goes on with a plain resume
+                and protected_changes([item["path"] for item in (_json(run["detail"], {}) or {}).get("paths") or []])):
             raise PermissionDenied(
                 "Files that are protected were changed. Look at the diff; to continue anyway, "
                 "resume with acknowledge='protected-paths'"

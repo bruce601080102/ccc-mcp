@@ -107,7 +107,11 @@ Claude Code 先完成 `slugify`。使用者把交接 Prompt 帶到新的 Codex �
    ```
 
 2. **加入專案。** 從「專案」頁建立專案或加入現有資料夾，需要執行修改與主機測試時再啟用寫入。[專案設定指南](docs/ch/3-first-project.md)
-3. **連接 ChatGPT。** 在 OpenAI Platform 建立 Tunnel，然後到控制台「設定」連接。[連接指南](docs/ch/2-connect-chatgpt.md)
+3. **連接 ChatGPT（兩邊都要設定）。** [連接指南](docs/ch/2-connect-chatgpt.md)
+   1. 在 [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels) 建立 Tunnel，複製 `tunnel_...` ID，並準備一把 [runtime API key](https://platform.openai.com/settings/organization/api-keys)。
+   2. 到控制台「設定」貼上這兩個，按「連線」。執行 `ccc-mcp ui` 的終端機要保持開著。
+   3. 到 [ChatGPT Plugins](https://chatgpt.com/plugins) 新增 custom MCP server，名稱填 `ccc-mcp`：Connection 選 **Tunnel**，選同一個 ID，驗證方式選無驗證，建立後安裝。
+   4. 開一個**新對話**，用 `@ccc-mcp` 選用它。
 4. **派一件事。** 在已連線的 ChatGPT 說「替會員列表加姓名搜尋，只搜尋目前可見的會員」，再到「任務」頁看結果。要執行多階段目標，先在本機核准計畫。
 
 可先用 `chatgpt-only` profile。需要原生執行角色時，在「設定」安裝並登入 Codex 或 Claude Code，也可執行 `ccc-mcp setup all`。ChatGPT、Tunnel runtime key 及選用 CLI 各自適用其服務的方案與使用限制。[安裝與登入](docs/ch/1-install-and-sign-in.md)
