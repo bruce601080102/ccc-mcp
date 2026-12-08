@@ -428,7 +428,7 @@ window.cccGoals = function (ctx) {
     for (const id of draft.keys()) if (!known.has(id)) draft.delete(id);
     return draft;
   };
-  const ISSUE_STATE = { let_through: "Let through for now", open: "Being worked on", passed: "Passed for now",
+  const ISSUE_STATE = { let_through: "Let through for now", open: "Not fixed yet", passed: "Passed for now",
     waiting: "Waiting to be solved", in_progress: "Being solved", solved: "Solved",
     yours: "Not sent yet", sent: "Sent, being worked on", tried: "Worked on, not checked yet",
     planned: "Written into the new plan, waiting for your approval", send_failed: "The last send did not go through" };
@@ -616,7 +616,7 @@ window.cccGoals = function (ctx) {
     return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
       <h3 id="goal-issues-title">${esc(UI.translate(accepting ? "Worth a look before you accept ({n})" : "Open issues ({n})").replace("{n}", issues.length))}</h3>
       <p class="muted">${T(accepting ? "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”."
-        : "Orange can wait; red stops the work. The green button on the left already works on all of these, most urgent first, so you do not have to sort them. Use the box only to say how one of them should be solved.")}</p>
+        : "The more lights are lit, the more urgent it is. The green button on the left already works on all of these, most urgent first, so you do not have to sort them. Use the box only to say how one of them should be solved.")}</p>
       ${addCardHtml()}
       ${inflightHtml(goal, inflight)}
       ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
