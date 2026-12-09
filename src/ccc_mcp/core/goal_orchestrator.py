@@ -2502,7 +2502,10 @@ class GoalRunHub(GoalVerifyMixin):
                     "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
                     "AND status IN ('QUEUED','RUNNING')", (project_id, r["task_id"]))
                 # the project's own tests run after a step ends and can take minutes: that is work too
-                or self.task_control(project_id, r["task_id"]).get("host_test_running"))
+                # (read from the table: a stage that has only just begun has no task to ask about yet)
+                or self.store.one(
+                    "SELECT 1 FROM task_controls WHERE project_id=? AND task_id=? AND host_test_running=1",
+                    (project_id, r["task_id"])))
             for r in runs)
         # The Delivery PM writing a repair or a plan is somebody working too, with no step of the stage running.
         phase_busy = phase_busy or bool(self.store.one(

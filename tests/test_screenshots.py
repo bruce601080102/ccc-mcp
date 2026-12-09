@@ -107,10 +107,10 @@ def test_a_picture_taken_for_a_task_is_noted_in_its_conversation(bridge, human, 
 
 
 def test_a_saved_picture_can_be_shown_in_its_folder_and_nothing_outside_the_project(bridge, human, monkeypatch):
+    bridge.authorize_project_web("demo", "demo")          # first: this asks the system who the person is
+    target = bridge.screenshot_target("demo", "docs/assets/screenshots/page.png")
     opened = []
     monkeypatch.setattr(screenshots.subprocess, "Popen", lambda command, **kwargs: opened.append(command))
-    bridge.authorize_project_web("demo", "demo")
-    target = bridge.screenshot_target("demo", "docs/assets/screenshots/page.png")
 
     screenshots.reveal(target)
 
