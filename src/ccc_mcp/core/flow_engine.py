@@ -21,6 +21,8 @@ from .flows import (
     BUILDER_ROLES,
     BUILTIN_FLOWS,
     GATE_ROLES,
+    REVIEW_AGAIN,
+    REVIEW_EVERYTHING,
     SKIPPED_TEST_NOTE,
     VERIFYING_GATES,
     bounce_index,
@@ -28,6 +30,7 @@ from .flows import (
     feedback_text,
     flow_definition,
     judge_gate,
+    only_what_is_rechecked,
     step_instruction,
 )
 from .roles import return_greeting
@@ -221,15 +224,18 @@ class FlowHub:
         if requirement is None:
             requirement = self.task(project_id, task_id)["requirement"]
         identity = self._step_identity(step)
+        earlier = self._sent_back_points(project_id, task_id, index) if role in GATE_ROLES else []
+        scope = (REVIEW_AGAIN + "\n".join(f"- {claim}" for claim in earlier) if earlier else REVIEW_EVERYTHING
+                 if role in GATE_ROLES else None)
         if identity:
             instruction = self.compose_pinned_instruction(
-                project_id, step["snapshot_id"], requirement, feedback, gate=gate
+                project_id, step["snapshot_id"], requirement, feedback, gate=gate, review_scope=scope
             )
         else:
             instruction = step_instruction(
                 role, requirement, strictness=gate["ar_strictness"],
                 max_rounds=gate["max_rounds"], feedback=feedback,
-                document=self._untested_document_task(project_id, task_id, flow),
+                document=self._untested_document_task(project_id, task_id, flow), review_scope=scope,
             )
         instruction += self.phase_standing_notes(project_id, task_id, role in GATE_ROLES)
         # Fake-scenario rounds are counted per role *as it appears in the workflow*, so two
@@ -244,6 +250,14 @@ class FlowHub:
             scenario_for(fake_scenario, role, prior),
             flow_step=index, read_only=(role == "SD"), fake_script=fake_scenario, **identity,
         )
+
+    def _sent_back_points(self, project_id, task_id, index, before=None):
+        """What the reviewer of this step sent back last time, or [] when this is its first look (or it passed)."""
+        gates = [g for g in self.flow_gate_history(project_id, task_id)
+                 if g["step_index"] == index and g["source_execution_id"] != before]
+        if not gates or gates[-1]["verdict"] == "PASS":
+            return []
+        return [item["claim"] for item in gates[-1]["detail"].get("blocking") or [] if item.get("claim")]
 
     @staticmethod
     def _step_identity(step):
@@ -437,6 +451,9 @@ class FlowHub:
             return {**json.loads(existing["detail"]), "verdict": existing["verdict"]}
         saved = json.loads(source["result"]) if source["result"] else {}
         report = saved.get("report") or {}
+        earlier = self._sent_back_points(project_id, task_id, index, before=source["id"])
+        if earlier:
+            report = only_what_is_rechecked(report, earlier)
         settings = self._task_gate(project_id, task_id)
         strictness = settings["ar_strictness"] if role == "AR" else None
         gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id))

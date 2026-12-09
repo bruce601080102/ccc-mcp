@@ -492,11 +492,6 @@ def test_an_untrusted_snapshot_cannot_be_dispatched_by_any_path(bridge, human):
                 role_ref=gatekeeper["id"], role_snapshot=snapshot_id, step_id="001-s01", **kwargs)
     with pytest.raises(PermissionDenied, match="not been confirmed"):         # a restart
         bridge.restart_from_step("demo", task_id, 1, "please redo")
-    with pytest.raises(PermissionDenied, match="not been confirmed"):         # Meeting Mode
-        bridge._start_implementation_or_clarification(
-            "demo", task_id, "fake", "success",
-            identity={"role": "AR", "role_ref": gatekeeper["id"], "role_snapshot": snapshot_id,
-                      "step_id": "001-s01"})
     connection = sqlite3.connect(bridge.store.path)                           # the database
     with pytest.raises(sqlite3.DatabaseError, match="not trusted"):
         connection.execute(

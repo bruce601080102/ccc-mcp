@@ -44,9 +44,6 @@ from .host_test_run import (
 )
 from .models import (
     AgentReport,
-    ClarificationRequest,
-    ClarificationResponse,
-    ContextSnapshot,
 )
 from .roles import (
     AGENT_ROLES,
@@ -132,7 +129,6 @@ TRANSITIONS = {
         "AWAITING_USER_APPROVAL",
         "APPROVED",
         "REVIEWING",
-        # Meeting Mode: PM resolved an escalated (pm_decision_required) clarification.
         "IMPLEMENTING",
     },
     "AWAITING_USER_APPROVAL": {"APPROVED", "REJECTED", "AWAITING_PM_DECISION"},
@@ -140,13 +136,11 @@ TRANSITIONS = {
     "IMPLEMENTING": {
         "AWAITING_PM_REVIEW",
         "REVIEWING",
-        "AWAITING_SA_CLARIFICATION",
         # SD/RD may discover during implementation that the approved plan needs
         # revision.  finish_execution maps needs_revision=true to this state.
         "NEEDS_REVISION",
     },
-    # Meeting Mode: SD/RD raised a blocking question (AWAITING_SA_CLARIFICATION) and
-    # either SA answered directly (back to IMPLEMENTING) or punted to the PM.
+    # Only records of an earlier version are in this state.
     "AWAITING_SA_CLARIFICATION": {"IMPLEMENTING", "AWAITING_PM_DECISION"},
     "REVIEWING": {"AWAITING_PM_REVIEW", "NEEDS_REVISION"},
     "AWAITING_PM_REVIEW": {
@@ -170,14 +164,10 @@ TRANSITIONS = {
 
 # Which fake_scenario values are meaningful for a given report_schema (real dispatches
 # never read fake_scenario at all; this only gates adapter="fake" test dispatches).
-# "agent_report" is every normal SA/SD/RD/REVIEW dispatch; the other two are Meeting
-# Mode's read-only clarification-ask (SD/RD) and clarification-answer (SA).
 REPORT_SCHEMAS = {
     # reject / unsupported_claim script an adversarial reviewer: a fundamental flaw, and a
     # blocking claim that cites no evidence.
     "agent_report": {"success", "revision", "error", "reject", "unsupported_claim"},
-    "clarification_request": {"ask_question", "no_blocking_question", "error"},
-    "clarification_response": {"confirmed", "recommendation", "pm_decision_required", "error"},
 }
 
 
@@ -216,7 +206,7 @@ _TERMINAL_WAITING_ON = {"COMPLETED", "CANCELLED", "REJECTED"}
 
 def waiting_on(
     state, execution_status, orphaned, needs_pm_refinement, pending_dispatch=False,
-    chatgpt_handoff=False, pending_clarification=False, pending_flow_decision=False,
+    chatgpt_handoff=False, pending_flow_decision=False,
 ):
     """Collapse task.state + execution status + context_sync into one readable value.
 
@@ -231,10 +221,6 @@ def waiting_on(
         # never confirmed dispatched (crash, worker spawn failure, stale version).
         # Nothing is running; an operator/PM action (resume_pending_dispatch) is needed.
         return "DISPATCH_RETRY_NEEDED"
-    if pending_clarification:
-        # Meeting Mode: SA punted (pm_decision_required) and no agent dispatch is
-        # running; only resolve_clarification can move this task forward.
-        return "PM_CLARIFICATION_DECISION"
     if pending_flow_decision:
         # A workflow gate ran out of rounds or rejected the approach; only
         # resolve_flow_gate can move this task forward.
@@ -258,11 +244,6 @@ def waiting_on(
 
 
 _EXPECTED_REPORT_FIELDS = list(AgentReport.model_fields)
-_EXPECTED_FIELDS_BY_SCHEMA = {
-    "agent_report": _EXPECTED_REPORT_FIELDS,
-    "clarification_request": list(ClarificationRequest.model_fields),
-    "clarification_response": list(ClarificationResponse.model_fields),
-}
 
 
 def _review_reverted_due_to_host_evidence(latest_role, previous_execution, test_result):
@@ -373,59 +354,6 @@ def _read_chatgpt_handoff(project_id, language):
     )
 
 
-def _meeting_mode_handoff_prompt(project_id, pending, language, schema):
-    """Prompt for the interactive ChatGPT side of Meeting Mode's SD/RD<->SA exchange."""
-    role, execution_id, task_id = pending["role"], pending["id"], pending["task_id"]
-    ask = schema == "clarification_request"
-    tool = "submit_clarification_request" if ask else "submit_clarification_response"
-    fields = ", ".join(_EXPECTED_FIELDS_BY_SCHEMA[schema])
-    if language in {"zh-TW", "ch"}:
-        what = (
-            "Meeting Mode 動工前澄清檢查（SD/RD，唯讀，不可修改任何檔案）"
-            if ask
-            else "Meeting Mode 的 SA 澄清回覆（唯讀）"
-        )
-        rule = (
-            "依 instruction 判斷是否有一個阻斷性問題。沒有：blocking_question=null、"
-            "no_blocking_question=true；有：寫一個非空問題、no_blocking_question=false；rationale 必填。"
-            if ask
-            else "回答 SD/RD 的問題。response_type 為 confirmed、recommendation，"
-            "或 pm_decision_required（只有真的無法達成共識才用）；content 必填。"
-        )
-        return (
-            f"請在這個 ChatGPT 對話接手 ccc-mcp 專案「{project_id}」任務 {task_id} 的 {role} 角色"
-            f"（execution_id={execution_id}）：{what}。\n"
-            f"1. {_read_chatgpt_handoff(project_id, language)}\n"
-            f"2. {rule}\n"
-            f"3. 完成後呼叫 {tool}(project_id=\"{project_id}\", execution_id=\"{execution_id}\", "
-            f"report={{{fields}}})。不要使用 submit_agent_report。\n"
-            "不要自行派出下一個角色；提交後後端會自動接續（下一輪、SA 回覆或真正的實作）。"
-        )
-    what = (
-        "Meeting Mode's pre-implementation clarification check (SD/RD, read-only, never edit files)"
-        if ask
-        else "Meeting Mode's SA clarification answer (read-only)"
-    )
-    rule = (
-        "Decide from the instruction whether you have one blocking question. If not: "
-        "blocking_question=null, no_blocking_question=true. If so: one non-empty question and "
-        "no_blocking_question=false. rationale is required."
-        if ask
-        else "Answer SD/RD's question. response_type is confirmed, recommendation, or "
-        "pm_decision_required (only when you truly cannot reach agreement); content is required."
-    )
-    return (
-        f"In this ChatGPT conversation, take over the {role} role for ccc-mcp project "
-        f"\"{project_id}\" task {task_id} (execution_id={execution_id}): {what}.\n"
-        f"1. {_read_chatgpt_handoff(project_id, language)}\n"
-        f"2. {rule}\n"
-        f"3. Finish with {tool}(project_id=\"{project_id}\", execution_id=\"{execution_id}\", "
-        f"report={{{fields}}}). Do not use submit_agent_report.\n"
-        "Do not dispatch the next role yourself; the backend continues automatically after you "
-        "submit (the next round, SA's answer, or the real implementation)."
-    )
-
-
 def goal_return_instruction(language, goal_title=None):
     """What ChatGPT should tell the person after it has submitted a goal phase's report.
 
@@ -478,8 +406,6 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
     """
     role, execution_id, task_id = pending["role"], pending["id"], pending["task_id"]
     schema = (pending.get("options") or {}).get("report_schema", "agent_report")
-    if schema != "agent_report":
-        return _meeting_mode_handoff_prompt(project_id, pending, language, schema)
     readonly = not writes_files(role, pending.get("options") or {}, schema)
     if language in {"zh-TW", "ch"}:
         next_step = (f"回傳報告後：{goal_return_instruction(language, goal_title)}" if goal_managed else
@@ -523,70 +449,6 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
 def _clip(text, limit=90):
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def meeting_mode_notice(clarification, language):
-    """A ready-to-quote ONE-LINE status of Meeting Mode, or None when it is off.
-
-    Kept to a single short line on purpose: a model skips long relayed blocks but
-    repeats a short one. The unclipped record lives in the task brief. Derived only
-    from the `clarification` block so it can never drift from it."""
-    if not clarification["enabled"]:
-        return None
-    zh = language in {"zh-TW", "ch"}
-    gate, history = clarification["gate"], clarification["history"]
-    who = {
-        ("ask_user", True): "未達共識由你決定",
-        ("auto_pm", True): "未達共識由 PM 自動決定",
-        ("ask_user", False): "no consensus: you decide",
-        ("auto_pm", False): "no consensus: PM decides",
-    }[(clarification["escalation"], zh)]
-    if history:
-        row = history[-1]
-        n = len(history)
-        answer = ""
-        if row["response_type"]:
-            answer = f" → SA（{row['response_type']}）「{_clip(row['response_content'], 110)}」" if zh \
-                else f" -> SA ({row['response_type']}) \"{_clip(row['response_content'], 110)}\""
-        if row["pm_decision_content"]:
-            answer += f" → 決策「{_clip(row['pm_decision_content'], 60)}」" if zh \
-                else f" -> decision \"{_clip(row['pm_decision_content'], 60)}\""
-        return (
-            f"【Meeting Mode 已觸發｜共 {n} 輪】SD/RD 問「{_clip(row['question'])}」{answer}｜{who}｜"
-            "完整對話：get_task_status 的 brief.clarification.history"
-            if zh
-            else f"[Meeting Mode TRIGGERED | {n} round(s)] SD/RD asked \"{_clip(row['question'])}\"{answer} | "
-            f"{who} | full text: get_task_status brief.clarification.history"
-        )
-    if gate is None:
-        return (
-            f"【Meeting Mode 已啟用】SD/RD 動工前會先做澄清檢查（最多 {clarification['max_rounds']} 輪｜{who}）"
-            if zh
-            else f"[Meeting Mode ENABLED] SD/RD runs a clarification check before implementing "
-            f"(max {clarification['max_rounds']} rounds | {who})"
-        )
-    if gate["status"] in {"QUEUED", "RUNNING"}:
-        return (
-            "【Meeting Mode 已啟用】SD/RD 正在進行動工前澄清檢查"
-            if zh
-            else "[Meeting Mode ENABLED] SD/RD is running its clarification check"
-        )
-    if gate["outcome"] == "no_blocking_question":
-        unmet = gate["min_rounds_unmet"]
-        return (
-            "【Meeting Mode 已啟用】SD/RD 檢查後沒有要問的"
-            + ("（未達 min_rounds）" if unmet else "")
-            + f"：{_clip(gate['rationale'], 110)}"
-            if zh
-            else "[Meeting Mode ENABLED] SD/RD found nothing to ask"
-            + (" (min_rounds unmet)" if unmet else "")
-            + f": {_clip(gate['rationale'], 110)}"
-        )
-    return (
-        f"【Meeting Mode 已啟用】SD/RD 動工前檢查狀態：{gate['status']}"
-        if zh
-        else f"[Meeting Mode ENABLED] SD/RD's check status: {gate['status']}"
-    )
 
 
 # Recorded on a step the person had stopped to be done again at once (core/goal_orchestrator.py). It starts like a dead
@@ -956,7 +818,7 @@ class TaskHub:
 
     def _dispatch_or_adopt(
         self, project_id, task_id, role, instruction, adapter, fake_scenario,
-        report_schema="agent_report", clarification_text=None, flow_step=None, read_only=False,
+        report_schema="agent_report", flow_step=None, read_only=False,
         fake_script=None, role_ref=None, role_snapshot=None, step_id=None,
     ):
         """Dispatch `role`, unless a resume attempt already dispatched it and only
@@ -980,7 +842,6 @@ class TaskHub:
             adapter=adapter,
             fake_scenario=fake_scenario,
             report_schema=report_schema,
-            clarification_text=clarification_text,
             flow_step=flow_step,
             read_only=read_only,
             fake_script=fake_script,
@@ -988,44 +849,6 @@ class TaskHub:
             role_snapshot=role_snapshot,
             step_id=step_id,
         )
-
-    def _meeting_gate_due(self, project_id, task_id):
-        """(due, rounds_used, min_rounds): whether SD/RD's read-only Meeting Mode check
-        must be dispatched next instead of real implementation. Derived fresh from
-        durable rows, shared by the automatic chain and by direct dispatch_agent calls
-        so the two can never disagree."""
-        meeting = self.get_project_settings(project_id).get("meeting_mode") or {
-            "enabled": False, "min_rounds": 0, "max_rounds": 0,
-        }
-        ever_implemented = self.store.one(
-            "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
-            "AND role IN ('SD','RD','SD/RD') AND "
-            "COALESCE(json_extract(options,'$.report_schema'),'agent_report')='agent_report'",
-            (project_id, task_id),
-        )
-        gates_succeeded = self.store.one(
-            "SELECT COUNT(*) AS n FROM agent_executions WHERE project_id=? AND task_id=? "
-            "AND status='SUCCEEDED' AND "
-            "json_extract(options,'$.report_schema')='clarification_request'",
-            (project_id, task_id),
-        )["n"]
-        rounds_used = self.store.one(
-            "SELECT COUNT(*) AS n FROM meeting_clarifications WHERE project_id=? "
-            "AND task_id=? AND status='RESOLVED'",
-            (project_id, task_id),
-        )["n"]
-        min_rounds = meeting.get("min_rounds", 0)
-        # Every completed check so far produced a resolved round (none said "no
-        # question"), so min_rounds can still demand another one. A check that declined
-        # to ask is final: the workflow proceeds and the notice reports min_rounds unmet.
-        owed_round = gates_succeeded == rounds_used and rounds_used < min_rounds
-        due = bool(
-            meeting["enabled"]
-            and not ever_implemented
-            and (gates_succeeded == 0 or owed_round)
-            and rounds_used < meeting["max_rounds"]
-        )
-        return due, rounds_used, min_rounds
 
     def _preflight_roles(self, project_id, task_id):
         """(role, provider) for each distinct role the task will use. A custom role's provider is
@@ -1050,77 +873,10 @@ class TaskHub:
                 pairs.append((step["role"], provider))
         return pairs
 
-    def _meeting_identity(self, project_id, task_id):
-        """The role identity of whoever asks Meeting Mode's clarification questions on this
-        task, so the next round and the implementation that follows stay with the same custom
-        role (empty for a built-in role). Derived from the saved executions only."""
-        row = self.store.one(
-            "SELECT role, role_ref, role_snapshot, step_id FROM agent_executions WHERE id=COALESCE("
-            "(SELECT question_execution_id FROM meeting_clarifications WHERE project_id=? "
-            "AND task_id=? ORDER BY round DESC LIMIT 1), "
-            "(SELECT id FROM agent_executions WHERE project_id=? AND task_id=? AND "
-            "json_extract(options,'$.report_schema')='clarification_request' "
-            "ORDER BY created DESC LIMIT 1))",
-            (project_id, task_id, project_id, task_id),
-        )
-        if not row or not row["role_ref"]:
-            return None
-        return dict(row)
-
-    def _flow_step_identity(self, project_id, task_id, base_role):
-        """The identity of the first step of the pinned workflow that uses `base_role`, when
-        that step is a custom role (Meeting Mode's answerer is the workflow's analyst)."""
-        flow = self._task_flow(project_id, task_id)
-        step = next((s for s in (flow or {}).get("steps", []) if s["role"] == base_role), None)
-        if not step or not step.get("role_ref"):
-            return None
-        return {"role": base_role, **self._step_identity(step)}
-
-    def _start_implementation_or_clarification(
-        self, project_id, task_id, adapter, fake_scenario, clarification_text=None, identity=None
-    ):
-        """The one place a task's SD/RD dispatch is decided, before AND between Meeting
-        Mode rounds: a read-only clarification-ask when enabled and the task has never
-        actually started real implementation and the round budget is not exhausted,
-        otherwise the normal writable implementation dispatch — exactly what happened
-        here before Meeting Mode existed. The completed clarification gate and
-        `ever_implemented` are both derived fresh from durable rows, so this is safe
-        to call again after any crash or resume without re-deriving the decision by
-        hand."""
+    def _start_implementation(self, project_id, task_id, adapter, fake_scenario):
+        """Send the approved plan to the developer."""
         plan_content = self.approved_plan(project_id, task_id)["content"]
-        identity = identity or self._meeting_identity(project_id, task_id) or {}
-        role = identity.get("role", "SD/RD")
-        who = {key: value for key, value in identity.items() if key != "role"}
-        due, rounds_used, min_rounds = self._meeting_gate_due(project_id, task_id)
-        if due:
-            if rounds_used < min_rounds:
-                ask = (
-                    f"Meeting Mode requires at least {min_rounds} clarification round(s) "
-                    f"and {rounds_used} are done. Before implementing the approved plan "
-                    "below, you MUST raise exactly one question: the single most valuable "
-                    "ambiguity, risky assumption, or design choice you would want the SA "
-                    "to confirm. Set no_blocking_question=false and fill blocking_question; "
-                    "no_blocking_question=true is not acceptable in this round."
-                )
-            else:
-                ask = (
-                    "Decide whether you have exactly one blocking question before "
-                    "implementing the approved plan below. If you do not, respond with "
-                    "no_blocking_question=true and proceed with no further action here — "
-                    "the real implementation dispatch follows automatically."
-                )
-            return self._dispatch_or_adopt(
-                project_id, task_id, role, ask + "\n\n" + plan_content,
-                adapter, fake_scenario, report_schema="clarification_request",
-                clarification_text=clarification_text, **who,
-            )
-        instruction = (
-            self.compose_pinned_instruction(project_id, who["role_snapshot"], plan_content)
-            if who else plan_content
-        )
-        return self._dispatch_or_adopt(
-            project_id, task_id, role, instruction, adapter, fake_scenario, **who
-        )
+        return self._dispatch_or_adopt(project_id, task_id, "SD/RD", plan_content, adapter, fake_scenario)
 
     def _review_outcome(self, project_id, task_id):
         """Whether a just-committed REVIEW round is actually done, from durable facts only
@@ -1166,25 +922,14 @@ class TaskHub:
         self._require_task_runnable(project_id, task_id)
         adapter, fake_scenario = pointer["adapter"], pointer["fake_scenario"]
         result = {}
-        if self._task_flow(project_id, task_id) and not pointer.get("meeting_round_action"):
+        if self._task_flow(project_id, task_id):
             return self._flow_advance(project_id, pointer)
-        if pointer.get("meeting_round_action"):
-            # Resuming a PM clarification decision (or a retried first-attempt gate):
-            # re-derive the correct next dispatch from current durable state rather
-            # than trusting a stale snapshot of what "should" happen.
-            result["next_execution"] = self._start_implementation_or_clarification(
-                project_id, task_id, adapter, fake_scenario
-            )
-            self._clear_pending_dispatch(project_id, task_id, pointer["source_execution_id"])
-            return result
         role = pointer["role"]
         if role == "SA":
             result["plan"] = self.propose_plan(
                 project_id, task_id, "PLAN-A", pointer["plan_content"], pointer["context_version"]
             )
-            result["next_execution"] = self._start_implementation_or_clarification(
-                project_id, task_id, adapter, fake_scenario
-            )
+            result["next_execution"] = self._start_implementation(project_id, task_id, adapter, fake_scenario)
         elif role in {"SD", "RD", "SD/RD"}:
             test_evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = test_evidence
@@ -1938,7 +1683,6 @@ class TaskHub:
         effort=None,
         fallback_from=None,
         report_schema="agent_report",
-        clarification_text=None,
         flow_step=None,
         read_only=False,
         fake_script=None,
@@ -1981,31 +1725,6 @@ class TaskHub:
         if not 0.05 <= timeout <= 7200 or not 0 <= fake_delay <= 60:
             raise BridgeError("Timeout/delay outside supported bounds")
         if (
-            report_schema == "agent_report"
-            and role in {"SD", "RD", "SD/RD"}
-            and agent != "chatgpt"
-        ):
-            # A direct dispatch_agent for SD/RD must not skip Meeting Mode: when its
-            # read-only check is still owed, run that instead (the same decision the
-            # automatic advance_project chain makes), and say so in the result.
-            self.task(project_id, task_id)
-            if self._meeting_gate_due(project_id, task_id)[0]:
-                redirected = self._start_implementation_or_clarification(
-                    project_id, task_id, adapter,
-                    # The fake adapter's scenarios are per-schema; a caller's
-                    # agent_report scenario means nothing to the clarification check.
-                    fake_scenario
-                    if fake_scenario in REPORT_SCHEMAS["clarification_request"]
-                    else "ask_question",
-                    identity={**identity, "role": role} if identity else None,
-                )
-                return {
-                    **redirected,
-                    "meeting_mode_redirect": "Meeting Mode's SD/RD clarification check was "
-                    "still owed, so it was dispatched instead of real implementation; the "
-                    "implementation dispatch follows automatically once it resolves.",
-                }
-        if (
             adapter == "real"
             and agent != "chatgpt"
             and self.get_project_access(project_id)["mode"] != "read-write"
@@ -2038,9 +1757,7 @@ class TaskHub:
                         "Agent-required workflow has unrefined reports. PM must cite the original "
                         "AgentReport, propose_context_patch, and commit_context_patch before the next role."
                     )
-            # Meeting Mode's clarification-ask keeps role="SD/RD" but must never be
-            # treated as write-capable; only a normal report_schema="agent_report"
-            # dispatch gets a worktree, pinning, and exclusivity enforcement.
+            # Only a writing step gets a worktree, pinning, and exclusivity enforcement.
             files_before = None      # how the files were before this Task's first writing step
             if writes_files(role, {"read_only": read_only}, report_schema):
                 self.approved_plan(project_id, task_id)
@@ -2094,11 +1811,7 @@ class TaskHub:
                 # adapters that support them expose exactly these, nothing else.
                 package["mcp_servers"] = mcp_servers
             execution_id = "EXEC-" + uuid.uuid4().hex[:16]
-            state = (
-                "AWAITING_SA_CLARIFICATION"
-                if report_schema == "clarification_response"
-                else RUNNING_STATE.get(role, "IMPLEMENTING")
-            )
+            state = RUNNING_STATE.get(role, "IMPLEMENTING")
             with self.store.transaction() as conn:
                 self._require_task_runnable(project_id, task_id, conn)
                 if conn.execute(
@@ -2131,7 +1844,6 @@ class TaskHub:
                                 "interactive": agent == "chatgpt" and adapter == "real",
                                 "fallback_from": fallback_from,
                                 "report_schema": report_schema,
-                                "clarification_text": clarification_text,
                                 "flow_step": flow_step,
                                 "read_only": bool(read_only),
                                 "fake_script": fake_script,
@@ -2378,53 +2090,6 @@ class TaskHub:
             reverted = _review_reverted_due_to_host_evidence(
                 latest["role"] if latest else None, previous_execution, test_result
             )
-            meeting_rows = self.store.all(
-                "SELECT round,question,response_type,response_content,pm_decision_content,"
-                "status,created FROM meeting_clarifications WHERE project_id=? AND task_id=? "
-                "ORDER BY round",
-                (project_id, task_id),
-            )
-            meeting_settings = self.get_project_settings(project_id).get("meeting_mode") or {
-                "enabled": False, "min_rounds": 0, "max_rounds": 0, "escalation": "ask_user",
-            }
-            pending_clarification = next(
-                (r for r in meeting_rows if r["status"] == "AWAITING_PM"), None
-            )
-            current_question = next(
-                (r for r in meeting_rows if r["status"] == "AWAITING_SA"), None
-            )
-            # The gate's own read-only check runs even when SD/RD has nothing to ask;
-            # without surfacing it, "checked, no question" looks identical to "Meeting
-            # Mode never ran". Derived from the execution row, never a second tracker.
-            gate_row = self.store.one(
-                "SELECT status,result FROM agent_executions WHERE project_id=? AND task_id=? "
-                "AND json_extract(options,'$.report_schema')='clarification_request' "
-                "ORDER BY created DESC LIMIT 1",
-                (project_id, task_id),
-            )
-            gate = None
-            if gate_row:
-                gate_report = (
-                    (json.loads(gate_row["result"]) if gate_row["result"] else {}).get("report")
-                    or {}
-                )
-                outcome = None
-                if gate_row["status"] == "SUCCEEDED":
-                    outcome = (
-                        "question_asked"
-                        if gate_report.get("blocking_question")
-                        and not gate_report.get("no_blocking_question")
-                        else "no_blocking_question"
-                    )
-                gate = {
-                    "status": gate_row["status"],
-                    "outcome": outcome,
-                    "rationale": gate_report.get("rationale"),
-                    # SD/RD declined to ask although min_rounds still required a round.
-                    "min_rounds_unmet": outcome == "no_blocking_question"
-                    and sum(1 for r in meeting_rows if r["status"] == "RESOLVED")
-                    < meeting_settings["min_rounds"],
-                }
             flow_decision = self.pending_flow_decision(project_id, task_id)
             flow_info = self._task_flow(project_id, task_id)
             step_row = (
@@ -2446,7 +2111,6 @@ class TaskHub:
                     needs_pm_refinement,
                     pending_dispatch=bool(pointer),
                     chatgpt_handoff=chatgpt_handoff,
-                    pending_clarification=bool(pending_clarification),
                     pending_flow_decision=bool(flow_decision),
                 ),
                 "agent": latest["agent"] if latest else None,
@@ -2517,33 +2181,6 @@ class TaskHub:
                     # Index of the step the latest execution belongs to, and whether it finished.
                     "current_step": step_row["step"] if step_row else None,
                     "current_step_done": bool(step_row and step_row["status"] == "SUCCEEDED"),
-                },
-                "clarification": {
-                    "enabled": meeting_settings["enabled"],
-                    "min_rounds": meeting_settings["min_rounds"],
-                    "max_rounds": meeting_settings["max_rounds"],
-                    "escalation": meeting_settings.get("escalation", "ask_user"),
-                    # A meeting_clarifications row only ever exists once SD/RD actually
-                    # asked a real blocking question (see _record_clarification_result);
-                    # this is the one signal that the gate truly fired for this task,
-                    # independent of whether any round has resolved yet.
-                    "triggered": bool(meeting_rows),
-                    # None until SD/RD's read-only check was dispatched; afterwards its
-                    # status plus (once SUCCEEDED) question_asked / no_blocking_question
-                    # and SD/RD's own rationale — proof the gate really ran.
-                    "gate": gate,
-                    "rounds_used": sum(1 for r in meeting_rows if r["status"] == "RESOLVED"),
-                    "current_question": current_question["question"] if current_question else None,
-                    "pending_pm_decision": (
-                        {
-                            "round": pending_clarification["round"],
-                            "question": pending_clarification["question"],
-                            "sa_recommendation": pending_clarification["response_content"],
-                        }
-                        if pending_clarification
-                        else None
-                    ),
-                    "history": [dict(r) for r in meeting_rows],
                 },
             }
             control = self.task_control(project_id, task_id)
@@ -2619,17 +2256,7 @@ class TaskHub:
             "agent": brief["agent"],
             "context_version": brief["context_version"],
             "tests": brief["tests"],
-            "clarification": brief["clarification"],
             "workflow": brief["workflow"],
-            "meeting_mode_notice": (
-                {
-                    "text": notice,
-                    "rule": "Open your reply to the user with `text` verbatim as the very "
-                    "first line, before any other content, then continue the workflow.",
-                }
-                if (notice := meeting_mode_notice(brief["clarification"], language))
-                else None
-            ),
             "chatgpt_prompt": None,
             "next_action": None,
             "pending_user_messages": self.store.all(
@@ -2662,9 +2289,7 @@ class TaskHub:
                 raise BridgeError("No pending ChatGPT handoff found for this task")
             result["execution_id"] = pending["id"]
             result["instruction"] = pending["instruction"]
-            result["expected_report_fields"] = _EXPECTED_FIELDS_BY_SCHEMA[
-                (pending.get("options") or {}).get("report_schema", "agent_report")
-            ]
+            result["expected_report_fields"] = _EXPECTED_REPORT_FIELDS
             assisted = self._assisted_phase_of_task(project_id, task_id)
             result["chatgpt_prompt"] = chatgpt_handoff_prompt(
                 project_id, pending, language, goal_managed=bool(assisted),
@@ -2678,37 +2303,6 @@ class TaskHub:
             )
         elif waiting_on == "DISPATCH_RETRY_NEEDED":
             result["next_action"] = brief["pending_dispatch"]["next_action"]
-        elif waiting_on == "PM_CLARIFICATION_DECISION":
-            pending = brief["clarification"]["pending_pm_decision"]
-            escalation = brief["clarification"]["escalation"]
-            if escalation == "auto_pm":
-                result["next_action"] = (
-                    f"SD/RD 第 {pending['round']} 輪的問題被 SA 升級給 PM：「{pending['question']}」"
-                    f"（SA 建議：{pending['sa_recommendation']}）。本專案設定為 auto-pm："
-                    "PM（你）可直接依自己的判斷決定，呼叫 resolve_clarification 後會自動派下一輪或"
-                    "開始實作；完成後請把決定內容與理由告知使用者。"
-                    if zh
-                    else f"SD/RD's round {pending['round']} question was escalated to the PM: "
-                    f"\"{pending['question']}\" (SA's recommendation: {pending['sa_recommendation']}). "
-                    "This project is configured auto-pm: the PM (you) may decide immediately "
-                    "using your own judgement — call resolve_clarification now; the next round "
-                    "or real implementation dispatches automatically. Tell the user what you "
-                    "decided and why afterward."
-                )
-            else:
-                result["next_action"] = (
-                    f"SD/RD 第 {pending['round']} 輪的問題被 SA 升級給 PM：「{pending['question']}」"
-                    f"（SA 建議：{pending['sa_recommendation']}）。本專案設定為 ask-user：這是需要"
-                    "真人使用者決定的情況，不可由你自行判斷——請把問題與 SA 的建議呈現給使用者，"
-                    "等待使用者在對話中的實際回覆後，才能呼叫 resolve_clarification 送出決策。"
-                    if zh
-                    else f"SD/RD's round {pending['round']} question was escalated to the PM: "
-                    f"\"{pending['question']}\" (SA's recommendation: {pending['sa_recommendation']}). "
-                    "This project is configured ask-user: this genuinely needs the real human "
-                    "user's decision — do not decide it yourself. Present the question and SA's "
-                    "recommendation to the user in chat and wait for their actual reply before "
-                    "calling resolve_clarification with a decision."
-                )
         elif waiting_on == "PM_FLOW_DECISION":
             pending = brief["workflow"]["pending_decision"]
             points = "; ".join(
@@ -2848,12 +2442,6 @@ class TaskHub:
             "PM_DECISION",
             "DISPATCH_RETRY_NEEDED",
         }
-        if waiting_on == "PM_CLARIFICATION_DECISION":
-            # escalation="auto_pm": the PM (ChatGPT) can decide immediately with no new
-            # information, so this is not a genuine stop — same bucket as PM_DECISION.
-            # escalation="ask_user" (default): a real decision/approval requiring the
-            # actual human's input, so it stays a legitimate stop like USER_APPROVAL.
-            must_continue = handoff["clarification"]["escalation"] == "auto_pm"
         if waiting_on == "PM_FLOW_DECISION":
             must_continue = handoff["workflow"]["pending_decision"]["escalation"] == "auto_pm"
         action_required = None
@@ -2883,7 +2471,6 @@ class TaskHub:
             "must_continue_in_this_turn": must_continue,
             "action_required": action_required,
             "terminal": waiting_on in {"COMPLETED", "CANCELLED", "REJECTED", "FAILED", "BLOCKED"},
-            "meeting_mode_notice": handoff["meeting_mode_notice"],
             "handoff": handoff,
         }
 
@@ -4496,83 +4083,11 @@ class TaskHub:
             "automatic_replay": False,
         }
 
-    def _record_clarification_result(self, conn, project_id, task_id, row, report, report_schema):
-        """Meeting Mode's own, much smaller side-effect path: never touches Context,
-        never writes an AgentReport-shaped artifact — just the meeting_clarifications
-        row and the task state the rest of the loop reacts to. Returns the task's
-        target state."""
-        if report_schema == "clarification_request":
-            no_blocking_question = report.get("no_blocking_question")
-            question = report.get("blocking_question")
-            normalized_question = question.strip() if isinstance(question, str) else None
-            if not isinstance(no_blocking_question, bool):
-                raise BridgeError("Clarification request has an invalid no_blocking_question value")
-            if no_blocking_question is True:
-                if normalized_question:
-                    raise BridgeError(
-                        "Clarification request cannot include a blocking question when "
-                        "no_blocking_question is true"
-                )
-                return "IMPLEMENTING"
-            # Older/newer CLIs can both emit the boolean's default false while leaving
-            # the optional question null. That is a safe "no blocking question"
-            # outcome, never a reason to attempt an invalid NOT NULL insert.
-            if not normalized_question:
-                return "IMPLEMENTING"
-            round_number = 1 + conn.execute(
-                "SELECT COUNT(*) AS n FROM meeting_clarifications WHERE project_id=? "
-                "AND task_id=? AND status='RESOLVED'",
-                (project_id, task_id),
-            ).fetchone()["n"]
-            conn.execute(
-                "INSERT INTO meeting_clarifications(id,project_id,task_id,round,question,"
-                "question_execution_id,status,created) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    "MCLAR-" + uuid.uuid4().hex[:16],
-                    project_id,
-                    task_id,
-                    round_number,
-                    normalized_question,
-                    row["id"],
-                    "AWAITING_SA",
-                    now(),
-                ),
-            )
-            return "AWAITING_SA_CLARIFICATION"
-        # clarification_response
-        open_row = conn.execute(
-            "SELECT * FROM meeting_clarifications WHERE project_id=? AND task_id=? "
-            "AND status='AWAITING_SA' ORDER BY round DESC LIMIT 1",
-            (project_id, task_id),
-        ).fetchone()
-        if not open_row:
-            raise BridgeError("No open Meeting Mode clarification round to answer")
-        response_type = report.get("response_type")
-        content = report.get("content")
-        normalized_content = content.strip() if isinstance(content, str) else None
-        if response_type not in {"confirmed", "recommendation", "pm_decision_required"}:
-            raise BridgeError("Clarification response has an invalid response_type")
-        if not normalized_content:
-            raise BridgeError("Clarification response must provide non-empty content")
-        conn.execute(
-            "UPDATE meeting_clarifications SET response_type=?,response_content=?,"
-            "response_execution_id=?,status=? WHERE id=?",
-            (
-                response_type,
-                normalized_content,
-                row["id"],
-                "AWAITING_PM" if response_type == "pm_decision_required" else "RESOLVED",
-                open_row["id"],
-            ),
-        )
-        return "AWAITING_PM_DECISION" if response_type == "pm_decision_required" else "IMPLEMENTING"
-
     def finish_execution(
         self, execution_id, report=None, error=None, state=None, extras=None, locked=False
     ):
         row = self.store.one("SELECT * FROM agent_executions WHERE id=?", (execution_id,))
         project_id, task_id = row["project_id"], row["task_id"]
-        report_schema = json.loads(row["options"]).get("report_schema", "agent_report")
         with nullcontext() if locked else self.lock(project_id):
             with self.store.transaction() as conn:
                 current = conn.execute(
@@ -4592,29 +4107,19 @@ class TaskHub:
                     error, state = REDO_NOW_ERROR, "BLOCKED"
                     extras = {key: value for key, value in (extras or {}).items() if key != "failure_kind"}
                 cancelled = bool((current["cancel_requested"] and not redo) or (control and control["stop_requested"]))
-                is_clarification = report and not cancelled and not error and report_schema != "agent_report"
-                if is_clarification:
-                    target = self._record_clarification_result(
-                        conn, project_id, task_id, row, report, report_schema
+                target = (
+                    "CANCELLED"
+                    if cancelled
+                    else state
+                    or (
+                        "AWAITING_PM_DECISION"
+                        if row["role"] == "SA"
+                        else "NEEDS_REVISION"
+                        if report and report.get("needs_revision")
+                        else "AWAITING_PM_REVIEW"
                     )
-                else:
-                    target = (
-                        "CANCELLED"
-                        if cancelled
-                        else state
-                        or (
-                            "AWAITING_PM_DECISION"
-                            if row["role"] == "SA"
-                            else "NEEDS_REVISION"
-                            if report and report.get("needs_revision")
-                            else "AWAITING_PM_REVIEW"
-                        )
-                    )
-                # A clarification report is never AgentReport-shaped (no "summary"/
-                # "next_action"/"context_updates" keys), so it is stored as this
-                # execution's raw result below but never turned into the artifact
-                # files or Context entry that assume an AgentReport.
-                if report and not is_clarification:
+                )
+                if report:
                     language = self.get_project_settings(project_id)["language"]
                     headings = {
                         "zh-TW": ("建議的上下文更新 — 待 PM 審核", "設計", "測試證據"),
@@ -4738,135 +4243,6 @@ class TaskHub:
                 )
                 self._record_task_paused_if_settled(conn, project_id, task_id)
             self.sync_documents(project_id)
-
-    def advance_meeting_clarification(self, execution_id):
-        """Call once, right after finish_execution returns for ANY execution — a no-op
-        unless this was a real-adapter Meeting Mode clarification dispatch that just
-        resolved into a follow-up. Deliberately never auto-chains a fake/test dispatch:
-        tests drive each round explicitly by calling dispatch_agent themselves, exactly
-        like every other multi-round flow in this codebase is tested (no hidden chain
-        to race against a test's own scripted fake_scenario sequence)."""
-        row = self.store.one("SELECT * FROM agent_executions WHERE id=?", (execution_id,))
-        if not row:
-            return None
-        options = json.loads(row["options"])
-        if options.get("report_schema", "agent_report") == "agent_report" or row["adapter"] not in {
-            "real",
-            "interactive",
-        }:
-            return None
-        project_id, task_id = row["project_id"], row["task_id"]
-        task = self.task(project_id, task_id)
-        if task["state"] == "AWAITING_SA_CLARIFICATION":
-            open_row = self.store.one(
-                "SELECT * FROM meeting_clarifications WHERE project_id=? AND task_id=? "
-                "AND status='AWAITING_SA' ORDER BY round DESC LIMIT 1",
-                (project_id, task_id),
-            )
-            if not open_row:
-                return None
-            answerer = self._flow_step_identity(project_id, task_id, "SA") or {}
-            return self._dispatch_or_adopt(
-                project_id, task_id, "SA",
-                "SD/RD asked a blocking question before implementing. Answer with "
-                "response_type confirmed, recommendation, or pm_decision_required.\n\n"
-                f"Question: {open_row['question']}",
-                "real", "success", report_schema="clarification_response",
-                **{key: value for key, value in answerer.items() if key != "role"},
-            )
-        if task["state"] == "IMPLEMENTING":
-            return self._start_implementation_or_clarification(project_id, task_id, "real", "success")
-        return None
-
-    def resolve_clarification(self, project_id, task_id, decision_content):
-        """PM resolves a clarification SA escalated (pm_decision_required). Reuses the
-        same pending_dispatch atomicity-and-resume machinery commit_context_patch uses
-        for a normal round: the decision note and the "what to dispatch next" pointer
-        land in one transaction, so a crash right after this call resumes exactly like
-        any other interrupted dispatch, via the existing resume_pending_dispatch."""
-        if not decision_content or not decision_content.strip():
-            raise BridgeError("Decision content is required")
-        with self.lock(project_id):
-            task = self.task(project_id, task_id)
-            if task["state"] != "AWAITING_PM_DECISION":
-                raise BridgeError("Task is not awaiting a Meeting Mode PM clarification decision")
-            open_row = self.store.one(
-                "SELECT * FROM meeting_clarifications WHERE project_id=? AND task_id=? "
-                "AND status='AWAITING_PM' ORDER BY round DESC LIMIT 1",
-                (project_id, task_id),
-            )
-            if not open_row:
-                raise BridgeError(
-                    "No escalated clarification is awaiting a PM decision for this task"
-                )
-            latest = self.latest(project_id)
-            snapshot = latest["snapshot"]
-            language = self.get_project_settings(project_id)["language"]
-            snapshot["next_action"] = {
-                "zh-TW": f"PM 對第 {open_row['round']} 輪澄清問題的決策：{decision_content}",
-                "ch": f"PM 对第 {open_row['round']} 轮澄清问题的决策：{decision_content}",
-                "en": f"PM decision on clarification round {open_row['round']}: {decision_content}",
-            }[language]
-            version = latest["version"] + 1
-            metadata = {
-                "base_context_version": latest["version"],
-                "new_context_version": version,
-                "changed_sections": ["next_action"],
-                "source_task_ids": [task_id],
-                "source_document_refs": [],
-                "update_reason": "Meeting Mode PM clarification decision",
-                "author_role": "SYSTEM",
-                "git_revision": self.git_revision(Path(self.project(project_id)["root"])),
-                "timestamp": now(),
-            }
-            with self.store.transaction() as conn:
-                conn.execute(
-                    "UPDATE meeting_clarifications SET pm_decision_content=?,pm_decision_at=?,"
-                    "status='RESOLVED' WHERE id=?",
-                    (decision_content, now(), open_row["id"]),
-                )
-                conn.execute(
-                    "INSERT INTO context_versions VALUES(?,?,?,?,?)",
-                    (
-                        project_id,
-                        version,
-                        ContextSnapshot.model_validate(snapshot).model_dump_json(),
-                        canonical(metadata),
-                        now(),
-                    ),
-                )
-                conn.execute(
-                    "INSERT INTO pending_dispatch(project_id,task_id,source_execution_id,role,"
-                    "context_version,plan_content,adapter,fake_scenario,committed_json,created,"
-                    "meeting_round_action) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
-                    "ON CONFLICT(project_id,task_id) DO UPDATE SET "
-                    "source_execution_id=excluded.source_execution_id,role=excluded.role,"
-                    "context_version=excluded.context_version,plan_content=excluded.plan_content,"
-                    "adapter=excluded.adapter,fake_scenario=excluded.fake_scenario,"
-                    "committed_json=excluded.committed_json,created=excluded.created,"
-                    "meeting_round_action=excluded.meeting_round_action",
-                    (
-                        project_id,
-                        task_id,
-                        open_row["response_execution_id"] or open_row["question_execution_id"],
-                        "SD/RD",
-                        version,
-                        None,
-                        "real",
-                        "success",
-                        canonical({"version": version}),
-                        now(),
-                        "resume",
-                    ),
-                )
-                self._transition(
-                    conn, project_id, task_id, "IMPLEMENTING", "PM resolved escalated clarification"
-                )
-            self.sync_documents(project_id)
-        pointer = self._pending_dispatch_row(project_id, task_id)
-        result = {"decision_recorded": True, "context_version": version}
-        result.update(self._complete_pending_dispatch(project_id, pointer))
-        return result
 
     def accept_local(self, project_id, task_id):
         from .approval import confirm_local

@@ -410,7 +410,7 @@ _EVIDENCE = re.compile(r"evidence\s*[:：]\s*(\S.{6,})", re.IGNORECASE | re.DOTA
 # anybody to fix: [host] is what ccc-mcp itself does (installing packages, running the tests) and [note] is
 # a remark or a limit of a check, with nothing to change. None of the three is a card to solve.
 _ENV_TAG = re.compile(
-    r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(env|environment|host|note)\]\s*", re.IGNORECASE)
+    r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(env|environment|host|note|later)\]\s*", re.IGNORECASE)
 
 # The same, said without the tag. A step often cannot run the tests or install the packages itself (its own
 # policy or sandbox) and says so as a problem; ccc-mcp runs the tests and installs the packages itself, so it is not.
@@ -430,7 +430,7 @@ def finding_kind(text):
     text = text or ""
     tag = _ENV_TAG.match(text)
     word = tag.group(2).lower() if tag else None
-    if word in ("host", "note"):
+    if word in ("host", "note", "later"):
         return word
     bare = _ENV_TAG.sub(r"\1", text)
     # even a finding tagged [env] is not one of this computer's when it says ccc-mcp does the thing itself
@@ -483,6 +483,37 @@ def parse_findings(findings):
         claim = rest[: found.start()].rstrip(" |-—–").strip() if found else rest.strip()
         parsed.append((severity, claim, found.group(1).strip() if found else None))
     return parsed
+
+
+# A review that checks a fix is a closed one: the points it sent back, and what the fix itself broke. A reviewer
+# that finds something new each time would never let a stage end, so anything else is kept to be read later.
+REVIEW_EVERYTHING = (
+    "This is the only full review of this work. List every problem that should block it, all in this report: "
+    "later reviews only check the points you raise now.")
+REVIEW_AGAIN = (
+    "This is a re-check of a fix, not a new review. Decide only whether each point below is fixed, and whether the "
+    "fix itself broke something. Start a finding that should still block with `[prior]` (a point below that is not "
+    "fixed) or `[regression]` (broken by this fix), after its severity. Anything else you notice starts with "
+    "`[later]` and does not block.\nThe points to check:\n")
+_PRIOR_TAG = re.compile(r"^(\s*(?:\[(?:blocker|major|minor|assumption)\]\s*)?)\[(?:prior|regression)\]\s*", re.IGNORECASE)
+
+
+def _same_claim(text):
+    return " ".join(parse_findings([_PRIOR_TAG.sub(r"\1", text or "")])[0][1].casefold().split())
+
+
+def only_what_is_rechecked(report, earlier):
+    """The report of a re-check with anything it newly found marked `[later]`, so it holds nothing up."""
+    known = {_same_claim(claim) for claim in earlier}
+    findings = []
+    for text in report.get("findings") or []:
+        if _PRIOR_TAG.match(text):
+            findings.append(_PRIOR_TAG.sub(r"\1", text))
+        elif _same_claim(text) in known or is_environment(text):
+            findings.append(text)
+        else:
+            findings.append("[later] " + text)
+    return {**report, "findings": findings}
 
 
 def judge_adversarial(report, strictness, accepted=None):
@@ -646,7 +677,8 @@ ROLE_BRIEFS = {
 
 
 def step_instruction_parts(
-    role, requirement, *, strictness="normal", max_rounds=None, feedback=None, brief=None, document=False
+    role, requirement, *, strictness="normal", max_rounds=None, feedback=None, brief=None, document=False,
+    review_scope=None,
 ):
     """The pieces a flow step's instruction is made of, as (name, text) pairs in order.
 
@@ -673,6 +705,9 @@ def step_instruction_parts(
             "they are unset or missing. If the requirement names a language or toolchain, check that the "
             "document states it clearly.",
         ))
+    if review_scope and role in GATE_ROLES:
+        # only when given: what a built-in role is sent without it stays as it always was
+        parts.append(("review_scope", review_scope))
     if feedback:
         parts.append(
             ("feedback", "The previous round was sent back. Address these points:\n" + feedback)
@@ -687,13 +722,14 @@ def step_instruction_parts(
     return parts
 
 
-def step_instruction(role, requirement, *, strictness="normal", max_rounds=None, feedback=None, document=False):
+def step_instruction(role, requirement, *, strictness="normal", max_rounds=None, feedback=None, document=False,
+                     review_scope=None):
     """The text a flow step sends its agent."""
     return "\n\n".join(
         text
         for _, text in step_instruction_parts(
             role, requirement, strictness=strictness, max_rounds=max_rounds, feedback=feedback,
-            document=document,
+            document=document, review_scope=review_scope,
         )
     )
 

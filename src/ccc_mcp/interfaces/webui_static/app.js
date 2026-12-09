@@ -3,6 +3,12 @@
   const UI = window.cccI18n;
   let appVersion = "";
 
+  // A page opened to be photographed says how tall it is, so that the picture holds all of it.
+  if (/[?&]shot=1(&|$)/.test(location.hash)) {
+    new ResizeObserver(() => { document.documentElement.dataset.pageHeight = String(document.documentElement.scrollHeight); })
+      .observe(document.body);
+  }
+
   let TOKEN = "";
   function captureTokenFromHash() {
     const fragment = location.hash.slice(1);
@@ -463,23 +469,67 @@
     if (activeNav && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
   }
 
+  // The page as it is on screen: what was opened, typed or chosen is in the elements, not in their first markup.
+  function snapshot() {
+    const copy = document.documentElement.cloneNode(true);
+    const live = document.querySelectorAll("input, textarea, select");
+    copy.querySelectorAll("input, textarea, select").forEach((field, index) => {
+      const from = live[index];
+      if (field.tagName === "TEXTAREA") field.textContent = from.value;
+      else if (field.tagName === "SELECT") [...field.options].forEach((option, n) => option.toggleAttribute("selected", Boolean(from.options[n]?.selected)));
+      // a key or password never goes into a picture
+      else if (field.type === "password" || field.matches(".secret-text, [data-1p-ignore]")) field.removeAttribute("value");
+      else { field.setAttribute("value", from.value); field.toggleAttribute("checked", from.checked); }
+    });
+    copy.querySelectorAll("script, #modal-overlay, .toast").forEach((element) => element.remove());
+    return "<!doctype html>" + copy.outerHTML;
+  }
+
   // A picture of the page on screen, taken by ccc-mcp itself and saved into the project.
   function takePicture() {
+    // taken now, before the dialog covers anything
+    const page = { html: snapshot(), width: Math.min(3000, Math.max(320, window.innerWidth)), height: document.documentElement.scrollHeight };
     const here = parseRoute();
     const project = here.project || rememberedProject();
     if (!project) { toast("Open a project first; the picture is saved into it.", true); return; }
     const where = location.hash.replace(/^#/, "").split("?")[0] || "/";
     showModal({
       title: "Take a picture of this page",
-      body: "ccc-mcp opens this page in the computer's own Chrome or Edge and saves the picture into the project. The page shows real project data: look at the picture before you publish it.",
+      body: "The whole page is pictured as you see it now, open sections included, and saved into the project. It shows real project data: look at the picture before you publish it.",
       fields: [
-        { label: "Language of the picture", type: "select", value: UI.getLocale() === "en" ? "en" : "zh-TW", options: [["zh-TW", "繁體中文"], ["en", "English"]] },
         { label: "File name in the project (leave empty to name it automatically)", placeholder: "docs/assets/screenshots/…" },
       ],
       confirmLabel: "Take the picture", pendingLabel: "Taking the picture…",
-      onSubmit: ([language, path]) => api(`/projects/${encodeURIComponent(project)}/screenshot`, { method: "POST", body: { route: where, language, path: path.trim() } }),
-      onSuccess: (saved) => toast(UI.translate("Saved in the project: {path}").replace("{path}", saved.path)),
+      onSubmit: ([path]) => api(`/projects/${encodeURIComponent(project)}/screenshot`, { method: "POST", body: { route: where, language: UI.getLocale() === "en" ? "en" : "zh-TW", path: path.trim(), ...page } }),
+      onSuccess: (saved) => showPicture(project, saved),
     });
+  }
+
+  // The picture itself, with the two ways to get hold of it: nobody has to know the folder.
+  function showPicture(project, saved) {
+    closeModal();
+    const overlay = document.createElement("div");
+    overlay.id = "modal-overlay";
+    overlay.className = "modal-overlay";
+    const name = saved.path.split("/").pop();
+    overlay.innerHTML = `
+      <div class="modal modal-wide" role="dialog" aria-modal="true">
+        <h2>${esc("The picture is ready")}</h2>
+        <div class="shot-view"><img class="shot-preview" src="${esc(saved.image)}" alt="" /></div>
+        <p class="hint mono" data-no-i18n>${esc(saved.full_path)}</p>
+        <div class="actions">
+          <button class="btn" id="shot-close" type="button">${esc("Close")}</button>
+          <a class="btn" href="${esc(saved.image)}" download="${esc(name)}">${esc("Download a copy")}</a>
+          <button class="btn primary" id="shot-show" type="button">${esc("Show in folder")}</button>
+        </div>
+      </div>`;
+    mountModal(overlay);
+    UI.localize(overlay);
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
+    overlay.querySelector("#shot-close").addEventListener("click", closeModal);
+    overlay.querySelector("#shot-show").addEventListener("click", () => api(
+      `/projects/${encodeURIComponent(project)}/screenshot/show`, { method: "POST", body: { path: saved.path } })
+      .catch((err) => toast(err.message, true)));
   }
 
   let lastRouteKey = "";
@@ -546,7 +596,6 @@
   }
   const WAITING_LABELS = {
     DISPATCH_RETRY_NEEDED: "Dispatch needs retry",
-    PM_CLARIFICATION_DECISION: "Clarification decision needed",
     PM_FLOW_DECISION: "Gate decision needed",
     CHATGPT_HANDOFF_PENDING: "ChatGPT handoff pending",
     PM_REFINEMENT: "Context review needed",
@@ -1782,7 +1831,7 @@
     const upcomingRole = upcomingIndex >= 0 ? roleTitle(flowSteps[upcomingIndex]) : "";
     const finishedRole = upcomingIndex > 0 ? roleTitle(flowSteps[upcomingIndex - 1]) : "";
     const waitingKind = terminal || control.paused ? "" : ({
-      PM_DECISION: "pm", PM_REFINEMENT: "pm", PM_CLARIFICATION_DECISION: "question",
+      PM_DECISION: "pm", PM_REFINEMENT: "pm",
       CHATGPT_HANDOFF_PENDING: "handoff", DISPATCH_RETRY_NEEDED: "retry", AGENT_RUNNING: "running",
     })[waitingOn] || "";
     const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), UI.translate(text));

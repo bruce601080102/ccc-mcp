@@ -704,6 +704,8 @@ tr:last-child td { border-bottom: none; }
   animation: modal-in .18s cubic-bezier(.2, .9, .3, 1);
 }
 .modal h2 { font-size: 17px; margin: 0 0 4px; }
+.shot-view { max-height: 52dvh; overflow: auto; margin: 12px 0 8px; border: 1px solid var(--border); border-radius: 8px; }
+.shot-preview { display: block; width: 100%; }
 .modal .body { font-size: 14px; color: var(--muted); white-space: pre-wrap; margin: 12px 0 16px; line-height: 1.55; }
 .modal .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 @keyframes overlay-in { from { opacity: 0; } to { opacity: 1; } }

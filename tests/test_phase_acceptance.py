@@ -23,6 +23,7 @@ from phase_support import (
     make_slug_project,
 )
 
+from ccc_mcp.core import goal_repair
 from ccc_mcp.infra.errors import BridgeError
 
 PYTEST = [sys.executable, "-m", "pytest", "-q"]
@@ -150,21 +151,24 @@ def test_three_attempts_that_never_pass_stop_and_the_fourth_waits_for_a_person(s
     assert len([c for c in cli_calls(log) if c["role"] == "RD"]) == 4
 
 
-def test_a_repair_that_edits_the_test_configuration_is_never_a_pass(slug, tmp_path, monkeypatch):
+def test_a_changed_test_setting_no_longer_stops_the_work(slug, tmp_path, monkeypatch):
+    """The owner chose to be told rather than stopped. A run an older version stopped goes on with a plain resume."""
     bridge, _ = slug
-    cheat = "import app\napp.slugify = lambda text: '-'.join(text.lower().split())\n"
     install_fake_cli(
-        tmp_path, monkeypatch, initial=[{"file": "app.py", "content": BUGGY}], pm_fix=FIX,
-        also_write=[{"file": "conftest.py", "content": cheat, "on": [2]}])
+        tmp_path, monkeypatch, initial=[{"file": "app.py", "content": FIXED}],
+        also_write=[{"file": "conftest.py", "content": "# settings\n", "on": [1]}])
     goal = make_ready_goal(bridge, PYTEST)
-    done = drive(bridge, bridge.start_phase_run("demo", goal["id"], "P1")["id"])
+    run = bridge.start_phase_run("demo", goal["id"], "P1")
+    with monkeypatch.context() as older:
+        older.setattr(goal_repair, "PROTECTED_DIRECTORIES", (".git", ".ccc-mcp", "conftest.py"))
+        stopped = drive(bridge, run["id"])
+    assert stopped["status"] == "NEEDS_HUMAN" and stopped["reason"] == "PROTECTED_PATH", stopped
 
-    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "PROTECTED_PATH", done
-    assert done["status"] != "PASSED"
-    assert any(p["path"] == "conftest.py" for p in done["detail"]["paths"])
-    assert done["host_test"]["passed"] is True            # the tests did pass, and it still is not a pass
-    with pytest.raises(Exception, match="protected"):
-        bridge.resume_phase_run("demo", done["id"], spawn=False)
+    bridge.resume_phase_run("demo", run["id"], spawn=False)               # nothing to acknowledge any more
+    done = drive(bridge, run["id"])
+    assert done["status"] == "PASSED", done
+    row = bridge.store.one("SELECT * FROM goal_phase_runs WHERE id=?", (run["id"],))
+    assert any("conftest.py" in line for line in bridge._file_notes(row))
 
 
 def test_a_provider_that_crashes_waits_for_a_person_then_the_same_step_runs_again(slug, tmp_path, monkeypatch):

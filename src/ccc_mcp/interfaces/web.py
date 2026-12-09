@@ -15,6 +15,7 @@ dev consoles (e.g. Jupyter) use; see docs/en/7-reliability-and-security.md.
 """
 
 import asyncio
+import base64
 import collections
 import hmac
 import secrets
@@ -24,7 +25,7 @@ from pathlib import Path
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -713,17 +714,56 @@ async def save_memory(request: Request):
 
 @endpoint
 async def take_console_screenshot(request: Request):
-    """A picture of one console page, taken with this console's own address and key, saved into the project."""
-    from .screenshots import take
+    """A picture of the console page the person has on screen, saved into the project. The page sends itself as it
+    looks now (open sections, what is typed), so the picture is that and not a freshly opened page."""
+    from .screenshots import default_name, take
 
-    body = _only(await _body(request), "route", "path", "language", "width", "height")
+    body = _only(await _body(request), "route", "path", "language", "width", "height", "html")
     project_id = request.path_params["project_id"]
-    console = (f"{request.url.scheme}://{request.url.netloc}", request.app.state.ui_token)
-    result = await run(lambda: take(
-        bridge_of(request), project_id, route=body.get("route"), path=body.get("path") or None,
-        language=body.get("language") or "zh-TW", width=body.get("width") or 1280, height=body.get("height") or 900,
-        console=console))
-    return JSONResponse(result)
+    base = f"{request.url.scheme}://{request.url.netloc}"
+    language = body.get("language") or "zh-TW"
+    html, route = body.get("html"), body.get("route")
+    if not isinstance(html, str) or not html or len(html) > 8_000_000:
+        raise BridgeError("This page could not be pictured: it is empty or too large")
+    shot_id = secrets.token_urlsafe(24)
+    request.app.state.snapshots[shot_id] = html
+    try:
+        height = body.get("height")
+        result = await run(lambda: take(
+            bridge_of(request), project_id, url=f"{base}/shot/{shot_id}",
+            path=body.get("path") or default_name(route, None, language), language=language,
+            width=body.get("width") or 1280, height=900,
+            tall=height + 80 if isinstance(height, int) and height > 0 else None))
+    finally:
+        request.app.state.snapshots.pop(shot_id, None)
+    # the page shows the picture at once: where it was saved is not something a person should have to hunt for
+    target = await run(bridge_of(request).screenshot_target, project_id, result["path"])
+    return JSONResponse({**result, "full_path": str(target),
+                         "image": "data:image/png;base64," + base64.b64encode(target.read_bytes()).decode("ascii")})
+
+
+async def snapshot_page(request: Request):
+    """The page being pictured, for the browser that pictures it. Its address cannot be guessed, it is gone once the
+    picture is taken, and nothing in it can run."""
+    html = request.app.state.snapshots.get(request.path_params["shot_id"])
+    if html is None:
+        return HTMLResponse("Not found", status_code=404)
+    return HTMLResponse(html.replace("<head>", '<head><base href="/">', 1), headers={
+        "Content-Security-Policy": "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; "
+                                   "img-src 'self' data:; font-src 'self' data:"})
+
+
+@endpoint
+async def show_console_screenshot(request: Request):
+    """Open the folder of a saved picture, with the picture selected."""
+    from .screenshots import reveal
+
+    body = _only(await _body(request), "path")
+    target = await run(bridge_of(request).screenshot_target, request.path_params["project_id"], body.get("path"))
+    if not target.is_file():
+        raise BridgeError("That picture is no longer there")
+    await run(reveal, target)
+    return JSONResponse({"shown": True})
 
 
 @endpoint
@@ -2112,6 +2152,7 @@ ROUTES = [
     Route("/api/provider-models", provider_model_catalog, methods=["GET"]),
     Route("/api/runtimes/discover", discover_installed_runtimes, methods=["GET"]),
     Route("/api/projects/{project_id}/screenshot", take_console_screenshot, methods=["POST"]),
+    Route("/api/projects/{project_id}/screenshot/show", show_console_screenshot, methods=["POST"]),
     Route("/api/projects/{project_id}/memory", get_memory, methods=["GET"]),
     Route("/api/projects/{project_id}/memory", save_memory, methods=["POST"]),
     Route("/api/projects/{project_id}/memory/document", memory_document, methods=["GET"]),
@@ -2256,6 +2297,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-preview", goal_run_accept_preview,
           methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/revise", goal_run_revise, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/solve", goal_run_solve, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/defer", goal_run_defer, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-issue", goal_run_accept_issue, methods=["POST"]),
@@ -2263,7 +2305,6 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/translate", goal_run_translate, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/skip-test", goal_run_skip_test, methods=["POST"]),
-    Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/deferred-issues", deferred_list, methods=["GET"]),
     Route("/api/projects/{project_id}/chat-options", chat_options_view, methods=["GET"]),
     Route("/api/projects/{project_id}/chats", chats_list, methods=["GET"]),
@@ -2293,6 +2334,7 @@ ROUTES = [
         "/api/projects/{project_id}/tasks/{task_id}/contract/accept", accept_task_contract,
         methods=["POST"],
     ),
+    Route("/shot/{shot_id}", snapshot_page, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=STATIC_DIR, html=True), name="static"),
 ]
 
@@ -2316,7 +2358,7 @@ async def _token_guard(request: Request, call_next):
     return response
 
 
-GOAL_WATCHDOG_SECONDS = 20
+GOAL_WATCHDOG_SECONDS = 4
 
 
 def _goal_watchdog(bridge, stop):
@@ -2354,6 +2396,7 @@ def create_app(home=None, token=None, goal_watchdog=False):
                 pass
         app.state.goal_watchdog_stop = stop
     app.state.ui_token = token or secrets.token_urlsafe(32)
+    app.state.snapshots = {}
     app.state.connection_manager = ConnectionManager()
     app.state.skill_install = InstallJob()
     app.state.harness_job = InstallJob()

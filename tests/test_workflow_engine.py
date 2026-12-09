@@ -941,3 +941,24 @@ def test_what_ccc_mcp_does_itself_and_plain_remarks_are_never_a_problem_to_fix()
     # a reviewer who only says it could not run the tests does not hold the stage back
     verdict = judge_gate("REVIEW", {"needs_revision": True, "findings": [host[0]]}, "normal")
     assert verdict["verdict"] == "PASS" and verdict["blocking"] == [] and verdict["environment"][0]["kind"] == "host"
+
+
+def test_a_re_check_holds_only_what_was_sent_back_and_what_the_fix_broke():
+    """A reviewer that found something new after every fix meant a stage never ended."""
+    from ccc_mcp.core.flows import judge_gate, only_what_is_rechecked
+
+    earlier = ["The retry is missing"]
+    report = {"needs_revision": True, "findings": [
+        "[major] A brand new idea | evidence: a.py:1",
+        "[major] [prior] The retry is still missing | evidence: a.py:2",
+        "[major] [regression] The fix broke saving | evidence: a.py:3"]}
+    gate = judge_gate("CR", only_what_is_rechecked(report, earlier), "normal")
+    assert gate["verdict"] == "NEEDS_REVISION"
+    assert [b["claim"].split(" |")[0] for b in gate["blocking"]] == [
+        "[major] The retry is still missing", "[major] The fix broke saving"]
+    assert [item["kind"] for item in gate["environment"]] == ["later"]
+
+    only_new = {"needs_revision": True, "findings": report["findings"][:1]}
+    assert judge_gate("CR", only_what_is_rechecked(only_new, earlier), "normal")["verdict"] == "PASS"
+    repeated = {"needs_revision": True, "findings": ["[major] The retry is missing"]}
+    assert judge_gate("CR", only_what_is_rechecked(repeated, ["[major] The retry is missing"]), "normal")["verdict"] == "NEEDS_REVISION"

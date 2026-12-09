@@ -14,7 +14,6 @@ Read these files in order. Steps 1–4 are the complete first-run path; later do
 10. [Technical reference](10-technical-reference.md)
 11. [Architecture specification](11-architecture-spec.md)
 12. [ChatGPT-only end-to-end evidence walkthrough](12-chatgpt-only-e2e-walkthrough.md)
-13. [Meeting Mode end-to-end walkthrough](13-meeting-mode-walkthrough.md)
 14. [The AI team, your own workflows and your own roles](14-ai-team-and-roles.md)
 
 Goals (chapters 15-17), which build on chapter 14:

@@ -40,6 +40,8 @@ window.cccTasks = function (ctx) {
     if (UI.getLocale() === "zh-TW") {
       let m = /^Working on “(.*)”\.$/.exec(headline);
       if (m) return `正在處理「${m[1]}」。`;
+      m = /^Plan version (\d+) has (\d+) step\(s\) that have not run\.$/.exec(headline);
+      if (m) return `計畫版本 ${m[1]} 有 ${m[2]} 個步驟還沒執行。`;
       m = /^The plan has (\d+) step\(s\) and needs your approval\.$/.exec(headline);
       if (m) return `計畫共 ${m[1]} 個步驟，等你核准。`;
     }
@@ -79,7 +81,10 @@ window.cccTasks = function (ctx) {
   // ---- markup -----------------------------------------------------------------------------------
 
   function groupHtml(project, group) {
-    const [tone, label] = GOAL_STATE[group.state] || ["neutral", group.state];
+    const [tone, label] = group.newer_version
+      ? ["warning", UI.translate("V{n} not run").replace("{n}", group.newer_version)]
+      : group.state === "PASSED" && group.phases.some((phase) => phase.left_undone) ? ["warning", "Partly skipped"]
+      : GOAL_STATE[group.state] || ["neutral", group.state];
     const link = `#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(group.id)}`;
     const { done, total } = group.progress;
     const percent = total ? Math.round((done / total) * 100) : 0;
@@ -100,6 +105,7 @@ window.cccTasks = function (ctx) {
         <div class="work-group-main">
           <div class="work-group-titleline">
             <a class="work-group-title" href="${link}" data-no-i18n>${esc(nameOf(group))}</a>
+            <span class="mono muted" data-no-i18n>${esc(group.id)}</span>
             <button type="button" class="btn small quiet" data-rename="${esc(group.id)}" data-title="${esc(group.title)}">${T("Rename")}</button>
             <button type="button" class="btn small danger quiet" data-delete-goal="${esc(group.id)}" data-title="${esc(group.title)}"${group.removable ? "" : " data-active"}>${T("Delete")}</button>
           </div>

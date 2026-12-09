@@ -118,9 +118,9 @@ Start with the `chatgpt-only` profile, or install and sign in to Codex or Claude
 
 ## An AI team that sharpens the requirement
 
-For “Add name search to the member list,” ChatGPT can open a **single task**. The analyst can spell out partial matches, empty searches, and whose records should be visible. The developer implements those criteria and the reviewer checks the result. With **Meeting Mode** enabled, the developer can ask the analyst before writing code and bring decisions back to you.
+For “Add name search to the member list,” ChatGPT can open a **single task**. The analyst can spell out partial matches, empty searches, and whose records should be visible. The developer implements those criteria and the reviewer checks the result.
 
-Customize the roles, order, AI tools, and review gates. [Teams and roles](docs/en/14-ai-team-and-roles.md) · [Meeting Mode](docs/en/13-meeting-mode-walkthrough.md)
+Customize the roles, order, AI tools, and review gates. [Teams and roles](docs/en/14-ai-team-and-roles.md)
 
 ### A recorded run
 

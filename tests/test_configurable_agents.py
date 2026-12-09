@@ -177,7 +177,7 @@ def test_provider_overview_separates_editable_from_read_only(bridge, human):
     overview = bridge.provider_overview("demo")
 
     assert set(overview["editable"]) == {
-        "roles", "language", "test_command", "context_token_budget", "meeting_mode", "runtime",
+        "roles", "language", "test_command", "context_token_budget", "runtime",
         "workflow", "workflows", "workflow_selection", "review_gate",
     }
     assert overview["read_only_status"]["project_access"]["mode"] == "read-write"
@@ -325,29 +325,6 @@ def test_config_profile_cli_round_trip(bridge, monkeypatch):
     back = runner.invoke(app, prefix + ["config", "profile", "best-model"])
     assert back.exit_code == 0, back.output
     assert bridge.public_project_settings("demo")["profile"] == "best-model"
-
-
-def test_config_meeting_mode_cli_escalation_round_trip(bridge):
-    runner = CliRunner()
-    prefix = ["--home", str(bridge.home), "--project", "demo"]
-    result = runner.invoke(
-        app,
-        prefix + [
-            "config", "meeting-mode", "on",
-            "--min-rounds", "1", "--max-rounds", "3", "--escalation", "auto-pm",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
-    assert payload["meeting_mode"] == {
-        "enabled": True, "min_rounds": 1, "max_rounds": 3, "escalation": "auto_pm",
-    }
-    assert bridge.get_project_settings("demo")["meeting_mode"]["escalation"] == "auto_pm"
-
-    rejected = runner.invoke(
-        app, prefix + ["config", "meeting-mode", "on", "--escalation", "auto_pm"]
-    )
-    assert rejected.exit_code != 0
 
 
 def test_create_project_with_profile_applies_it_in_one_step(bridge, tmp_path):
@@ -864,44 +841,6 @@ def test_is_quota_error_does_not_flag_unrelated_errors():
     assert is_quota_error("Not logged in") is False
 
 
-def test_native_usage_is_not_taken_from_agent_report():
-    output = json.dumps(
-        {
-            "usage": {"input_tokens": 5, "output_tokens": 3, "cache_read_input_tokens": 9},
-            "modelUsage": {"actual-model": {}},
-            "total_cost_usd": 0.02,
-            "structured_output": {"claimed_tokens": 999999},
-        }
-    )
-    usage = usage_from_output("claude", output)
-    assert usage["tokens"]["input_tokens"] == 5
-    assert usage["reported_models"] == ["actual-model"]
-    assert usage["cli_estimated_cost_usd"] == 0.02
-    assert usage_from_output("codex", "not metadata")["available"] is False
-
-
-@pytest.mark.parametrize(
-    "provider,output",
-    [
-        ("codex", '{"type":"turn.completed","usage":{"input_tokens":null,"output_tokens":-1}}'),
-        ("claude", '{"usage":{"input_tokens":true,"output_tokens":null}}'),
-    ],
-)
-def test_missing_or_invalid_tokens_are_not_filled_with_zero(provider, output):
-    usage = usage_from_output(provider, output)
-    assert usage["available"] is False
-    assert "tokens" not in usage
-
-
-def test_usage_summary_keeps_legacy_metadata_unknown(bridge):
-    bridge.create_task("demo", "Analyze")
-    queued = dispatch(bridge, adapter="fake")
-    usage = bridge.get_task_usage("demo", "TASK-0001")
-    assert usage[0]["execution_id"] == queued["execution_id"]
-    assert usage[0]["invocation"]["cli_invoked"] is None
-    assert usage[0]["invocation"]["usage"]["available"] is False
-
-
 def test_pm_can_read_native_worktree_without_granting_write_access(bridge, human):
     bridge.create_task("demo", "Implement")
     approve(bridge)
@@ -982,3 +921,41 @@ def test_windows_job_accepts_access_denied_only_for_a_process_that_has_exited(mo
     with pytest.raises(Exception):  # noqa: B017 - the fake's own "denied" error
         windows_job(Process(exited=False))
     assert made[1].closed
+
+
+def test_native_usage_is_not_taken_from_agent_report():
+    output = json.dumps(
+        {
+            "usage": {"input_tokens": 5, "output_tokens": 3, "cache_read_input_tokens": 9},
+            "modelUsage": {"actual-model": {}},
+            "total_cost_usd": 0.02,
+            "structured_output": {"claimed_tokens": 999999},
+        }
+    )
+    usage = usage_from_output("claude", output)
+    assert usage["tokens"]["input_tokens"] == 5
+    assert usage["reported_models"] == ["actual-model"]
+    assert usage["cli_estimated_cost_usd"] == 0.02
+    assert usage_from_output("codex", "not metadata")["available"] is False
+
+
+@pytest.mark.parametrize(
+    "provider,output",
+    [
+        ("codex", '{"type":"turn.completed","usage":{"input_tokens":null,"output_tokens":-1}}'),
+        ("claude", '{"usage":{"input_tokens":true,"output_tokens":null}}'),
+    ],
+)
+def test_missing_or_invalid_tokens_are_not_filled_with_zero(provider, output):
+    usage = usage_from_output(provider, output)
+    assert usage["available"] is False
+    assert "tokens" not in usage
+
+
+def test_usage_summary_keeps_legacy_metadata_unknown(bridge):
+    bridge.create_task("demo", "Analyze")
+    queued = dispatch(bridge, adapter="fake")
+    usage = bridge.get_task_usage("demo", "TASK-0001")
+    assert usage[0]["execution_id"] == queued["execution_id"]
+    assert usage[0]["invocation"]["cli_invoked"] is None
+    assert usage[0]["invocation"]["usage"]["available"] is False

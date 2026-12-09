@@ -153,7 +153,7 @@ window.cccGoalRun = function (ctx) {
           <strong>${esc(phase.title)}</strong>
           <span class="pill neutral mono">${esc(phase.id)}</span>
           ${phase.kind === "INTEGRATION" ? pill("accent", "Integration fix") : ""}
-          ${phase.state === "CANCELLED" && phase.reason === "SUPERSEDED_BY_PLAN_REVISION" ? pill("neutral", "Stopped for plan revision") : statePill(PHASE_STATE, phase.state)}
+          ${phase.state === "CANCELLED" && phase.reason === "SUPERSEDED_BY_PLAN_REVISION" ? pill("neutral", "Stopped for plan revision") : statePill(PHASE_STATE, phase.state)}${phase.left_undone ? ` ${pill("warning", "Partly skipped")}` : ""}
           ${phase.attempts ? `<span class="muted">${T("Attempt")} ${esc(Math.max(phase.attempts.used, phase.state === "READY" ? 0 : 1))} / ${esc(phase.attempts.max)}</span>` : ""}
           ${phase.recorded ? `<span class="muted">${T("evidence saved")}</span>` : ""}
           ${phase.working ? `<span class="muted">${esc(agentName(phase.working.agent))} · ${esc(phase.working.role)}</span>` : ""}
@@ -225,8 +225,8 @@ window.cccGoalRun = function (ctx) {
   function controlsHtml(run, goal) {
     if (canRestart(run)) {
       const label = goal.restart_draft_id ? "Open the retry" : run.status === "PASSED" ? "Run again" : "Try again";
-      const rest = run.actions.includes("continue_rest")
-        ? `<button class="btn primary" data-grun-act="restart-rest" type="button">${T("Continue with the stages that are left")}</button>` : "";
+      const rest = run.actions.includes("continue_rest") || (run.newer_stages?.length && goal.restart_draft_id)
+        ? `<button class="btn primary" data-grun-act="restart-rest" type="button">${T(run.newer_stages?.length ? (goal.restart_draft_id ? "Open the new goal" : "Make a new goal for these stages") : "Continue with the stages that are left")}</button>` : "";
       return `<div class="goal-buttons">${rest}<button class="btn" data-grun-act="restart" type="button">${T(label)}</button></div>`;
     }
     const buttons = [];
@@ -239,7 +239,7 @@ window.cccGoalRun = function (ctx) {
     // Resume only when it can work: not while a plan is being written, and not for a plan the run cannot use.
     if (!planning && !brokenRevision && ((!revised && has("resume")) || (approvedRevision && run.status === "WAITING_USER" && run.reason !== "CHATGPT_HANDOFF"))) buttons.push(`<button class="btn primary" data-grun-act="resume" type="button">${T("Resume")}</button>`);
     if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "COMMENT_REVIEW_NEEDED" && has("resume")) buttons.push(`<button class="btn primary" data-grun-act="accept-files" type="button">${T("I looked at the files: continue")}</button>`);
-    if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && ["RD", "SD/RD"].includes(run.detail.asked_role) && has("resume")) buttons.push(`<button class="btn" data-grun-act="take-as-is" type="button">${T("Test and review what is done")}</button>`);
+    if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && ["RD", "SD/RD"].includes(run.detail.asked_role) && has("resume")) buttons.push(`<button class="btn" data-grun-act="take-as-is" type="button">${T("Skip what is not done, test the rest")}</button>`);
     if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "PLAN_REVIEW_NEEDED" && run.detail.asked_role && has("resume")) buttons.push(`<button class="btn" data-grun-act="take-as-is" type="button">${T("Go on without answering")}</button>`);
     // The waiting ChatGPT step was given a tool on this computer: running it is a press of its own.
     const handoffRole = run.reason === "CHATGPT_HANDOFF" && run.chatgpt_handoff && (run.run_roles || []).find((item) => item.id === run.chatgpt_handoff.role);
@@ -287,7 +287,9 @@ window.cccGoalRun = function (ctx) {
     const lastResume = run.events.findLast((event) => event.kind === "goal_run_resumed");
     const stoppedAfterResume = run.reason === "PHASE_CANCELLED" && lastResume && phase?.finished < lastResume.created &&
       !phases.some((item) => item.executions.some((execution) => execution.created >= lastResume.created));
-    const waitingForPlan = goal.live_run || (goal.plan && goal.plan.version !== run.plan_version);
+    const newer = goal.plan && goal.plan.version !== run.plan_version;
+    const ended = ["PASSED", "EXHAUSTED", "FAILED", "CANCELLED"].includes(run.status);
+    const waitingForPlan = !ended && (goal.live_run || newer);
     const revising = Boolean(waitingForPlan);
     return `<section class="goal-plan goal-run" data-grun="${esc(run.id)}">
       <h2 id="goal-run-heading" tabindex="-1">${T("Execution progress")} ${run.stalled ? pill("negative", "Not moving") : statePill(RUN_STATE, run.status)}</h2>
@@ -510,7 +512,7 @@ window.cccGoalRun = function (ctx) {
           if (goal.restart_draft_id) { open(goal.restart_draft_id); return; }
           const kept = (run.phases || []).filter((phase) => phase.state === "PASSED").map((phase) => phase.id).join(", ");
           showModal({
-            title: "Continue with the stages that are left",
+            title: run.newer_stages?.length ? "Make a new goal for these stages" : "Continue with the stages that are left",
             body: UI.translate("This makes a new draft with only the stages that did not pass. Stages {kept} are kept and not run again; their files stay in the project. You approve the new draft once on the next page. Its limits are sized for the stages that are left.").replace("{kept}", kept),
             confirmLabel: "Prepare the draft", pendingLabel: "Preparing the draft…",
             onSubmit: () => api(`${base}/goals/${encodeURIComponent(goal.id)}/restart`, { method: "POST", body: { continue_rest: true } }),
@@ -533,11 +535,11 @@ window.cccGoalRun = function (ctx) {
           const missing = run.detail?.risks || [];
           const planning = run.detail?.phase_reason === "PLAN_REVIEW_NEEDED";
           showModal({
-            title: planning ? "Go on without answering" : "Test and review what is done",
+            title: planning ? "Go on without answering" : "Skip what is not done, test the rest",
             // Plain text for the dialog, which escapes the whole of it: joined, never templated.
             body: [UI.translate(planning
               ? "The team designs and builds the approved stage without these answers. What has no approved answer stays blocked and is listed as a risk. The host test and the review still run, and you still accept the stage at the end."
-              : "The developer says it is not done. It will not be asked to finish: the host test runs, the reviewer judges what exists, and what is missing is put off and listed as a risk. You still accept the stage at the end."),
+              : "Skipping does not finish it. What is listed below stays not done even if the tests pass, and the stage is marked as partly done. The host test and the review still run. You still accept the stage at the end."),
               missing.length ? [UI.translate("What is missing or at risk"), ...missing.map((item) => "• " + item)].join("\n") : ""].filter(Boolean).join("\n\n"),
             fields: [{ type: "textarea", label: UI.translate("A note for the history (optional)"), placeholder: "" }],
             confirmLabel: planning ? "Go on without answering" : "Go on to test and review", pendingLabel: "Continuing…",
@@ -607,19 +609,26 @@ window.cccGoalRun = function (ctx) {
         } else if (act === "resume" && ["TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"].includes(run.detail?.phase_reason) && askedRole) {
           const role = askedRole;
           const tries = (run.phases || []).find((phase) => phase.phase_run_id === run.detail.phase_run_id)?.attempts;
+          // Already sent on once and still not done: saying nothing would only run the same round again.
+          const stuck = Boolean(run.detail.unfinished && run.detail.auto > 0);
           askResume({
             title: UI.translate("Answer {role}").replace("{role}", role),
             // What it is asking about stays in view while the answer is typed.
-            body: [UI.translate("Your answer goes to the {role}, who redoes its step with it. Leave it empty to let the {role} carry on with its own assumptions.").split("{role}").join(role),
+            body: [UI.translate(stuck
+              ? "It was already sent on once and is still not done, so say what it should do differently. The {role} redoes its step with your words."
+              : "Your answer goes to the {role}, who redoes its step with it. Leave it empty to let the {role} carry on with its own assumptions.").split("{role}").join(role),
               tries && tries.left < 1 ? UI.translate("This stage has used all its tries. Replying gives it a fresh set.") : "",
               // Plain text for the dialog, which escapes the whole of it: joined, never templated.
               run.detail.next_action ? [UI.translate("What it asks for or proposes next"), run.detail.next_action].join("\n") : "",
               run.detail.risks?.length ? [UI.translate("What is missing or at risk"),
                 ...run.detail.risks.map((item) => "• " + item)].join("\n") : ""].filter(Boolean).join("\n\n"),
-            fields: [{ type: "textarea", label: UI.translate("Your answer (optional)"),
+            fields: [{ type: "textarea", label: UI.translate(stuck ? "What should it do differently?" : "Your answer (optional)"),
               placeholder: UI.translate("For example: finish what you can, and mark what is missing as BLOCKED with what it needs.") }],
             confirmLabel: "Send answer", pendingLabel: "Sending…",
-            onSubmit: async ([note]) => { await sendWithBox(note || ""); return await reload(); },
+            onSubmit: async ([note]) => {
+              if (stuck && !(note || "").trim() && !picks().length) throw new Error(UI.translate("Write what it should do differently first."));
+              await sendWithBox(note || ""); return await reload();
+            },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "resume" && run.reason === "PHASE_CHECKPOINT") {

@@ -837,10 +837,7 @@ class PhaseRepairMixin:
         latest = self.store.one(
             "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? "
             "ORDER BY created DESC LIMIT 1", (project_id, task_id))
-        clarifying = self.store.one(
-            "SELECT 1 FROM meeting_clarifications WHERE project_id=? AND task_id=? "
-            "AND status IN ('AWAITING_SA','AWAITING_PM')", (project_id, task_id))
-        if not latest or latest["role"] != "SA" or latest["status"] != "SUCCEEDED" or clarifying:
+        if not latest or latest["role"] != "SA" or latest["status"] != "SUCCEEDED":
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         saved = (decode(latest, "result").get("result") or {})
@@ -1151,4 +1148,4 @@ class PhaseRepairMixin:
             "stage": "Stage B: one phase only. The next phase is never started automatically.",
         }
 
-    phase_stall_seconds = 60
+    phase_stall_seconds = 90

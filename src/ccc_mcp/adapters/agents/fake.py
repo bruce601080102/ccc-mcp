@@ -2,17 +2,9 @@ import time
 
 from ...core.goal_plan import DeliveryPMReport
 from ...core.goal_repair import DeliveryPMRepair, protected_reason
-from ...core.models import AgentReport, ClarificationRequest, ClarificationResponse
+from ...core.models import AgentReport
 from ...infra.errors import AgentCancelled, AgentTimeout, BridgeError
 from .base import BaseAgentAdapter
-
-# fake_scenario values usable when package["report_schema"] == "clarification_request"
-# (Meeting Mode's read-only SD/RD ask) or "clarification_response" (SA's answer).
-# Kept separate from the original {"success","revision","error"} enum so a plain
-# AgentReport dispatch can never accidentally be scripted as a clarification exchange.
-CLARIFICATION_REQUEST_SCENARIOS = {"ask_question", "no_blocking_question"}
-CLARIFICATION_RESPONSE_SCENARIOS = {"confirmed", "recommendation", "pm_decision_required"}
-
 
 GATE_FINDINGS_ROLES = {"REVIEW", "SR", "AR", "SEC", "QA", "VC", "RV"}
 DOCUMENT_ROLES = {"SW", "PA", "RS", "AN", "PL", "CS", "WR", "ED"}
@@ -22,9 +14,8 @@ SPEC_DOCUMENT = "# Specification\n\n## Requirements\n- REQ-001 The system MUST d
 class FakeAgentAdapter(BaseAgentAdapter):
     """Deterministic simulation; no credentials, subprocess model or code mutation."""
 
-    def __init__(self, scenario="success", delay=0.01, clarification_text=None):
+    def __init__(self, scenario="success", delay=0.01):
         self.scenario, self.delay = scenario, delay
-        self.clarification_text = clarification_text
 
     def run(self, package, instruction, cwd, timeout, cancelled):
         started = time.monotonic()
@@ -61,30 +52,6 @@ class FakeAgentAdapter(BaseAgentAdapter):
             return {"summary": "Plain: something is not finished yet.", "items": [
                 {"level": "no_action", "title": "Cannot be done here", "effect": "Nothing changes.", "action": "None."},
                 {"level": "must", "title": "Part is missing", "effect": "It cannot finish.", "action": "Carry on."}]}
-        if report_schema == "clarification_request":
-            if self.scenario not in CLARIFICATION_REQUEST_SCENARIOS:
-                raise BridgeError(
-                    f"fake_scenario {self.scenario!r} is not valid for report_schema "
-                    "'clarification_request'"
-                )
-            asking = self.scenario == "ask_question"
-            return ClarificationRequest(
-                blocking_question=(self.clarification_text or "需要澄清哪個檔案是入口點？")
-                if asking
-                else None,
-                no_blocking_question=not asking,
-                rationale="Simulated SD/RD clarification check; no actual code analysis performed.",
-            ).model_dump()
-        if report_schema == "clarification_response":
-            if self.scenario not in CLARIFICATION_RESPONSE_SCENARIOS:
-                raise BridgeError(
-                    f"fake_scenario {self.scenario!r} is not valid for report_schema "
-                    "'clarification_response'"
-                )
-            return ClarificationResponse(
-                response_type=self.scenario,
-                content=self.clarification_text or f"Simulated SA {self.scenario} answer.",
-            ).model_dump()
         revision = self.scenario in {"revision", "reject", "unsupported_claim"}
         findings = ["Fake adapter validated the handoff; no actual code analysis performed."]
         if package["role"] in GATE_FINDINGS_ROLES:
@@ -232,7 +199,7 @@ def scripted_goal_repair(scenario, package):
         spec["root_causes"][0]["evidence"] = [
             {"source": "test_output", "quote": "a line that is nowhere in the evidence at all"}]
     elif scenario == "protected_scope":
-        spec["change_scope"] = [".github/workflows/ci.yml"]
+        spec["change_scope"] = [".git/config"]
     elif scenario == "reanalysis":
         spec["needs_reanalysis"] = True
         spec["reanalysis_reason"] = "The design assumed the wrong module boundary."

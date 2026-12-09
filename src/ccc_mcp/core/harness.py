@@ -40,7 +40,7 @@ MAX_ENTRIES = 30_000
 SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "credentials*.json")
 SKIPPED_DIRS = {"__pycache__", ".git", "node_modules", ".venv", "venv"}
 SKIPPED_FILES = (".DS_Store", "*.pyc")
-TEAM_KEYS = ("workflow", "workflow_selection", "workflows", "roles", "review_gate", "meeting_mode", "language",
+TEAM_KEYS = ("workflow", "workflow_selection", "workflows", "roles", "review_gate", "language",
              "context_token_budget")
 _AREAS = ("ccc", "claude-code", "codex")
 
@@ -367,8 +367,6 @@ class HarnessHub:
                 if role in settings["roles"]:
                     settings["roles"][role] = self._validated_role(role, **{
                         key: config.get(key) for key in ("provider", "model", "effort", "quota_fallback")})
-            if isinstance(team.get("meeting_mode"), dict):
-                settings["meeting_mode"] = self._validated_meeting_mode(team["meeting_mode"])
             if team.get("language"):
                 settings["language"] = team["language"]
             settings["context_token_budget"] = self._validated_context_token_budget(team.get("context_token_budget"))

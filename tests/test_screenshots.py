@@ -21,6 +21,7 @@ def stand_in_browser(tmp_path, monkeypatch):
     script.write_text(
         f"#!{sys.executable}\nimport sys\n"
         f"open({str(log)!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
+        "if '--dump-dom' in sys.argv:\n    print('<html data-page-height=\"2345\">'); sys.exit()\n"
         "out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--screenshot='))\n"
         f"open(out, 'wb').write({PNG!r})\n", encoding="utf-8")
     if os.name == "nt":
@@ -103,3 +104,23 @@ def test_a_picture_taken_for_a_task_is_noted_in_its_conversation(bridge, human, 
 
     reasons = [row["reason"] for row in bridge.store.all("SELECT reason FROM task_events WHERE task_id=?", (task,))]
     assert any(reason.startswith("Picture saved: docs/assets/screenshots/") for reason in reasons)
+
+
+def test_a_saved_picture_can_be_shown_in_its_folder_and_nothing_outside_the_project(bridge, human, monkeypatch):
+    opened = []
+    monkeypatch.setattr(screenshots.subprocess, "Popen", lambda command, **kwargs: opened.append(command))
+    bridge.authorize_project_web("demo", "demo")
+    target = bridge.screenshot_target("demo", "docs/assets/screenshots/page.png")
+
+    screenshots.reveal(target)
+
+    assert len(opened) == 1 and any(str(target) in part or str(target.parent) == part for part in opened[0])
+    with pytest.raises(BridgeError):
+        bridge.screenshot_target("demo", "../outside.png")
+
+
+def test_a_console_page_is_pictured_as_tall_as_it_says_it_is(stand_in_browser):
+    screenshots.capture("http://localhost:3000/", 800, 600, "en", whole=True)
+    assert "--window-size=800,2345" in stand_in_browser.read_text()
+    screenshots.capture("http://localhost:3000/", 800, 600, "en")
+    assert "--window-size=800,600" in stand_in_browser.read_text()

@@ -27,7 +27,13 @@ from ..adapters.agents.base import meeting_mode_policy, operator_policy
 from ..adapters.agents.claude import ClaudeCodeAdapter
 from ..adapters.agents.codex import CodexAdapter
 from ..infra.security import canonical, digest, redact
-from .flows import BUILDER_ROLES, GATE_ROLES, VERIFYING_GATES, step_instruction_parts
+from .flows import (
+    BUILDER_ROLES,
+    GATE_ROLES,
+    REVIEW_EVERYTHING,
+    VERIFYING_GATES,
+    step_instruction_parts,
+)
 from .roles import AGENT_ROLES, DOCUMENT_FILES, READ_ONLY_ROLES
 
 SECTION_HEADINGS = {
@@ -195,13 +201,13 @@ def custom_brief(identity, prompt):
 
 
 def custom_instruction_parts(
-    identity, prompt, requirement, *, strictness="normal", max_rounds=None, feedback=None
+    identity, prompt, requirement, *, strictness="normal", max_rounds=None, feedback=None, review_scope=None
 ):
     """(name, text) pieces of a custom role's instruction. Everything but the first piece is
     produced by the same code as for a built-in role."""
     return step_instruction_parts(
         identity[3], requirement, strictness=strictness, max_rounds=max_rounds,
-        feedback=feedback, brief=custom_brief(identity, prompt),
+        feedback=feedback, brief=custom_brief(identity, prompt), review_scope=review_scope,
     )
 
 
@@ -282,6 +288,8 @@ def assemble_preview(
     parts = custom_instruction_parts(
         identity, prompt, requirement, strictness=strictness, max_rounds=max_rounds,
         feedback=feedback,
+        # what a reviewer is told on its first look, as the flow engine sends it
+        review_scope=REVIEW_EVERYTHING if base_role in GATE_ROLES else None,
     )
     instruction = "\n\n".join(text for _, text in parts)
 

@@ -855,9 +855,9 @@ def test_a_role_that_flagged_something_is_named_with_its_words_and_can_be_answer
         bg.store.execute("UPDATE goal_runs SET detail=? WHERE id=?",
                          (json.dumps({**detail, "asked_role": "RD"}), run["id"]))
         page.reload()
-        page.wait_for("[...document.querySelectorAll('.goal-next .btn')].some((b) => b.textContent.includes('去測試和審查'))")
-        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('去測試和審查')).click();")
-        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('去測試和審查')")
+        page.wait_for("[...document.querySelectorAll('.goal-next .btn')].some((b) => b.textContent.includes('只測寫好的'))")
+        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('只測寫好的')).click();")
+        page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('只測寫好的')")
         said = page.eval("return document.querySelector('#modal-overlay .body, .modal .body').textContent;")
         assert "最後仍由你驗收" in said and "Section 8.1 was never received" in said, said
         # the analyst asking before it plans: the questions are on the card, with both ways on
@@ -1535,7 +1535,7 @@ def test_a_stage_its_developer_cannot_finish_is_split_and_approving_the_split_ca
     try:
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('還沒做完')")
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
-        assert labels == ["拆成小階段", "照目前成果去測試和審查", "更換 AI 工具", "回覆開發者"], labels
+        assert labels == ["拆成小階段", "更換 AI 工具", "跳過沒做完的，只測寫好的", "回覆開發者"], labels
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.getElementById('modal-confirm')?.textContent === '開始拆'")
         page.eval("document.getElementById('modal-confirm').click();")
@@ -1598,7 +1598,7 @@ def test_open_issues_sit_beside_the_stage_as_cards_with_their_urgency(env, tmp_p
         # Passing it for now is offered in the box, never as the main thing to press on the card.
         # It is on the stage card itself as well as in the box; here a reviewer holds it, so never as the main thing.
         card = "document.querySelector('.goal-next [data-solve-defer]')"
-        assert page.eval(f"return {card}.textContent;") == "放行這些問題，往下走（2）"
+        assert page.eval(f"return {card}.textContent;") == "跳過這 2 項沒做的"
         assert page.eval(f"return {card}.classList.contains('primary');") is False
         label = "目前問題先放行（2）"
         button = "document.querySelector('.goal-issues [data-solve-defer]')"
@@ -1824,7 +1824,7 @@ def test_an_unfinished_developer_card_has_one_button_that_passes_its_problems(en
     try:
         page.wait_for("document.querySelector('.goal-next [data-solve-defer]')")
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
-        assert "放行這些問題，往下走（2）" in labels and "照目前成果去測試和審查" not in labels, labels
+        assert "跳過這 2 項沒做的" in labels and "跳過沒做完的，只測寫好的" not in labels, labels
         shot = os.environ.get("PASS_SHOT")
         if shot:
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
@@ -2149,74 +2149,6 @@ def test_an_answer_shows_bold_and_lists_and_nothing_in_it_becomes_live_html(env)
         assert ["docs", "https://example.com/a?b=1&c=2", "noopener noreferrer", 3] in seen["links"], seen["links"]
         assert "javascript:alert(1)" in seen["text"] and "/Users/me/app.go:7" in seen["code"], seen["text"]
     finally:
-        page.close()
-
-
-def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, monkeypatch):
-    bg = env["bg"]
-    bg.authorize_project_web("demo", "demo")
-    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
-    folder.mkdir(parents=True)
-    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
-        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
-        "rate_limits": {"primary": {"used_percent": 1.0, "window_minutes": 300, "resets_at": 4_000_000_000},
-                        "secondary": {"used_percent": 92.0, "window_minutes": 10080, "resets_at": 4_000_000_000}}}}) + "\n")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    chat = bg.create_chat("demo", "codex")["id"]
-    with bg.store.transaction() as conn:
-        bg._chat_event(conn, "demo", chat, "turn-1", "usage", json.dumps({
-            "turn": {"input": 303954, "cached": 261632, "output": 1313},
-            "context": {"used": 54700, "window": 475000}, "quota": None}))
-    page = open_page(env, f"#/p/demo/chat/{chat}")
-    try:
-        page.wait_for("document.querySelector('.chat-quota') && document.querySelector('.chat-item.is-usage')")
-        quota = page.eval("return document.querySelector('.chat-quota').textContent;")
-        assert "5 小時額度" in quota and "剩 99%" in quota and "每週額度" in quota and "剩 8%" in quota, quota
-        assert "重置" in quota and "沒有剩餘 token 數" in quota, quota
-        assert page.eval("return document.querySelectorAll('.chat-quota-bar.is-low').length;") == 1
-        line = page.eval("return document.querySelector('.chat-item.is-usage').textContent;")
-        assert "304.0k" in line and "1.3k" in line and "475.0k" in line and "12%" in line, line
-        assert not page.eval("return !!document.querySelector('.chat-item.is-error');")
-    finally:
-        page.close()
-
-
-def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, monkeypatch):
-    bg = env["bg"]
-    project = "demo"
-    bg.authorize_project_web(project, project)
-    command = scripted_test(tmp_path, ["fail"])
-    bg.configure_test_command(project, command)
-    gid = bg.create_goal(project, "How much did it take")["id"]
-    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
-    saved = bg.get_goal(project, gid)["plan"]
-    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
-    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
-    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
-    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
-    monkeypatch.setattr(CCCMCP, "spawn_plain_worker", lambda *args: None)
-    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
-    folder.mkdir(parents=True)
-    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
-        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
-        "rate_limits": {"primary": {"used_percent": 40.0, "window_minutes": 300, "resets_at": 4_000_000_000}}}}) + "\n")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="needs_human", spawn=False)
-    drive_goal(bg, run["id"])
-    task = bg.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (gid,))["task_id"]
-    bg.store.execute("UPDATE agent_executions SET result=? WHERE task_id=?", (json.dumps({"invocation": {"usage": {
-        "canonical": {"fields": {"input_uncached": 1_000_000, "cache_read": 0, "output_visible": 2000}}}}}), task))
-    page = open_page(env, f"#/p/{project}/tasks/{gid}")
-    try:
-        page.wait_for("document.querySelector('.goal-usage .chat-quota')", 20)
-        shown = page.eval("return document.querySelector('.goal-usage').textContent;")
-        assert "剩 60%" in shown and "這個目標累計" in shown and "M" in shown, shown
-        # a background update of the page does not wipe it
-        page.eval("location.hash = location.hash; return 1;")
-        time.sleep(3)
-        assert "這個目標累計" in page.eval("return document.querySelector('.goal-usage').textContent;")
-    finally:
-        bg.cancel_goal_run(project, run["id"])
         page.close()
 
 
@@ -3348,7 +3280,7 @@ def _check_the_button(page, saved):
         while not saved.is_file() and time.time() < deadline:
             time.sleep(0.5)
         assert saved.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and saved.stat().st_size > 20_000     # a real picture of a page
-        page.wait_for("document.querySelector('.toast')?.textContent.includes('已存進專案')", 30)
+        page.wait_for("document.querySelector('#modal-overlay .shot-preview')", 30)           # shown at once
     finally:
         page.close()
         saved.unlink(missing_ok=True)
@@ -3519,4 +3451,72 @@ def test_the_green_button_sends_the_answer_and_the_cards_in_the_box_in_one_press
         assert notes, "the card in the box was sent by the green button"
         page.wait_for("document.querySelectorAll('.goal-solve .goal-issue').length === 0", 30)   # looked at again, not once
     finally:
+        page.close()
+
+
+def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
+    folder.mkdir(parents=True)
+    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
+        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
+        "rate_limits": {"primary": {"used_percent": 1.0, "window_minutes": 300, "resets_at": 4_000_000_000},
+                        "secondary": {"used_percent": 92.0, "window_minutes": 10080, "resets_at": 4_000_000_000}}}}) + "\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    chat = bg.create_chat("demo", "codex")["id"]
+    with bg.store.transaction() as conn:
+        bg._chat_event(conn, "demo", chat, "turn-1", "usage", json.dumps({
+            "turn": {"input": 303954, "cached": 261632, "output": 1313},
+            "context": {"used": 54700, "window": 475000}, "quota": None}))
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.chat-quota') && document.querySelector('.chat-item.is-usage')")
+        quota = page.eval("return document.querySelector('.chat-quota').textContent;")
+        assert "5 小時額度" in quota and "剩 99%" in quota and "每週額度" in quota and "剩 8%" in quota, quota
+        assert "重置" in quota and "沒有剩餘 token 數" in quota, quota
+        assert page.eval("return document.querySelectorAll('.chat-quota-bar.is-low').length;") == 1
+        line = page.eval("return document.querySelector('.chat-item.is-usage').textContent;")
+        assert "304.0k" in line and "1.3k" in line and "475.0k" in line and "12%" in line, line
+        assert not page.eval("return !!document.querySelector('.chat-item.is-error');")
+    finally:
+        page.close()
+
+
+def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["fail"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "How much did it take")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_plain_worker", lambda *args: None)
+    folder = tmp_path / "codex" / "sessions" / "2030" / "01" / "01"
+    folder.mkdir(parents=True)
+    (folder / "rollout-2030-01-01T00-00-00-t1.jsonl").write_text(json.dumps({
+        "timestamp": "2030-01-01T00:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None,
+        "rate_limits": {"primary": {"used_percent": 40.0, "window_minutes": 300, "resets_at": 4_000_000_000}}}}) + "\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    run = bg.start_goal_run(project, gid, adapter="fake", pm_scenario="needs_human", spawn=False)
+    drive_goal(bg, run["id"])
+    task = bg.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (gid,))["task_id"]
+    bg.store.execute("UPDATE agent_executions SET result=? WHERE task_id=?", (json.dumps({"invocation": {"usage": {
+        "canonical": {"fields": {"input_uncached": 1_000_000, "cache_read": 0, "output_visible": 2000}}}}}), task))
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-usage .chat-quota')", 20)
+        shown = page.eval("return document.querySelector('.goal-usage').textContent;")
+        assert "剩 60%" in shown and "這個目標累計" in shown and "M" in shown, shown
+        # a background update of the page does not wipe it
+        page.eval("location.hash = location.hash; return 1;")
+        time.sleep(3)
+        assert "這個目標累計" in page.eval("return document.querySelector('.goal-usage').textContent;")
+    finally:
+        bg.cancel_goal_run(project, run["id"])
         page.close()

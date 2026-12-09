@@ -17,7 +17,7 @@ def test_clear_history_requires_interactive_local_confirmation(bridge):
 
 def test_clear_history_archives_and_restarts_same_project_id(bridge, human):
     bridge.authorize_project_local("demo")
-    bridge.configure_meeting_mode("demo", True, 0, 2)
+    bridge.configure_context_token_budget("demo", 50_000)
     task = bridge.create_task("demo", "Old requirement")
     execution = bridge.dispatch_agent(
         "demo", task["id"], "codex", "SA", 1, "Analyze", adapter="fake"
@@ -34,7 +34,7 @@ def test_clear_history_archives_and_restarts_same_project_id(bridge, human):
     assert root.joinpath("app.py").is_file()
     assert bridge.list_tasks("demo") == []
     assert bridge.latest("demo")["version"] == 1
-    assert bridge.get_project_settings("demo")["meeting_mode"]["enabled"] is True
+    assert bridge.get_project_settings("demo")["context_token_budget"] == 50_000
     assert "demo" in {project["id"] for project in bridge.list_projects()}
     assert not bridge.store.one("SELECT 1 FROM project_deletions WHERE project_id='demo'")
 

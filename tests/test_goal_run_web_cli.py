@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from phase_support import BUGGY, FIXED, PHASES, install_fake_cli, plan_dict
+from phase_support import BUGGY, FIXED, PHASES, drive_goal, install_fake_cli, plan_dict
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -1262,7 +1262,7 @@ def test_what_can_be_fixed_keeps_holding_the_stage_until_the_person_says_otherwi
     assert stopped["detail"]["review_can_go_on"], stopped["detail"]
     assert [(i["environment"], i["state"]) for i in stopped["issues"]] == [(False, "open")], stopped["issues"]
     calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
-    assert [c["role"] for c in calls].count("RD") >= 3
+    assert [c["role"] for c in calls].count("RD") >= 2          # the same point again is not progress
     row = service.store.one("SELECT id FROM goal_phase_runs WHERE goal_id=?", (goal,))
     with pytest.raises(PermissionDenied):                            # never something an agent can do
         service.resume_phase_run("demo", row["id"], acknowledge="let-review-through", by_person=False)
@@ -1507,7 +1507,8 @@ def test_what_was_sent_to_be_solved_counts_only_once_its_stage_passed(client, tm
 
 
 def stopped_on_unchecked_files(client, tmp_path, monkeypatch):
-    """A developer that changes an existing file whose comments cannot be checked (neither Python nor Go)."""
+    """A stop saved by an earlier version, when a changed file nobody could check held the work. Steps run in
+    this process, so that the older rule can be put back for them."""
     repo = tmp_path / "repo"
     (repo / "notes.xyz").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
     for args in (["add", "notes.xyz"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
@@ -1516,9 +1517,23 @@ def stopped_on_unchecked_files(client, tmp_path, monkeypatch):
     install_fake_cli(tmp_path, monkeypatch, phases={"P1": {"initial": [
         {"file": "app.py", "content": FIXED}, {"file": "notes.xyz", "content": "// keep me\nconst x = 0\n\n"
                                                                               "const A = 1\n"}]}})
+    service = client.app.state.bridge
+    finish = type(service).finish_execution
+
+    def as_before(self, execution_id, **result):
+        check = (result.get("extras") or {}).get("comment_check")
+        if check and not check["ok"]:
+            result["state"] = "BLOCKED"
+        return finish(self, execution_id, **result)
+
+    monkeypatch.setattr("ccc_mcp.worker.warning_only", lambda check: check)
+    monkeypatch.setattr(type(service), "finish_execution", as_before)
+    for name in ("spawn_worker", "spawn_phase_worker", "spawn_goal_worker"):
+        monkeypatch.setattr(type(service), name, lambda *args: None)
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
+    drive_goal(service, run_id)
+    stopped = client.get(f"/api/projects/demo/goal-runs/{run_id}").json()
     assert stopped["detail"]["phase_reason"] == "COMMENT_REVIEW_NEEDED", stopped
     assert stopped["detail"]["files"] == ["notes.xyz"], stopped["detail"]
     return goal, run_id
@@ -1527,7 +1542,8 @@ def stopped_on_unchecked_files(client, tmp_path, monkeypatch):
 def accept_the_files(client, run_id):
     answered = client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={"acknowledge": "comment-review"})
     assert answered.status_code == 200, answered.text
-    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
+    drive_goal(client.app.state.bridge, run_id)
+    done = client.get(f"/api/projects/demo/goal-runs/{run_id}").json()
     assert done["status"] == "PASSED", done
 
 
@@ -1544,42 +1560,7 @@ def test_looking_at_the_changed_files_and_accepting_them_carries_the_stage_on(cl
     assert len(developers) == 1                                            # its work was kept, not redone
 
 
-def test_files_a_person_accepted_are_not_asked_about_again_while_unchanged(client, tmp_path, monkeypatch):
-    """The same untouched README stopped every later developer step."""
-    repo = tmp_path / "repo"
-    (repo / "notes.xyz").write_text("// keep me\nconst x = 0\n", encoding="utf-8")
-    for args in (["add", "notes.xyz"], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
-                                       "commit", "-q", "-m", "notes"]):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    install_fake_cli(tmp_path, monkeypatch, phases={
-        "P1": {"initial": [{"file": "app.py", "content": FIXED},
-                           {"file": "notes.xyz", "content": "// keep me\nconst x = 1\n"}]},
-        "P2": {"initial": [{"file": "extra.py", "content": "VALUE = 1\n"}]}})
-    goal = ready(client, phases=2)
-    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
-    assert stopped["detail"]["files"] == ["notes.xyz"], stopped
-    client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={"acknowledge": "comment-review"})
-    done = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED") or (
-        r["status"] == "WAITING_USER" and r["detail"].get("phase_id") != "P1"), timeout=150)
-    assert done["detail"].get("phase_reason") != "COMMENT_REVIEW_NEEDED", done
-    checks = [json.loads(row["result"])["comment_check"] for row in client.app.state.bridge.store.all(
-        "SELECT result FROM agent_executions WHERE role='RD' ORDER BY created")]
-    assert checks[-1]["ok"] and checks[-1]["already_accepted"] == ["notes.xyz"], checks
-
-
-def test_files_accepted_by_a_press_that_then_failed_can_still_be_carried_on(client, tmp_path, monkeypatch):
-    """The first press accepted the files and then crashed, leaving the stage stopped: pressing again
-    said there was nothing to look at, for ever."""
-    _, run_id = stopped_on_unchecked_files(client, tmp_path, monkeypatch)
-    service = client.app.state.bridge
-    task = service.store.one("SELECT task_id FROM goal_phase_runs")["task_id"]
-    service.accept_unchecked_comments("demo", task)                       # as far as the broken press got
-    accept_the_files(client, run_id)
-
-
-def test_a_go_file_that_keeps_its_comments_goes_straight_on_and_one_that_lost_one_names_it(
-        client, tmp_path, monkeypatch):
+def test_a_lost_comment_does_not_stop_the_goal_and_the_owner_is_told_which_file(client, tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / "kept.go").write_text("// keep me\npackage kept\n", encoding="utf-8")
     (repo / "lost.go").write_text("// keep me\n// and me too\npackage lost\n", encoding="utf-8")
@@ -1591,50 +1572,10 @@ def test_a_go_file_that_keeps_its_comments_goes_straight_on_and_one_that_lost_on
         {"file": "lost.go", "content": "// keep me\npackage lost\n"}]}})
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
-    assert stopped["detail"]["phase_reason"] == "COMMENT_REVIEW_NEEDED", stopped
-    assert stopped["detail"]["files"] == ["lost.go"], stopped["detail"]       # kept.go needs nobody
-    assert stopped["detail"]["removed"] == ["lost.go: and me too"], stopped["detail"]
-    accept_the_files(client, run_id)
-
-
-@pytest.mark.parametrize("how", ["take-as-is", "defer"])
-def test_unfinished_work_whose_files_a_person_accepted_can_still_be_taken_on(client, tmp_path, monkeypatch, how):
-    """The developer said it was not done and had also changed a file nobody can check for comments.
-    After the person accepted the file, "let these through" answered that no such step existed."""
-    repo = tmp_path / "repo"
-    (repo / "run.xyz").write_text("# keep me\necho one\n", encoding="utf-8")
-    for args in (["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "sh"]):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    install_fake_cli(tmp_path, monkeypatch, flags=["RD"], risks=["[major] The second half is not written"],
-                     phases={"P1": {"initial": [
-                         {"file": "app.py", "content": FIXED},
-                         {"file": "run.xyz", "content": "# keep me\necho two\n"}]}})
-    service = client.app.state.bridge
-    goal = ready(client, phases=1)
-    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    stopped = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
-    assert stopped["detail"]["phase_reason"] == "COMMENT_REVIEW_NEEDED", stopped
-    accepted = client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={"acknowledge": "comment-review"})
-    assert accepted.status_code == 200, accepted.text
-    asked = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED")
-                     or (r["status"] == "WAITING_USER" and r["detail"].get("phase_reason") == "TASK_NEEDS_DECISION"),
-                     timeout=90)
-    assert asked["status"] == "WAITING_USER", asked
-
-    if how == "defer":
-        assert asked["can_defer"]["ok"], asked["can_defer"]
-        answered = client.post(f"/api/projects/demo/goal-runs/{run_id}/defer", json={})
-    else:
-        answered = client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={"acknowledge": "take-as-is"})
-
-    assert answered.status_code == 200, answered.text
-    done = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED", "EXHAUSTED"), timeout=90)
+    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
     assert done["status"] == "PASSED", done
-    task = service.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (goal,))["task_id"]
-    roles = [r["role"] for r in service.store.all(
-        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task,))]
-    assert roles.count("RD") == 1, roles                      # taken on, not asked again
+    (note,) = [i for i in done["issues"] if i["role"] == "files"]
+    assert note["kind"] == "note" and "lost.go" in note["text"] and "kept.go" not in note["text"], note
 
 
 def test_a_card_the_person_writes_is_sent_like_any_other_and_solved_when_its_stage_passes(client, tmp_path, monkeypatch):
@@ -1674,28 +1615,6 @@ def test_a_card_the_person_writes_is_sent_like_any_other_and_solved_when_its_sta
     assert waiting[late["added"]]["state"] == "waiting" and waiting[late["added"]]["role"] == "person"
     service.dismiss_deferred_issues("demo", [late["added"]])
     assert late["added"] not in [i["id"] for i in service.deferred_issues()]
-
-
-def test_sending_a_card_at_the_file_review_stop_does_not_forbid_changing_existing_files(
-        client, tmp_path, monkeypatch):
-    """The person asked for every stray space to be removed; ccc-mcp itself then told the developer, last, not to
-    touch existing files, so the old files kept their spaces."""
-    _, run_id = stopped_on_unchecked_files(client, tmp_path, monkeypatch)
-    service = client.app.state.bridge
-    card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
-                       json={"text": "請把舊檔案裡的空白也清掉"}).json()["added"]
-    sent = client.post(f"/api/projects/demo/goal-runs/{run_id}/solve", json={"answers": [{"id": card, "mode": "ai"}]})
-    assert sent.status_code == 200, sent.text
-    if sent.json()["status"] == "RUNNING":          # while it works, the card says so
-        assert [i["state"] for i in sent.json()["issues"] if i["id"] == card] == ["sent"], sent.json()["issues"]
-    again = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=150)
-    told = [row["content"] for row in service.store.all(
-        "SELECT content FROM task_interventions WHERE action='user_message' ORDER BY seq")]
-    assert told[-1].startswith("Your previous result was kept"), told
-    assert "replaces any earlier instruction" in told[-1] and "do not change existing" not in told[-1], told
-    if again["status"] == "WAITING_USER" and again["detail"].get("phase_reason") == "COMMENT_REVIEW_NEEDED":
-        assert again["detail"]["said"]                      # the page can say what the developer just did
-    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
 
 
 def test_a_card_sent_into_a_new_plan_says_where_it_stands_the_whole_way(client, tmp_path, monkeypatch):

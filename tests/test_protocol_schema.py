@@ -5,8 +5,6 @@ from typer.testing import CliRunner
 
 from ccc_mcp.core.models import (
     AgentReport,
-    ClarificationRequest,
-    ClarificationResponse,
     ContextPatch,
     ContextSnapshot,
     strict_json_schema,
@@ -18,8 +16,6 @@ MODELS = {
     "agent-report": AgentReport,
     "context-snapshot": ContextSnapshot,
     "context-patch": ContextPatch,
-    "clarification-request": ClarificationRequest,
-    "clarification-response": ClarificationResponse,
 }
 
 

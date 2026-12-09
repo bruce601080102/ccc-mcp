@@ -1685,16 +1685,15 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         return {"status": run["status"], "acted": None, "waiting_for": "engine"}
 
     def _auto_continues(self, run):
-        """The automatic continuations since the person last resumed this run, oldest first."""
+        """The automatic continuations of this stage, oldest first. A person's resume does not start the count
+        again: doing so sent the same developer round six times on one stage that never finished."""
         found = []
         for row in self.store.all(
-                "SELECT kind,detail FROM goal_events WHERE project_id=? AND goal_id=? "
-                "AND kind IN ('phase_step_continued','phase_run_resumed') AND json_extract(detail,'$.run_id')=? "
-                "ORDER BY seq DESC", (run["project_id"], run["goal_id"], run["id"])):
-            if row["kind"] == "phase_run_resumed":
-                break
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                "AND kind='phase_step_continued' AND json_extract(detail,'$.run_id')=? "
+                "ORDER BY seq", (run["project_id"], run["goal_id"], run["id"])):
             found.append(json.loads(row["detail"]))
-        return found[::-1]
+        return found
 
     def _continue_unfinished(self, run, task):
         """Send a developer that ended unfinished straight back to work, instead of making the person press
@@ -1813,10 +1812,6 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 else:
                     self.resume_pending_dispatch(project_id, task_id)
                     return True
-            if latest and latest["status"] == "SUCCEEDED" and latest["adapter"] == "interactive" and (
-                json.loads(latest["options"]).get("report_schema", "agent_report") != "agent_report"
-            ):
-                return bool(self.advance_meeting_clarification(latest["id"]))
             if latest and latest["status"] == "SUCCEEDED" and latest["role"] != "SA":
                 outcome = self.auto_advance_low_risk(latest["id"], allow_fake=run["adapter"] == "fake")
                 return bool(outcome.get("advanced"))

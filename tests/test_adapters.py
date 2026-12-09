@@ -258,7 +258,7 @@ def test_codex_schema_is_strict(tmp_path):
     assert set(schema["required"]) == set(schema["properties"])
 
 
-def test_comment_change_blocks_and_does_not_touch_main(bridge, human, monkeypatch):
+def test_a_changed_comment_is_recorded_without_blocking_or_touching_main(bridge, human, monkeypatch):
     bridge.create_task("demo", "Make a change")
     approve(bridge)
 
@@ -269,13 +269,10 @@ def test_comment_change_blocks_and_does_not_touch_main(bridge, human, monkeypatc
     monkeypatch.setattr("ccc_mcp.adapters.agents.fake.FakeAgentAdapter.run", corrupt)
     queued = dispatch(bridge, "RD")
     run_execution(bridge, queued["execution_id"])
-    assert bridge.task("demo", "TASK-0001")["state"] == "BLOCKED"
-    result = bridge.get_task_result("demo", "TASK-0001")[-1]["result"]
-    assert result["comment_check"]["violations"] == ["app.py"]
+    assert bridge.task("demo", "TASK-0001")["state"] != "BLOCKED"
+    check = bridge.get_task_result("demo", "TASK-0001")[-1]["result"]["comment_check"]
+    assert check["violations"] == ["app.py"] and check["warning_only"]
     assert "# original comment" in (Path(bridge.project("demo")["root"]) / "app.py").read_text()
-    again = dispatch(bridge, "RD")
-    run_execution(bridge, again["execution_id"])
-    assert bridge.task("demo", "TASK-0001")["state"] == "BLOCKED"
 
 
 def test_windows_git_checkout_line_endings_do_not_block_implementation(bridge, human, monkeypatch):

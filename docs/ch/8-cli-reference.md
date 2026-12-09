@@ -91,8 +91,6 @@ ccc-mcp --project demo-app config role REVIEW chatgpt
 
 `ccc-mcp --project demo-app config show` 會回報目前的 `profile`（`chatgpt-only`／`best-model`／`custom`）；要切回最佳模型工作流，執行 `ccc-mcp --project demo-app config profile best-model`——這個 `best-model` 會依本機實際裝了哪些 CLI 動態決定（兩個都裝＝原本的 Codex/Claude 分工；只裝一個＝全部角色用那一個；一個都沒裝會直接拒絕），不是固定寫死的組合。
 
-`config meeting-mode on|off [--min-rounds N] [--max-rounds N] [--escalation ask-user|auto-pm]` 開關[第 4 步](4-workflow.md#5a-meeting-modesdrd-動工前先問一輪預設關閉)描述的 SD/RD↔SA 澄清對話，預設關閉，`max_rounds` 硬上限 5，`--escalation` 預設為 `ask-user`。解決升級給 PM 的澄清沒有對應 CLI 指令（`resolve_clarification` 是給 PM／ChatGPT 呼叫的 MCP 工具）——跟 `advance_project`／`propose_context_patch`／`commit_context_patch` 一樣都沒有 CLI 版本。
-
 ## 評估引擎指令
 
 ```text
@@ -136,9 +134,9 @@ ccc-mcp --project demo-app clear history
 ccc-mcp --project demo-app clear-history
 ```
 
-指令會要求輸入 `CLEAR HISTORY demo-app` 確認，且有 Agent 正在 `QUEUED`／`RUNNING` 時會拒絕執行。成功後會清除該專案的 Task、Agent execution、PLAN、approval、decision、Meeting Mode、artifact 與舊 Context，重建 `Context v1`；下一個 Task 會重新從 `TASK-0001` 開始。
+指令會要求輸入 `CLEAR HISTORY demo-app` 確認，且有 Agent 正在 `QUEUED`／`RUNNING` 時會拒絕執行。成功後會清除該專案的 Task、Agent execution、PLAN、approval、decision、artifact 與舊 Context，重建 `Context v1`；下一個 Task 會重新從 `TASK-0001` 開始。
 
-這不是刪除原始碼或 Git reset。專案資料夾、project ID、角色／Meeting Mode／測試設定、專案授權與直接寫檔稽核都會保留。清除前的完整 SQLite、`.ccc-mcp` metadata 和受管理 task worktree 會移到回傳的 `archive` 路徑（預設位於 `~/.ccc-mcp/archives/`），因此仍可稽核或人工復原。
+這不是刪除原始碼或 Git reset。專案資料夾、project ID、角色／測試設定、專案授權與直接寫檔稽核都會保留。清除前的完整 SQLite、`.ccc-mcp` metadata 和受管理 task worktree 會移到回傳的 `archive` 路徑（預設位於 `~/.ccc-mcp/archives/`），因此仍可稽核或人工復原。
 
 若要把專案從 `project list` 移除，請用 `ccc-mcp project remove demo-app`；預設保留原資料夾並清除 ccc-mcp 歷史與管理資料，之後用相同 ID 重新註冊會從空白紀錄開始。加 `--delete-files` 才會連資料夾一起刪除；若要保留舊紀錄的封存備份，可在任一模式加 `--keep-records`，重新註冊不會自動恢復封存紀錄。先前操作產生的封存檔不會被這次移除刪除。兩種資料夾處理方式分別要求輸入 `REMOVE demo-app` 或 `REMOVE FILES demo-app`，且有 Agent 執行中時會拒絕。這與 `project delete` 的「永久註銷 ID」不同。
 

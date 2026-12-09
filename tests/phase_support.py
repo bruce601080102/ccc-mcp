@@ -239,9 +239,9 @@ report = {{
     "summary": f"{{role}} did its part (call {{nth}}); changed {{changed or 'nothing'}}",
     "findings": (["[blocker] [env] Not run on Windows | evidence: app.py:1",
                   "[minor] [env] No company network here | evidence: app.py:1"] if only_env else
-                 [f"[major] Edge case {{nth}} is not handled | evidence: app.py:1"]
+                 [f"[major] Edge case of {{phase}} is not handled | evidence: app.py:1"]
                  + (["[blocker] [env] Not run on Windows | evidence: app.py:1"] if config.get("also_env") else [])
-                 + ([f"[minor] Error message {{nth}} is missing | evidence: app.py:2"] if config.get("also_second") else [])
+                 + ([f"[minor] Error message of {{phase}} is missing | evidence: app.py:2"] if config.get("also_second") else [])
                  if sends_back else
                  ["[major] The retry is missing | evidence: app.py:1"]
                  if role == "REVIEW" and role in cfg("flags", []) and nth == 1 else []),

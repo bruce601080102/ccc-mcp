@@ -201,7 +201,10 @@ def _changed_after(root, finished):
 class GoalRunHub(GoalVerifyMixin):
     # Which adapter goal runs use when the caller does not say. Tests and demos set "fake".
     goal_adapter_default = "real"
-    goal_stall_seconds = 60
+    # A run nobody is working on is woken after a few seconds, by itself. Only one that stays quiet this long after
+    # that is shown as stopped: a person should not see a red card for the gap between two steps.
+    goal_wake_seconds = 8
+    goal_stall_seconds = 90
 
     # ---- small readers ----------------------------------------------------------------------------
 
@@ -2202,7 +2205,7 @@ class GoalRunHub(GoalVerifyMixin):
             if self._supervisor_alive(row["id"]):
                 continue
             idle = time.time() - self._clock(row["updated"]).timestamp()
-            if idle > self.goal_stall_seconds and self.wake_goal_run(row["id"]):
+            if idle > min(self.goal_wake_seconds, self.goal_stall_seconds) and self.wake_goal_run(row["id"]):
                 woken.append(row["id"])
         return woken
 
@@ -2287,6 +2290,7 @@ class GoalRunHub(GoalVerifyMixin):
                     and paused_phase["status"] == "CANCELLED" and not self._phase_stopped_by_user(paused_phase)
                     else None)
         summary["stage_replaced"] = bool(replaced)
+        summary["newer_stages"] = self._unrun_newer_stages(row)
         if replaced and summary["reason"] == "PHASE_AWAITING_ACCEPTANCE":
             # "Done, accept it" is not true of a withdrawn stage, so nothing recorded about that stop is told.
             summary.update(reason="STAGE_REPLACED", reason_text=reason_text("STAGE_REPLACED"), resumable=False)
@@ -2438,6 +2442,7 @@ class GoalRunHub(GoalVerifyMixin):
         ledger = {r["phase_id"]: r for r in self._ledger(run_id)}
         passed = {pid for pid, r in by_phase.items() if r["status"] == "PASSED"}
         phases, current, chatgpt_handoff = [], None, None
+        skipped = self._phases_with_skipped_parts(project_id, row["goal_id"])
         for item in [*plan["phases"], *[
             _json(r["synthetic"], {}) for r in runs if (r["kind"] or "PLAN") == "INTEGRATION"
         ]]:
@@ -2456,6 +2461,7 @@ class GoalRunHub(GoalVerifyMixin):
                 "waiting_for": [d for d in item["depends_on"] if d not in passed] if r is None else [],
             }
             entry["reason_text"] = reason_text(entry["reason"]) if entry["reason"] else None
+            entry["left_undone"] = item["id"] in skipped
             if r is not None:
                 full = self._run_summary(r)
                 entry["attempts"] = full["budget"]["attempts"]
@@ -2494,8 +2500,15 @@ class GoalRunHub(GoalVerifyMixin):
             r["status"] in PHASE_ACTIVE and (
                 self._stepper_alive(r["id"]) or self.store.one(
                     "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
-                    "AND status IN ('QUEUED','RUNNING')", (project_id, r["task_id"])))
+                    "AND status IN ('QUEUED','RUNNING')", (project_id, r["task_id"]))
+                # the project's own tests run after a step ends and can take minutes: that is work too
+                or self.task_control(project_id, r["task_id"]).get("host_test_running"))
             for r in runs)
+        # The Delivery PM writing a repair or a plan is somebody working too, with no step of the stage running.
+        phase_busy = phase_busy or bool(self.store.one(
+            "SELECT 1 FROM goal_phase_repairs WHERE project_id=? AND goal_id=? AND status='RUNNING' UNION ALL "
+            "SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? AND status IN ('QUEUED','RUNNING')",
+            (project_id, row["goal_id"], project_id, row["goal_id"])))
         stalled = bool(row["status"] in ACTIVE and not alive and not phase_busy
                        and idle > self.goal_stall_seconds)
         return {
@@ -2576,14 +2589,39 @@ class GoalRunHub(GoalVerifyMixin):
             actions.append("continue_rest")
         return actions
 
+    def _phases_with_skipped_parts(self, project_id, goal_id):
+        """Stages a person let go on without part of their work."""
+        found = set()
+        for row in self.store.all(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
+                "('phase_step_taken_as_is','goal_issues_deferred')", (project_id, goal_id)):
+            detail = _json(row["detail"], {}) or {}
+            found.update(item.get("phase_id") for item in [detail, *(detail.get("items") or [])])
+        return found - {None}
+
+    def _unrun_newer_stages(self, row):
+        """Stages of a plan saved after this goal had passed (an earlier version accepted such a plan): nothing
+        in this goal can run them."""
+        current = self.store.one(
+            "SELECT v.version,v.content FROM goals g JOIN goal_plan_versions v ON v.project_id=g.project_id AND "
+            "v.goal_id=g.id AND v.version=g.current_version WHERE g.project_id=? AND g.id=?",
+            (row["project_id"], row["goal_id"]))
+        if row["status"] != "PASSED" or not current or current["version"] == row["plan_version"]:
+            return []
+        passed = self._passed_phase_ids(row["project_id"], row["goal_id"])
+        return [{"id": p["id"], "title": p.get("title") or p["id"], "scope": p.get("scope") or ""}
+                for p in (_json(current["content"], {}) or {}).get("phases", []) if p["id"] not in passed]
+
     def _can_continue_rest(self, row):
-        """A finished run that is not a pass, with stages that passed and stages that did not, and no
-        restart prepared yet: the rest can go on in a new draft without doing the passed stages again."""
-        if row["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED"):
+        """A finished run that left stages undone (it stopped part way, or a newer plan added some), and no
+        restart prepared yet: they can go on in a new draft without doing the passed stages again."""
+        if row["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED") and not self._unrun_newer_stages(row):
             return False
         if self.store.one("SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_restart_prepared'",
                           (row["project_id"], row["goal_id"])):
             return False
+        if row["status"] == "PASSED":
+            return True
         passed = self._passed_phase_ids(row["project_id"], row["goal_id"])
         version = self.store.one(
             "SELECT content FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
@@ -2609,7 +2647,8 @@ class GoalRunHub(GoalVerifyMixin):
             source = self._goal(conn, project_id, goal_id)
             run = conn.execute(
                 "SELECT * FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, source["id"])).fetchone()
-            if not run or run["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED"):
+            newer = bool(run) and run["status"] == "PASSED" and source["current_version"] != run["plan_version"]
+            if not run or (run["status"] not in ("EXHAUSTED", "FAILED", "CANCELLED") and not newer):
                 raise BridgeError("Only a goal that stopped before it passed can be continued.")
             existing = conn.execute(
                 "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_restart_prepared' "
@@ -2618,7 +2657,7 @@ class GoalRunHub(GoalVerifyMixin):
                 return {"id": _json(existing["detail"], {})["goal_id"], "created_now": False}
             version = conn.execute(
                 "SELECT * FROM goal_plan_versions WHERE project_id=? AND goal_id=? AND version=?",
-                (project_id, source["id"], run["plan_version"])).fetchone()
+                (project_id, source["id"], source["current_version"] if newer else run["plan_version"])).fetchone()
             if not version:
                 raise BridgeError("The goal does not have a plan to continue from.")
             passed = self._passed_phase_ids(project_id, source["id"])

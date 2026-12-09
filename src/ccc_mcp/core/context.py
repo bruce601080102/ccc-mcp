@@ -62,7 +62,6 @@ CONTINUATION_WAITING = {
     "PM_DECISION": ("等待 PM 決策", "Waiting for a PM decision"),
     "USER_APPROVAL": ("等待使用者核准計畫", "Waiting for user approval of the plan"),
     "DISPATCH_RETRY_NEEDED": ("下一個角色的派工未確認，需重新派工", "Next role dispatch was never confirmed; re-dispatch needed"),
-    "PM_CLARIFICATION_DECISION": ("等待 PM 回覆澄清問題", "Waiting for PM to answer a clarification question"),
     "PM_FLOW_DECISION": ("等待 PM 決定流程閘門結果", "Waiting for PM to decide the workflow gate outcome"),
 }
 TASK_DOCUMENTS = [
@@ -80,7 +79,7 @@ def _clear_history_description(project_id, project):
     return (
         f"清除 ccc-mcp 專案工作歷史：{project_id}\n{project['root']}\n\n"
         "將清除目前資料庫中的 task、Agent execution、PLAN、approval、decision、"
-        "Meeting Mode、artifact 與 Context 版本，然後重建 Context v1。\n"
+        "artifact 與 Context 版本，然後重建 Context v1。\n"
         "project ID、專案資料夾、程式碼、設定、讀寫授權與直接寫檔稽核會保留。"
         "清除前會把完整 SQLite 與 .ccc-mcp／managed worktree 搬到 ~/.ccc-mcp/archives。"
     )
@@ -1137,9 +1136,7 @@ class ContextHub:
                         "plan_content=excluded.plan_content,adapter=excluded.adapter,"
                         "fake_scenario=excluded.fake_scenario,"
                         "committed_json=excluded.committed_json,created=excluded.created,"
-                        # A normal advance_project round never carries a Meeting Mode
-                        # marker; clear any stale one a prior resolve_clarification
-                        # write might have left on this task's pointer row.
+                        # Clear a mark an earlier version may have left on this row.
                         "meeting_round_action=NULL",
                         (
                             project_id,

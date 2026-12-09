@@ -562,7 +562,8 @@ class CustomRoleHub:
         configured = {key: runtime[key] for key in ("provider", "model", "effort", "quota_fallback")}
         return self._resolve_settings(configured, agent, model, effort)
 
-    def compose_pinned_instruction(self, project_id, snapshot_id, requirement, feedback=None, *, gate=None):
+    def compose_pinned_instruction(self, project_id, snapshot_id, requirement, feedback=None, *, gate=None,
+                                   review_scope=None):
         """The instruction a pinned custom role is dispatched with: its frozen operator text and
         base-role contract, then the same strictness, gate, feedback and requirement parts a
         built-in role gets. The only thing read from the snapshot is the snapshot."""
@@ -572,7 +573,7 @@ class CustomRoleHub:
             (content["definition"]["name"], content["role_ref"], content["version"],
              content["base_role"]),
             content["definition"]["prompt"], requirement, strictness=gate["ar_strictness"],
-            max_rounds=gate["max_rounds"], feedback=feedback,
+            max_rounds=gate["max_rounds"], feedback=feedback, review_scope=review_scope,
         )
 
     def check_snapshot_contract(self, project_id, task_id, snapshot, step_id):

@@ -28,8 +28,6 @@ from ..adapters.tunnel_client import (
 )
 from ..core.models import (
     AgentReport,
-    ClarificationRequest,
-    ClarificationResponse,
     ContextPatch,
     ContextSnapshot,
     strict_json_schema,
@@ -218,7 +216,7 @@ def _host_test_state(tests):
 
 
 def _pm_stage_state(handoff, executions):
-    if handoff["waiting_on"] in {"PM_DECISION", "PM_REFINEMENT", "PM_CLARIFICATION_DECISION"}:
+    if handoff["waiting_on"] in {"PM_DECISION", "PM_REFINEMENT"}:
         return "PENDING"
     if any(row["role"] in {"SD", "RD", "SD/RD", "REVIEW"} for row in executions):
         return "COMPLETED"
@@ -719,70 +717,6 @@ def config_context_budget(
             )
         )
     output(bridge(ctx).configure_context_token_budget(project_id(ctx), budget))
-
-
-@config_app.command(
-    "meeting-mode",
-    help=t(
-        "預設關閉：開啟後在 SA 完成分析、SD/RD 開始實作前插入一輪最多 5 次來回的澄清對話，"
-        "SD/RD 可先問一個阻斷性問題再動工。min_rounds 為最少澄清輪數：未達標前會要求 SD/RD 必須提問；"
-        "若 SD/RD 仍拒絕，流程不會卡住，但會標示未達標。--escalation 決定 SA/SD 討論未果（pm_decision_required）時由誰決定："
-        "ask-user（預設）要求 ChatGPT 把問題與 SA 建議呈現給真人使用者、等待其實際回覆後"
-        "才能呼叫 resolve_clarification；auto-pm 允許 ChatGPT 以 PM 身分立即自行決定。"
-        "例如：ccc-mcp config meeting-mode on --min-rounds 1 --max-rounds 3 --escalation ask-user",
-        "Off by default: enable to insert a bounded (max 5) SD/RD<->SA clarification "
-        "round before SD/RD's first implementation attempt. min_rounds is the minimum number of rounds: until met, SD/RD is told it MUST ask; "
-        "if it still declines the workflow proceeds and reports min_rounds_unmet. --escalation decides "
-        "who resolves a pm_decision_required round (SA/SD/RD could not agree): "
-        "ask-user (default) requires ChatGPT to present the question and SA's "
-        "recommendation to the real human user and wait for their actual reply before "
-        "calling resolve_clarification; auto-pm lets ChatGPT decide immediately as PM. "
-        "Example: ccc-mcp config meeting-mode on --min-rounds 1 --max-rounds 3 --escalation ask-user",
-    ),
-)
-def config_meeting_mode(
-    ctx: typer.Context,
-    enabled: Annotated[str, typer.Argument(help=t("on 或 off", "on or off"))],
-    min_rounds: Annotated[
-        int | None,
-        typer.Option(
-            "--min-rounds",
-            help=t(
-                "最少澄清輪數；未達標前 SD/RD 必須提問（仍拒絕時會標示未達標，不卡流程）",
-                "Minimum rounds; SD/RD must ask until met (if it still declines, min_rounds_unmet is reported, not blocked)",
-            ),
-        ),
-    ] = None,
-    max_rounds: Annotated[
-        int | None,
-        typer.Option("--max-rounds", help=t("系統硬上限 5", "Hard system cap of 5")),
-    ] = None,
-    escalation: Annotated[
-        str | None,
-        typer.Option(
-            "--escalation",
-            help=t(
-                "ask-user（預設）或 auto-pm；省略時維持現有設定",
-                "ask-user (default) or auto-pm; omit to keep the current setting",
-            ),
-        ),
-    ] = None,
-):
-    if enabled not in {"on", "off"}:
-        raise BridgeError(t("請輸入 on 或 off", "Enter on or off"))
-    if escalation is not None and escalation not in {"ask-user", "auto-pm"}:
-        raise BridgeError(
-            t("--escalation 請輸入 ask-user 或 auto-pm", "--escalation must be ask-user or auto-pm")
-        )
-    output(
-        bridge(ctx).configure_meeting_mode(
-            project_id(ctx),
-            enabled == "on",
-            min_rounds,
-            max_rounds,
-            escalation.replace("-", "_") if escalation else None,
-        )
-    )
 
 
 @config_app.command(
@@ -2090,8 +2024,6 @@ PROTOCOL_MODELS = {
     "agent-report": AgentReport,
     "context-snapshot": ContextSnapshot,
     "context-patch": ContextPatch,
-    "clarification-request": ClarificationRequest,
-    "clarification-response": ClarificationResponse,
 }
 
 

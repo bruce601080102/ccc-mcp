@@ -50,25 +50,6 @@ EFFORTS = {
 
 PROFILE_NAMES = ("chatgpt-only", "best-model")
 
-# Meeting Mode's bounded SD/RD<->SA clarification loop: a project-wide hard ceiling on
-# how many rounds one task's single pre-implementation gate can ever use, independent
-# of what an operator configures as max_rounds.
-MEETING_MODE_HARD_CAP = 5
-# Who decides when SA escalates a clarification round with pm_decision_required:
-# "ask_user" (default) means ChatGPT must put the question and SA's recommendation in
-# front of the real end user and wait for their actual reply before resolving it;
-# "auto_pm" lets ChatGPT decide immediately using its own judgement as PM. This is
-# advisory (see server.py's instructions) — ccc-mcp has no way to verify from the
-# backend which one actually happened.
-MEETING_MODE_ESCALATIONS = {"ask_user", "auto_pm"}
-DEFAULT_MEETING_MODE = {
-    "enabled": False,
-    "min_rounds": 0,
-    "max_rounds": MEETING_MODE_HARD_CAP,
-    "escalation": "ask_user",
-}
-
-
 def _detect_available_native_providers():
     """Which native CLIs (codex/claude) are actually installed on this machine right
     now — a lightweight executable lookup (no subprocess spawn, no login check), so
@@ -185,41 +166,6 @@ class ConfigurationHub:
         return budget
 
     @staticmethod
-    def _validated_meeting_mode(value):
-        """{"enabled": bool, "min_rounds": int, "max_rounds": int, "escalation": str}.
-        min_rounds is enforced through SD/RD's prompt (see docs/en/4-workflow.md): until
-        that many rounds are done SD/RD is told it MUST ask. If it still declines, the
-        workflow proceeds and the gate reports min_rounds_unmet; only the 0 <= min <=
-        max <= 5 shape is validated here. 5 is the hard system cap, never configurable past that.
-        escalation picks who decides a pm_decision_required round: "ask_user" (default)
-        or "auto_pm"; see MEETING_MODE_ESCALATIONS."""
-        if not isinstance(value, dict):
-            raise BridgeError("meeting_mode must be an object")
-        enabled = value.get("enabled", False)
-        min_rounds = value.get("min_rounds", 0)
-        max_rounds = value.get("max_rounds", MEETING_MODE_HARD_CAP)
-        escalation = value.get("escalation", "ask_user")
-        if not isinstance(enabled, bool):
-            raise BridgeError("meeting_mode.enabled must be a boolean")
-        for name, number in (("min_rounds", min_rounds), ("max_rounds", max_rounds)):
-            if not isinstance(number, int) or isinstance(number, bool):
-                raise BridgeError(f"meeting_mode.{name} must be an integer")
-        if not 0 <= min_rounds <= max_rounds <= MEETING_MODE_HARD_CAP:
-            raise BridgeError(
-                f"meeting_mode requires 0 <= min_rounds <= max_rounds <= {MEETING_MODE_HARD_CAP}"
-            )
-        if escalation not in MEETING_MODE_ESCALATIONS:
-            raise BridgeError(
-                f"meeting_mode.escalation must be one of {sorted(MEETING_MODE_ESCALATIONS)}"
-            )
-        return {
-            "enabled": enabled,
-            "min_rounds": min_rounds,
-            "max_rounds": max_rounds,
-            "escalation": escalation,
-        }
-
-    @staticmethod
     def _validated_test_command(command):
         """A fixed argv (never a shell string) run via run_process's shell=False."""
         if command is None:
@@ -277,8 +223,6 @@ class ConfigurationHub:
             updated["context_token_budget"] = self._validated_context_token_budget(
                 document["context_token_budget"]
             )
-        if "meeting_mode" in document:
-            updated["meeting_mode"] = self._validated_meeting_mode(document["meeting_mode"])
         if "workflows" in document:
             # The file mirrors what was saved, so steps that use the project's own roles must
             # read back. Only roles that already exist here and were made here qualify: the
@@ -412,9 +356,6 @@ class ConfigurationHub:
             # deliberately not an import source for this key, because it holds commands
             # that get executed on dispatch.
             "mcp_servers": settings.get("mcp_servers", {}),
-            # Merge (not replace) so a project saved before `escalation` existed still
-            # reads a complete dict instead of KeyError-ing downstream.
-            "meeting_mode": {**DEFAULT_MEETING_MODE, **settings.get("meeting_mode", {})},
             "workflow": self._effective_workflow(settings),
             "workflows": settings.get("workflows", {}),
             "workflow_selection": settings.get("workflow_selection", DEFAULT_SELECTION),
@@ -731,7 +672,6 @@ class ConfigurationHub:
                 "test_command": settings["test_command"],
                 "runtime": settings["runtime"],
                 "context_token_budget": settings["context_token_budget"],
-                "meeting_mode": settings["meeting_mode"],
                 "workflow": settings["workflow"],
                 "workflows": settings["workflows"],
                 "workflow_selection": settings["workflow_selection"],
@@ -871,27 +811,6 @@ class ConfigurationHub:
         with self.lock(project_id):
             settings = self.get_project_settings(project_id)
             settings["context_token_budget"] = validated
-            return self._save_settings(project_id, settings)
-
-    def configure_meeting_mode(
-        self, project_id, enabled, min_rounds=None, max_rounds=None, escalation=None
-    ):
-        """Default off, preserving today's behavior unless explicitly enabled. Omitted
-        min_rounds/max_rounds/escalation keep whatever is already configured (or the
-        defaults) — only enabled is required so `config meeting-mode off` never has to
-        also repeat the round bounds or escalation policy."""
-        with self.lock(project_id):
-            settings = self.get_project_settings(project_id)
-            current = settings.get("meeting_mode", DEFAULT_MEETING_MODE)
-            updated = {
-                "enabled": enabled,
-                "min_rounds": current["min_rounds"] if min_rounds is None else min_rounds,
-                "max_rounds": current["max_rounds"] if max_rounds is None else max_rounds,
-                "escalation": (
-                    current.get("escalation", "ask_user") if escalation is None else escalation
-                ),
-            }
-            settings["meeting_mode"] = self._validated_meeting_mode(updated)
             return self._save_settings(project_id, settings)
 
     # --- MCP servers: global (no --project) or one project's own -------------------

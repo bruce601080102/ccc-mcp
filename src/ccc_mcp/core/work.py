@@ -178,7 +178,7 @@ class WorkHub:
             return [
                 {"id": p["id"], "title": p["title"], "state": p["state"], "task_id": p["task_id"],
                  "working": p.get("working"), "reason_text": p.get("reason_text"),
-                 "kind": p.get("kind", "PLAN")}
+                 "kind": p.get("kind", "PLAN"), "left_undone": p.get("left_undone", False)}
                 for p in run["phases"]
             ]
         plan = goal.get("plan")
@@ -202,10 +202,14 @@ class WorkHub:
         for phase in phases:
             if phase["task_id"] and not phase.get("working"):
                 phase["working"] = workers.get(phase["task_id"])
-        total = len(phases)
-        done = sum(1 for p in phases if p["state"] == "PASSED")
         state = goal["state"]
         run = goal.get("goal_run")
+        # Stages of a plan saved after the goal passed still wait for the person: they are listed with the rest.
+        newer = [] if goal.get("restart_draft_id") else (run or {}).get("newer_stages") or []
+        phases += [{"id": s["id"], "title": s["title"], "state": "NOT_STARTED", "task_id": None, "working": None,
+                    "reason_text": None, "kind": "PLAN"} for s in newer]
+        total = len(phases)
+        done = sum(1 for p in phases if p["state"] == "PASSED")
         working = None
         if run and run.get("current") and run["current"].get("working"):
             working = run["current"]["working"]
@@ -223,7 +227,10 @@ class WorkHub:
         elif state == "AWAITING_APPROVAL":
             headline = f"The plan has {total} step(s) and needs your approval."
         needs = None
-        if state == "AWAITING_APPROVAL":
+        if newer:
+            headline = f"Plan version {goal['current_version']} has {len(newer)} step(s) that have not run."
+            needs = "newer_plan"
+        elif state == "AWAITING_APPROVAL":
             needs = "approve_plan"
         elif state == "WAITING_USER":
             needs = (run or {}).get("reason") or "decision"
@@ -234,7 +241,8 @@ class WorkHub:
             "progress": {"done": done, "total": total},
             "plan_version": goal["current_version"], "approved_version": goal["approved_version"],
             "goal_run_id": goal["goal_run_id"], "created": goal["created"],
-            "updated": goal["updated"], "finished": state in FINISHED_GOAL,
+            "updated": goal["updated"], "finished": state in FINISHED_GOAL and not newer,
+            **({"newer_version": goal["current_version"]} if newer else {}),
             "removable": state in FINISHED_GOAL or state in ("DRAFT", "AWAITING_APPROVAL", "READY"),
             "phases": phases, "actions": (run or {}).get("actions", []),
         }
@@ -247,7 +255,10 @@ class WorkHub:
         cache = self.__dict__.setdefault("_finished_goal_entries", {})
         key = (project_id, summary["id"], summary["updated"], summary["state"])
         if key not in cache:
-            cache[key] = self._goal_entry(project_id, summary, workers)
+            entry = self._goal_entry(project_id, summary, workers)
+            if entry.get("newer_version"):
+                return entry        # it changes when the new goal is made, which does not move `updated`
+            cache[key] = entry
         return cache[key]
 
     def _task_entry(self, task, workers, owner=None, titles=None):

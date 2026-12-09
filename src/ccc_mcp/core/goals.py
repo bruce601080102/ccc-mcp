@@ -155,6 +155,19 @@ class GoalHub:
             (project_id, goal_id),
         ).fetchone()
 
+    @staticmethod
+    def _refuse_once_ended(conn, project_id, goal_id, plan_version=None):
+        """A goal runs once. A plan saved or approved after its run ended would never be run, so it is refused
+        with what to do instead. `plan_version` allows approving again what the run already ran."""
+        run = conn.execute(
+            "SELECT status,plan_version FROM goal_runs WHERE project_id=? AND goal_id=? AND status IN "
+            "('PASSED','EXHAUSTED','FAILED','CANCELLED')", (project_id, goal_id),
+        ).fetchone()
+        if run and run["plan_version"] != plan_version:
+            raise BridgeError(
+                f"{goal_id} already ran and ended ({run['status']}), so nothing would run a new plan for it. "
+                "Call start_goal for the new work, with only the new stages.")
+
     def _refuse_while_phase_open(self, conn, project_id, goal_id):
         live = self._live_phase_run(conn, project_id, goal_id)
         if live:
@@ -776,6 +789,7 @@ class GoalHub:
         goal = self._goal(conn, project_id, goal_id)
         if goal["cancelled"]:
             raise BridgeError("The goal was cancelled")
+        self._refuse_once_ended(conn, project_id, goal["id"])
         self._refuse_while_phase_open(conn, project_id, goal["id"])
         if goal["current_version"] != expect_current:
             raise VersionConflict(
@@ -997,6 +1011,7 @@ class GoalHub:
                 raise BridgeError("The goal was cancelled")
             if goal["current_version"] == 0:
                 raise BridgeError("This goal has no plan to approve yet")
+            self._refuse_once_ended(conn, project_id, goal["id"], version)
             if version != goal["current_version"]:
                 raise VersionConflict(
                     f"Version {version} is no longer the current plan (now "
@@ -1092,6 +1107,7 @@ class GoalHub:
                 raise BridgeError("The goal was cancelled")
             if json.loads(goal["role_settings"] or "{}").get("planner") != planner:
                 raise BridgeError("The plan or goal role settings changed. Review them and try again.")
+            self._refuse_once_ended(conn, project_id, goal["id"])
             self._refuse_while_phase_open(conn, project_id, goal["id"])
             if base_version is None:
                 base_version = goal["current_version"]

@@ -107,16 +107,10 @@ async def test_tool_exposure_follows_the_write_gate(bridge):
     assert {
         "list_installed_mcp_tools",
         "call_installed_mcp_tool",
-        "submit_clarification_request",
-        "submit_clarification_response",
     } <= writable
     readonly = {t.name for t in await create_server(bridge.home, http=True).list_tools()}
     assert "list_installed_mcp_tools" in readonly
-    assert not {
-        "call_installed_mcp_tool",
-        "submit_clarification_request",
-        "submit_clarification_response",
-    } & readonly
+    assert "call_installed_mcp_tool" not in readonly
 
 
 async def test_over_the_real_mcp_protocol(bridge, installed):

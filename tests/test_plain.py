@@ -43,8 +43,8 @@ def test_a_stop_is_asked_for_once_rewritten_and_then_shown(env, tmp_path):
 def test_the_rewrite_reads_only_what_the_card_says_and_changes_nothing_about_the_run(env, tmp_path):
     view = stopped(env, tmp_path)
     source = env.plain_source("demo", view)
-    assert source["report"]["why"] and source["buttons"], source
-    assert source["recommended_button"] == source["buttons"][0], "the rewrite may name only the green button"
+    assert source["report"]["why"], source
+    assert "buttons" not in source, "the rewrite is given no button to name: only the page says what to press"
 
     env.write_plain("demo", view["id"])
 

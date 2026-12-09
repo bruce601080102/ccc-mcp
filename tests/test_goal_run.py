@@ -8,6 +8,8 @@ test_goal_run_acceptance.py.
 
 import json
 import threading
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from phase_support import (
@@ -82,6 +84,39 @@ def test_two_dependent_phases_run_in_order_and_the_goal_is_verified(env, tmp_pat
     assert env.get_goal("demo", goal["id"])["state"] == "PASSED"
     assert [t["id"] for t in env.list_tasks("demo") if not t["id"].endswith("VERIFY")] == \
         ["GOAL-0001-P1", "GOAL-0001-P2"]
+
+
+def test_a_goal_that_has_ended_takes_no_new_plan_and_says_what_to_do(env, tmp_path):
+    """A plan saved after the goal passed could be approved and then never ran."""
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    assert drive_goal(env, start(env, goal)["id"])["status"] == "PASSED"
+    for attempt in (lambda: env.import_goal_plan("demo", goal["id"], plan, 1),
+                    lambda: env.request_goal_plan("demo", goal["id"], "Add one more stage")):
+        with pytest.raises(BridgeError, match="Call start_goal for the new work"):
+            attempt()
+    assert env.get_goal("demo", goal["id"])["current_version"] == 1
+
+
+def test_stages_saved_after_a_goal_passed_are_shown_and_can_go_into_a_new_goal(env, tmp_path, monkeypatch):
+    """An earlier version took such a plan; the page showed nothing and nothing could run it."""
+    command, plan = two_phases(tmp_path)
+    first = {**plan, "phases": plan["phases"][:1]}
+    goal = make_ready_goal(env, command, plan=first)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED" and done["newer_stages"] == []
+    with monkeypatch.context() as older:
+        older.setattr(type(env), "_refuse_once_ended", staticmethod(lambda *args, **kwargs: None))
+        env.import_goal_plan("demo", goal["id"], plan, 1)
+
+    seen = env.get_goal_run("demo", done["id"])
+    assert [s["id"] for s in seen["newer_stages"]] == ["P2"] and "continue_rest" in seen["actions"]
+    listed = env._goal_entry("demo", {"id": goal["id"]}, {})          # the task list shows it as waiting
+    assert (listed["newer_version"], listed["finished"], listed["progress"]) == (2, False, {"done": 1, "total": 2})
+    made = env.prepare_goal_continuation("demo", goal["id"])
+    assert made["left"] == ["P2"] and made["kept"] == ["P1"]
+    assert env._goal_entry("demo", {"id": goal["id"]}, {})["finished"]
+    assert [p["id"] for p in env.get_goal("demo", made["id"])["plan"]["plan"]["phases"]] == ["P2"]
 
 
 def test_the_next_phase_is_chosen_by_dependencies_and_not_by_its_number(env, tmp_path):
@@ -1126,3 +1161,30 @@ def test_a_person_can_skip_a_test_that_fails_because_of_this_computer(env, tmp_p
     assert "HOST_TEST_SKIPPED" in [item["code"] for item in seen["detail"]["problems"]], seen
     with pytest.raises(BridgeError):
         env.skip_host_test("demo", run["id"])
+
+
+def test_a_quiet_run_is_woken_within_seconds_and_only_a_long_quiet_one_is_shown_as_stopped(env, tmp_path):
+    """The gap between two steps was a red "stopped" card the person had to press through."""
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    quiet_since = datetime.now(UTC) - timedelta(seconds=env.goal_wake_seconds + 5)
+    env.store.execute("UPDATE goal_runs SET updated=? WHERE id=?", (quiet_since.isoformat(), run["id"]))
+    assert env.wake_stalled_goal_runs() == [run["id"]]             # woken by itself
+    assert env.get_goal_run("demo", run["id"])["stalled"] is False  # and no red card for a gap this short
+
+
+def test_a_goal_whose_project_tests_are_running_is_not_shown_as_stopped(env, tmp_path):
+    """The tests start after a step ends and can take minutes; with no step running the page said nothing was."""
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    env.step_goal_run(run["id"])                                   # the first stage is started
+    env.store.execute("UPDATE agent_executions SET status='SUCCEEDED'")   # its step is over: only the tests are left
+    env.goal_stall_seconds = 0
+    time.sleep(0.2)
+    assert env.get_goal_run("demo", run["id"])["stalled"] is True
+    task = rows(env, "SELECT task_id FROM goal_phase_runs")[0]["task_id"]
+    env.store.execute("INSERT OR REPLACE INTO task_controls(project_id,task_id,paused,stop_requested,host_test_running) "
+                      "VALUES('demo',?,0,0,1)", (task,))
+    assert env.get_goal_run("demo", run["id"])["stalled"] is False

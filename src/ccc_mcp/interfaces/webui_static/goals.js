@@ -571,7 +571,8 @@ window.cccGoals = function (ctx) {
   }
 
   const FYI_WORDS = { host: "ccc-mcp does this itself after the step: nothing to do", note: "Only a remark: nothing to change",
-    env: "This computer lacks something ccc-mcp cannot change: it does not hold the stage" };
+    env: "This computer lacks something ccc-mcp cannot change: it does not hold the stage",
+    later: "Noticed while checking a fix: it does not hold the stage" };
   function fyiHtml(items) {
     if (!items.length) return "";
     return `<details class="goal-fyi" data-key="goal-fyi"><summary>${esc(UI.translate("Notes, nothing for you to do ({n})").replace("{n}", items.length))}</summary>
@@ -600,12 +601,17 @@ window.cccGoals = function (ctx) {
         <h3 id="goal-issues-title">${T("Nothing here for you to solve")}</h3>
         ${fyiHtml(fyi)}${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>`;
     }
+    // The stage these came from was replaced by a new plan. Urgency, "holds the stage" and "accept" would all
+    // be about a stage that no longer exists, so they are only kept to be read.
+    if (run.stage_replaced && (run.revision || run.reason === "STAGE_REPLACED")) {
+      return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
+        <h3 id="goal-issues-title">${T("Nothing here for you to solve")}</h3>
+        ${fyiHtml(fyi)}${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>`;
+    }
     const accept = (item) => item.role === "host_test" ? ""
       : item.role === "person" ? `<button type="button" class="btn small quiet" data-remove-issue="${esc(item.id)}">${T("Delete this card")}</button>`
       : `<button type="button" class="btn small quiet" data-accept-issue="${esc(item.id)}">${T("Accept it, no fix needed")}</button>`;
     const has = (name) => run.actions.includes(name);
-    // with a new plan waiting, approving it is the one thing to do: no box to fill first
-    const replaced = Boolean(run.stage_replaced && (run.revision || run.reason === "STAGE_REPLACED"));
     const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
       : run.status === "WAITING_USER" && (has("resume") || has("revise")) ? ""
         : ["RUNNING", "VERIFYING", "PAUSED"].includes(run.status) ? "The work is running. You can send these once it stops."
@@ -617,14 +623,13 @@ window.cccGoals = function (ctx) {
       + `<p><a href="#/backlog/${encodeURIComponent(goal.project_id)}">${T("Problems to be solved later")}</a></p>`;
     return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
       <h3 id="goal-issues-title">${esc(UI.translate(accepting ? "Worth a look before you accept ({n})" : "Open issues ({n})").replace("{n}", issues.length))}</h3>
-      <p class="muted">${T(replaced ? "The old stage was withdrawn and nothing is running. These are what it left behind: you do not have to do anything with them first."
-        : accepting ? "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”."
+      <p class="muted">${T(accepting ? "The stage is finished, tested and reviewed: nothing here holds it. Look at these, then accept. To have one of them fixed first, put it in the box and press “Solve these”."
         : "The more lights are lit, the more urgent it is. The green button on the left already works on all of these, most urgent first, so you do not have to sort them. Use the box only to say how one of them should be solved.")}</p>
       ${addCardHtml()}
       ${inflightHtml(goal, inflight)}
-      ${replaced ? more : sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
+      ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
       ${triedHtml(goal, run.id, tried)}
-      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried", { sendable: !replaced })}
+      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried")}
       ${fyiHtml(fyi)}
       ${accepted}${solvedHtml(goal, solved)}</aside>`;
   }
@@ -774,12 +779,14 @@ window.cccGoals = function (ctx) {
           button("Keep discussing the plan", via('[data-grun-act="revise"]'), false)];
         steps = 2;
       } else if (rev) {
-        title = UI.translate("A new plan (version {version}) is ready").replace("{version}", rev.version);
+        title = UI.translate("Not finished yet: a new plan (version {version}) is ready").replace("{version}", rev.version);
         const split = run.split?.asked;
         text = split
-          ? UI.translate("Stage {id} was still not done, so it was split into small stages. What is already written stays. Approve this plan and the work carries on.").replace("{id}", run.split.phase_id)
+          ? UI.translate("The AI stopped before finishing stage {id}, even after being sent on again, so it was split into small stages. What is written stays; none of it has been tested yet. Approve this plan and the work carries on.").replace("{id}", run.split.phase_id)
           : "Read it, then approve exactly that version.";
-        extra = pmSaid;
+        const planned = goal.plan?.plan?.phases || [];
+        const unfinished = run.stage_replaced ? (run.issues || []).filter((item) => !item.environment) : [];
+        extra = `${unfinished.length ? `<p class="goal-next-fact">${T("Why it is not finished")}</p><ul class="goal-next-list" data-no-i18n>${unfinished.map((item) => `<li>${esc(item.translation || item.text)}</li>`).join("")}</ul>` : ""}${planned.length ? `<p class="goal-next-fact">${T("What will be done")}</p><ul class="goal-next-list" data-no-i18n>${planned.map((phase) => `<li><strong>${esc(phase.id)}</strong> ${esc(phase.title)}</li>`).join("")}</ul>` : ""}${pmSaid ? `<details data-key="goal-next-pm"><summary>${T("What the Delivery PM says")}</summary>${pmSaid}</details>` : ""}`;
         buttons = [button("View plan", 'id="goal-revision-view"', false),
           button("Keep discussing the plan", via('[data-grun-act="revise"]'), false),
           `<button class="btn primary" id="goal-approve" type="button"${disabled}>${T(split ? "Approve and continue" : "Approve this plan")}</button>`];
@@ -842,16 +849,18 @@ window.cccGoals = function (ctx) {
           : "It asked you nothing: part of the work is still unwritten. This is not a test or a review failing.";
         const again = run.detail.auto ? ["ccc-mcp already sent it on by itself {n} times and it is still not done.", run.detail.auto]
           : run.detail.times > 1 ? ["It has reported this {n} times in a row.", run.detail.times] : null;
-        extra = (again ? `<p class="goal-next-fact">${esc(UI.translate(again[0]).replace("{n}", again[1]))}</p>` : "")
+        extra = `<p class="goal-inline-error" role="alert"><strong>${T("This stage is not done. What it was meant to fix is not fixed.")}</strong></p>`
+          + (again ? `<p class="goal-next-fact">${esc(UI.translate(again[0]).replace("{n}", again[1]))}</p>` : "")
           + (run.split?.error ? `<p class="goal-inline-error" role="alert">${T("The stage could not be split by itself.")} <span data-no-i18n>${esc(run.split.error)}</span></p>` : "")
           + flaggedHtml(run.detail);
         explain = true;
-        const asIs = (primary) => button("Test and review what is done", via('[data-grun-act="take-as-is"]'), primary);
+        const asIs = (primary) => button("Skip what is not done, test the rest", via('[data-grun-act="take-as-is"]'), primary);
         const answer = `<button class="btn quiet" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Answer {role}").replace("{role}", role))}</button>`;
+        // The green button is always one that gets the work done, never one that leaves part of it out.
         buttons = !stuck ? [button("Let it keep writing", 'data-next-assume', true), asIs(false), answer]
-          : [button(small ? "Split into smaller stages" : "Split it again", via('[data-grun-act="revise"]'), small), asIs(!small),
-            ...(has("switch_tools") ? [button("Change AI tool", via('[data-grun-act="switch-tools"]'), false)] : []),
-            answer];
+          : [button(small ? "Split into smaller stages" : "Split it again", via('[data-grun-act="revise"]'), small),
+            ...(has("switch_tools") ? [button("Change AI tool", via('[data-grun-act="switch-tools"]'), !small)] : []),
+            asIs(false), answer];
       } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && run.detail.asked_role) {
         const role = roleLabel(goal, run.detail.asked_role);
         title = UI.translate("{role} flagged something it could not settle").replace("{role}", role);
@@ -864,7 +873,7 @@ window.cccGoals = function (ctx) {
         ];
         // A developer that keeps saying "not done" would be asked again and again: this is the way out.
         if (["RD", "SD/RD"].includes(run.detail.asked_role)) {
-          buttons.push(button("Test and review what is done", via('[data-grun-act="take-as-is"]'), false));
+          buttons.push(button("Skip what is not done, test the rest", via('[data-grun-act="take-as-is"]'), false));
         }
       } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "PLAN_REVIEW_NEEDED" && run.detail.asked_role) {
         const role = roleLabel(goal, run.detail.asked_role);
@@ -1019,6 +1028,19 @@ window.cccGoals = function (ctx) {
     } else if (run.status === "PAUSED") {
       tone = "attention"; title = "Paused"; text = "Nothing runs until you resume.";
       buttons = has("resume") ? [button("Resume the run", via('[data-grun-act="resume"]'), true)] : [];
+    } else if (run.status === "PASSED" && run.newer_stages?.length) {
+      // Saved after the goal had passed: shown here, where the person looks, with the one way to run it.
+      tone = "attention";
+      title = UI.translate("Plan version {n} has stages that have not run").replace("{n}", goal.plan?.version ?? "");
+      text = "This goal already ended, so it cannot run them. The button puts them in a new goal; you approve that once.";
+      extra = `<ul class="goal-next-list" data-no-i18n>${(run.phases || []).filter((phase) => phase.state === "PASSED").map((phase) => `<li>✓ ${esc(phase.id)} <span class="muted">${T("Already passed")}</span></li>`).join("")}${run.newer_stages.map((stage) => `<li><strong>${esc(stage.id)}</strong> ${esc(stage.title)}${stage.scope ? `<details data-key="stage-${esc(stage.id)}"><summary>${T("What it will do")}</summary><p class="muted">${esc(stage.scope)}</p></details>` : ""}</li>`).join("")}</ul>`;
+      buttons = [button(goal.restart_draft_id ? "Open the new goal" : "Make a new goal for these stages", via('[data-grun-act="restart-rest"]'), true)];
+    } else if (run.status === "PASSED" && (run.phases || []).some((phase) => phase.left_undone)) {
+      // "Done" alone would say the problem is fixed when a part of it was skipped.
+      tone = "attention";
+      title = "Ended, but some parts were skipped and are not done";
+      text = "The tests passed, but what was skipped is not fixed. It is on the list of problems to be solved later.";
+      extra = `<ul class="goal-next-list" data-no-i18n>${run.phases.filter((phase) => phase.left_undone).map((phase) => `<li><strong>${esc(phase.id)}</strong> ${esc(phase.title)}</li>`).join("")}</ul>`;
     } else if (run.status === "PASSED") {
       tone = "done"; title = "Done: the goal passed";
       const phases = goal.plan?.plan?.phases || [];
@@ -1061,8 +1083,7 @@ window.cccGoals = function (ctx) {
     // review what is done" did and keeps the problems on the list, so it takes that button's place.
     if (run.can_defer?.ok && !live && !run.detail?.sign_in && !run.detail?.bad_model) {
       const asIs = buttons.findIndex((item) => item.includes('data-grun-act="take-as-is"'));
-      const main = asIs >= 0 && buttons[asIs].includes('class="btn primary"');
-      const pass = `<button class="btn ${main ? "primary" : "quiet"}" type="button" data-solve-defer${disabled}>${esc(UI.translate("Pass these problems and go on ({n})").replace("{n}", run.can_defer.count))}</button>`;
+      const pass = `<button class="btn quiet" type="button" data-solve-defer${disabled}>${esc(UI.translate("Skip these {n} unfinished items").replace("{n}", run.can_defer.count))}</button>`;
       if (asIs >= 0) buttons.splice(asIs, 1, pass);
       else buttons.push(pass);
     }
@@ -1099,7 +1120,8 @@ window.cccGoals = function (ctx) {
       ? `<p class="goal-next-recommend">${T("Not sure? Press the green button:")} <strong>${greenLabel}</strong></p>${sendsBox && (run.issues || []).length ? `<ol class="goal-send-steps"><li>${T("Optional: put the problems you want solved in a particular way into the box on the right (drag a card, or press “Add to the box”). Leave it empty and the team decides.")}</li><li>${T("Press the green button. It sends your answer together with what is in the box.")}</li></ol>` : ""}` : "";
     // The same thing in everyday words first; the team's own words stay one click away.
     // the plain version words the stop, not a plan that failed afterwards: that card says why itself
-    const plain = !live && !failedPlan && run.status === "WAITING_USER" ? run.plain : null;
+    // nor a plan that is waiting: the stop it would reword belongs to the stage that plan replaces
+    const plain = !live && !failedPlan && !run.revision && !run.stage_replaced && run.status === "WAITING_USER" ? run.plain : null;
     if (plain && extra) {
       if (plain.status === "ok") {
         const mark = { must: "❗", important: "❗", info: "ℹ️", no_action: "⚪" };
@@ -1183,8 +1205,9 @@ window.cccGoals = function (ctx) {
     const findings = copied ? goal.restarted_from.review?.findings || [] : [];
     const canStart = setupChecks(goal).every((check) => check.done);
     return `<section class="goal-actions goal-launch goal-review" aria-labelledby="goal-review-heading">
-      <h2 id="goal-review-heading" tabindex="-1">${T(copied ? "Review the restart plan" : "Review and approve the plan")}</h2>
-      <p>${T(copied ? "This is a retry. The request, the plan and the tool choices were copied from the run that stopped. If nothing needs to change, approve and start below."
+      <h2 id="goal-review-heading" tabindex="-1">${T(copied && !goal.restarted_from.continued ? "Review the restart plan" : "Review and approve the plan")}</h2>
+      <p>${T(copied && goal.restarted_from.continued ? "This holds only the stages that are not done yet; what passed before is kept. If nothing needs to change, approve and start below."
+        : copied ? "This is a retry. The request, the plan and the tool choices were copied from the run that stopped. If nothing needs to change, approve and start below."
         : "Review what the goal will deliver. Approving takes you to the setup and start controls.")}</p>
       ${findings.length ? `<div class="run-review-finding">
         <strong>${T("Why the previous run stopped")}</strong>${listHtml(findings)}
@@ -1398,6 +1421,7 @@ window.cccGoals = function (ctx) {
           <a class="muted" href="#/p/${encodeURIComponent(project)}/tasks">${T("All tasks")}</a>
           <h1 id="goal-heading" tabindex="-1"><span data-no-i18n>${esc(goal.title)}</span> ${statePill(goal.state)}
             <button type="button" class="btn small quiet" id="goal-rename">${T("Rename")}</button></h1>
+          <p class="muted mono" data-no-i18n>${esc(goal.id)}${goal.plan ? ` · V${esc(goal.plan.version)}` : ""}</p>
           ${goal.state === "CANCELLED" ? `<div class="sub">${T(goal.next_action)}</div>` : ""}
           ${goal.restarted_from ? `<div class="sub"><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.restarted_from.goal_id)}">${T("Previous execution")} <span class="mono">${esc(goal.restarted_from.goal_id)}</span></a></div>` : ""}</div></div>
         ${journeyHtml(goal)}
@@ -1578,7 +1602,9 @@ window.cccGoals = function (ctx) {
       });
       document.querySelectorAll("[data-solve-defer]").forEach((defer) => { defer.onclick = () => showModal({
         title: "Pass the current problems for now",
-        body: "The stage goes on without them. They are moved to “Problems to be solved later” for you to solve when you want. The tests still have to pass.",
+        // Plain text for the dialog, which escapes the whole of it: joined, never templated.
+        body: [UI.translate("Skipping does not fix them. Even if the tests pass, they stay not done and the stage is marked as partly done. They are moved to “Problems to be solved later”."),
+          ...(goal.goal_run?.issues || []).filter((item) => !item.environment).map((item) => "• " + (item.translation || item.text))].join("\n"),
         confirmLabel: "Pass for now",
         onSubmit: async () => {
           await api(url("defer"), { method: "POST", body: {} });

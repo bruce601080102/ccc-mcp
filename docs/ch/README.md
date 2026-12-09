@@ -14,7 +14,6 @@
 10. [技術參考與進階操作](10-technical-reference.md)
 11. [架構規格](11-architecture-spec.md)
 12. [ChatGPT-only 真人端對端驗收範例](12-chatgpt-only-e2e-walkthrough.md)
-13. [Meeting Mode 端對端走查](13-meeting-mode-walkthrough.md)
 14. [AI 團隊、自訂工作流與自訂角色](14-ai-team-and-roles.md)
 
 目標（第 15–17 章，建立在第 14 章之上）：

@@ -30,16 +30,6 @@ ccc-mcp --project hello-demo task resume
 
 This resumes the recorded next action rather than creating a new task or losing the completed role's report.
 
-## Meeting Mode: an optional clarification round before SD/RD writes anything
-
-Off by default. `ccc-mcp --project hello-demo config meeting-mode on --min-rounds 1 --max-rounds 3 --escalation ask-user` inserts a bounded round between the approved plan and SD/RD's first implementation attempt: SD/RD may raise exactly one blocking question (read-only — it cannot write files while this is open), SA answers `confirmed`, `recommendation`, or `pm_decision_required`. SD/RD can also report `no_blocking_question` and go straight to implementation; but if `min_rounds` is set, until that many rounds are done SD/RD is told it MUST ask and the next round follows; if SD/RD still declines, the workflow does not deadlock and `clarification.gate.min_rounds_unmet` reports it. The round count is capped at 5, persists across any retry or resume, and the gate only ever fires once per task — a later REVIEW-requested revision never re-triggers it.
-
-`task status`/`task handoff`'s `clarification.gate` proves the gate ran: it is `null` until SD/RD's read-only pre-implementation check is dispatched, then reports its `status`, `outcome` (`question_asked` or `no_blocking_question`) and SD/RD's own `rationale` — so "checked, nothing to ask" is distinguishable from "Meeting Mode never ran". `clarification.triggered` is only `true` once SD/RD has actually asked a real blocking question for the task — never merely because `meeting_mode.enabled` is `true`. Every `wait_for_task`/`start_project_request`/`advance_project`/`dispatch_agent` result carries this (under `workflow.handoff.clarification`), so the connected ChatGPT conversation is expected to tell the operator when the gate actually fires and summarize the SA/SD exchange from `clarification.history`, not just mention it once the task completes.
-
-`--escalation` decides who resolves a `pm_decision_required` round (SA/SD/RD couldn't agree): `ask_user` (default) requires ChatGPT to present the question and SA's recommendation to the real operator in chat and wait for their actual reply before calling `resolve_clarification` — `workflow.must_continue_in_this_turn` is `false` for this case, confirming it is a genuine stop. `auto_pm` lets ChatGPT decide immediately using its own judgement as PM in the same turn (`must_continue_in_this_turn` is `true`), after which it should still tell the operator what it decided and why. This is instruction-driven, not code-enforced — see [reliability and security](7-reliability-and-security.md#meeting-mode) for that boundary and the full set of guarantees.
-
-See [reliability and security](7-reliability-and-security.md) for test gates, quota fallback, and recovery guarantees.
-
 ## Workflows and review gates
 
 A new task runs the workflow the project selected when the task starts (`config workflow classic|full`, or the team card on the project's page). A task keeps that workflow for its whole life; changing the setting later never moves work in flight.
@@ -47,7 +37,7 @@ A new task runs the workflow the project selected when the task starts (`config 
 | Workflow | Steps |
 |---|---|
 | `standard` (default for projects added with the CLI or the console) | SA → SD → RD → CR. Design and development are separate steps: SD produces a design report (read-only), then RD implements it. |
-| `classic` (default for projects that never chose) | SA → SD/RD → CR. SD and RD in one combined step; its behaviour is unchanged. Meeting Mode only applies here. |
+| `classic` (default for projects that never chose) | SA → SD/RD → CR. SD and RD in one combined step; its behaviour is unchanged. |
 | `full` | SA → SD → AR → SR → SEC → RD → CR → SEC → QA |
 
 The roles: PM (the ChatGPT conversation that starts and accepts the work), SA system analyst, SD system designer (design only, never edits files), RD developer, CR code reviewer (stored as `REVIEW`), SR specification reviewer, AR adversarial reviewer, SEC security reviewer, QA quality assurance, SW specification writer. SA, SD, RD and SW **produce**; CR, SR, AR, SEC and QA are **gates** that judge. Each role has its own provider (`config role`) and a chat-room name (`config role-name`, default the abbreviation).
