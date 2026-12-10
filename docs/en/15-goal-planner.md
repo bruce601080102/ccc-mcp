@@ -63,7 +63,7 @@ Everything a model returns is **data**. It must pass strict validation (unique p
 
 ## The Delivery PM
 
-The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 40 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
+The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 40 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. A goal may also name ChatGPT as its Delivery PM: ccc-mcp cannot start ChatGPT, so it never drafts or revises a plan itself (ask ChatGPT in your chat), and when a step fails nothing is analysed — the findings and test output go straight to the writing role. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
 
 ## States
 

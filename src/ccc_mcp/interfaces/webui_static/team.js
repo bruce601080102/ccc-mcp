@@ -258,6 +258,7 @@ window.cccTeam = function (ctx) {
             ${mine ? `<button type="button" class="btn small" id="team-edit-workflow">${T("Edit")}</button><button type="button" class="btn small danger" id="team-delete-workflow">${T("Delete")}</button>` : ""}
           </span>
         </div>
+        <p class="team-locked-hint" id="team-locked-hint" role="status" hidden>${T("You have unsaved changes. Press Save or Discard changes at the bottom of this card first; then you can add or edit workflows and roles.")}</p>
         <p class="team-flow-help" id="team-flow-help">${esc(flowHelp(chosen))}</p>
         ${chosen.goal_ready === false ? `<p class="hint" id="team-goal-hint">${T("This team can run individual tasks. Automated goal phases require a developer step.")}</p>` : ""}
         <ol class="team-steps" aria-label="${esc(UI.translate("Steps, in the order they run"))}">${steps}</ol>
@@ -380,6 +381,7 @@ window.cccTeam = function (ctx) {
         el.disabled = busy || isDirty || conflict;
         el.title = isDirty ? UI.translate("Save or discard your changes first.") : "";
       });
+      card.querySelector("#team-locked-hint").hidden = busy || conflict || !isDirty;
     }
 
     card.refreshRoles = async () => {

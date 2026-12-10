@@ -171,7 +171,8 @@ def test_a_chatgpt_only_project_can_choose_a_planning_tool_for_one_goal(tmp_path
     service.planning_adapter_default = "fake"
     service.spawn_planning_worker = service.execute_planning_run
     path = goal_path(goal["id"])
-    assert client.post(path + "/role-settings", json={"planner": "chatgpt"}).status_code == 400
+    # ChatGPT may be the Delivery PM of a run (asking it for a plan is refused above)
+    assert client.post(path + "/role-settings", json={"planner": "chatgpt"}).status_code == 200
     assert client.post(path + "/role-settings", json={"planner": "claude"}).status_code == 200
     assert client.get(path).json()["role_settings"]["planner"] == "claude"
     invalid = {"provider": "claude", "model": "opus", "effort": "minimal"}

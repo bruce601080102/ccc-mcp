@@ -31,6 +31,7 @@ from starlette.staticfiles import StaticFiles
 
 from .. import __version__
 from ..adapters import mcp_servers as mcp_registry
+from ..adapters import self_update
 from ..adapters.agent_setup import LOGIN_ARGS, ensure_installed, uninstall_provider
 from ..adapters.agents.base import native_executable
 from ..adapters.model_catalog import provider_models
@@ -1446,6 +1447,28 @@ async def session_info(request: Request):
     return JSONResponse({"home": str(bridge.home), "version": __version__})
 
 
+def _running_work(bridge):
+    """How many agent runs and goal runs are under way, in every project."""
+    with bridge.store.connect() as conn:
+        agents = conn.execute("SELECT COUNT(*) FROM agent_executions WHERE status='RUNNING'").fetchone()[0]
+        goals = conn.execute("SELECT COUNT(*) FROM goal_runs WHERE status IN ('RUNNING','VERIFYING')").fetchone()[0]
+    return agents + goals
+
+
+@endpoint
+async def version_status(request: Request):
+    """The running version and PyPI's newest one, for the notice next to the version in the console."""
+    return JSONResponse(await run(self_update.status))
+
+
+@endpoint
+async def version_update(request: Request):
+    """Install the newest version. It runs once the console is started again."""
+    bridge = bridge_of(request)
+    _only(await _body(request))
+    return JSONResponse(await run(lambda: self_update.update(_running_work(bridge))))
+
+
 # --- Onboarding (first-run status) ----------------------------------------------
 
 
@@ -2147,6 +2170,8 @@ async def goal_runs_recover(request: Request):
 
 ROUTES = [
     Route("/api/session", session_info),
+    Route("/api/version", version_status, methods=["GET"]),
+    Route("/api/version/update", version_update, methods=["POST"]),
     Route("/api/connect/status", connect_status, methods=["GET"]),
     Route("/api/connect/providers", connect_providers, methods=["GET"]),
     Route("/api/provider-models", provider_model_catalog, methods=["GET"]),

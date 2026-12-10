@@ -305,3 +305,11 @@ def test_the_console_searches_only_with_its_token(machine, monkeypatch):
     client = TestClient(create_app(home, token="t"))
     assert client.get("/api/skills/search?q=slides").status_code == 401
     assert client.get("/api/skills/search?q=slides", headers={"X-CCC-UI-Token": "t"}).json() == {"query": "slides", "results": []}
+
+
+def test_a_search_that_gets_a_web_page_says_so_and_what_to_check():
+    """A company network that answers with its own page used to read "JSONDecodeError"."""
+    with pytest.raises(BridgeError, match="answered with a web page, not search results"):
+        catalog.search("slide deck", fetch=lambda url: b"<html><body>Access blocked</body></html>")
+    with pytest.raises(BridgeError, match="not search results"):
+        catalog.search("slide deck", fetch=lambda url: b"")

@@ -75,11 +75,12 @@ window.cccGoals = function (ctx) {
   // A tool the server found missing on this computer cannot run anything, so it is shown but cannot be picked.
   const toolMissing = (settings, tool) => Boolean(settings && settings.tools && settings.tools[tool] === false);
 
-  function toolOptions(value, defaultLabel, includeChatGPT = false, settings = null) {
+  function toolOptions(value, defaultLabel, includeChatGPT = false, settings = null, chatgptLabel = null) {
     const tools = includeChatGPT ? ["codex", "claude", "chatgpt"] : ["codex", "claude"];
     return `<option value="">${esc(defaultLabel)}</option>${tools.map((tool) => {
       const missing = toolMissing(settings, tool);
-      const label = missing ? `${toolLabel(tool)} — ${UI.translate("not installed")}` : toolLabel(tool);
+      const name = tool === "chatgpt" && chatgptLabel ? UI.translate(chatgptLabel) : toolLabel(tool);
+      const label = missing ? `${name} — ${UI.translate("not installed")}` : name;
       return `<option value="${tool}"${value === tool ? " selected" : ""}${missing && value !== tool ? " disabled" : ""}>${esc(label)}</option>`;
     }).join("")}`;
   }
@@ -98,14 +99,13 @@ window.cccGoals = function (ctx) {
     const items = [];
     const noTool = `<p class="muted">${T("Neither Codex nor Claude Code is installed on this computer.")}
       <a href="#/settings">${T("Install one in Settings")}</a></p>`;
-    problems.filter((p) => p.code === "planner_chatgpt" || p.code === "planner_tool_missing").forEach((p) => {
-      const choices = installed.filter((tool) => tool !== p.tool);
+    problems.filter((p) => p.code === "planner_tool_missing").forEach((p) => {
+      const choices = [...installed.filter((tool) => tool !== p.tool), "chatgpt"];
       items.push(`<li class="goal-problem"><strong>${T("The Delivery PM cannot run")}</strong>
-        <p>${p.code === "planner_chatgpt"
-          ? T("The Delivery PM plans and repairs by itself, so it needs Codex or Claude Code. ChatGPT is not an option for it.")
-          : esc(UI.translate("{tool} is not installed on this computer, so it cannot be the Delivery PM.").replace("{tool}", TOOLS[p.tool]))}</p>
-        ${choices.length ? `<div class="goal-buttons">${choices.map((tool) =>
-          `<button class="btn primary" type="button" data-goal-fix-planner="${tool}"${disabled}>${esc(UI.translate("Use {tool} for the Delivery PM").replace("{tool}", TOOLS[tool]))}</button>`).join("")}</div>` : noTool}</li>`);
+        <p>${esc(UI.translate("{tool} is not installed on this computer, so it cannot be the Delivery PM.").replace("{tool}", TOOLS[p.tool]))}</p>
+        <div class="goal-buttons">${choices.map((tool) =>
+          `<button class="btn ${tool === "chatgpt" ? "" : "primary"}" type="button" data-goal-fix-planner="${tool}"${disabled}>${esc(UI.translate("Use {tool} for the Delivery PM").replace("{tool}", TOOLS[tool]))}</button>`).join("")}</div>
+        ${installed.length ? "" : noTool}</li>`);
     });
     ["codex", "claude"].forEach((tool) => {
       const ids = problems.filter((p) => p.code === "role_tool_missing" && p.tool === tool).map((p) => p.role);
@@ -139,7 +139,12 @@ window.cccGoals = function (ctx) {
     return UI.translate("Use workflow tool ({tool})").replace("{tool}", toolLabel(provider));
   }
 
+  // A run can start with any Delivery PM; only drafting or revising a plan needs a tool on this computer.
   function plannerReady(settings) {
+    return Boolean(selectedTool(settings.planner) || settings.planner_default);
+  }
+
+  function plannerCanPlan(settings) {
     return localTool(selectedTool(settings.planner) || settings.planner_default);
   }
 
@@ -164,8 +169,9 @@ window.cccGoals = function (ctx) {
   function plannerHtml(goal, busy) {
     if (goal.goal_run || goal.state === "CANCELLED") return "";
     const settings = goal.role_settings;
-    const ready = plannerReady(settings);
-    const defaultLabel = localTool(settings.planner_default)
+    const ready = plannerCanPlan(settings);
+    const byChatgpt = (selectedTool(settings.planner) || settings.planner_default) === "chatgpt";
+    const defaultLabel = settings.planner_default
       ? UI.translate("Use project tool ({tool})").replace("{tool}", TOOLS[settings.planner_default])
       : UI.translate("Choose Codex or Claude Code");
     const last = goal.last_run;
@@ -173,12 +179,14 @@ window.cccGoals = function (ctx) {
       <h2 id="goal-planner-heading" tabindex="-1">${T("Goal planning")}</h2>
       <label class="goal-tool-field" for="goal-planner-provider"><span>${T("Delivery PM")}</span>
         <select id="goal-planner-provider" aria-describedby="goal-planner-help"${busy || goal.live_run ? " disabled" : ""}>
-          ${toolOptions(selectedTool(settings.planner), defaultLabel, false, settings)}
+          ${toolOptions(selectedTool(settings.planner), defaultLabel, true, settings, "ChatGPT (no separate analysis)")}
         </select>
       </label>
       <p class="muted" id="goal-planner-help">${ready
         ? T("This tool drafts the plan and handles repairs for this goal.")
-        : T("Choose a local AI tool to plan this goal. This setting is separate from the workflow.")}</p>
+        : byChatgpt
+          ? T("ChatGPT is the Delivery PM: ask it in your chat to write the plan. When a step fails, ccc-mcp sends the findings straight to the writer, with no separate analysis.")
+          : T("Choose a local AI tool to plan this goal. This setting is separate from the workflow.")}</p>
       ${settings.planner_runtime ? modelSettingsHtml(toolRuntime(settings.planner_runtime, settings.planner),
         'id="goal-planner-model"', UI.translate("Delivery PM"), busy || goal.live_run) : ""}
       ${last?.status === "FAILED" && !goal.live_run ? `<p class="goal-inline-error" role="alert">
@@ -711,7 +719,30 @@ window.cccGoals = function (ctx) {
         `<li class="${phase.state === "PASSED" ? "is-done" : index === at ? "is-now" : "is-todo"}" title="${esc(phase.title)}"${index === at ? ' aria-current="step"' : ""}></li>`).join("")}</ol>
       <p class="goal-progress-text"><strong data-no-i18n>${esc(say)}</strong>
         <span class="muted">${esc(UI.translate("{n} of {m} stages passed").replace("{n}", passed).replace("{m}", stages.length))}${after > 0 ? esc(" · " + UI.translate("{n} more after this one").replace("{n}", after)) : ""}</span></p>
-      ${rest ? `<p class="muted goal-progress-tries">${esc(rest)}</p>` : ""}</div>`;
+      ${rest ? `<p class="muted goal-progress-tries">${esc(rest)}</p>` : ""}
+      ${(run.splits || []).map((item) => `<p class="muted goal-progress-tries">${esc(UI.translate("Stage {id} was split into {pieces}, which is why there are {n} stages now.")
+        .replace("{id}", item.phase_id).replace("{pieces}", item.into.join(", ")).replace("{n}", stages.length))}</p>`).join("")}</div>`;
+  }
+
+  // How each earlier try of the stage ended, so pasting the same step again does not look like going round in circles.
+  function triesHtml(tries) {
+    if (!tries?.length) return "";
+    const line = (t) => (t.outcome === "host_test_failed"
+      ? (t.failed_count ? UI.translate("Try {n}: {k} tests failed").replace("{k}", t.failed_count) : UI.translate("Try {n}: the tests did not pass"))
+      : t.outcome === "review_not_passed" ? UI.translate("Try {n}: the reviewer did not pass it")
+      : UI.translate("Try {n}: it did not pass")).replace("{n}", t.number);
+    const [before, last] = tries.slice(-2).length === 2 ? tries.slice(-2) : [null, tries[tries.length - 1]];
+    const counted = (t) => t?.outcome === "host_test_failed" && t.failed_count > 0;
+    const trend = counted(before) && counted(last)
+      ? last.failed_count < before.failed_count ? "Fewer tests fail than in the try before: it is moving forward."
+        : last.failed_count === before.failed_count ? "As many tests fail as in the try before." : "More tests fail than in the try before."
+      : "";
+    const names = last.failed || [];
+    const still = names.length ? UI.translate("Still failing: {names}").replace("{names}",
+      names.slice(0, 3).join(", ") + (last.failed_count > 3 ? ` +${last.failed_count - 3}` : "")) : "";
+    return `<div class="goal-next-fact goal-next-tries"><strong>${T("This stage so far")}</strong>
+      <ul>${tries.map((t) => `<li data-no-i18n>${esc(line(t))}</li>`).join("")}</ul>
+      ${trend ? `<p>${T(trend)}</p>` : ""}${still ? `<p class="muted" data-no-i18n>${esc(still)}</p>` : ""}</div>`;
   }
 
   function nextHtml(goal, runs, busy) {
@@ -747,8 +778,11 @@ window.cccGoals = function (ctx) {
       title = run.status === "VERIFYING" ? "Testing the whole project" : "Working on your goal";
       text = "Nothing for you to do. This page updates by itself.";
       const workingTask = (run.phases || []).find((phase) => phase.working && phase.task_id)?.task_id;
-      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>${workingTask ? window.cccAlive.html(goal.project_id, workingTask, UI, esc) : ""}`;
-      since = run.current?.working?.created || run.verifications.at(-1)?.started || run.updated;
+      const nowPhase = (runs || []).find((item) => item.id === run.current?.phase_run_id);
+      const nowEntry = (run.phases || []).find((phase) => phase.phase_run_id === run.current?.phase_run_id);
+      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>${triesHtml(nowEntry?.tries)}${workingTask ? window.cccAlive.html(goal.project_id, workingTask, UI, esc) : ""}`;
+      // While the project test runs, the clock shows how long the test itself has been going.
+      since = (nowPhase?.host_test_running && nowPhase.host_test_started) || run.current?.working?.created || run.verifications.at(-1)?.started || run.updated;
       if (run.stalled) {
         // It is not working, whatever its status says: no process is on it. Say that, and offer the way on.
         tone = "stuck"; title = "Nothing is running right now"; since = null;
@@ -785,6 +819,13 @@ window.cccGoals = function (ctx) {
           ? UI.translate("The AI stopped before finishing stage {id}, even after being sent on again, so it was split into small stages. What is written stays; none of it has been tested yet. Approve this plan and the work carries on.").replace("{id}", run.split.phase_id)
           : "Read it, then approve exactly that version.";
         const planned = goal.plan?.plan?.phases || [];
+        const before = run.phases || [];      // the stage being split counts too: it ended, it was not removed
+        const known = new Set((run.phases || []).map((phase) => phase.id));
+        const added = planned.filter((phase) => !known.has(phase.id)).length;
+        if (split && planned.length && added) {
+          text = UI.translate(text) + " " + UI.translate("Stage {id} becomes {k} stages, so the goal goes from {m} to {n} stages.")
+            .replace("{id}", run.split.phase_id).replace("{k}", added).replace("{m}", before.length).replace("{n}", planned.length);
+        }
         const unfinished = run.stage_replaced ? (run.issues || []).filter((item) => !item.environment) : [];
         extra = `${unfinished.length ? `<p class="goal-next-fact">${T("Why it is not finished")}</p><ul class="goal-next-list" data-no-i18n>${unfinished.map((item) => `<li>${esc(item.translation || item.text)}</li>`).join("")}</ul>` : ""}${planned.length ? `<p class="goal-next-fact">${T("What will be done")}</p><ul class="goal-next-list" data-no-i18n>${planned.map((phase) => `<li><strong>${esc(phase.id)}</strong> ${esc(phase.title)}</li>`).join("")}</ul>` : ""}${pmSaid ? `<details data-key="goal-next-pm"><summary>${T("What the Delivery PM says")}</summary>${pmSaid}</details>` : ""}`;
         buttons = [button("View plan", 'id="goal-revision-view"', false),
@@ -852,6 +893,7 @@ window.cccGoals = function (ctx) {
         extra = `<p class="goal-inline-error" role="alert"><strong>${T("This stage is not done. What it was meant to fix is not fixed.")}</strong></p>`
           + (again ? `<p class="goal-next-fact">${esc(UI.translate(again[0]).replace("{n}", again[1]))}</p>` : "")
           + (run.split?.error ? `<p class="goal-inline-error" role="alert">${T("The stage could not be split by itself.")} <span data-no-i18n>${esc(run.split.error)}</span></p>` : "")
+          + (stuck && small ? `<p class="goal-next-fact">${esc(UI.translate("Splitting replaces stage {id} with 2 to 5 smaller stages, so the goal will have more stages than now. You see the new plan and approve it before anything runs.").replace("{id}", run.detail.phase_id || ""))}</p>` : "")
           + flaggedHtml(run.detail);
         explain = true;
         const asIs = (primary) => button("Skip what is not done, test the rest", via('[data-grun-act="take-as-is"]'), primary);
@@ -987,6 +1029,7 @@ window.cccGoals = function (ctx) {
           }).join("")}</ol>`;
           steps = null;       // the list above is the whole stepper
         }
+        extra += triesHtml(h?.tries);
         // Say why there is pasting at all, and what ends it.
         const tools = ["codex", "claude"].filter((name) => goal.role_settings.tools?.[name]);
         extra += `<p class="goal-next-fact">${T("Why you have to paste: ccc-mcp cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex or Claude Code on this computer.")}</p>`;
@@ -1376,7 +1419,7 @@ window.cccGoals = function (ctx) {
       <label for="goal-change">${T("Ask for changes")}</label>
       <textarea id="goal-change" rows="3" maxlength="100000" placeholder="${esc(UI.translate("For example: split the first phase, or add a security review."))}"></textarea>
       <div class="goal-buttons">
-        <button class="btn" id="goal-revise" type="button"${!busy && plannerReady(goal.role_settings) ? "" : " disabled"}>${T("Ask the Delivery PM to revise")}</button>
+        <button class="btn" id="goal-revise" type="button"${!busy && plannerCanPlan(goal.role_settings) ? "" : " disabled"}>${T("Ask the Delivery PM to revise")}</button>
       </div>
     </div>`;
     return `

@@ -1188,3 +1188,10 @@ def test_a_goal_whose_project_tests_are_running_is_not_shown_as_stopped(env, tmp
     env.store.execute("INSERT OR REPLACE INTO task_controls(project_id,task_id,paused,stop_requested,host_test_running) "
                       "VALUES('demo',?,0,0,1)", (task,))
     assert env.get_goal_run("demo", run["id"])["stalled"] is False
+    # the page can say how long it has been testing, and how long the test before took
+    for status, started, finished in (("FINISHED", "2026-01-01T00:00:00+00:00", "2026-01-01T00:03:55+00:00"),
+                                      ("RUNNING", "2026-01-01T00:10:00+00:00", None)):
+        env.store.execute("INSERT INTO host_test_runs(id,project_id,task_id,owner,status,started,finished) "
+                          "VALUES(?,?,?,?,?,?,?)", (f"HT-{status}", "demo", task, "test", status, started, finished))
+    phase = env.get_phase_run("demo", rows(env, "SELECT id FROM goal_phase_runs")[0]["id"])
+    assert (phase["host_test_started"], phase["host_test_last_seconds"]) == ("2026-01-01T00:10:00+00:00", 235)

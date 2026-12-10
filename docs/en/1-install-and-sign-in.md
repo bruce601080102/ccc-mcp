@@ -21,6 +21,8 @@ You do not need to run `ccc-mcp setup`, and you do not need a Codex or Claude Co
 
 Continue with [Connect ChatGPT](2-connect-chatgpt.md).
 
+When a newer ccc-mcp is on PyPI, the console shows **New version** under its name. Press it and then **Update**, and start `ccc-mcp ui` again to use the new version. Updating waits until no work is running. A copy run from source code (`pip install -e .`) is updated with `git pull` instead.
+
 ---
 
 ## Route B (advanced): Codex / Claude Code, optional

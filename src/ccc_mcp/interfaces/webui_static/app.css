@@ -830,6 +830,7 @@ tr:last-child td { border-bottom: none; }
     padding: 10px; gap: 2px;
   }
   .brand { padding: 0 10px 0 2px; flex: none; }
+  .update-pill { margin: 0 6px; flex: none; }
   .nav-item { flex: none; }
   .sidebar-spacer, .sidebar-foot { display: none; }
   .sidebar-locale { flex: none; position: static; border: 0; margin: 0 0 0 auto; padding: 0 8px; background: #202a28; }
@@ -1161,7 +1162,7 @@ tr:last-child td { border-bottom: none; }
 .run-review-finding ul { margin: 6px 0; padding-inline-start: 1.35em; }
 .phase-history { margin-block: 14px; }
 .phase-history > summary { cursor: pointer; }
-.modal-error { margin-top: 8px; color: var(--negative); }
+.modal-error { margin-top: 8px; color: var(--negative); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
 .phase-thread { margin: 10px 0 14px; }
 .phase-code { margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); font-size: 12px; }
 .phase-quote { margin: 4px 0 0; padding: 4px 8px; border-left: 3px solid var(--border); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -1230,6 +1231,7 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .team-flow-label { font-weight: 650; }
 .team-flow-row select { flex: 1 1 260px; min-width: 200px; }
 .team-flow-actions { display: flex; gap: 8px; }
+.team-locked-hint { margin: 0 0 8px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--warning, #d9a441) 14%, transparent); font-size: 13.5px; line-height: 1.5; }
 .team-steps { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 8px; }
 .team-step { display: grid; grid-template-columns: 28px minmax(140px, 1.4fr) minmax(150px, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
 .team-step.is-repeat .team-step-tool { color: var(--muted); }
@@ -1552,6 +1554,8 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .goal-next-said { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--active); border-radius: 0 8px 8px 0; max-width: 70ch; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .goal-next-fact { margin: 6px 0 0; }
 .goal-next-fact code { padding: 2px 6px; border-radius: 6px; background: var(--active); }
+.goal-next-tries ul { margin: 4px 0 0; padding-left: 20px; }
+.goal-next-tries p { margin: 4px 0 0; }
 .goal-next.is-stuck { border-left-color: var(--negative); }
 /* The stage's team as one row: finished steps grey, the current step lit, later steps in the to-do colour. */
 .goal-next-team { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(104px, 1fr); gap: 0; overflow-x: auto; padding-bottom: 4px; }
@@ -2182,3 +2186,9 @@ a.tab { text-decoration: none; }
 .goal-fyi summary { cursor: pointer; color: var(--muted); }
 .goal-fyi ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 6px; }
 .goal-fyi li span.muted { display: block; font-weight: 650; }
+
+/* ---- a newer ccc-mcp on PyPI: under the name in the sidebar ---- */
+.update-pill { align-self: flex-start; margin: -18px 10px 18px; padding: 5px 11px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent, #4f8c76) 60%, transparent);
+  background: color-mix(in srgb, var(--accent, #4f8c76) 22%, transparent); color: inherit; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.update-pill:hover { background: color-mix(in srgb, var(--accent, #4f8c76) 34%, transparent); }
+.update-pill:focus-visible { outline: 2px solid var(--accent, #4f8c76); outline-offset: 2px; }

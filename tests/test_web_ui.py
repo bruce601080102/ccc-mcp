@@ -41,6 +41,37 @@ def test_session_reports_running_package_version(client):
     assert response.json()["version"] == __version__
 
 
+def test_a_newer_version_on_pypi_is_offered_and_installed(client, monkeypatch):
+    from ccc_mcp.adapters import self_update
+
+    monkeypatch.setitem(self_update._cache, "at", 0.0)
+    assert client.get("/api/version").json()["newer"] is False          # the tests never ask PyPI
+    monkeypatch.delenv("CCC_MCP_UPDATE_CHECK")
+    monkeypatch.setattr(self_update, "fetch_latest", lambda: "999.0.0")
+    monkeypatch.setattr(self_update, "install_kind", lambda: "pip")
+    info = client.get("/api/version").json()
+    assert (info["current"], info["latest"], info["newer"], info["can_update"]) == (__version__, "999.0.0", True, True)
+    assert info["command"] == "pip install --upgrade ccc-mcp"
+
+    assert self_update.update(running_work=2) == {"ok": False, "reason": "busy", "running": 2}
+    ran = []
+    monkeypatch.setattr(self_update, "update_command", lambda kind, latest: ran.append(latest) or [sys.executable, "-c", "pass"])
+    assert client.post("/api/version/update", json={}).json()["ok"] is True
+    assert ran == ["999.0.0"]
+    monkeypatch.setattr(self_update, "update_command", lambda kind, latest: [sys.executable, "-c", "raise SystemExit('no network')"])
+    failed = client.post("/api/version/update", json={}).json()
+    assert (failed["ok"], failed["reason"], "no network" in failed["detail"]) == (False, "failed", True)
+
+
+def test_a_copy_run_from_source_is_never_updated_by_the_console():
+    from ccc_mcp.adapters import self_update
+
+    assert self_update.update_command("source", "9.9.9") is None
+    assert self_update.shown_command("source", "9.9.9") == "git pull"
+    assert self_update.is_newer("0.10.0", "0.9.9") and not self_update.is_newer("0.3.1", "0.3.1")
+    assert not self_update.is_newer(None, "0.3.1")
+
+
 def test_restart_endpoint_sends_a_step_workflow_back_and_is_token_gated(tmp_path, client, human):
     repo = mkrepo(tmp_path, "redo")
     assert client.post("/api/projects/add", json={"path": str(repo), "id": "redo"}).status_code == 200

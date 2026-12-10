@@ -226,6 +226,7 @@ def test_an_assisted_goal_keeps_chatgpt_roles_and_resumes_after_each_report(clie
         assert waiting["status"] == "WAITING_USER" and waiting["reason"] == "CHATGPT_HANDOFF", waiting
         handoff = waiting["chatgpt_handoff"]
         assert handoff["role"] == role, waiting
+        assert handoff["tries"] == []                  # the first try: nothing earlier to compare with
         assert waiting["actions"] == ["cancel", "switch_tools", "automate"]   # paste it, stop, or switch
         phase = service._phase_run(waiting["phases"][0]["phase_run_id"])
         assert phase["active_since"] is None
@@ -617,7 +618,7 @@ def test_start_problems_name_what_would_stop_the_run_before_the_button_is_presse
 
     tools, found = problems()
     assert tools == {"codex": False, "claude": True}
-    assert {"code": "planner_chatgpt"} in found           # the Delivery PM cannot be ChatGPT
+    assert all(item["code"] != "planner_chatgpt" for item in found)   # ChatGPT may be the Delivery PM
 
     # the planner fix is one call; a role that still uses the missing tool is named by its id
     assert client.post(path + "/role-settings", json={"planner": "claude", "roles": {"RD": "codex"}}).status_code == 200
@@ -631,6 +632,27 @@ def test_start_problems_name_what_would_stop_the_run_before_the_button_is_presse
     assert not [item for item in found if item["code"] == "role_tool_missing" and item["role"] == "RD"]
     assert client.post(path + "/role-settings", json={"roles": {"RD": "chatgpt"}}).status_code == 200
     assert not [item for item in problems()[1] if item["code"] == "role_tool_missing" and item["role"] == "RD"]
+
+
+def test_the_failed_tests_of_a_try_are_named_so_a_repeat_shows_whether_it_moves():
+    from ccc_mcp.core.goal_orchestrator import failed_tests
+
+    assert failed_tests([
+        "--- FAIL: TestA (1.0s)", "wizard_test.go:7: layout not bound", "--- FAIL: TestA (1.0s)",
+        "FAILED tests/test_x.py::test_b - AssertionError", "not ok 3 - c works", "FAIL\tpkg\t2.1s",
+    ]) == ["TestA", "tests/test_x.py::test_b", "c works"]
+    assert failed_tests(None) == []
+
+
+def test_a_goal_can_start_with_chatgpt_as_the_delivery_pm(client):
+    """ChatGPT as the Delivery PM means nothing is analysed on this computer; it must not stop the start."""
+    goal_id = ready(client)
+    service = client.app.state.bridge
+    path = f"/api/projects/demo/goals/{goal_id}"
+    assert client.post(path + "/role-settings", json={"planner": "chatgpt"}).status_code == 200
+    run = service.start_goal_run("demo", goal_id, adapter="fake", spawn=False)
+    assert json.loads(service.store.one("SELECT pm_settings FROM goal_runs WHERE id=?", (run["id"],))["pm_settings"])["provider"] == "chatgpt"
+    service.cancel_goal_run("demo", run["id"])
 
 
 def test_a_fake_adapter_reports_no_start_problems_and_every_tool_as_installed(client, monkeypatch):
@@ -1133,6 +1155,7 @@ def test_a_developer_that_still_cannot_finish_gets_the_stage_split_into_smaller_
     done = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED", "EXHAUSTED") or (
         r["status"] == "WAITING_USER" and r["detail"].get("phase_id") != "P1"), timeout=120)
     assert done["status"] == "PASSED", done
+    assert done["splits"] == [{"phase_id": "P1", "into": ["P1A", "P1B"]}]      # why the stage count changed
     calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
     assert "Only macOS for now." in [c for c in calls if c["role"] == "RD"][-1]["instruction"]
 

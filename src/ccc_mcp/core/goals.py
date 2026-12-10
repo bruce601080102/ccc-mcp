@@ -389,9 +389,7 @@ class GoalHub:
 
         problems = []
         planner = provider_of(saved.get("planner"), project["roles"]["SA"]["provider"])
-        if planner == "chatgpt":
-            problems.append({"code": "planner_chatgpt"})
-        elif planner in tools and not tools[planner]:
+        if planner in tools and not tools[planner]:
             problems.append({"code": "planner_tool_missing", "tool": planner})
         overrides = saved.get("roles", {})
         for flow in workflows:
@@ -430,8 +428,8 @@ class GoalHub:
     def save_goal_role_settings(self, project_id, goal_id, changes):
         self.project(project_id)
         planner = self._validated_goal_tool(
-            changes.get("planner"), ("codex", "claude"),
-            "The planning tool must be Codex or Claude Code",
+            changes.get("planner"), ("codex", "claude", "chatgpt"),
+            "The Delivery PM must be Codex, Claude Code or ChatGPT",
         )
         roles = changes.get("roles", {})
         if not isinstance(roles, dict) or len(roles) > 144:
@@ -1046,7 +1044,10 @@ class GoalHub:
 
     # ---- the Delivery PM ----------------------------------------------------------------------
 
-    def _planning_settings(self, project_id, provider, adapter, *, override=None):
+    def _planning_settings(self, project_id, provider, adapter, *, override=None, allow_chatgpt=False):
+        """The tool that writes or repairs plans. ChatGPT is accepted only where a run is being started
+        (`allow_chatgpt`): this program cannot start it, so a run with ChatGPT as the Delivery PM analyses
+        nothing and sends findings straight to the writer; asking for a plan or a revision still needs a tool."""
         if provider and provider != self.goal_tool_provider(override):
             override = provider
         if adapter == "fake":
@@ -1055,6 +1056,8 @@ class GoalHub:
         defaults = self.get_project_settings(project_id)["roles"]["SA"]
         settings = self.goal_tool_runtime(defaults, override)
         if settings["provider"] == "chatgpt":
+            if allow_chatgpt:
+                return settings
             raise BridgeError(
                 "The Delivery PM runs on the Codex or Claude Code CLI. This project's analyst is "
                 "ChatGPT in a browser, which this program cannot start. Choose Codex or Claude "

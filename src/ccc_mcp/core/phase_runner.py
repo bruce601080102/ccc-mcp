@@ -832,7 +832,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         if owner:
             pm = json.loads(owner["pm_settings"])
         else:
-            pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"))
+            pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"), allow_chatgpt=True)
         if adapter == "fake":
             pm = {**pm, "scenario": pm_scenario}
         if budget_override is not None:

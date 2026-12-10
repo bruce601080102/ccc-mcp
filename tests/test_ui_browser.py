@@ -1207,8 +1207,11 @@ def test_team_editor_in_traditional_chinese_keeps_drafts_and_saves_one_request(e
     time.sleep(3.5)
     assert page.eval("return document.querySelector('#sheet').scrollTop;") == scroll
     assert caret(page, '[data-step="1"] [data-field=model]') == ["team-model", 10, 10, True]
+    assert page.eval("const h = document.querySelector('#team-locked-hint');"
+                     "return [document.querySelector('#team-new-workflow').disabled, h.hidden, h.textContent.includes('儲存')];") == [True, False, True]
     click("#team-save")
     page.wait_for("document.querySelector('#team-dirty')?.textContent === '團隊設定已儲存。'")
+    assert page.eval("return document.querySelector('#team-locked-hint').hidden;") is True
     assert page.eval("return window.__posts.filter(p => p.endsWith('/config/team')).length;") == 1
     assert not_reloaded(page, token)
     page.eval("document.querySelector('#team-card').scrollIntoView({block: 'start'});")

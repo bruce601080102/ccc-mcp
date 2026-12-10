@@ -63,7 +63,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 
 ## Delivery PM
 
-Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃，總計最多 40 次。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `ccc-mcp goal import` 匯入在別處寫好的計畫。啟動真實 Agent 需要專案授權，或設定 `CCC_MCP_ENABLE_REAL_AGENTS=1`。
+Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃，總計最多 40 次。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `ccc-mcp goal import` 匯入在別處寫好的計畫。目標也可以指定 ChatGPT 當交付協調者：ccc-mcp 無法啟動 ChatGPT，所以不會自己擬定或修改計畫（請在聊天裡請它做），執行中某一步失敗時也不另外分析，問題與測試輸出會直接交給負責寫的角色。啟動真實 Agent 需要專案授權，或設定 `CCC_MCP_ENABLE_REAL_AGENTS=1`。
 
 ## 狀態
 

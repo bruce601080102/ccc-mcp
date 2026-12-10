@@ -21,6 +21,8 @@ ccc-mcp ui
 
 繼續閱讀[連接 ChatGPT](2-connect-chatgpt.md)。
 
+PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本」。按下去再按「更新」，然後重新執行 `ccc-mcp ui` 就會使用新版本。有工作正在執行時不會更新。從原始碼執行的版本（`pip install -e .`）請改用 `git pull` 更新。
+
 ---
 
 ## 路線 B（進階）：Codex／Claude Code，選用

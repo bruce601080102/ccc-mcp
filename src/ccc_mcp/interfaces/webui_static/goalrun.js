@@ -116,7 +116,13 @@ window.cccGoalRun = function (ctx) {
       const current = run.current;
       if (run.status === "VERIFYING") return T("Every phase passed. The whole project is being verified.");
       const phase = phases.find((item) => item.id === current?.phase_run_id);
-      if (phase?.host_test_running) return T("The project test is running.");
+      if (phase?.host_test_running) {
+        const last = phase.host_test_last_seconds;
+        const took = Number.isInteger(last) ? " " + esc(UI.translate("The last test run took {time}.")
+          .replace("{time}", last >= 60 ? UI.translate("{m} min {s} s").replace("{m}", Math.floor(last / 60)).replace("{s}", last % 60)
+            : UI.translate("{s} s").replace("{s}", last))) : "";
+        return T("The project test is running.") + took + " " + T("The next role starts once the tests pass.");
+      }
       if (current && current.working) {
         const state = current.working.status === "QUEUED" ? "is queued for phase" : "is working on phase";
         return `${esc(agentName(current.working.agent))} · <span class="mono">${esc(current.working.role)}</span> ${T(state)} <span class="mono">${esc(current.phase_id)}</span>.`;
@@ -686,7 +692,7 @@ window.cccGoalRun = function (ctx) {
             title: split ? "Split into smaller stages" : "Ask the Delivery PM for a revised plan",
             // Plain text for the dialog, which escapes the whole of it: joined, never templated.
             body: split
-              ? UI.translate("This ends stage {id} and asks the Delivery PM to split what is left into small stages, one thing each. What is already written stays. Nothing continues until you approve the new plan.").replace("{id}", open.id)
+              ? UI.translate("This ends stage {id} and asks the Delivery PM to split what is left into small stages, one thing each, so the goal will have more stages than now. What is already written stays. Nothing continues until you approve the new plan.").replace("{id}", open.id)
               : [open ? UI.translate("This ends stage {id} now, and it cannot be undone: even finished work that waits for you has to be run again as a new stage. Its files stay. Do not use this to ask a question.").replace("{id}", open.id) : "",
                 draft].filter(Boolean).join("\n\n"),
             danger: Boolean(open) && !split,

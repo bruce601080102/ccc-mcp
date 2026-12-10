@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -94,6 +95,19 @@ def _installed(skill_id):
     return {tool: (target(tool, skill_id) / "SKILL.md").is_file() for tool in TOOLS}
 
 
+def _why(exc, raw, answered_by):
+    """What went wrong with the search, in words that say what to check: the name of an error type says nothing."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"it answered with error {exc.code}"
+    if isinstance(exc, urllib.error.URLError) or isinstance(exc, OSError):
+        return "no connection could be made"
+    page = bytes(raw or b"").lstrip()[:1] == b"<"
+    elsewhere = f" from {answered_by}" if answered_by and answered_by != urllib.parse.urlparse(SEARCH_URL).hostname else ""
+    if page or elsewhere:
+        return f"it answered with a web page{elsewhere}, not search results"
+    return "it answered with something that is not search results"
+
+
 def search(query, fetch=None):
     """Ask the public skills.sh directory. Only the words typed are sent. Results whose source is not a GitHub
     repository or whose name cannot be a folder are left out, since they could not be installed here."""
@@ -101,17 +115,19 @@ def search(query, fetch=None):
     if len(words) < 2:
         raise BridgeError("Type at least two characters to search")
     url = f"{SEARCH_URL}?{urllib.parse.urlencode({'q': words})}"
+    raw, answered_by = b"", urllib.parse.urlparse(url).hostname
     try:
         if fetch is None:
             request = urllib.request.Request(url, headers={"User-Agent": "ccc-mcp"})
             with urllib.request.urlopen(request, timeout=15, context=tls_context()) as response:
                 raw = response.read(2_000_000)
+                answered_by = urllib.parse.urlparse(response.geturl()).hostname      # a sign-in page elsewhere
         else:
             raw = fetch(url)
         listed = json.loads(raw)["skills"]
         assert isinstance(listed, list)
     except Exception as exc:
-        raise BridgeError(f"The skills directory (skills.sh) could not be searched: {type(exc).__name__}") from None
+        raise BridgeError(f"The skills directory (skills.sh) could not be searched: {_why(exc, raw, answered_by)}") from None
     found, seen = [], set()
     for item in listed:
         if not isinstance(item, dict):

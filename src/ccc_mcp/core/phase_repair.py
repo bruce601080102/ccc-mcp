@@ -230,6 +230,22 @@ class PhaseRepairMixin:
         }
         return failure, observation
 
+    def _host_test_timing(self, project_id, task_id, control):
+        """When the running project test started and how long the one before it took, so a person can tell
+        a slow test from one that stopped moving."""
+        if not control.get("host_test_running"):
+            return {}
+        started = self.store.one(
+            "SELECT started FROM host_test_runs WHERE project_id=? AND task_id=? AND status='RUNNING' "
+            "ORDER BY started DESC LIMIT 1", (project_id, task_id))
+        last = self.store.one(
+            "SELECT started, finished FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
+            "AND finished IS NOT NULL ORDER BY finished DESC LIMIT 1", (project_id,))
+        seconds = None
+        if last:
+            seconds = max(0, round((self._clock(last["finished"]) - self._clock(last["started"])).total_seconds()))
+        return {"host_test_started": started["started"] if started else None, "host_test_last_seconds": seconds}
+
     def _attempt_rows(self, run):
         return [
             {**dict(row), "evidence": _json(row["evidence"], {})}
@@ -1139,6 +1155,7 @@ class PhaseRepairMixin:
             "attempts": self._attempt_rows(row), "repairs": repairs, "executions": executions,
             "active_execution": active, "host_test": host, "events": events,
             "host_test_running": bool(control.get("host_test_running")),
+            **self._host_test_timing(project_id, task_id, control),
             "review_blocker": self._review_blocker_view(row) if row["status"] in ("NEEDS_HUMAN", "CANCELLED") else None,
             "gates": self.flow_gate_history(project_id, task_id) if task else [],
             "stalled": stalled, "idle_since": idle_since,

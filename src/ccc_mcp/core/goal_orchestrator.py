@@ -37,6 +37,7 @@ What it will not do, whatever a model says or a caller asks:
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -124,6 +125,20 @@ GOAL_REASONS = {
 # A goal run stopped for these is waiting on the phase run named in its detail, and moves on by itself
 # when that phase run does (a person may act on the phase directly, not only through the goal).
 PHASE_DERIVED = {"PHASE_NEEDS_PERSON", "PHASE_AWAITING_ACCEPTANCE", "PAUSED_BY_USER", "CHATGPT_HANDOFF"}
+
+
+_FAILED_TEST = re.compile(r"^(?:--- FAIL: (\S+)|FAILED (\S+)|not ok \d+ (?:- )?(.+))")
+
+
+def failed_tests(lines):
+    """The failed tests named in a test run's failing lines (Go, pytest, TAP), each once and in order."""
+    names = []
+    for line in lines or []:
+        match = _FAILED_TEST.match(str(line).strip())
+        name = match and next(group for group in match.groups() if group)
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def reason_text(code):
@@ -343,7 +358,7 @@ class GoalRunHub(GoalVerifyMixin):
                     version=version, role_overrides=overrides, allow_chatgpt=allow_chatgpt)
             except (BridgeError, PermissionDenied) as exc:
                 raise type(exc)(f"Phase {phase['id']} cannot run: {exc}") from None
-        pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"))
+        pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"), allow_chatgpt=True)
         if adapter == "fake":
             pm = {**pm, "scenario": pm_scenario}
         root = Path(self.project(project_id)["root"])
@@ -1055,6 +1070,18 @@ class GoalRunHub(GoalVerifyMixin):
             "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_phase_split' "
             "ORDER BY seq", (run["project_id"], run["goal_id"]))) if event["goal_run_id"] == run["id"]]
 
+    def _adopted_splits(self, run, plan):
+        """Each stage that was split and the stages that took its place, so a stage count that grew is explained."""
+        events = self._split_events(run)
+        ids = [phase["id"] for phase in plan["phases"]]
+        found = []
+        for index, event in enumerate(events):
+            later = set(events[index + 1]["known"]) if index + 1 < len(events) else None
+            into = [i for i in ids if i not in event["known"] and (later is None or i in later)]
+            if into:
+                found.append({"phase_id": event["phase_id"], "into": into})
+        return found
+
     def _is_split_piece(self, run, phase_id):
         """A stage that did not exist when an earlier stage was split."""
         return any(phase_id not in event["known"] for event in self._split_events(run))
@@ -1114,6 +1141,17 @@ class GoalRunHub(GoalVerifyMixin):
         except (BridgeError, PermissionDenied) as exc:
             self._event_now(run, "goal_phase_split_failed", {
                 "goal_run_id": run["id"], "phase_run_id": phase["id"], "error": redact(str(exc))[:300]})
+
+    def _finished_tries(self, phase):
+        """How each finished try of a stage ended, so a person pasting the next one sees whether it moves."""
+        tries = []
+        for row in self._attempt_rows(phase):
+            if not row["finished"] or row["outcome"] in (None, "cancelled"):
+                continue
+            failed = failed_tests(row["evidence"].get("failing_lines")) if row["outcome"] == "host_test_failed" else []
+            tries.append({"number": row["number"], "outcome": row["outcome"], "failed": failed[:20],
+                          "failed_count": len(failed)})
+        return tries
 
     def _revision_pm(self, run):
         pm = self.goal_pm_settings(
@@ -2465,6 +2503,7 @@ class GoalRunHub(GoalVerifyMixin):
             if r is not None:
                 full = self._run_summary(r)
                 entry["attempts"] = full["budget"]["attempts"]
+                entry["tries"] = self._finished_tries(r)
                 entry["updated"] = r["updated"]
                 if r["status"] == "NEEDS_HUMAN" and r["reason"] == "CHATGPT_HANDOFF" and row["status"] in (
                     "RUNNING", "WAITING_USER"
@@ -2473,6 +2512,7 @@ class GoalRunHub(GoalVerifyMixin):
                     chatgpt_handoff = {
                         "phase_id": item["id"], "task_id": r["task_id"],
                         "execution_id": detail["execution_id"], "role": detail["role"],
+                        "tries": self._finished_tries(r),
                     }
                 if r["status"] in PHASE_ACTIVE:
                     active = self.store.one(
@@ -2536,6 +2576,7 @@ class GoalRunHub(GoalVerifyMixin):
                            "Waiting for a person and a pause do not count; a machine that sleeps "
                            "while a run is active does.",
             "revision": revision, "confirm_each_phase": bool(row["confirm_each"]),
+            "splits": self._adopted_splits(row, plan),
             "chatgpt_roles": self._chatgpt_roles(row, plan) if row["allow_chatgpt"] and row["status"] in LIVE else [],
             "run_roles": self._remaining_roles(row, plan) if row["status"] in LIVE else [],
             "pm_tool": {key: value for key, value in self.goal_pm_settings(

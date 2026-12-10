@@ -331,11 +331,30 @@
     "Steps run from top to bottom. The first step must make something (analyst, designer or developer); reviewers check what came before.": "步驟由上到下執行。第一步必須產出東西（分析師、設計師或開發者），審查員檢查前面的成果。",
     "Software teams": "軟體開發團隊",
     "Save or discard your changes first.": "請先儲存或捨棄變更。",
+    "You have unsaved changes. Press Save or Discard changes at the bottom of this card first; then you can add or edit workflows and roles.": "你有尚未儲存的變更。請先按這張卡片最下面的「儲存」或「捨棄變更」，之後才能新增或編輯工作流和角色。",
     "Same AI tool as step": "與這一步使用相同的 AI 工具：第",
     "Remove step": "移除步驟",
     "Pick a workflow. The steps below run in order, and each one is played by the AI tool you choose.": "選擇工作流。下方步驟會依序執行，每一步由你選的 AI 工具擔任。",
     "None yet": "尚未建立",
     "New workflow": "新增工作流",
+    "New version {version}": "有新版本 {version}",
+    "Restart to use {version}": "重新啟動即可使用 {version}",
+    "Version {version} is installed. To start using it: in the terminal where ccc-mcp ui runs, press Ctrl+C, then run ccc-mcp ui again and open the new address it prints. Work that is saved stays as it is.": "已安裝 {version} 版。要開始使用：到執行 ccc-mcp ui 的終端機按 Ctrl+C，再執行一次 ccc-mcp ui，然後打開它新印出的網址。已儲存的工作都會保留。",
+    "{n} pieces of work are running. Updating now would replace the program while they use it. Try again when they have finished.": "有 {n} 項工作正在執行。現在更新會在它們使用中替換程式，請等它們結束後再更新。",
+    "An update is already running. Wait for it to finish.": "已經有一個更新在進行中，請等它完成。",
+    "You can update by hand: run {command} in a terminal, then start ccc-mcp ui again.": "你可以自己更新：在終端機執行 {command}，然後重新啟動 ccc-mcp ui。",
+    "The update did not finish.": "更新沒有完成。",
+    "What the installer said:": "安裝程式的訊息：",
+    "Restart the console": "重新啟動主控台",
+    "You have version {current}. The newest is {latest}.": "你目前是 {current} 版，最新是 {latest} 版。",
+    "A newer ccc-mcp is out": "ccc-mcp 有新版本",
+    "This copy runs from its source code, so ccc-mcp does not update it. Run git pull in its folder to update it.": "這份 ccc-mcp 是從原始碼執行的，所以不會自動更新。請在它的資料夾執行 git pull 來更新。",
+    "Update ccc-mcp": "更新 ccc-mcp",
+    "Update installs the newest version on this computer. It takes about a minute. Your projects, tasks and settings are kept. The new version starts the next time you start the console.": "按「更新」會在這台電腦安裝最新版本，大約需要一分鐘。你的專案、任務和設定都會保留。下次啟動主控台時就會使用新版本。",
+    "Update installed": "更新完成",
+    "Update": "更新",
+    "Updating…": "更新中…",
+    "OK": "好",
     "New role": "新增角色",
     "Move up": "上移",
     "Move down": "下移",
@@ -1143,6 +1162,15 @@
     "The work should be going, but no process is on it. Pick it up again: it checks what is unfinished and carries on. Nothing is lost.": "這項工作應該在進行，但目前沒有任何程序在處理它。請按「重新接手」：它會檢查哪些還沒做完，然後接著做。不會有東西遺失。",
     "Not running: it stopped moving": "沒有在執行：它停住了",
     "Your turn: ChatGPT does the {role} step": "輪到你：請讓 ChatGPT 做「{role}」這一步",
+    "This stage so far": "這個階段到目前為止",
+    "Try {n}: {k} tests failed": "第 {n} 次：{k} 個測試沒過",
+    "Try {n}: the tests did not pass": "第 {n} 次：測試沒過",
+    "Try {n}: the reviewer did not pass it": "第 {n} 次：審查員沒有放行",
+    "Try {n}: it did not pass": "第 {n} 次：沒有通過",
+    "Fewer tests fail than in the try before: it is moving forward.": "沒過的測試比前一次少，進度有在往前。",
+    "As many tests fail as in the try before.": "沒過的測試和前一次一樣多。",
+    "More tests fail than in the try before.": "沒過的測試比前一次多。",
+    "Still failing: {names}": "還沒過的：{names}",
     "Copy the prompt, paste it into ChatGPT, and this page carries on by itself when ChatGPT answers.": "把提示複製到 ChatGPT 貼上送出，ChatGPT 回覆後這一頁會自己接著跑。",
     "This stage's team": "這個階段的團隊",
     "Delete this work?": "要刪除這項工作嗎？",
@@ -1322,7 +1350,8 @@
     "Neither Codex nor Claude Code is installed on this computer.": "這台電腦還沒有安裝 Codex 或 Claude Code。",
     "Install one in Settings": "到「設定」安裝其中一個",
     "The Delivery PM cannot run": "Delivery PM 目前無法執行",
-    "The Delivery PM plans and repairs by itself, so it needs Codex or Claude Code. ChatGPT is not an option for it.": "Delivery PM 會自己規劃並修復問題，必須由 Codex 或 Claude Code 擔任，不能用 ChatGPT。",
+    "ChatGPT (no separate analysis)": "ChatGPT（不另外分析）",
+    "ChatGPT is the Delivery PM: ask it in your chat to write the plan. When a step fails, ccc-mcp sends the findings straight to the writer, with no separate analysis.": "交付協調者是 ChatGPT：請在聊天裡請它寫計畫。執行中某一步失敗時，ccc-mcp 不會另外分析，會把問題直接交給負責寫的角色重做。",
     "{tool} is not installed on this computer, so it cannot be the Delivery PM.": "這台電腦沒有安裝 {tool}，所以不能當 Delivery PM。",
     "Use {tool} for the Delivery PM": "Delivery PM 改用 {tool}",
     "{tool} is not installed on this computer": "這台電腦沒有安裝 {tool}",
@@ -1387,6 +1416,8 @@
     "This phase has ended. No further steps will run.": "此階段已結束，後續步驟已停止。",
     "No worker is currently active. Pick this up again to check for unfinished work.": "目前沒有程序在執行。可按「重新接手」檢查未完成的工作。",
     "The project test is running.": "正在執行專案測試。",
+    "The last test run took {time}.": "上一次測試跑了 {time}。",
+    "The next role starts once the tests pass.": "測試通過後才會交給下一個角色。",
     "Waiting for the assigned role to start.": "已派工，等待角色啟動。",
     "The assigned role is running.": "已指派的角色正在執行。",
     "The Delivery PM is reviewing the evidence.": "交付協調者正在檢查執行紀錄。",
@@ -1804,7 +1835,10 @@
     "Split into smaller stages": "拆成小階段",
     "Split it again": "拆得更小",
     "Split": "開始拆",
-    "This ends stage {id} and asks the Delivery PM to split what is left into small stages, one thing each. What is already written stays. Nothing continues until you approve the new plan.": "這會結束階段 {id}，請 Delivery PM 把剩下的工作拆成幾個小階段（一次只做一項）。已寫好的檔案保留。你核准新計畫之前不會繼續執行。",
+    "This ends stage {id} and asks the Delivery PM to split what is left into small stages, one thing each, so the goal will have more stages than now. What is already written stays. Nothing continues until you approve the new plan.": "這會結束階段 {id}，請 Delivery PM 把剩下的工作拆成幾個小階段（一次只做一項），所以這個目標的階段數會變多。已寫好的檔案保留。你核准新計畫之前不會繼續執行。",
+    "Splitting replaces stage {id} with 2 to 5 smaller stages, so the goal will have more stages than now. You see the new plan and approve it before anything runs.": "拆開會把階段 {id} 換成 2 到 5 個小階段，所以這個目標的階段數會變多。新計畫會先給你看，你核准後才會開始跑。",
+    "Stage {id} becomes {k} stages, so the goal goes from {m} to {n} stages.": "階段 {id} 會變成 {k} 個階段，所以這個目標從 {m} 個階段變成 {n} 個。",
+    "Stage {id} was split into {pieces}, which is why there are {n} stages now.": "階段 {id} 已拆成 {pieces}，所以現在共有 {n} 個階段。",
     "Anything it should keep in mind? (optional)": "拆的時候要注意什麼？（選填）",
     "Go on to test and review": "繼續去測試和審查",
     "Build from this document": "依這份文件開始實作",
@@ -2407,6 +2441,15 @@
     if (/no longer the current plan/i.test(text)) return "此計畫已不是最新版本。請檢查計畫後再核准。";
     if (status === 409) return zh["The saved data changed. Check the latest version and try again."];
     if (/confirmation.*(match|incorrect)|typed.*(match|incorrect)/i.test(text)) return zh["Type the confirmation phrase exactly as shown."];
+    const searched = /The skills directory \(skills\.sh\) could not be searched: (.*)$/.exec(text);
+    if (searched) {
+      const why = searched[1];
+      const code = /error (\d+)/.exec(why);
+      const said = code ? `對方回了錯誤 ${code[1]}` : /no connection/.test(why) ? "連不上這個網站"
+        : /web page/.test(why) ? `對方回的是一個網頁，不是搜尋結果${/from ([\w.-]+)/.exec(why) ? `（來自 ${/from ([\w.-]+)/.exec(why)[1]}）` : ""}`
+        : "對方回的不是搜尋結果";
+      return `搜尋技能目錄（skills.sh）失敗：${said}。常見原因是公司網路、代理或防火牆擋住了 skills.sh；請用這台電腦的瀏覽器打開 https://skills.sh 看看打不打得開。`;
+    }
     if (/has no developer step/.test(text)) return zh["Choose a developer workflow in the project settings or revise the plan."];
     if (/ChatGPT in a browser.*(cannot run unattended)/.test(text)) return zh["Automated phases need Codex or Claude CLI for every role."];
     if (/Create an initial Git commit in the project folder/.test(text)) return zh["Make an initial Git commit in the project folder so ccc-mcp can track changes. Then return here."];

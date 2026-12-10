@@ -2,6 +2,8 @@
   "use strict";
   const UI = window.cccI18n;
   let appVersion = "";
+  // PyPI's newest version, when it is newer than this one; "installed" once this console has updated to it.
+  let updateInfo = null;
 
   // A page opened to be photographed says how tall it is, so that the picture holds all of it.
   if (/[?&]shot=1(&|$)/.test(location.hash)) {
@@ -191,6 +193,68 @@
       event.preventDefault(); first.focus();
     }
   });
+
+  // ---- a newer ccc-mcp on PyPI --------------------------------------------------------------------
+  function updatePill() {
+    if (!updateInfo) return "";
+    return UI.translate(updateInfo.installed ? "Restart to use {version}" : "New version {version}")
+      .replace("{version}", updateInfo.installed || updateInfo.latest);
+  }
+  function paintUpdatePill() {
+    const pill = document.getElementById("app-update");
+    if (!pill) return;
+    pill.textContent = updatePill();
+    pill.hidden = !updateInfo;
+  }
+  function restartSteps(version) {
+    return UI.translate("Version {version} is installed. To start using it: in the terminal where ccc-mcp ui runs, press Ctrl+C, then run ccc-mcp ui again and open the new address it prints. Work that is saved stays as it is.")
+      .replace("{version}", version);
+  }
+  function updateFailure(result) {
+    if (result.reason === "busy") {
+      return UI.translate("{n} pieces of work are running. Updating now would replace the program while they use it. Try again when they have finished.").replace("{n}", result.running);
+    }
+    if (result.reason === "already_updating") return UI.translate("An update is already running. Wait for it to finish.");
+    const steps = UI.translate("You can update by hand: run {command} in a terminal, then start ccc-mcp ui again.").replace("{command}", result.command);
+    if (result.reason === "manual") return steps;
+    const detail = (result.detail || "").slice(-400);
+    return UI.translate("The update did not finish.") + " " + steps + (detail ? "\n\n" + UI.translate("What the installer said:") + "\n" + detail : "");
+  }
+  function openUpdateDialog() {
+    const info = updateInfo;
+    if (!info) return;
+    if (info.installed) {
+      showModal({ title: UI.translate("Restart the console"), body: restartSteps(info.installed), confirmLabel: "OK", onSubmit: async () => {} });
+      return;
+    }
+    const where = UI.translate("You have version {current}. The newest is {latest}.").replace("{current}", info.current).replace("{latest}", info.latest);
+    if (info.kind === "source") {
+      showModal({ title: UI.translate("A newer ccc-mcp is out"), confirmLabel: "OK", onSubmit: async () => {},
+        body: where + " " + UI.translate("This copy runs from its source code, so ccc-mcp does not update it. Run git pull in its folder to update it.") });
+      return;
+    }
+    if (!info.can_update) {
+      showModal({ title: UI.translate("A newer ccc-mcp is out"), confirmLabel: "OK", onSubmit: async () => {},
+        body: where + " " + updateFailure({ reason: "manual", command: info.command }) });
+      return;
+    }
+    showModal({
+      title: UI.translate("Update ccc-mcp"),
+      body: where + " " + UI.translate("Update installs the newest version on this computer. It takes about a minute. Your projects, tasks and settings are kept. The new version starts the next time you start the console."),
+      confirmLabel: "Update",
+      pendingLabel: "Updating…",
+      onSubmit: async () => {
+        const result = await api("/version/update", { method: "POST", body: {} });
+        if (!result.ok) throw new Error(updateFailure(result));
+        return result;
+      },
+      onSuccess: (result) => {
+        updateInfo = { ...info, installed: result.version };
+        paintUpdatePill();
+        showModal({ title: UI.translate("Update installed"), body: restartSteps(result.version), confirmLabel: "OK", onSubmit: async () => {} });
+      },
+    });
+  }
 
   function showModal({ title, body, fields, confirmLabel, cancelLabel, pendingLabel, danger, onSubmit, onSuccess }) {
     closeModal();
@@ -431,6 +495,7 @@
         <button type="button" class="skip-link" id="skip-link">Skip to content</button>
         <nav class="sidebar" aria-label="Main">
           <div class="brand"><span class="mark">C</span><span>ccc-mcp<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
+          <button type="button" id="app-update" class="update-pill"${updatePill() ? "" : " hidden"} data-no-i18n>${esc(updatePill())}</button>
           <a class="nav-item" data-nav="chat" href="#/chat">${ICON.chat}Chat</a>
           <a class="nav-item" data-nav="tasks" href="#/tasks">${ICON.tasks}Tasks<span id="nav-needs-badge" class="nav-badge" hidden></span></a>
           <a class="nav-item" data-nav="projects" href="#/">${ICON.projects}Projects</a>
@@ -3185,4 +3250,10 @@
     const label = document.getElementById("app-version");
     if (label && appVersion) label.textContent = `· v${appVersion}`;
   }).catch(() => {});
+  api("/version").then((info) => {
+    if (!info.newer) return;
+    updateInfo = info;
+    paintUpdatePill();
+  }).catch(() => {});
+  document.addEventListener("click", (event) => { if (event.target.closest("#app-update")) openUpdateDialog(); });
 })();
