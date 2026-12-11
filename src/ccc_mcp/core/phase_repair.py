@@ -37,7 +37,12 @@ from .goal_repair import (
     same_command,
     validate_repair,
 )
+from .host_test_live import read_live
 from .host_test_run import child_identity, stop_process
+
+# A step stopped by ccc-mcp's own time limit is not a failure of the work: it is sent on once by itself,
+# keeping what it already wrote, with this much time. Stopped again at this limit, it waits for a person.
+ROLE_TIME_LONGER = 3600
 
 ACTIONABLE = {"host_test_failed", "no_tests_collected", "review_not_passed"}
 NOT_A_CODE_PROBLEM = {
@@ -46,6 +51,7 @@ NOT_A_CODE_PROBLEM = {
     "host_test_not_run": "ENVIRONMENT_BLOCKED",
 }
 MESSAGE_MAX = 7500
+PRE_BUILD_SEND_BACKS = 2
 # What the history says when the person chose no analysis (the Delivery PM set to ChatGPT).
 DIRECT_REPAIR = {
     "zh-TW": "沒有另外分析：審查意見和測試結果直接交給撰寫角色。",
@@ -239,12 +245,22 @@ class PhaseRepairMixin:
             "SELECT started FROM host_test_runs WHERE project_id=? AND task_id=? AND status='RUNNING' "
             "ORDER BY started DESC LIMIT 1", (project_id, task_id))
         last = self.store.one(
-            "SELECT started, finished FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
+            "SELECT id, started, finished, detail FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
             "AND finished IS NOT NULL ORDER BY finished DESC LIMIT 1", (project_id,))
         seconds = None
         if last:
             seconds = max(0, round((self._clock(last["finished"]) - self._clock(last["started"])).total_seconds()))
-        return {"host_test_started": started["started"] if started else None, "host_test_last_seconds": seconds}
+        running = self.store.one(
+            "SELECT id FROM host_test_runs WHERE project_id=? AND task_id=? AND status='RUNNING' "
+            "ORDER BY started DESC LIMIT 1", (project_id, task_id))
+        live = read_live(self.home, running["id"]) if running else None
+        if live is not None:
+            # the size of the last run, so a test tool that prints no total (go test) can still show how far it is
+            live["last_counted"] = (_json(last["detail"], {}) or {}).get("counted") if last else None
+        from ..adapters.test_runner import test_time_limit
+
+        return {"host_test_started": started["started"] if started else None, "host_test_last_seconds": seconds,
+                "host_test_live": live, "host_test_limit_seconds": test_time_limit(self, project_id)}
 
     def _attempt_rows(self, run):
         return [
@@ -286,9 +302,9 @@ class PhaseRepairMixin:
 
     # ---- success -------------------------------------------------------------------------------
 
-    def _note_changed_tests(self, run):
-        """Record which tests differ from what they were when the host test first did not pass. Compared by
-        the host from the files themselves, not taken from what any step says it did."""
+    def _changed_test_files(self, run):
+        """The tests that differ from what they were when the host test first did not pass, compared by the host
+        from the files themselves, not taken from what any step says it did. [] when only tests were added."""
         project_id, task_id = run["project_id"], run["task_id"]
         before = None
         for row in self.store.all(
@@ -300,12 +316,19 @@ class PhaseRepairMixin:
         builders = self._builder_rows(run)
         after = self._test_snapshot(builders[-1]) if before is not None and builders else None
         if after is None:
-            return
+            return []
         files = [{"path": path, "change": "removed" if path not in after else "changed"}
                  for path, digest in sorted(before.items()) if after.get(path) != digest]
         if not files:
-            return                      # only new tests: nothing that was checked before is checked less
-        files += [{"path": path, "change": "added"} for path in sorted(after) if path not in before]
+            return []                   # only new tests: nothing that was checked before is checked less
+        return files + [{"path": path, "change": "added"} for path in sorted(after) if path not in before]
+
+    def _note_changed_tests(self, run):
+        """Record, for the history, which tests changed after the host test first did not pass."""
+        project_id = run["project_id"]
+        files = self._changed_test_files(run)
+        if not files:
+            return
         with self.store.transaction() as conn:
             if not conn.execute(
                     "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_tests_changed' "
@@ -368,20 +391,15 @@ class PhaseRepairMixin:
             {"role": item["role"], "verdict": item["verdict"]}
             for item in self.flow_gate_history(project_id, task_id)
         ]
-        if needs_person:
-            self._close_open_attempt(run, "PASSED", "tests and review passed", evidence)
-            self._set_status(
-                run_id, "AWAITING_ACCEPTANCE", expect=("RUNNING",), reason="MANUAL_CRITERIA",
-                detail={"message": _reason_text("MANUAL_CRITERIA"),
-                        "criteria": [c["id"] for c in needs_person], "gates": gates},
-                kind="phase_run_awaiting_acceptance")
-            return {"status": "AWAITING_ACCEPTANCE", "acted": "concluded"}
+        # What only a person can judge (another system, real hardware, a document) no longer stops each stage: the
+        # work goes on, and the person is asked once, at the end of the goal, with everything left for them.
         self._close_open_attempt(run, "PASSED", "tests and review passed", evidence)
         self._set_status(
             run_id, "PASSED", expect=("RUNNING",), reason="PASSED",
-            detail={"criteria": [c["id"] for c in criteria], "verified_by": "host test command",
-                    "test_command": configured, "gates": gates,
-                    "attempts": len(self._attempt_rows(run))},
+            detail={"criteria": [c["id"] for c in criteria if c not in needs_person],
+                    "verified_by": "reviewers" if document else "host test command",
+                    "test_command": configured, "gates": gates, "attempts": len(self._attempt_rows(run)),
+                    **({"person_later": [c["id"] for c in needs_person]} if needs_person else {})},
             kind="phase_run_passed")
         return {"status": "PASSED", "acted": "concluded"}
 
@@ -399,6 +417,30 @@ class PhaseRepairMixin:
                 _json(escalation["detail"], {}) or {}):
             return None
         return escalation, flow
+
+    def _timed_out_test(self, run, task, escalation):
+        """The tests were stopped at their time limit: nothing failed, so no developer is sent and no try is spent.
+        They run once more here; stopped again, the stage waits for the person. None when this is no time-out."""
+        test = self._latest_test_result(run["project_id"], run["task_id"]) or {}
+        if not test.get("timed_out"):
+            return None
+        earlier = self.store.one(
+            "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_test_timed_out' "
+            "AND json_extract(detail,'$.run_id')=? AND json_extract(detail,'$.escalation_id')=?",
+            (run["project_id"], run["goal_id"], run["id"], escalation["id"]))["n"]
+        with self.store.transaction() as conn:
+            self._event(conn, run["project_id"], run["goal_id"], "phase_test_timed_out", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "escalation_id": escalation["id"],
+                         "limit_seconds": test.get("time_limit_seconds")})
+        if earlier:
+            self._stop_for_person(run["id"], "HOST_TEST_TIMEOUT",
+                                  {"limit_seconds": test.get("time_limit_seconds"), "times": earlier + 1})
+            return {"status": "NEEDS_HUMAN", "acted": "host_test_timeout"}
+        again = self._recheck_host_test(
+            run, escalation, "The tests had run past their time limit and were stopped, so the host ran them again "
+                             "with more time and they passed.")
+        # still not passing: look at the new result as at any other (a real failure goes to the developer)
+        return again or self._on_failure(run, task, escalation)
 
     def _on_failure(self, run, task, escalation):
         run_id = run["id"]
@@ -418,10 +460,28 @@ class PhaseRepairMixin:
             return {"status": "RUNNING", "acted": "review_let_through"}
         review = self._preimplementation_review(run, escalation)
         if review:
+            # A reviewer sent the design back before any code was written: the designer redoes it with the
+            # findings, as a person's resume would. Twice at most, so two AIs cannot pass it back and forth for ever.
+            sent = self.store.one(
+                "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND "
+                "kind='phase_review_sent_back' AND json_extract(detail,'$.run_id')=?",
+                (run["project_id"], run["goal_id"], run_id))["n"]
+            if sent < PRE_BUILD_SEND_BACKS:
+                with self.store.transaction() as conn:
+                    self._event(conn, run["project_id"], run["goal_id"], "phase_review_sent_back", "system",
+                                {"run_id": run_id, "phase_id": run["phase_id"], "number": sent + 1})
+                try:
+                    self.resolve_flow_gate(run["project_id"], run["task_id"], "retry", "")
+                    return {"status": "RUNNING", "acted": "review_sent_back"}
+                except (BridgeError, PermissionDenied):
+                    pass                # nothing went back: the person is asked, as before
             self._close_open_attempt(run, "FAILED", "pre_implementation_review", {"review": review})
             self._stop_for_person(run_id, "PRE_IMPLEMENTATION_REVIEW", review)
             return {"status": "NEEDS_HUMAN", "acted": "pre_implementation_review"}
         failure, observation = self._gather_failure(run, escalation)
+        timed_out = self._timed_out_test(run, task, escalation)
+        if timed_out:
+            return timed_out
         kind = observation["kind"]
         attempts = self._attempt_rows(run)
         open_attempt = next((a for a in attempts if a["status"] == "RUNNING"), None)
@@ -460,12 +520,9 @@ class PhaseRepairMixin:
                  or previous["evidence"].get("diff_sha256") == observation.get("diff_sha256"))
             and not self._resumed_past(run, "NO_PROGRESS", current["finished"])
         ):
-            self._stop_for_person(
-                run_id, "NO_PROGRESS",
-                {"signature": observation["signature"], "attempt": current["number"],
-                 "changed_files": observation.get("changed_files"),
-                 "failing": (observation.get("failing_lines") or observation.get("signature_lines") or [])[:10]})
-            return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
+            # The same failure with the same changes. That no longer stops the stage: the next try is told so
+            # and uses one of the tries left, which still bound it.
+            failure["repeated"] = True
         return self._analyse(run, task, escalation, failure, observation, attempts)
 
     # ---- the Delivery PM -----------------------------------------------------------------------------
@@ -630,6 +687,9 @@ class PhaseRepairMixin:
                                 invocation=audit)
             self._stop_for_person(run_id, "PM_INVALID_OUTPUT", {"repair_id": repair_id})
             return {"status": "NEEDS_HUMAN", "acted": "no_target"}
+        if (bundle.get("failure") or {}).get("repeated"):
+            notes = [*notes, "The last repair did not change the result: the same check failed the same way with "
+                             "the same changes. Do not repeat it. Find the real cause and take a different approach."]
         text = developer_instruction(
             spec, criteria=[{"id": c["id"], "statement": c["statement"]} for c in criteria],
             test_command=configured, attempt_number=number + 1,
@@ -937,6 +997,8 @@ class PhaseRepairMixin:
             code = "PROVIDER_UNAVAILABLE"
         else:
             code = "EXECUTION_ERROR"
+        if code == "PROVIDER_TIMEOUT" and _json(latest["options"], {}).get("timeout", 0) < ROLE_TIME_LONGER:
+            return self._give_more_time(run, task, latest)
         if latest and latest["role"] in BUILDER_ROLES and self._builder_is_attempt(run, latest):
             self._close_open_attempt(
                 run, "INTERRUPTED" if code == "INTERRUPTED" else "FAILED", code.lower(),
@@ -954,10 +1016,22 @@ class PhaseRepairMixin:
     def _builder_is_attempt(self, run, execution):
         return any(row["id"] == execution["id"] for row in self._builder_rows(run))
 
-    def _restart_failed_step(self, run, task):
+    def _give_more_time(self, run, task, latest):
+        """A step ran into ccc-mcp's own time limit: run it again by itself, keeping what it wrote, with more
+        time. It is the same try (the person is not asked, and no try is used up)."""
+        limit = _json(latest["options"], {}).get("timeout") or 1800
+        with self.store.transaction() as conn:
+            self._event(conn, run["project_id"], run["goal_id"], "phase_step_given_more_time", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
+                         "role": latest["role"], "was": limit, "now": ROLE_TIME_LONGER})
+        self._restart_failed_step(run, task, longer=(limit, latest))
+        return {"status": self._phase_run(run["id"])["status"], "acted": "given_more_time"}
+
+    def _restart_failed_step(self, run, task, longer=None):
         """After a person resumed a run whose step failed (provider, timeout, interruption): run
         that same step again inside the same Task. It counts as a dispatch, and as an attempt when
-        the step is a developer's."""
+        the step is a developer's. ``longer`` (old limit, execution): the step ran out of ccc-mcp's own time
+        and is sent on by itself with more, on the same try."""
         from .phase_runner import BudgetExhausted
 
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
@@ -984,7 +1058,13 @@ class PhaseRepairMixin:
             f"({redact(latest['error'] or 'no result')[:300]}). A person resumed the work: do the "
             "step again from the current state of the files."
         )
-        if unchecked := self._unchecked_comment_files(latest):
+        if longer:
+            message = (
+                f"Your previous run of this step was stopped by ccc-mcp's time limit ({longer[0] // 60} minutes) "
+                "before it finished. That was not a mistake of yours. Do not start over: what you already wrote "
+                "is still in the files. Carry on from there and finish the step. This time you have "
+                f"{ROLE_TIME_LONGER // 60} minutes.")
+        elif unchecked := self._unchecked_comment_files(latest):
             kept = (
                 "Your previous result was kept, but it changed existing files that ccc-mcp cannot check for "
                 f"removed comments ({', '.join(unchecked[:10])}): only Python comments can be checked, so any other "
@@ -1001,10 +1081,11 @@ class PhaseRepairMixin:
                     "A person has looked at them and resumed the work. Do the step again from the current state of "
                     "the files, and do not change existing non-Python files again: put new content in new files, and "
                     "say in your report what you would have changed.")
-        if builder:
+        if builder and not longer:
             self._open_attempt(run, "REPAIR", None)
         try:
-            self.restart_from_step(project_id, task_id, step, message)
+            self.restart_from_step(project_id, task_id, step, message, by_system=True,
+                                   **({"timeout": ROLE_TIME_LONGER} if longer else {}))
         except BudgetExhausted as exc:
             self._exhaust(run_id, exc.code, {"error": str(exc)})
         except (BridgeError, PermissionDenied) as exc:
@@ -1084,7 +1165,8 @@ class PhaseRepairMixin:
         summary = self._run_summary(row)
         task_id = row["task_id"]
         sent_on = {_json(e["detail"], {}).get("execution_id") for e in self.store.all(
-            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_step_continued'",
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+            "AND kind IN ('phase_step_continued','phase_step_given_more_time')",
             (project_id, row["goal_id"]))}
         executions = [
             {"id": e["id"], "role": e["role"], "agent": e["agent"], "status": e["status"],

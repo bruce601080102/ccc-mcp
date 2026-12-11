@@ -31,6 +31,8 @@ PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本
 
 下列為這條路線預設的 Codex SA／Claude SD/RD 組合。角色現在可互換，或全部交給 ChatGPT；模型、思考等級、用量與路徑請看 [設定指南](5-configuration.md)。
 
+用自己電腦上的模型：[Ollama](https://ollama.com) 或 LM Studio 有在執行時，它們的模型會出現在每一個 Codex 模型選單裡，顯示為 `<名稱> · Ollama`（存成 `ollama:<名稱>` 或 `lmstudio:<名稱>`）。Codex 會改連那個伺服器，不經過 OpenAI。這類模型比線上模型慢，而且 Codex 需要至少 32k 的上下文長度，請在 Ollama 或 LM Studio 的設定裡調整。
+
 兩個角色透過 ccc-mcp 的報告與核准方案交接。ChatGPT PM 依進度決定每次派工，不依賴 Agent 彼此的聊天紀錄。
 
 ```text

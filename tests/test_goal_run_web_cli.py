@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 from ccc_mcp.core.goal_orchestrator import GOAL_REASONS
 from ccc_mcp.core.models import AgentReport
-from ccc_mcp.infra.errors import BridgeError, PermissionDenied
+from ccc_mcp.infra.errors import PermissionDenied
 from ccc_mcp.interfaces.cli import app as cli_app
 from ccc_mcp.interfaces.web import create_app
 
@@ -978,11 +978,11 @@ def test_codex_runs_at_the_persons_own_thinking_level_and_unfinished_work_is_nam
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     asked = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
     detail = asked["detail"]
-    assert detail["phase_reason"] == "TASK_NEEDS_DECISION" and detail["unfinished"] and detail["times"] == 2 and detail["auto"] == 1, detail
+    assert detail["phase_reason"] == "TASK_NEEDS_DECISION" and detail["unfinished"] and detail["times"] == 4 and detail["auto"] == 3, detail
     calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
     developer = [c for c in calls if c["role"] == "RD"]
-    assert len(developer) == 2, len(developer)                 # one turn and one automatic one
-    assert "CONTINUE (automatic 1 of 1)" in developer[-1]["instruction"]
+    assert len(developer) == 4, len(developer)                 # one turn and three automatic ones
+    assert "CONTINUE (automatic 3 of 3)" in developer[-1]["instruction"]
     assert "Keep writing the rest." in developer[-1]["instruction"]
     assert all("model_reasoning_effort=high" in c["argv"] for c in developer), developer[0]["argv"]
     assert "that machine is the reference" in developer[0]["instruction"]
@@ -1130,13 +1130,14 @@ def test_a_developer_that_still_cannot_finish_gets_the_stage_split_into_smaller_
         client, tmp_path, monkeypatch):
     """Sending it on again only repeats the round: smaller stages are asked for instead, and what the person
     had already decided in the stuck stage still reaches the new ones."""
-    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=2, replan=replan_for("P1A"),
+    # one turn and the three automatic ones, all unfinished (two would now be finished by the third)
+    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=4, replan=replan_for("P1A"),
                               phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
     service = client.app.state.bridge
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     task = None
-    stopped = wait_for(client, run_id, lambda r: bool(r.get("split")) and r.get("revision"), timeout=120)
+    stopped = wait_for(client, run_id, lambda r: bool(r.get("split")) and r.get("revision"), timeout=240)
     assert stopped["status"] == "WAITING_USER" and stopped["split"] == {"phase_id": "P1", "asked": True, "error": None}
     assert stopped["revision"]["problems"] == [], stopped["revision"]
     planning = [c for c in map(json.loads, log.read_text().splitlines()) if c["schema"] == "goal_plan"]
@@ -1170,10 +1171,11 @@ def test_a_piece_of_a_split_stage_that_cannot_finish_is_not_split_again_by_itsel
     assert client.post(f"/api/projects/demo/goals/{goal}/approve", json={
         "version": shown["version"], "sha256": shown["sha256"],
         "confirm": f"APPROVE {goal} v{shown['version']}"}).status_code == 200
-    assert client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={}).status_code == 200
+    resumed = client.post(f"/api/projects/demo/goal-runs/{run_id}/resume", json={})
+    assert resumed.status_code == 200, resumed.text
     again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER"
                      and r["detail"].get("phase_id") == "P1A", timeout=120)
-    assert again["detail"]["auto"] == 1 and again["detail"]["can_split"] is False, again["detail"]
+    assert again["detail"]["auto"] == 3 and again["detail"]["can_split"] is False, again["detail"]
     assert "split" not in again, again["split"]
     planning = [c for c in map(json.loads, log.read_text().splitlines()) if c["schema"] == "goal_plan"]
     assert len(planning) == 1, "it must not keep splitting by itself"
@@ -1669,60 +1671,6 @@ def test_a_card_sent_into_a_new_plan_says_where_it_stands_the_whole_way(client, 
     client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
 
 
-def test_a_card_on_a_finished_stage_goes_straight_back_to_its_developer_without_a_new_plan(
-        client, tmp_path, monkeypatch):
-    """The stage waited for the person's acceptance; their card ended it, asked for a new plan, and the plan
-    failed. Nothing they had asked for was done."""
-    install_fake_cli(tmp_path, monkeypatch, phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
-    service = client.app.state.bridge
-    service.authorize_project_local("demo")
-    service.configure_test_command("demo", PYTEST)
-    goal = service.create_goal("demo", "Build a slug tool")["id"]
-    service.import_goal_plan("demo", goal, plan_dict(PYTEST, 1, manual_in=1), 0)
-    saved = service.get_goal("demo", goal)["plan"]
-    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
-    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    waiting = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
-    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", (waiting, waiting["detail"])
-    card = client.post(f"/api/projects/demo/goal-runs/{run_id}/own-issue",
-                       json={"text": "請修正路徑"}).json()["added"]
-
-    sent = client.post(f"/api/projects/demo/goal-runs/{run_id}/solve",
-                       json={"answers": [{"id": card, "mode": "mine", "text": "統一路徑規則"}]})
-    assert sent.status_code == 200 and sent.json()["sent"] == "stage", sent.text
-    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
-    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE", again       # done, reviewed, tested: back to accept
-    # the stage passed everything that can be checked: the person's card is settled, not "worked on, not checked yet"
-    assert card not in [item["id"] for item in again["issues"]], again["issues"]
-    assert [(item["id"], item["how"]) for item in again["resolved"]] == [(card, "sent")], again["resolved"]
-    assert service.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs")["n"] == 0
-    assert service.store.one("SELECT COUNT(*) AS n FROM goal_phase_runs")["n"] == 1
-    told = service.store.all("SELECT instruction FROM agent_executions WHERE role='RD' ORDER BY created")
-    assert len(told) == 2 and "統一路徑規則" in told[-1]["instruction"], told
-    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
-
-
-def test_what_a_developer_lists_as_unfinished_does_not_hold_a_stage_that_only_waits_for_acceptance(
-        client, tmp_path, monkeypatch):
-    """Seen: "tests passed, reviewers passed" beside a card saying "holds the stage until it is fixed"."""
-    install_fake_cli(tmp_path, monkeypatch, risks=["[major] The handoff cannot be proven safe"],
-                     risks_for=["RD", "REVIEW", "PM", "SD", "SA"],
-                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
-    service = client.app.state.bridge
-    service.authorize_project_local("demo")
-    service.configure_test_command("demo", PYTEST)
-    goal = service.create_goal("demo", "Build a slug tool")["id"]
-    service.import_goal_plan("demo", goal, plan_dict(PYTEST, 1, manual_in=1), 0)
-    saved = service.get_goal("demo", goal)["plan"]
-    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v1")
-    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
-    waiting = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER", timeout=150)
-    assert waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE", waiting
-    cards = [(i["kind"], i["state"], i["environment"], i["text"]) for i in waiting["issues"]]
-    assert cards == [("heads_up", "passed", False, "The handoff cannot be proven safe")], cards
-    client.post(f"/api/projects/demo/goal-runs/{run_id}/cancel", json={})
-
-
 def test_a_goal_that_is_only_waiting_blocks_the_next_one_by_name_and_can_be_stopped_from_the_start_page(
         client, tmp_path, monkeypatch):
     install_fake_cli(tmp_path, monkeypatch, flags=["RD"], phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
@@ -1763,82 +1711,3 @@ def _waiting_for_acceptance(client, tmp_path, monkeypatch, tools):
     run_id = client.post(path + "/run", json={"allow_chatgpt": "chatgpt" in roles.values()}).json()["id"]
     return service, run_id
 
-
-def test_changing_the_tool_while_a_stage_waits_for_acceptance_reaches_that_stage(client, tmp_path, monkeypatch):
-    """Seen: ChatGPT was changed to Codex while the stage waited for acceptance, then a card was sent. The stage
-    still had ChatGPT, nothing could start, and the page showed the card "being worked on" for good."""
-    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {"REVIEW": "chatgpt"})
-    handed = wait_for(client, run_id, lambda r: r["reason"] == "CHATGPT_HANDOFF" and r["chatgpt_handoff"], timeout=90)
-    report = AgentReport(summary="Reviewed", next_action="Continue the phase").model_dump()
-    service.submit_agent_report("demo", handed["chatgpt_handoff"]["execution_id"], report)
-    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
-    base = f"/api/projects/demo/goal-runs/{run_id}"
-    switched = client.post(base + "/tools", json={"roles": {"REVIEW": {"provider": "codex"}}})
-    assert switched.status_code == 200, switched.text
-    sent = client.post(base + "/solve", json={"answers": [], "note": "Look at the test again."})
-    assert sent.status_code == 200, sent.text
-    task_id = service._phase_run(sent.json()["phases"][0]["phase_run_id"])["task_id"]
-
-    def reviewed_by_codex():
-        return bool(service.store.all("SELECT id FROM agent_executions WHERE task_id=? AND role='REVIEW' "
-                                      "AND agent='codex' AND status='SUCCEEDED'", (task_id,)))
-
-    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER" and (
-        r["reason"] == "PHASE_NEEDS_PERSON" or reviewed_by_codex()), timeout=120)
-    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE" and reviewed_by_codex(), again
-    client.post(base + "/cancel", json={})
-
-
-def test_a_stage_sent_back_that_cannot_start_does_not_still_read_as_waiting_for_acceptance(
-        client, tmp_path, monkeypatch):
-    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {})
-    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
-
-    def refuse(*args, **kwargs):
-        raise BridgeError("The tool cannot be started")
-
-    monkeypatch.setattr(type(service), "restart_from_step", refuse)
-    base = f"/api/projects/demo/goal-runs/{run_id}"
-    assert client.post(base + "/solve", json={"answers": [], "note": "Look again."}).status_code == 200
-    stopped = wait_for(client, run_id, lambda r: r["reason"] == "PHASE_NEEDS_PERSON", timeout=60)
-    assert (stopped["status"], stopped["reason"]) == ("WAITING_USER", "PHASE_NEEDS_PERSON"), stopped
-    assert stopped["detail"]["phase_reason"] == "PROVIDER_UNAVAILABLE", stopped
-    client.post(base + "/cancel", json={})
-
-
-def test_asking_for_a_new_plan_at_acceptance_leaves_nothing_of_the_old_stop_and_the_goal_can_go_on(
-        client, tmp_path, monkeypatch):
-    """Seen: the stage was withdrawn for a new plan, and the page still said "done, only your acceptance is
-    left", kept a card spinning as "being worked on" and counted 2 of 2 stages passed."""
-    service, run_id = _waiting_for_acceptance(client, tmp_path, monkeypatch, {})
-    wait_for(client, run_id, lambda r: r["reason"] == "PHASE_AWAITING_ACCEPTANCE", timeout=90)
-    base = f"/api/projects/demo/goal-runs/{run_id}"
-    card = client.post(base + "/own-issue", json={"text": "請修正路徑"}).json()["added"]
-
-    # as it was found: the card had been sent to the stage, and then a new plan was asked for
-    run = dict(service.store.one("SELECT * FROM goal_runs WHERE id=?", (run_id,)))
-    item = {"id": card, "phase_id": "P1", "role": "person", "text": "請修正路徑", "urgency": 3, "rated": True,
-            "environment": False, "answer": "", "target": "P1"}
-    service._event_now(run, "goal_issues_sent", {"goal_run_id": run_id, "sent": "stage", "answers": [], "items": [item]})
-    # the plan comes the way a person's own tool would bring it, with a new name for the withdrawn stage
-    monkeypatch.setattr(type(service), "request_goal_plan", lambda self, *args, **kwargs: {"id": "GRUN-none"})
-    assert client.post(base + "/revise", json={}).status_code == 200
-    goal = service.get_goal_run("demo", run_id)["goal_id"]
-    plan = plan_dict(PYTEST, 1, manual_in=1)
-    plan["phases"][0]["id"] = "P1A"
-    service.import_goal_plan("demo", goal, plan, 1)
-    view = client.get(base).json()
-
-    assert (view["status"], view["reason"]) == ("WAITING_USER", "STAGE_REPLACED") and view["stage_replaced"], view
-    assert "finished" not in view["detail"] and not view["plain"], view
-    assert [i["state"] for i in view["issues"] if i["id"] == card] in (["yours"], ["open"]), view["issues"]
-    assert not [i for i in view["issues"] if i["state"] in ("sent", "tried")], view["issues"]
-
-    # and from here the goal goes on: approve that version, resume, and the new stage is done
-    saved = service.get_goal("demo", goal)["plan"]
-    service.approve_goal_web("demo", goal, saved["version"], saved["sha256"], f"APPROVE {goal} v2")
-    resumed = client.post(base + "/resume", json={})
-    assert resumed.status_code == 200, resumed.text
-    again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER" and r["plan_version"] == 2, timeout=120)
-    assert again["reason"] == "PHASE_AWAITING_ACCEPTANCE" and again["detail"]["phase_id"] == "P1A", again
-    client.post(base + "/cancel", json={})

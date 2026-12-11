@@ -6,8 +6,11 @@ decide for themselves whether it's relevant.
 Skills are global (~/.ccc-mcp/skills/<name>/), not per-project.
 """
 
+import json
+import os
 import re
 import shutil
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -39,6 +42,8 @@ def _parse_skill_md(text: str) -> tuple[dict, str]:
         elif ":" in line:
             key, _, value = line.partition(":")
             key, value = key.strip(), value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
             folded = key if value[:1] in (">", "|") and len(value) <= 2 else None
             meta[key] = "" if folded else value
         else:
@@ -118,6 +123,8 @@ def install_skill(home: Path, source: str) -> dict:
     if source.startswith(("http://", "https://")):
         return _install_from_url(home, source)
     path = Path(source).expanduser()
+    if is_prompt_file(path):
+        return _write_skill(home, prompt_name(path), *skill_source(path))
     if not path.is_dir():
         raise BridgeError(f"{source} is not a directory")
     return _install_from_path(home, path)
@@ -172,6 +179,8 @@ _COMMANDS = re.compile(
 def text_only(folder) -> bool:
     """Whether a skill is only writing: nothing in it has to be run, so a chat that cannot run programs can
     still follow it."""
+    if is_prompt_file(Path(folder)):
+        return True
     for path in Path(folder).rglob("*"):
         if path.suffix.lower() in _PROGRAMS or path.name in ("requirements.txt", "package.json"):
             return False
@@ -188,7 +197,7 @@ def text_only(folder) -> bool:
 def asks_for_commands(folder) -> bool:
     """Whether the guide itself says to run commands. Judged from its words, so it can miss a plain sentence."""
     try:
-        return bool(_COMMANDS.search((Path(folder) / "SKILL.md").read_text(encoding="utf-8")))
+        return bool(_COMMANDS.search(skill_source(Path(folder))[0]))
     except (OSError, UnicodeError):
         return False
 
@@ -197,39 +206,168 @@ def share_skill(home: Path, source: str, shared: bool) -> dict:
     """Put a text-only skill in ccc-mcp's own store, which ChatGPT and every AI role read, or take that copy out.
     Taking it out removes only a copy that still equals the skill it came from."""
     folder = Path(source)
-    meta, _ = _parse_skill_md((folder / "SKILL.md").read_text(encoding="utf-8"))
+    text = skill_source(folder)[0]
+    meta, _ = _parse_skill_md(text)
     skill_id = identifier(_slug(meta.get("name", folder.name)))
     kept = _skills_dir(home) / skill_id / "SKILL.md"
     if shared:
         if not text_only(folder):
             raise BridgeError("This skill has programs to run, so ChatGPT cannot use it by reading it")
-        if kept.is_file() and kept.read_bytes() != (folder / "SKILL.md").read_bytes():
+        if kept.is_file() and kept.read_bytes() != text.encode("utf-8"):
             raise BridgeError("A different skill of this name is already shared. Remove it under Skills first")
-        return {**_install_from_path(home, folder), "shared": True}
+        return {**install_skill(home, str(folder)), "shared": True}
     if kept.is_file():
-        if kept.read_bytes() != (folder / "SKILL.md").read_bytes():
+        if kept.read_bytes() != text.encode("utf-8"):
             raise BridgeError("The shared copy differs from this skill. Remove it under Skills instead")
         remove_skill(home, skill_id)
     return {"id": skill_id, "shared": False}
 
 
+# Where each AI tool reads its own skills, as `<folder>/<id>/SKILL.md`. A skill found under one can be copied to
+# the others unchanged: all of them use the same Agent Skills layout. Codex reads ~/.agents/skills; so does Copilot.
+TOOL_FOLDERS = {
+    "claude-code": ("Claude Code", Path(".claude") / "skills"),
+    "codex": ("Codex", Path(".agents") / "skills"),
+    "copilot": ("GitHub Copilot", Path(".copilot") / "skills"),
+}
+PROMPT_SUFFIX = ".prompt.md"
+_INPUT = re.compile(r"\$\{input:([A-Za-z0-9_-]+)(?::[^}]*)?\}")
+_EDITOR_VARIABLES = re.compile(r"\$\{(?:selection|selectedText|file|fileBasename|fileDirname|fileBasenameNoExtension"
+                               r"|workspaceFolder|workspaceFolderBasename)\}")
+
+
 def _provider_skill_roots() -> list[tuple[str, Path]]:
     """Global skill directories other tools install into: `~/.claude/skills/<id>/SKILL.md`
     for Claude Code, `~/.codex/skills/<id>/SKILL.md` and `~/.agents/skills/<id>/SKILL.md` for Codex (the
-    latter is where `npx skills add -a codex -g` puts them). All follow the same Agent
-    Skills convention ccc-mcp's own store uses, so a discovered skill's SKILL.md can be
-    installed into ccc-mcp unchanged via `install_skill(home, <its directory>)`."""
+    latter is where `npx skills add -a codex -g` puts them), and `~/.copilot/skills/<id>/SKILL.md` for GitHub
+    Copilot. All follow the same Agent Skills convention ccc-mcp's own store uses, so a discovered skill's SKILL.md
+    can be installed into ccc-mcp unchanged via `install_skill(home, <its directory>)`."""
     home = Path.home()
     return [
         ("Claude Code", home / ".claude" / "skills"),
         ("Codex", home / ".codex" / "skills"),
         ("Codex", home / ".agents" / "skills"),
+        ("GitHub Copilot", home / ".copilot" / "skills"),
     ]
 
 
+def _copilot_prompt_roots() -> list[Path]:
+    """VS Code's own folder of the person's Copilot prompt files (`*.prompt.md`), for the normal and Insiders builds."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return [base / product / "User" / "prompts" for product in ("Code", "Code - Insiders")]
+
+
+def is_prompt_file(path: Path) -> bool:
+    return path.name.endswith(PROMPT_SUFFIX) and path.is_file()
+
+
+def prompt_name(path: Path) -> str:
+    return _slug(path.name[: -len(PROMPT_SUFFIX)])
+
+
+def prompt_to_skill(text: str, name: str) -> str:
+    """A Copilot prompt file written as a SKILL.md other tools can read. Copilot's own settings in its header (agent,
+    model, tools) mean nothing to them and are left out; what VS Code would fill in is asked of the person."""
+    meta, body = _parse_skill_md(text)
+    description = " ".join(str(meta.get("description") or f"GitHub Copilot prompt {name}").split())
+    notes = []
+    asked = list(dict.fromkeys(_INPUT.findall(body)))
+    if asked:
+        notes.append(f"Before you start, ask the person for: {', '.join(asked)}. "
+                     "Where the steps below say ${input:NAME}, use their answer.")
+    if _EDITOR_VARIABLES.search(body):
+        notes.append("This was written for VS Code, which fills in ${selection}, ${file} and ${workspaceFolder}. "
+                     "Here, use the project's files, or ask the person which file or text is meant.")
+    note = "".join(f"{line}\n\n" for line in notes)
+    return (f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n---\n\n"
+            f"<!-- Converted by ccc-mcp from the GitHub Copilot prompt file {name}{PROMPT_SUFFIX} -->\n\n{note}{body}\n")
+
+
+def skill_source(path: Path) -> tuple[str, dict[str, bytes]]:
+    """The SKILL.md text and other files of a skill folder, or of a Copilot prompt file converted to one."""
+    path = Path(path)
+    if is_prompt_file(path):
+        return prompt_to_skill(path.read_bytes().decode("utf-8"), prompt_name(path)), {}
+    skill_md = path / "SKILL.md"
+    extra = {item.relative_to(path).as_posix(): item.read_bytes()
+             for item in path.rglob("*") if item.is_file() and item != skill_md}
+    return skill_md.read_bytes().decode("utf-8"), extra
+
+
+def tool_copy(tool: str, skill_id: str) -> Path:
+    return Path.home() / TOOL_FOLDERS[tool][1] / identifier(skill_id)
+
+
+def copy_to_tool(source: str, tool: str) -> dict:
+    """Put a found skill where another AI tool reads its skills. A different skill of the same name already there is
+    left alone."""
+    if tool not in TOOL_FOLDERS:
+        raise BridgeError("Choose Claude Code, Codex or GitHub Copilot")
+    text, extra = skill_source(Path(source))
+    meta, _ = _parse_skill_md(text)
+    skill_id = identifier(_slug(meta.get("name") or Path(source).name))
+    folder = tool_copy(tool, skill_id)
+    name = TOOL_FOLDERS[tool][0]
+    kept = folder / "SKILL.md"
+    if kept.is_file():
+        if kept.read_bytes() == text.encode("utf-8"):
+            return {"id": skill_id, "tool": tool, "path": str(folder), "copied": False}
+        raise BridgeError(f"{name} already has a different skill named {skill_id}. Remove that one first")
+    folder.mkdir(parents=True, exist_ok=True)
+    kept.write_bytes(text.encode("utf-8"))
+    for relative, content in extra.items():
+        target = safe_path(folder, relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    return {"id": skill_id, "tool": tool, "path": str(folder), "copied": True}
+
+
+def _in_tools(skill_id: str) -> list[str]:
+    """The tools that already have a skill of this name."""
+    try:
+        return [tool for tool in TOOL_FOLDERS if (tool_copy(tool, skill_id) / "SKILL.md").is_file()]
+    except BridgeError:
+        return []
+
+
+def _found_prompts(installed_ids: set) -> list[dict]:
+    found = []
+    for root in _copilot_prompt_roots():
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob(f"*{PROMPT_SUFFIX}")):
+            if not path.is_file():
+                continue
+            skill_id = prompt_name(path)
+            try:
+                text = skill_source(path)[0]
+            except (OSError, UnicodeError) as exc:
+                found.append({"id": skill_id, "key": skill_id, "name": skill_id, "description": "",
+                              "provider": "GitHub Copilot", "format": "copilot-prompt", "path": str(path),
+                              "usable": False, "reason": f"Could not read the prompt file: {exc}",
+                              "already_installed": False, "in_tools": []})
+                continue
+            meta, body = _parse_skill_md(text)
+            usable = bool(_parse_skill_md(path.read_bytes().decode("utf-8"))[1].strip())
+            found.append({
+                "id": skill_id, "key": skill_id, "name": skill_id, "description": meta.get("description", ""),
+                "provider": "GitHub Copilot", "format": "copilot-prompt", "path": str(path), "usable": usable,
+                "text_only": usable, "has_commands": usable and bool(_COMMANDS.search(body)),
+                "reason": None if usable else "The prompt file has no text below its header",
+                "already_installed": skill_id in installed_ids, "in_tools": _in_tools(skill_id),
+            })
+    return found
+
+
 def discover_skills(home: Path) -> list[dict]:
-    """Skills already installed on this machine for Claude Code / Codex, outside ccc-mcp's
-    own store (for example by a third-party installer run as `npx <tool> init --global`).
+    """Skills already installed on this machine for Claude Code, Codex or GitHub Copilot, outside ccc-mcp's
+    own store (for example by a third-party installer run as `npx <tool> init --global`), and the person's
+    Copilot prompt files, which are converted to a SKILL.md when they are copied or shared.
 
     ccc-mcp cannot see these automatically: a dispatched Claude Code/Codex CLI run is locked
     down (no --setting-sources, slash commands disabled) and never reads either directory, so
@@ -238,9 +376,9 @@ def discover_skills(home: Path) -> list[dict]:
 
     Each entry reports `usable` (a readable SKILL.md with real content — the only thing that
     determines whether ccc-mcp *can* install it; which provider it came from doesn't matter,
-    since the content is copied as-is) and `already_installed` (same id already in ccc-mcp's
-    store). Entries sharing one resolved SKILL.md path (installed for both providers at once,
-    as `--providers=claude,codex` tools do) are reported once.
+    since the content is copied as-is), `already_installed` (same id already in ccc-mcp's
+    store) and `in_tools` (the AI tools that already have a skill of that name). Entries sharing one resolved
+    SKILL.md path (installed for both providers at once, as `--providers=claude,codex` tools do) are reported once.
     """
     installed_ids = {skill["id"] for skill in list_skills(home)}
     found = []
@@ -255,10 +393,10 @@ def discover_skills(home: Path) -> list[dict]:
             if not skill_md.is_file():
                 found.append(
                     {
-                        "id": _slug(entry.name), "name": entry.name, "description": "",
-                        "provider": provider, "path": str(entry),
+                        "id": _slug(entry.name), "key": entry.name, "name": entry.name, "description": "",
+                        "provider": provider, "format": "skill", "path": str(entry),
                         "usable": False, "reason": "No SKILL.md in this directory",
-                        "already_installed": False,
+                        "already_installed": False, "in_tools": [],
                     }
                 )
                 continue
@@ -268,13 +406,13 @@ def discover_skills(home: Path) -> list[dict]:
             seen_paths.add(resolved)
             try:
                 text = skill_md.read_text(encoding="utf-8")
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 found.append(
                     {
-                        "id": _slug(entry.name), "name": entry.name, "description": "",
-                        "provider": provider, "path": str(entry),
+                        "id": _slug(entry.name), "key": entry.name, "name": entry.name, "description": "",
+                        "provider": provider, "format": "skill", "path": str(entry),
                         "usable": False, "reason": f"Could not read SKILL.md: {exc}",
-                        "already_installed": False,
+                        "already_installed": False, "in_tools": [],
                     }
                 )
                 continue
@@ -284,15 +422,18 @@ def discover_skills(home: Path) -> list[dict]:
             found.append(
                 {
                     "id": skill_id,
+                    "key": entry.name,
                     "name": meta.get("name", entry.name),
                     "description": meta.get("description", ""),
                     "provider": provider,
+                    "format": "skill",
                     "path": str(entry),
                     "usable": usable,
                     "text_only": usable and text_only(entry),
                     "has_commands": usable and asks_for_commands(entry),
                     "reason": None if usable else "SKILL.md has no content below its frontmatter",
                     "already_installed": skill_id in installed_ids,
+                    "in_tools": _in_tools(skill_id),
                 }
             )
-    return found
+    return found + _found_prompts(installed_ids)

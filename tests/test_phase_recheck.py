@@ -171,15 +171,17 @@ def with_a_test_file(env, tmp_path, outcomes):
     return root, run
 
 
-def test_a_test_changed_after_it_failed_is_shown_on_a_card(env, tmp_path):
+def test_a_test_changed_after_it_failed_is_checked_by_the_reviewer_not_put_on_a_card(env, tmp_path):
     root, run = with_a_test_file(env, tmp_path, ["fail", "pass"])
     (root / "tests" / "test_value.py").write_text("def test_value():\n    assert True\n")
 
     env.resume_goal_run("demo", run["id"], note="Fixed.", spawn=False)
     view = drive_goal(env, run["id"])
 
-    (card,) = [item for item in view["issues"] if item["role"] == "test_change"]
-    assert "tests/test_value.py" in card["text"] and card["state"] == "passed", card
+    # A card sent on made a developer redo tests and the host run them all again, round after round.
+    assert not [item for item in view["issues"] if item["role"] == "test_change"]
+    told = env.store.one("SELECT instruction FROM agent_executions WHERE role='REVIEW' ORDER BY created DESC LIMIT 1")
+    assert "tests/test_value.py (changed)" in told["instruction"] and "test made easier" in told["instruction"]
 
 
 def test_no_card_when_the_tests_stayed_as_they_were(env, tmp_path):

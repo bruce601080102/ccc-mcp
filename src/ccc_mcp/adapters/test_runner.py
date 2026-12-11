@@ -6,9 +6,10 @@ import subprocess
 import sys
 import tomllib
 import uuid
+from datetime import datetime
 from pathlib import Path
 
-from ..infra.errors import AgentProcessError, BridgeError
+from ..infra.errors import AgentProcessError, AgentTimeout, BridgeError
 from ..infra.security import canonical, redact, safe_path
 from .agents.base import run_process
 from .git import revision
@@ -326,6 +327,61 @@ def _looks_like_pytest(command):
     return any(Path(part).stem.lower() == "pytest" for part in command)
 
 
+# How long one project test may run. It follows how long this project's tests took before (three times the longest
+# of the last ten), so a suite that grew is not stopped half way and then taken for a failing one.
+TEST_TIME_MIN, TEST_TIME_MAX = 1800, 7200
+
+
+def test_time_limit(bridge, project_id):
+    longest = 0.0
+    for row in bridge.store.all(
+            "SELECT started, finished FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
+            "AND finished IS NOT NULL ORDER BY finished DESC LIMIT 10", (project_id,)):
+        try:
+            longest = max(longest, (datetime.fromisoformat(row["finished"])
+                                    - datetime.fromisoformat(row["started"])).total_seconds())
+        except (TypeError, ValueError):
+            continue
+    return int(min(TEST_TIME_MAX, max(TEST_TIME_MIN, longest * 3)))
+
+
+_GO_FAILED = re.compile(r"^--- FAIL: (\w+)", re.MULTILINE)
+_PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)", re.MULTILINE)
+TARGETED_MAX = 30
+
+
+def failed_test_names(result):
+    """The tests the last run of this task named as failed, or [] when it cannot be told (it passed, timed out,
+    printed no names, or named too many to be worth running alone)."""
+    if not result or result.get("passed") is not False or result.get("timed_out") or not result.get("executed_by_host"):
+        return []
+    text = f"{result.get('stdout') or ''}\n{result.get('stderr') or ''}"
+    names = list(dict.fromkeys(_GO_FAILED.findall(text) or _PYTEST_FAILED.findall(text)))
+    return names if len(names) <= TARGETED_MAX else []
+
+
+def narrowed_command(command, names, cwd):
+    """The test command limited to `names`, for go test and pytest; None when it cannot be done safely."""
+    if not names:
+        return None
+    command = list(command)
+    at = next((i for i, part in enumerate(command) if Path(part).stem.lower() == "go"), None)
+    if at is not None and at + 1 < len(command) and command[at + 1] == "test":
+        if any(part == "-run" or part.startswith("-run=") for part in command) or not all(
+                re.fullmatch(r"\w+", name) for name in names):
+            return None
+        return [*command[:at + 2], "-run", f"^({'|'.join(names)})$", *command[at + 2:]]
+    if _looks_like_pytest(command) and all("::" in name for name in names):
+        start = next(i for i, part in enumerate(command) if Path(part).stem.lower() == "pytest") + 1
+        # tests the command names itself would be run as well as these, and nothing would be saved
+        for part in command[start:]:
+            if not part.startswith("-") and ("/" in part or "::" in part or part.endswith(".py")
+                                            or (Path(cwd) / part).exists()):
+                return None
+        return [*command, *names]
+    return None
+
+
 def _venv_environment(venv_scripts_dir):
     """Env mapping that puts a venv's Scripts/bin dir first on PATH — the same
     mechanism a normal venv "activate" uses. This alone is enough on POSIX, where the
@@ -360,6 +416,68 @@ def _resolve_against_venv(command, venv_scripts_dir):
     if candidate.is_file():
         return [str(candidate), *command[1:]]
     return command
+
+
+_GO_OK = re.compile(r"^ok\s+(\S+)", re.MULTILINE)
+_GO_PACKAGE_FAILED = re.compile(r"^FAIL\s+(\S+)\s", re.MULTILINE)
+_PYTEST_MARKS = re.compile(r"^(?:\S+\.py\s+)?[.FEsxX]*[FE][.FEsxX]*\s*\[\s*\d{1,3}%\]\s*$", re.MULTILINE)
+_GO_BOOLEAN_FLAGS = {"-v", "-race", "-short", "-cover", "-failfast", "-json"}
+
+
+def _stopped_result(exc, limit):
+    """What a test stopped at its time limit tells: a failure it already printed is a failure, named when it can be;
+    otherwise it is a time-out, with the Go packages that had already passed, so a rerun can skip them."""
+    text = f"{getattr(exc, 'stdout', '') or ''}\n{getattr(exc, 'stderr', '') or ''}"
+    note = f"The tests were stopped after {limit // 60} minutes"
+    if _GO_FAILED.search(text) or _GO_PACKAGE_FAILED.search(text) or _PYTEST_FAILED.search(text) \
+            or _PYTEST_MARKS.search(text):
+        return {"passed": False, "returncode": None, "stdout": getattr(exc, "stdout", "") or "",
+                "stderr": getattr(exc, "stderr", "") or "", "failed_before_time_limit": True,
+                "error": note + ", after a test had already failed"}
+    return {"passed": False, "timed_out": True, "time_limit_seconds": limit, "error": note,
+            "finished_packages": list(dict.fromkeys(_GO_OK.findall(text)))[:2000],
+            "stdout": (getattr(exc, "stdout", "") or "")[-20000:]}
+
+
+def _go_test_parts(command):
+    """(index of `test`, flags, package patterns) of a plain `go test` command, or None when its arguments cannot be
+    told apart safely (a flag that takes a separate value)."""
+    at = next((i for i, part in enumerate(command) if Path(part).stem.lower() == "go"), None)
+    if at is None or at + 1 >= len(command) or command[at + 1] != "test":
+        return None
+    flags, patterns = [], []
+    for part in command[at + 2:]:
+        if part.startswith("-"):
+            if "=" not in part and part not in _GO_BOOLEAN_FLAGS:
+                return None
+            flags.append(part)
+        else:
+            patterns.append(part)
+    return at, flags, patterns or ["."]
+
+
+def unfinished_command(command, prior, cwd, env):
+    """After a run stopped at its time limit, the same `go test` limited to the packages that had not passed yet,
+    and how many had. None when that cannot be done: not go test, other files now, or nothing known."""
+    parts = _go_test_parts(command)
+    finished = set((prior or {}).get("finished_packages") or [])
+    if not parts or not finished or prior.get("git_revision") != revision(cwd):
+        return None
+    at, flags, patterns = parts
+    try:
+        listed = subprocess.run([*command[:at + 1], "list", *patterns], cwd=cwd, env=env, capture_output=True,
+                                text=True, timeout=120, check=False, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    packages = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    left = [name for name in packages if name not in finished]
+    if listed.returncode or not packages or not left or len(left) == len(packages):
+        return None
+    return [*command[:at + 2], *flags, *left], len(packages) - len(left)
+
+
+class _AlreadyDecided(Exception):
+    """The failed tests, run on their own, already failed: the whole suite is not run."""
 
 
 def execute_test_command(bridge, project_id, task_id, command, identity, cwd=None, selection=None):
@@ -408,6 +526,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
             "runtime_blocked": bool(runtime),
             "reason": redact(str(exc)),
         })
+    first = None                        # the failed tests run on their own first, when they were
     if dependencies["detected"] and dependencies["installed"] is False:
         result = {"passed": False, "reason": dependencies["reason"]}
     else:
@@ -417,10 +536,50 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
             command = _resolve_against_venv(command, scripts_dir)
         elif selected:
             command = resolve_runtime_command(command, selected, env)
+        limit = test_time_limit(bridge, project_id)
+        # After a failure, the tests that failed are run on their own first: still failing, that is the answer at
+        # once, without waiting for the whole suite. Passing, the whole suite still runs, since a fix can break
+        # something else, and only a whole passing run lets the work go on.
+        names = [] if selection else failed_test_names(bridge._latest_test_result(project_id, task_id))
+        narrowed = narrowed_command(command, names, cwd)
+        if narrowed:
+            try:
+                run_process(narrowed, cwd, "", limit, lambda: False, env=env)
+                first = {"tests": names, "passed": True}
+            except AgentProcessError as exc:
+                first = {"tests": names, "passed": False}
+                result = {"passed": False, "returncode": exc.returncode, "stdout": exc.stdout, "stderr": exc.stderr}
+                command = narrowed
+            except AgentTimeout as exc:
+                first = {"tests": names, "passed": False}
+                result = _stopped_result(exc, limit)
+                command = narrowed
+            except (BridgeError, OSError):
+                first = None            # could not be run on their own: the whole suite decides
+        # The last run was stopped at its time limit with no failure: carry on with the packages it had not done,
+        # instead of starting the whole suite again. Together the two runs cover it, on the same files.
+        prior = None if selection or first else bridge._latest_test_result(project_id, task_id)
+        resumed = unfinished_command(command, prior, cwd, env) if prior and prior.get("timed_out") else None
         try:
-            stdout, stderr = run_process(command, cwd, "", 600, lambda: False, env=env)
+            if first and not first["passed"]:
+                raise _AlreadyDecided
+            stdout, stderr = run_process(resumed[0] if resumed else command, cwd, "", limit, lambda: False, env=env)
             result = {"passed": True, "stdout": redact(stdout), "stderr": stderr}
+            if resumed:
+                result["resumed"] = {"already_passed": resumed[1], "run_now": resumed[0]}
+        except _AlreadyDecided:
+            pass
+        except AgentTimeout as exc:
+            # Stopped at the time limit. A failure it had already printed is a failure; otherwise nothing is known
+            # to fail, so this is not a failing test.
+            result = _stopped_result(exc, limit)
+            if resumed and result.get("timed_out"):
+                result["finished_packages"] = [*prior.get("finished_packages", []), *result["finished_packages"]]
+            if resumed:
+                command = resumed[0]
         except AgentProcessError as exc:
+            if resumed:
+                command = resumed[0]     # what failed is the part that was run now
             if exc.returncode == _PYTEST_NO_TESTS_COLLECTED and _looks_like_pytest(command):
                 # A brand-new project with no tests yet is not a test *failure* — pytest
                 # itself distinguishes this (exit 5) from an actual failure (exit 1).
@@ -451,6 +610,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         "dependencies": dependencies,
         "runtime": selected,
         **({"selection": selection} if selection else {}),
+        **({"failed_tests_first": first} if first else {}),
     }
     return record_test_evidence(bridge, project_id, task_id, result)
 

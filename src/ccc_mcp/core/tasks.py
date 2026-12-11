@@ -27,11 +27,18 @@ from ..infra.security import (
     redact,
     reject_secrets,
 )
-from ..infra.telemetry import INHERITED_FDS, PROCESS_OBSERVER, sign_in_tool, unusable_model
+from ..infra.telemetry import (
+    INHERITED_FDS,
+    LIVE_OUTPUT,
+    PROCESS_OBSERVER,
+    sign_in_tool,
+    unusable_model,
+)
 from .approval import local_identity
 from .changes import nested_changes, nested_repositories, split_changes, touched
 from .context import identifier
 from .flows import GATE_ROLES
+from .host_test_live import LiveTestLog
 from .host_test_run import (
     INTERRUPTED_REASON,
     LEGACY_RESIDUE_NOTE,
@@ -819,7 +826,7 @@ class TaskHub:
     def _dispatch_or_adopt(
         self, project_id, task_id, role, instruction, adapter, fake_scenario,
         report_schema="agent_report", flow_step=None, read_only=False,
-        fake_script=None, role_ref=None, role_snapshot=None, step_id=None,
+        fake_script=None, role_ref=None, role_snapshot=None, step_id=None, timeout=None,
     ):
         """Dispatch `role`, unless a resume attempt already dispatched it and only
         crashed before the pointer could be cleared — then adopt that live execution
@@ -848,6 +855,7 @@ class TaskHub:
             role_ref=role_ref,
             role_snapshot=role_snapshot,
             step_id=step_id,
+            **({"timeout": timeout} if timeout else {}),
         )
 
     def _preflight_roles(self, project_id, task_id):
@@ -3072,12 +3080,19 @@ class TaskHub:
             outcome = ["error"]
             observer = PROCESS_OBSERVER.set(self._host_test_child_recorder(run_id))
             inherited = INHERITED_FDS.set((lease.fh.fileno(),) if os.name == "posix" else ())
+            # what the tests print while they run, for the console; gone again once they end
+            log = LiveTestLog(self.home, run_id)
+            if os.name == "posix":
+                log.save()
+            watching = LIVE_OUTPUT.set(log)
             try:
                 yield outcome
             finally:
+                LIVE_OUTPUT.reset(watching)
+                log.close()
                 INHERITED_FDS.reset(inherited)
                 PROCESS_OBSERVER.reset(observer)
-                self._end_host_test(project_id, task_id, run_id, outcome[0])
+                self._end_host_test(project_id, task_id, run_id, outcome[0], log.counted())
 
     @contextmanager
     def _host_test_lease(self, project_id, task_id):
@@ -3324,14 +3339,15 @@ class TaskHub:
             return True
         return False
 
-    def _end_host_test(self, project_id, task_id, run_id, outcome):
+    def _end_host_test(self, project_id, task_id, run_id, outcome, counted=None):
         with self.store.transaction() as conn:
             row = conn.execute("SELECT detail FROM host_test_runs WHERE id=?", (run_id,)).fetchone()
             detail = json.loads(row["detail"]) if row and row["detail"] else {}
             closed = conn.execute(
                 "UPDATE host_test_runs SET status='FINISHED',finished=?,detail=? "
                 "WHERE id=? AND status='RUNNING'",
-                (now(), canonical({"outcome": outcome, **detail}), run_id),
+                (now(), canonical({"outcome": outcome, **({"counted": counted} if counted else {}), **detail}),
+                 run_id),
             ).rowcount
             # A run someone else already closed no longer owns the task's flag.
             stopped = self._release_host_test(conn, project_id, task_id) if closed else False

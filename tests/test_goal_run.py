@@ -180,17 +180,18 @@ def test_a_phase_that_needs_a_person_stops_the_goal_and_nothing_downstream_start
         env.start_phase_run("demo", goal["id"], "P2", goal_run_id=done["id"])
 
 
-def test_acting_on_the_phase_itself_lets_the_goal_carry_on(env, tmp_path):
+def test_what_only_a_person_can_judge_is_asked_once_at_the_end_not_at_each_stage(env, tmp_path):
     command, plan = two_phases(tmp_path, manual_in="P1")
     goal = make_ready_goal(env, command, plan=plan)
     run = start(env, goal)
     done = drive_goal(env, run["id"])
-    assert done["status"] == "WAITING_USER" and done["reason"] == "PHASE_AWAITING_ACCEPTANCE", done
-    phase_run = done["phases"][0]["phase_run_id"]
-    env.accept_phase_web("demo", phase_run, "ACCEPT GOAL-0001 P1")        # a person, on the phase
-    done = drive_goal(env, run["id"])
-    assert done["status"] == "PASSED", (done["reason"], done["detail"])
+    # P1's check for a person did not stop the work: P2 ran, and the person is asked at the end
     assert phase_order(env) == ["P1", "P2"]
+    assert done["status"] == "WAITING_USER" and done["reason"] == "FINAL_ACCEPTANCE_NEEDED", done
+    asked = [item["id"] for item in done["acceptance"]["goal"] if item["decided"]["by"] == "pending"]
+    assert any(item.startswith("P1:") for item in asked), asked
+    done = env.accept_goal_web("demo", run["id"], "ACCEPT GOAL-0001")
+    assert done["status"] == "PASSED", (done["reason"], done["detail"])
 
 
 def test_a_pause_between_two_phases_starts_nothing_until_resumed_and_a_second_resume_is_refused(
@@ -336,34 +337,13 @@ def test_a_document_team_stage_that_lists_a_host_test_is_tested_like_any_other(e
     assert env.store.one("SELECT COUNT(*) AS n FROM host_test_runs")["n"] >= 1
 
 
-def test_a_document_team_stage_whose_host_test_passes_says_so_when_it_asks_to_be_accepted(env, tmp_path):
-    command, plan = two_phases(tmp_path)
-    for phase in plan["phases"]:
-        phase["workflow"] = "spec"
-        phase["acceptance"].append({"id": "M-" + phase["id"], "statement": "A person reads it",
-                                    "verify": {"kind": "manual", "description": "Read it"}})
-    goal = make_ready_goal(env, command, plan=plan)
-    seen = drive_goal(env, start(env, goal)["id"])
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["tested"] is True, seen
-    shown = env.accept_phase_description("demo", seen["phases"][0]["phase_run_id"])
-    assert "host tests passed" in shown["description"] and [c["id"] for c in shown["criteria"]] == ["M-P1"], shown
-
-
 def test_a_specification_goal_is_never_judged_by_the_projects_code_test(env, tmp_path):
     # the project's test command ALWAYS fails (like `go test ./...` in a folder with no Go module)
     command, plan = two_phases(tmp_path, outcomes=["fail"])
     document_stages(plan)
     goal = make_ready_goal(env, command, plan=plan)
     run = start(env, goal)
-    seen = drive_goal(env, run["id"])
-    assert seen["detail"]["tested"] is False, seen["detail"]
-    assert "NO code test was run" in env.accept_phase_description("demo", seen["phases"][0]["phase_run_id"])["description"]
-    # the writing team finished and its reviewers passed; nothing in the way of the person confirming the stage
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE", seen
-    env.accept_phase_web("demo", seen["phases"][0]["phase_run_id"], "ACCEPT GOAL-0001 P1")
-    seen = drive_goal(env, run["id"])
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["phase_id"] == "P2", seen
-    env.accept_phase_web("demo", seen["phases"][1]["phase_run_id"], "ACCEPT GOAL-0001 P2")
+    # the writing teams finished and their reviewers passed: both stages go on, and the person reads it all at the end
     final = drive_goal(env, run["id"])
     # the whole-goal check does not run the code test either; the final criteria are the person's
     assert final["reason"] == "FINAL_ACCEPTANCE_NEEDED", final
@@ -387,7 +367,7 @@ def test_a_specification_reviewer_asking_for_changes_is_a_review_problem_not_a_b
         "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
     assert roles[:6] == ["SA", "SD", "RD", "SR", "RD", "SR"], roles   # the writer redid it, the reviewer looked again
     assert env.store.one("SELECT 1 FROM goal_phase_repairs WHERE run_id=?", (seen["phases"][0]["phase_run_id"],))
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE", seen         # and then it waits for the person's confirmation
+    assert seen["reason"] == "FINAL_ACCEPTANCE_NEEDED", seen           # and the person confirms it all at the end
 
 
 def test_a_stop_stored_as_a_blocked_test_but_really_a_reviewers_verdict_is_shown_as_such_and_resumes(
@@ -412,7 +392,7 @@ def test_a_stop_stored_as_a_blocked_test_but_really_a_reviewers_verdict_is_shown
     roles = [r["role"] for r in env.store.all(
         "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (stopped["phases"][0]["task_id"],))]
     assert roles[:6] == ["SA", "SD", "RD", "SR", "RD", "SR"], roles
-    assert after["reason"] == "PHASE_AWAITING_ACCEPTANCE", after
+    assert after["reason"] == "FINAL_ACCEPTANCE_NEEDED", after
 
 
 def test_a_goal_of_code_teams_is_still_judged_by_the_code_test(env, tmp_path):
@@ -497,6 +477,7 @@ def test_review_before_development_can_be_answered_and_the_same_phase_carries_on
     goal = make_ready_goal(env, command, plan=plan)
     run = start(env, goal, fake_scenario="AR:reject")
     waiting = drive_goal(env, run["id"])
+    # The design went back to the designer by itself twice; a reviewer that still rejects it then asks the person.
     assert waiting["reason"] == "PRE_IMPLEMENTATION_REVIEW", waiting
     assert waiting["actions"] == ["resume", "revise", "cancel", "switch_tools"]      # answering comes first
     phase_id = waiting["phases"][0]["phase_run_id"]
@@ -505,13 +486,14 @@ def test_review_before_development_can_be_answered_and_the_same_phase_carries_on
     assert phase["review_blocker"] == {"role": "AR", "findings": ["Scripted fundamental flaw"],
                                        "send_back_to": "SD"}
     assert phase["host_test"] is None and phase["budget"]["attempts"]["used"] == 0
-    assert [execution["role"] for execution in phase["executions"]] == ["SA", "SD", "AR"]
+    assert [execution["role"] for execution in phase["executions"]] == ["SA", "SD", "AR", "SD", "AR", "SD", "AR"]
 
     # Resume = send it back with my words: the designer redoes the step with the findings and the note
     env.resume_goal_run("demo", run["id"], note="Keep the installer, only add a read-only probe", spawn=False)
     again = drive_goal(env, run["id"])
     same = env.get_phase_run("demo", phase_id)
-    assert [execution["role"] for execution in same["executions"]] == ["SA", "SD", "AR", "SD", "AR"]
+    assert [execution["role"] for execution in same["executions"]] == ["SA", "SD", "AR", "SD", "AR", "SD", "AR",
+                                                                       "SD", "AR"]
     assert same["budget"]["attempts"]["used"] == 0                    # no developer attempt was spent
     redo = env.store.one(
         "SELECT instruction FROM agent_executions WHERE task_id=? AND role='SD' ORDER BY created DESC",
@@ -527,7 +509,7 @@ def test_review_before_development_can_be_answered_and_the_same_phase_carries_on
     stopped = env.get_goal_run("demo", run["id"])
     assert stopped["status"] == "FAILED" and stopped["reason"] == "PHASE_CANCELLED"
     assert stopped["detail"]["phase_id"] == "P1" and stopped["actions"] == []
-    assert stopped["budget"]["dispatches"]["used"] == 5
+    assert stopped["budget"]["dispatches"]["used"] == 9
 
 
 def test_cancelling_between_phases_means_the_next_phase_never_gets_a_task(env, tmp_path, monkeypatch):
@@ -1074,8 +1056,11 @@ def test_a_phase_criterion_that_expects_another_exit_code_is_a_persons_to_accept
     plan["phases"][0]["acceptance"][0]["verify"]["expect_exit_code"] = 1
     goal = make_ready_goal(env, command, plan=plan)
     waiting = drive_goal(env, start(env, goal)["id"])
-    assert waiting["status"] == "WAITING_USER" and waiting["reason"] == "PHASE_AWAITING_ACCEPTANCE"
-    assert phase_order(env) == ["P1"]
+    # it does not hold the stage: the person judges it at the end, with the rest
+    assert waiting["status"] == "WAITING_USER" and waiting["reason"] == "FINAL_ACCEPTANCE_NEEDED", waiting
+    assert phase_order(env) == ["P1", "P2"]
+    pending = [item["id"] for item in waiting["acceptance"]["goal"] if item["decided"]["by"] == "pending"]
+    assert any(item.startswith("P1:") for item in pending), pending
 
 
 def test_the_approval_says_before_hand_who_decides_each_criterion(env, tmp_path):
@@ -1118,7 +1103,7 @@ def test_a_plan_that_does_not_state_a_budget_has_no_limit_on_runs_or_minutes():
 
     budget = StoredGoalPlan.model_validate(good_plan(8)).budget
     assert budget.max_agent_dispatches == 0 and budget.max_wall_clock_minutes == 0     # 0 is "no limit"
-    assert budget.max_attempts_per_phase == 3                                          # a repair loop stays bounded
+    assert budget.max_attempts_per_phase == 5                                          # a repair loop stays bounded
     stated = StoredGoalPlan.model_validate({**good_plan(8), "budget": {"max_agent_dispatches": 20}})
     assert stated.budget.max_agent_dispatches == 20                                    # a plan that states one keeps it
 
@@ -1142,25 +1127,41 @@ def test_a_person_can_skip_a_test_that_fails_because_of_this_computer(env, tmp_p
     assert seen["reason"] == "PHASE_NEEDS_PERSON" and seen["can_skip_test"]["lines"], seen
 
     env.skip_host_test("demo", run["id"])
+    # the stage ends there; the same failure in the next stage is not asked about again
     seen = drive_goal(env, run["id"])
-    # reviewed, and left to the person: nothing was tested
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["tested"] is False, seen
+    assert phase_order(env) == ["P1", "P2"]
     assert seen["skipped_tests"] and not seen["can_skip_test"]
-    first = seen["phases"][0]["phase_run_id"]
-    assert "did NOT pass" in env.accept_phase_description("demo", first)["description"]
     assert any("skipped-test" in item["id"] for item in env.deferred_issues()), env.deferred_issues()
-
-    # the same failure in the next stage is not asked about again
-    env.accept_phase_web("demo", first, "ACCEPT GOAL-0001 P1")
-    seen = drive_goal(env, run["id"])
-    assert seen["reason"] == "PHASE_AWAITING_ACCEPTANCE" and seen["detail"]["phase_id"] == "P2", seen
-    env.accept_phase_web("demo", seen["phases"][1]["phase_run_id"], "ACCEPT GOAL-0001 P2")
-    seen = drive_goal(env, run["id"])
     # and the whole-project check never calls it a pass by itself
     assert seen["reason"] == "VERIFICATION_NEEDS_PERSON", seen
     assert "HOST_TEST_SKIPPED" in [item["code"] for item in seen["detail"]["problems"]], seen
     with pytest.raises(BridgeError):
         env.skip_host_test("demo", run["id"])
+
+
+def test_a_skipped_test_is_not_run_again_and_sends_no_developer(env, tmp_path):
+    """After the person skipped a failure, the tests ran again, failed differently in the same tests, and a
+    developer was sent to fix what the person had said needs no fixing."""
+    command, plan = two_phases(tmp_path, outcomes=["fail-a"])
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    seen = drive_goal(env, run["id"])
+    assert seen["can_skip_test"], seen
+    p1 = env.store.one("SELECT task_id FROM goal_phase_runs WHERE phase_id='P1'")["task_id"]
+    developers = env.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=? AND role='RD'", (p1,))["n"]
+    tests = env.store.one("SELECT COUNT(*) AS n FROM host_test_runs WHERE task_id=?", (p1,))["n"]
+    (tmp_path / "gate_state.json").write_text(json.dumps({"calls": 0, "outcomes": ["fail-b", "pass"]}))
+
+    env.skip_host_test("demo", run["id"])
+    drive_goal(env, run["id"])
+    assert env.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=? AND role='RD'", (p1,))["n"] \
+        == developers
+    assert env.store.one("SELECT COUNT(*) AS n FROM host_test_runs WHERE task_id=?", (p1,))["n"] == tests
+    assert env.store.one("SELECT status FROM goal_phase_runs WHERE phase_id='P1'")["status"] == "PASSED"
+    reviewers = env.store.all("SELECT created FROM agent_executions WHERE task_id=? AND role='REVIEW' "
+                              "AND created>(SELECT MAX(created) FROM goal_events WHERE kind='goal_host_test_skipped')",
+                              (p1,))
+    assert not reviewers                                   # the stage simply ends: nobody is handed it again
 
 
 def test_a_quiet_run_is_woken_within_seconds_and_only_a_long_quiet_one_is_shown_as_stopped(env, tmp_path):

@@ -315,3 +315,54 @@ def test_failed_dependency_install_blocks_review_from_auto_completing(bridge, hu
     assert brief["tests"]["passed"] is False
     assert brief["tests"]["dependencies"]["detected"] is True
     assert brief["tests"]["dependencies"]["installed"] is False
+
+
+def test_after_a_failure_the_failed_tests_run_first_and_alone_and_a_time_out_is_no_failure(bridge, human, monkeypatch):
+    from ccc_mcp.adapters import test_runner
+
+    bridge.configure_test_command("demo", [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"])
+    bridge.create_task("demo", "需求")
+    approve(bridge)
+    run_execution(bridge, dispatch_role(bridge, "RD")["execution_id"])
+    worktree = Path(bridge.get_task_result("demo", "TASK-0001")[-1]["worktree"])
+    (worktree / "tests").mkdir(exist_ok=True)
+    (worktree / "tests" / "test_a.py").write_text(
+        "from pathlib import Path\n"
+        "def test_one():\n    assert Path(__file__).with_name('fixed').exists()\n"
+        "def test_two():\n    marker = Path(__file__).with_name('ran')\n"
+        "    marker.write_text(marker.read_text() + 'x' if marker.exists() else 'x')\n")
+    ran = worktree / "tests" / "ran"
+
+    first = test_runner.run_tests_local(bridge, "demo", "TASK-0001")
+    assert first["passed"] is False and ran.read_text() == "x"
+    # Still failing: only that test runs, and the answer comes without the rest of the suite.
+    again = test_runner.run_tests_local(bridge, "demo", "TASK-0001")
+    assert again["failed_tests_first"] == {"tests": ["tests/test_a.py::test_one"], "passed": False}
+    assert again["passed"] is False and "tests/test_a.py::test_one" in again["command"]
+    assert ran.read_text() == "x"
+    # Fixed: it passes alone, then the whole suite runs once, which is what lets the work go on.
+    (worktree / "tests" / "fixed").write_text("")
+    done = test_runner.run_tests_local(bridge, "demo", "TASK-0001")
+    assert done["failed_tests_first"]["passed"] is True and done["passed"] is True
+    assert "tests/test_a.py::test_one" not in done["command"] and ran.read_text() == "xx"
+
+    # Stopped at the time limit: marked as such, not as a failing test.
+    bridge.configure_test_command("demo", [sys.executable, "-c", "import time; time.sleep(30)"])
+    monkeypatch.setattr(test_runner, "test_time_limit", lambda bridge, project_id: 1)
+    slow = test_runner.run_tests_local(bridge, "demo", "TASK-0001")
+    assert (slow["passed"], slow["timed_out"], slow["time_limit_seconds"]) == (False, True, 1)
+    assert "returncode" not in slow
+
+
+def test_only_go_test_and_pytest_commands_are_narrowed_and_only_when_it_is_safe(tmp_path):
+    from ccc_mcp.adapters.test_runner import failed_test_names, narrowed_command
+
+    go_output = "--- FAIL: TestWizard (3.1s)\n    --- FAIL: TestWizard/sub (0.1s)\nFAIL\texample/cmd\t3.2s\n"
+    names = failed_test_names({"passed": False, "executed_by_host": True, "stdout": go_output})
+    assert names == ["TestWizard"]
+    assert narrowed_command(["/usr/bin/go", "test", "./..."], names, tmp_path) == [
+        "/usr/bin/go", "test", "-run", "^(TestWizard)$", "./..."]
+    assert narrowed_command(["go", "test", "-run", "X", "./..."], names, tmp_path) is None
+    assert narrowed_command(["pytest", "tests/"], ["tests/a.py::t"], tmp_path) is None   # it names its own tests
+    assert narrowed_command(["npm", "test"], names, tmp_path) is None
+    assert failed_test_names({"passed": False, "executed_by_host": True, "timed_out": True, "stdout": go_output}) == []

@@ -24,6 +24,7 @@ from ...infra.security import canonical, redact
 from ...infra.telemetry import (
     ACTIVE_AUDIT,
     INHERITED_FDS,
+    LIVE_OUTPUT,
     process_finished,
     process_started,
     record_output,
@@ -44,6 +45,19 @@ def terminate_tree(process):
     except psutil.NoSuchProcess:
         pass
     process.wait(timeout=10)
+
+
+def _pass_on_new_output(live, files, read_to):
+    """Hand what the child printed since the last look to `live`. pread leaves the shared file position alone, so
+    the child keeps writing where it was. Never lets a fault here touch the run itself."""
+    try:
+        for index, handle in enumerate(files):
+            data = os.pread(handle.fileno(), 262_144, read_to[index])
+            read_to[index] += len(data)
+            if data:
+                live(index, data)
+    except Exception:
+        pass
 
 
 def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
@@ -76,6 +90,8 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
             **({"pass_fds": INHERITED_FDS.get()} if os.name != "nt" and INHERITED_FDS.get() else {}),
         )
         process_started(argv, cwd, process.pid)
+        live = LIVE_OUTPUT.get() if hasattr(os, "pread") else None
+        read_to, looked = [0, 0], time.monotonic()
         job = None
         try:
             if os.name == "nt":
@@ -87,11 +103,25 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
                     raise AgentTimeout("Agent execution timed out")
                 if out.tell() + err.tell() > 8_000_000:
                     raise BridgeError("Agent output exceeded 8 MB safety limit")
+                if live and time.monotonic() - looked >= 2:
+                    looked = time.monotonic()
+                    _pass_on_new_output(live, (out, err), read_to)
                 time.sleep(0.05)
+            if live:
+                _pass_on_new_output(live, (out, err), read_to)
             if cancelled():
                 raise AgentCancelled("Agent execution cancelled")
-        except BaseException:
+        except BaseException as exc:
             terminate_tree(process)
+            if isinstance(exc, AgentTimeout):
+                # what it printed before it was stopped: a test run tells from it how far it got
+                try:
+                    out.seek(0)
+                    err.seek(0)
+                    exc.stdout = redact(out.read(8_000_000).decode("utf-8", "replace"))
+                    exc.stderr = redact(err.read(1_000_000).decode("utf-8", "replace"))
+                except OSError:
+                    pass
             raise
         finally:
             if job is not None:

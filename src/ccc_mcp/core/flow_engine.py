@@ -216,7 +216,7 @@ class FlowHub:
 
     def _flow_dispatch(
         self, project_id, task_id, flow, index, adapter, fake_scenario,
-        requirement=None, feedback=None,
+        requirement=None, feedback=None, timeout=None,
     ):
         step = flow["steps"][index]
         role = step["role"]
@@ -249,6 +249,7 @@ class FlowHub:
             project_id, task_id, role, instruction, adapter,
             scenario_for(fake_scenario, role, prior),
             flow_step=index, read_only=(role == "SD"), fake_script=fake_scenario, **identity,
+            **({"timeout": timeout} if timeout else {}),
         )
 
     def _sent_back_points(self, project_id, task_id, index, before=None):
@@ -793,12 +794,14 @@ class FlowHub:
 
     # -- redoing work from a chosen step ---------------------------------------------------
 
-    def restart_from_step(self, project_id, task_id, step_index, message):
+    def restart_from_step(self, project_id, task_id, step_index, message, timeout=None, by_system=False):
         """The boss's correction plus where to start over: the task goes back to step
         ``step_index``, that role redoes its work with the message, and the workflow carries on
         from there. Whatever is running (a ChatGPT step waiting for its turn) is replaced; a CLI
         agent that is still working has to finish first, because its process cannot be handed
-        over. A finished task is reopened."""
+        over. A finished task is reopened. ``by_system``: ccc-mcp wrote the message itself (a step sent
+        on after it stopped unfinished), so the conversation shows it as ccc-mcp's and not as the person's
+        words. ``timeout``: how long the redone step may run, when it needs longer than usual."""
         if not isinstance(message, str) or not message.strip() or len(message) > LONG_TEXT:
             raise BridgeError(f"Message must contain 1–{LONG_TEXT} characters")
         message = message.strip()
@@ -821,6 +824,11 @@ class FlowHub:
             self.check_snapshot_contract(
                 project_id, task_id, snapshot, steps[step_index]["step_id"]
             )
+        # A goal stage that has used its tries refuses the dispatch. Ask now, before the open problem is marked
+        # handled and the queue cleared: refused afterwards, the step was lost and the stage waited for nothing.
+        gate = getattr(self, "_phase_dispatch_gate", None)
+        if gate:
+            gate(project_id, task_id, role, "agent_report", False, None)
         with self.lock(project_id):
             task = self.task(project_id, task_id)
             control = self.task_control(project_id, task_id)
@@ -878,11 +886,13 @@ class FlowHub:
         self._set_aside_pending_results(project_id, task_id, role)
         asked = now()
         with self.store.transaction() as conn:
-            self._record_intervention(conn, project_id, task_id, "user_message", message)
+            self._record_intervention(
+                conn, project_id, task_id, "system_note" if by_system else "user_message", message)
         greeted = now()
-        feedback = f"The boss asked you to redo your work from this step. Their words:\n{message}"
+        feedback = (f"ccc-mcp sent you back to this step. Its note:\n{message}" if by_system else
+                    f"The boss asked you to redo your work from this step. Their words:\n{message}")
         started = self._flow_dispatch(
-            project_id, task_id, flow, step_index, adapter, fake_scenario, feedback=feedback
+            project_id, task_id, flow, step_index, adapter, fake_scenario, feedback=feedback, timeout=timeout
         )
         language = self.get_project_settings(project_id)["language"]
         greeting = return_greeting(language)

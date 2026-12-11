@@ -35,6 +35,18 @@ def codex_mcp_flags(name, spec):
     return [item for key, value in pairs.items() for item in ("-c", f"{prefix}.{key}={value}")]
 
 
+def codex_model_flags(model, effort):
+    """`--model` and thinking level for one Codex run. A model on this computer ("ollama:<name>" or
+    "lmstudio:<name>") is reached through Codex's own provider for that server, set with `-c` so `exec resume`
+    takes it too, and gets no thinking level, which such a model may not accept."""
+    from ..model_catalog import local_model
+
+    local = local_model(model)
+    if local:
+        return ["-c", f"model_provider={toml_value(local[0])}", "--model", local[1]]
+    return [*(["--model", model] if model else []), *(["-c", "model_reasoning_effort=" + effort] if effort else [])]
+
+
 # What Codex says when a `required` server does not come up: no session is created, so nothing has run yet.
 _SERVERS_DOWN = "required MCP servers failed to initialize"
 _LEFT_OUT_NOTE = {
@@ -130,11 +142,7 @@ class CodexAdapter(BaseAgentAdapter):
 
             own = own_defaults("codex")
             chosen = options.get("model") or own["model"]
-            if chosen:
-                argv[4:4] = ["--model", chosen]
-            effort = options.get("effort") or own["effort"]
-            if effort:
-                argv[4:4] = ["-c", "model_reasoning_effort=" + effort]
+            argv[4:4] = codex_model_flags(chosen, options.get("effort") or own["effort"])
             # A rewording works from its text alone: it is not told to go and look through files.
             prompt = self.sent(self.prompt(package, instruction)
                                + ("" if report_schema in ("plain_note", "translation_note", "environment_fix") else self.EXTRA_INSTRUCTION))

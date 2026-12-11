@@ -337,6 +337,7 @@
     "Pick a workflow. The steps below run in order, and each one is played by the AI tool you choose.": "選擇工作流。下方步驟會依序執行，每一步由你選的 AI 工具擔任。",
     "None yet": "尚未建立",
     "New workflow": "新增工作流",
+    "Models marked Ollama or LM Studio run on this computer. They are slower than online models, and Codex needs a context length of at least 32k: set it in Ollama's or LM Studio's settings.": "標示 Ollama 或 LM Studio 的模型是在這台電腦上執行的，比線上模型慢。Codex 需要至少 32k 的上下文長度，請在 Ollama 或 LM Studio 的設定裡調整。",
     "New version {version}": "有新版本 {version}",
     "Restart to use {version}": "重新啟動即可使用 {version}",
     "Version {version} is installed. To start using it: in the terminal where ccc-mcp ui runs, press Ctrl+C, then run ccc-mcp ui again and open the new address it prints. Work that is saved stays as it is.": "已安裝 {version} 版。要開始使用：到執行 ccc-mcp ui 的終端機按 Ctrl+C，再執行一次 ccc-mcp ui，然後打開它新印出的網址。已儲存的工作都會保留。",
@@ -704,6 +705,10 @@
     "Task paused": "任務已暫停",
     "Task stopped": "任務已停止",
     "System update": "系統更新",
+    "Sent on by ccc-mcp": "ccc-mcp 自動接續",
+    "ccc-mcp's time limit stopped this step before it finished. It was sent on by itself with more time, keeping what was already written.": "這一步做到一半碰到 ccc-mcp 的時間上限。已自動接著做，寫好的內容都保留，這次給更長的時間。",
+    "The work was not finished yet, so ccc-mcp sent it on to keep going.": "工作還沒做完，ccc-mcp 已自動讓它接著做。",
+    "ccc-mcp sent this step on again from the current files.": "ccc-mcp 已讓這一步從目前的檔案接著做。",
     "Agent result requires PM review": "角色已交出結果，等待 PM 審核。",
     "Language and version for tests": "測試用的程式語言與版本",
     "Choose which programming language and version the host uses to install packages and run this project's tests. Leave the language on the default to use ccc-mcp's own Python.": "選擇這台電腦要用哪個程式語言、哪個版本來安裝套件並跑這個專案的測試。語言維持「預設環境」就是用 ccc-mcp 自己的 Python。",
@@ -1417,6 +1422,18 @@
     "No worker is currently active. Pick this up again to check for unfinished work.": "目前沒有程序在執行。可按「重新接手」檢查未完成的工作。",
     "The project test is running.": "正在執行專案測試。",
     "The last test run took {time}.": "上一次測試跑了 {time}。",
+    "It is stopped after {n} minutes.": "超過 {n} 分鐘會被停掉。",
+    "The project tests ran past their time limit twice and were stopped. Nothing is known to fail. A test may be stuck, or the computer was busy. Resume to run them again.": "專案測試連續兩次跑超過時間上限，被停掉了。目前沒有任何測試確定失敗，可能是某個測試卡住，或電腦當時太忙。按「繼續」會再跑一次。",
+    "About {n}% done (compared with the last run)": "大約完成 {n}%（跟上一次比）",
+    "{n}% done": "已完成 {n}%",
+    "{done} packages finished: {ok} passed, {bad} failed.": "已跑完 {done} 個套件：{ok} 個通過、{bad} 個失敗。",
+    "The last run had {n}.": "上一次共 {n} 個。",
+    "Tests so far: {ok} passed, {bad} failed": "目前測試：{ok} 個通過、{bad} 個失敗",
+    ", {n} skipped": "、{n} 個略過",
+    "Failing: {names}": "沒過的：{names}",
+    "Nothing printed yet. Some test tools (go test, for one) print only when a whole package is done, so it can stay quiet for a while.": "還沒有任何輸出。有些測試工具（例如 go test）要等一整個套件跑完才會印出結果，所以可能會安靜一段時間。",
+    "Last output {time} ago.": "最後一次有輸出：{time}前。",
+    "Show the test output (last {n} lines)": "看測試輸出（最後 {n} 行）",
     "The next role starts once the tests pass.": "測試通過後才會交給下一個角色。",
     "Waiting for the assigned role to start.": "已派工，等待角色啟動。",
     "The assigned role is running.": "已指派的角色正在執行。",
@@ -1747,7 +1764,7 @@
     "It is this computer's problem: skip this test": "這是電腦環境問題，略過這個測試",
     "Use when a tool or package is missing on this computer. The code is not tested by this check.": "這台電腦缺工具或套件時用。略過後，這項檢查等於沒有驗證程式。",
     "Skip this test": "略過這個測試",
-    "Only do this when the failure comes from this computer, such as a missing tool or package. The stage goes on to review, and you confirm it yourself at the end. The code is not verified by this test. A different failure will still stop the work.": "只有在失敗是這台電腦造成的（例如缺工具或套件）才用。這個階段會直接進入審查，最後由你自己確認驗收；這個測試沒有幫你驗證到程式。如果出現別的錯誤，還是會停下來。",
+    "Only do this when the failure comes from this computer, such as a missing tool or package. This stage ends here and the next one starts; the tests are not run again. You confirm it yourself at the end: the code is not verified by this test.": "只有在失敗是這台電腦造成的（例如缺工具或套件）才用。這個階段會直接結束、進入下一個階段，不會再重跑測試。最後由你自己確認：這段程式沒有經過這個測試驗證。",
     "Skip and go on": "略過並繼續",
     "Skipped. The work is going on.": "已略過，工作繼續進行。",
     "Tests you skipped ({n}): not verified": "你略過的測試（{n}）：沒有驗證到",
@@ -1793,6 +1810,10 @@
     "Stops the work": "卡住了，要先修",
     "Urgency {n} of 4": "急迫程度 {n} / 4",
     "Test files were changed: please look": "測試檔被改過，請看一下",
+    "Tests were changed after they failed: check they were not made easier": "測試沒過之後，測試檔被改過：請確認標準沒有被放寬",
+    "The stage went on; nobody has checked this yet": "階段照樣往下走了，還沒有人確認這點",
+    "ChatGPT is doing a step now. You can send these once its answer is back.": "ChatGPT 正在做一個步驟，等它的回覆回來之後才能送出這些。",
+    "You can send these the next time the work stops and asks you.": "等工作下次停下來問你的時候，才能送出這些。",
     "Does not hold the stage: this computer's problem": "不會卡住這個階段：是這台電腦的問題",
     "Holds the stage until it is fixed": "修好之前，這個階段過不了",
     "The AI's own words": "AI 的原話",
@@ -2315,6 +2336,7 @@
     "ChatGPT no longer reads this skill.": "ChatGPT 不再讀取這個技能。",
     "This skill has programs to run, so ChatGPT cannot use it by reading it": "這個技能需要執行程式，ChatGPT 光讀內容沒辦法使用。",
     "A different skill of this name is already shared. Remove it under Skills first": "已經分享了另一個同名技能，請先在「Skills」區移除它。",
+    "Choose Claude Code, Codex or GitHub Copilot": "請選擇 Claude Code、Codex 或 GitHub Copilot。",
     "The shared copy differs from this skill. Remove it under Skills instead": "分享出去的內容和目前這個技能不同，請改到「Skills」區移除。",
     "Find and install MCP servers": "搜尋並安裝 MCP 伺服器",
     "Search the official MCP registry and install what you pick into the project chosen below. ccc-mcp runs servers that start on this computer.": "搜尋 MCP 官方目錄，選一個裝到下方所選的專案。ccc-mcp 只能執行在這台電腦上啟動的伺服器。",
@@ -2351,6 +2373,9 @@
     "AI roles read its guide": "AI 角色讀得到",
     "ChatGPT may ask to run it": "ChatGPT 可請本機執行",
     "Let AI roles read its guide": "讓 AI 角色讀它的指南",
+    "This is a GitHub Copilot prompt file. Copying it turns it into a skill the other tools can read; the questions VS Code would ask become questions the AI asks you.": "這是 GitHub Copilot 的提示檔。複製時會轉成其他工具也能讀的技能；原本 VS Code 會問你的問題，改由 AI 直接問你。",
+    "Also use it in:": "也給這些工具用：",
+    "Copied. {tool} can use it the next time it starts.": "已複製。{tool} 下次啟動時就能使用。",
     "Stop AI roles reading it": "不讓 AI 角色再讀",
     "Every AI role can now read this skill's guide.": "所有 AI 角色現在都讀得到這份指南了。",
     "Searches skills.sh, where anyone can publish: look before installing.": "搜尋 skills.sh；任何人都能發布，安裝前先看過。",
@@ -2470,6 +2495,12 @@
     const refused = /The '([\w.:\/-]+)' model is not supported/.exec(text);
     if (refused) return `AI 工具用不了模型 ${refused[1]}，這一步沒有執行。請換一個模型，或更新這個工具。`;
     if (/An AI is working on this project/.test(text)) return "AI 正在這個專案工作，等它做完或停止之後再改。";
+    const stopped = /^The tests were stopped after (\d+) minutes$/.exec(text);
+    if (stopped) return `測試跑超過 ${stopped[1]} 分鐘，被停掉了。這不是測試失敗。`;
+    const tries = /^Phase budget exhausted: (\d+) of (\d+) attempts used$/.exec(text);
+    if (tries) return `這個階段的 ${tries[2]} 次嘗試都用完了，所以沒有重做，也沒有改動任何東西。要再試，請先在停下來的卡片上給它更多次數。`;
+    const taken = /^(Claude Code|Codex|GitHub Copilot) already has a different skill named (.+?)\. Remove that one first$/.exec(text);
+    if (taken) return `${taken[1]} 已經有另一個也叫 ${taken[2]} 的技能，內容不一樣，所以沒有複製。要換成這一個，請先把那個移除。`;
     if (/Write something here; it cannot be empty/.test(text)) return "這一欄不能空白。";
     if (/Turn on write access for this project first/.test(text)) return "請先在專案頁開啟這個專案的寫入權限，圖片會存進專案資料夾。";
     if (/Google Chrome or Microsoft Edge is needed/.test(text)) return "這台電腦找不到 Chrome 或 Edge，請先安裝其中一個。";

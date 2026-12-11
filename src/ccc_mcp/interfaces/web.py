@@ -658,6 +658,18 @@ async def share_discovered_skill(request: Request):
 
 
 @endpoint
+async def copy_discovered_skill(request: Request):
+    """Console only: put a found skill where Claude Code, Codex or GitHub Copilot reads its skills. A Copilot prompt
+    file is converted to a SKILL.md on the way."""
+    from ..adapters.skills import copy_to_tool
+
+    bridge = bridge_of(request)
+    body = _only(await _body(request), "id", "path", "tool")
+    found = await run(_discovered_skill, bridge, body)
+    return JSONResponse(await run(copy_to_tool, found["path"], body.get("tool")))
+
+
+@endpoint
 async def remove_global_skill(request: Request):
     from ..adapters.skills import remove_skill as _remove_skill
     from ..core.approval import confirm_web
@@ -2213,6 +2225,7 @@ ROUTES = [
     Route("/api/skills/builtin/{skill_id}/remove", builtin_skill_remove, methods=["POST"]),
     Route("/api/skills/install-discovered", install_discovered_skill, methods=["POST"]),
     Route("/api/skills/share", share_discovered_skill, methods=["POST"]),
+    Route("/api/skills/copy", copy_discovered_skill, methods=["POST"]),
     Route("/api/skills/{skill_id}/remove", remove_global_skill, methods=["POST"]),
     Route("/api/mcp/calls", mcp_calls, methods=["GET"]),
     Route("/api/connect/providers/{provider}/install", provider_install, methods=["POST"]),

@@ -536,7 +536,7 @@ class ChatHub:
         """The CLI invocation of one turn. Codex works inside its workspace-write sandbox (no network);
         Claude Code has no such sandbox, and the console says so."""
         from ..adapters.agents.base import native_executable
-        from ..adapters.agents.codex import codex_mcp_flags
+        from ..adapters.agents.codex import codex_mcp_flags, codex_model_flags
         from ..adapters.model_catalog import own_defaults
 
         tool, session = chat["tool"], chat["session_id"]
@@ -550,10 +550,7 @@ class ChatHub:
                     "--output-last-message", str(last_message)]
             argv += (["-c", 'sandbox_mode="workspace-write"'] if session
                      else ["--sandbox", "workspace-write", "--cd", str(root)])
-            if model:
-                argv += ["--model", model]
-            if effort:
-                argv += ["-c", "model_reasoning_effort=" + effort]
+            argv += codex_model_flags(model, effort)
             # Pictures are given to Codex as pictures; one `--image=` each so the prompt marker is not taken as one.
             argv += [f"--image={path}" for path in chat.get("images", [])]
             for name, spec in servers.items():

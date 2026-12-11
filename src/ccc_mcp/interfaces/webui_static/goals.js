@@ -450,13 +450,14 @@ window.cccGoals = function (ctx) {
       + `${[1, 2, 3, 4].map((n) => `<i${n <= level ? ' class="on"' : ""}></i>`).join("")}<b>${esc(word)}</b></span>`;
   };
   const issueKind = (item) => item.role === "person" ? "Your card"
-    : item.role === "test_change" ? "Test files were changed: please look"
+    : item.role === "test_change" ? "Tests were changed after they failed: check they were not made easier"
     : item.kind === "heads_up" ? "Worth a look before you accept: it does not hold the stage"
     : item.environment ? "Does not hold the stage: this computer's problem"
     : item.rated ? "Holds the stage until it is fixed" : "Not sorted yet";
   const issueHead = (item) => `<p class="goal-issue-head">${lampOf(item)}
     <span class="goal-issue-kind">${T(issueKind(item))}</span>
-    ${item.kind === "heads_up" ? "" : `<span class="${item.state === "send_failed" ? "goal-send-failed" : "muted"}">${T(ISSUE_STATE[item.state])}</span>`}</p>`;
+    ${item.kind === "heads_up" ? "" : `<span class="${item.state === "send_failed" ? "goal-send-failed" : "muted"}">${T(item.role === "test_change" && item.state === "passed"
+      ? "The stage went on; nobody has checked this yet" : ISSUE_STATE[item.state])}</span>`}</p>`;
   const issueClass = (item) => `goal-issue ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}${item.rated ? ` lamp-${Math.min(4, Math.max(1, Number(item.urgency) || 1))}` : ""}`;
   // A card written in another language than the project's now comes with its translation; the original is kept under it.
   const issueBody = (goal, item) => `<details><summary><span class="goal-issue-text" data-no-i18n>${esc(item.translation || item.text)}</span></summary>
@@ -479,8 +480,8 @@ window.cccGoals = function (ctx) {
     return `<section class="goal-solve" data-solve-drop data-key="solve-box" aria-label="${T("To solve")}">
         <h4>${esc(UI.translate("To solve ({n})").replace("{n}", picked.length))}</h4>
         ${guide ? `<p class="muted goal-solve-guide">${T("These are sent when you press the green button on the left, together with your answer. “Solve these” below sends only the box, without an answer.")}</p>` : ""}
-        ${picked.length ? `<ul>${picked.map(choice).join("")}</ul>` : `<p class="goal-solve-empty">${T("Drag cards here, or press “Add to the box” on a card.")}</p>`}
-        <button type="button" class="btn primary" data-solve-send${picked.length && !blocked ? "" : " disabled"}>${esc(UI.translate("Solve these ({n})").replace("{n}", picked.length))}</button>
+        ${picked.length ? `<ul>${picked.map(choice).join("")}</ul>` : blocked ? "" : `<p class="goal-solve-empty">${T("Drag cards here, or press “Add to the box” on a card.")}</p>`}
+        ${blocked && !picked.length ? "" : `<button type="button" class="btn primary" data-solve-send${picked.length && !blocked ? "" : " disabled"}>${esc(UI.translate("Solve these ({n})").replace("{n}", picked.length))}</button>`}
         ${blocked ? `<p class="muted">${T(blocked)}</p>` : ""}${more}
       </section>`;
   }
@@ -523,6 +524,7 @@ window.cccGoals = function (ctx) {
       };
     });
     const send = root.querySelector("[data-solve-send]");
+    if (!send) return;                 // nothing can be sent now: the box only says why
     send.onclick = async () => {
       const answers = [...draft].map(([id, answer]) => ({ id, mode: answer.mode, ...(answer.mode === "mine" ? { text: answer.text.trim() } : {}) }));
       if (answers.some((answer) => answer.mode === "mine" && !answer.text)) { toast("Write how to solve each card you chose to answer yourself.", true); return; }
@@ -623,7 +625,9 @@ window.cccGoals = function (ctx) {
     const blocked = goal.live_run ? "The Delivery PM is writing a new plan. Send these after it."
       : run.status === "WAITING_USER" && (has("resume") || has("revise")) ? ""
         : ["RUNNING", "VERIFYING", "PAUSED"].includes(run.status) ? "The work is running. You can send these once it stops."
-          : "This work has ended. Start a new task to deal with these.";
+          : run.status === "WAITING_USER" && run.reason === "CHATGPT_HANDOFF" ? "ChatGPT is doing a step now. You can send these once its answer is back."
+            : run.status === "WAITING_USER" ? "You can send these the next time the work stops and asks you."
+              : "This work has ended. Start a new task to deal with these.";
     const defer = run.can_defer || {};
     const more = (defer.ok && !goal.live_run
       ? `<button type="button" class="btn" data-solve-defer>${esc(UI.translate("Pass the current problems for now ({n})").replace("{n}", defer.count))}</button>`
@@ -637,7 +641,7 @@ window.cccGoals = function (ctx) {
       ${inflightHtml(goal, inflight)}
       ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
       ${triedHtml(goal, run.id, tried)}
-      ${cardsHtml(goal, run.id, sendable, accept, (item) => item.state !== "tried")}
+      ${cardsHtml(goal, run.id, sendable, blocked ? () => "" : accept, (item) => item.state !== "tried", { sendable: !blocked })}
       ${fyiHtml(fyi)}
       ${accepted}${solvedHtml(goal, solved)}</aside>`;
   }
@@ -725,6 +729,48 @@ window.cccGoals = function (ctx) {
   }
 
   // How each earlier try of the stage ended, so pasting the same step again does not look like going round in circles.
+  function outputAgo(updated) {
+    if (!updated) return UI.translate("Nothing printed yet. Some test tools (go test, for one) print only when a whole package is done, so it can stay quiet for a while.");
+    const ago = Math.max(0, Math.round((Date.now() - Date.parse(updated)) / 1000));
+    return UI.translate("Last output {time} ago.").replace("{time}", ago >= 60
+      ? UI.translate("{m} min {s} s").replace("{m}", Math.floor(ago / 60)).replace("{s}", ago % 60) : UI.translate("{s} s").replace("{s}", ago));
+  }
+
+  // How far the running project test is, read from what it printed: a bar when the tool says how far (pytest) or the
+  // last run says how many there were, the counts, how long ago it last printed, and its last lines.
+  function testLiveHtml(live) {
+    if (!live) return "";
+    const n = (value) => Number(value) || 0;
+    const packs = live.packages || {};
+    const packsDone = n(packs.passed) + n(packs.failed);
+    const tests = n(live.passed) + n(live.failed) + n(live.skipped);
+    const before = live.last_counted || {};
+    let percent = Number.isInteger(live.percent) ? live.percent : null;
+    let about = false;
+    if (percent === null && packsDone && n(before.packages)) { percent = Math.min(99, Math.round(packsDone / n(before.packages) * 100)); about = true; }
+    else if (percent === null && tests && !packsDone && n(before.tests)) { percent = Math.min(99, Math.round(tests / n(before.tests) * 100)); about = true; }
+    const parts = [];
+    if (percent !== null) {
+      parts.push(`<div class="test-live-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div>`
+        + `<p class="test-live-count"><strong>${esc(UI.translate(about ? "About {n}% done (compared with the last run)" : "{n}% done").replace("{n}", percent))}</strong></p>`);
+    }
+    if (packsDone) {
+      parts.push(`<p class="test-live-count">${esc(UI.translate("{done} packages finished: {ok} passed, {bad} failed.").replace("{done}", packsDone).replace("{ok}", n(packs.passed)).replace("{bad}", n(packs.failed)))}${n(before.packages) ? " " + esc(UI.translate("The last run had {n}.").replace("{n}", before.packages)) : ""}</p>`);
+    }
+    if (tests) {
+      parts.push(`<p class="test-live-count">${esc(UI.translate("Tests so far: {ok} passed, {bad} failed").replace("{ok}", n(live.passed)).replace("{bad}", n(live.failed)))}${n(live.skipped) ? esc(UI.translate(", {n} skipped").replace("{n}", live.skipped)) : ""}${UI.getLocale() === "zh-TW" ? "。" : "."}</p>`);
+    }
+    if ((live.failed_names || []).length) {
+      parts.push(`<p class="test-live-count is-bad">${esc(UI.translate("Failing: {names}").replace("{names}", live.failed_names.join(", ")))}</p>`);
+    }
+    parts.push(`<p class="muted test-live-ago"${live.updated ? ` data-since="${esc(live.updated)}"` : ""}>${esc(outputAgo(live.updated))}</p>`);
+    if ((live.lines || []).length) {
+      parts.push(`<details class="test-live-lines" data-key="test-live-lines"><summary>${esc(UI.translate("Show the test output (last {n} lines)").replace("{n}", live.lines.length))}</summary>`
+        + `<pre class="mono" data-no-i18n>${esc(live.lines.join("\n"))}</pre></details>`);
+    }
+    return `<div class="test-live">${parts.join("")}</div>`;
+  }
+
   function triesHtml(tries) {
     if (!tries?.length) return "";
     const line = (t) => (t.outcome === "host_test_failed"
@@ -780,7 +826,7 @@ window.cccGoals = function (ctx) {
       const workingTask = (run.phases || []).find((phase) => phase.working && phase.task_id)?.task_id;
       const nowPhase = (runs || []).find((item) => item.id === run.current?.phase_run_id);
       const nowEntry = (run.phases || []).find((phase) => phase.phase_run_id === run.current?.phase_run_id);
-      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>${triesHtml(nowEntry?.tries)}${workingTask ? window.cccAlive.html(goal.project_id, workingTask, UI, esc) : ""}`;
+      lead = `<p class="run-status-message">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T(text)}</p>${nowPhase?.host_test_running ? testLiveHtml(nowPhase.host_test_live) : ""}${triesHtml(nowEntry?.tries)}${workingTask ? window.cccAlive.html(goal.project_id, workingTask, UI, esc) : ""}`;
       // While the project test runs, the clock shows how long the test itself has been going.
       since = (nowPhase?.host_test_running && nowPhase.host_test_started) || run.current?.working?.created || run.verifications.at(-1)?.started || run.updated;
       if (run.stalled) {
@@ -1503,6 +1549,8 @@ window.cccGoals = function (ctx) {
         el.textContent = UI.translate(h ? "{h} h {m} min" : m ? "{m} min {s} s" : "{s} s")
           .replace("{h}", h).replace("{m}", m).replace("{s}", sec);
       });
+      // and the running test's "last output" line
+      document.querySelectorAll(".test-live-ago[data-since]").forEach((el) => { el.textContent = outputAgo(el.dataset.since); });
     };
     const runClock = () => { if (stale(gen)) return; tick(); setTimeout(runClock, 1000); };
     runClock();
@@ -1661,7 +1709,7 @@ window.cccGoals = function (ctx) {
       bindIssues();
       document.querySelectorAll("[data-skip-test]").forEach((button) => { button.onclick = () => showModal({
         title: "Skip this test",
-        body: "Only do this when the failure comes from this computer, such as a missing tool or package. The stage goes on to review, and you confirm it yourself at the end. The code is not verified by this test. A different failure will still stop the work.",
+        body: "Only do this when the failure comes from this computer, such as a missing tool or package. This stage ends here and the next one starts; the tests are not run again. You confirm it yourself at the end: the code is not verified by this test.",
         confirmLabel: "Skip and go on",
         onSubmit: async () => {
           await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/skip-test`, { method: "POST", body: {} });

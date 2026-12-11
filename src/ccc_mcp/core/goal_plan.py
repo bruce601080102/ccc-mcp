@@ -47,7 +47,7 @@ VERIFY_KINDS = ("host_test", "host_command", "reviewer_check", "manual")
 # no limit: a goal is not stopped half way because a number nobody asked for ran out. A plan that states a
 # number keeps it. Tries per phase stay limited: they bound a repair loop on one stage.
 NO_LIMIT = 0
-DEFAULT_BUDGET = {"max_attempts_per_phase": 3, "max_agent_dispatches": NO_LIMIT,
+DEFAULT_BUDGET = {"max_attempts_per_phase": 5, "max_agent_dispatches": NO_LIMIT,
                   "max_wall_clock_minutes": NO_LIMIT}
 BUDGET_CAPS = {"max_attempts_per_phase": 5, "max_agent_dispatches": 100,
                "max_wall_clock_minutes": 240}

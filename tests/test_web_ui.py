@@ -1040,6 +1040,49 @@ def test_the_role_and_workflow_routes_refuse_bad_input_and_anonymous_callers(tmp
 # --- Skills and local MCP servers (restored) ----------------------------------------------
 
 
+def test_copilot_skills_and_prompt_files_are_found_and_copied_to_the_other_tools(tmp_path, client, monkeypatch):
+    from ccc_mcp.adapters import skills as skill_registry
+
+    home = tmp_path / "person"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    copilot = home / ".copilot" / "skills" / "review"
+    copilot.mkdir(parents=True)
+    (copilot / "SKILL.md").write_text("---\nname: review\ndescription: Review code\n---\nRead every change.\n",
+                                      encoding="utf-8")
+    prompts = tmp_path / "vscode-prompts"
+    prompts.mkdir()
+    (prompts / "release-notes.prompt.md").write_text(
+        "---\nagent: agent\nmodel: GPT-5\ndescription: 'Write release notes: short'\n---\n"
+        "Write notes for version ${input:version:1.2.3} from ${selection}.\n", encoding="utf-8")
+    monkeypatch.setattr(skill_registry, "_copilot_prompt_roots", lambda: [prompts])
+
+    found = {item["id"]: item for item in client.get("/api/skills/discover").json()}
+    assert (found["review"]["provider"], found["review"]["in_tools"]) == ("GitHub Copilot", ["copilot"])
+    prompt = found["release-notes"]
+    assert (prompt["format"], prompt["description"], prompt["text_only"]) == ("copilot-prompt", "Write release notes: short", True)
+
+    copied = client.post("/api/skills/copy", json={"id": "review", "path": found["review"]["path"], "tool": "claude-code"})
+    assert copied.json()["copied"] is True
+    assert (home / ".claude" / "skills" / "review" / "SKILL.md").read_bytes() == (copilot / "SKILL.md").read_bytes()
+    assert client.post("/api/skills/copy", json={"id": "review", "path": found["review"]["path"],
+                                                "tool": "claude-code"}).json()["copied"] is False
+
+    assert client.post("/api/skills/copy", json={"id": "release-notes", "path": prompt["path"], "tool": "codex"}).status_code == 200
+    text = (home / ".agents" / "skills" / "release-notes" / "SKILL.md").read_text(encoding="utf-8")
+    meta, body = skill_registry._parse_skill_md(text)
+    assert (meta["name"], meta["description"]) == ("release-notes", "Write release notes: short")
+    assert "model" not in meta and "ask the person for: version" in body and "${selection}" in body
+    assert client.get("/api/skills/discover").json()[-1]["in_tools"] == ["codex"]
+
+    (home / ".agents" / "skills" / "release-notes" / "SKILL.md").write_text("---\nname: release-notes\n---\nOther.\n")
+    refused = client.post("/api/skills/copy", json={"id": "release-notes", "path": prompt["path"], "tool": "codex"})
+    assert refused.status_code == 400 and "already has a different skill" in refused.json()["error"]
+    shared = client.post("/api/skills/share", json={"id": "release-notes", "path": prompt["path"], "shared": True})
+    assert shared.status_code == 200, shared.text
+    assert any(skill["id"] == "release-notes" for skill in client.get("/api/skills").json())
+
+
 def test_global_skill_install_and_remove_affects_every_project(tmp_path, client, monkeypatch):
     from ccc_mcp.adapters import skills as skill_registry
 

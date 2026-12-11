@@ -2,7 +2,7 @@
 
 The suite used to depend on the machine it was written on: a Chinese browser, codex and claude installed, the
 developer's own skills, Git settings and Python. It passed here and failed on release day. Now every run gets an
-empty user folder with CI's Git settings, no codex or claude, UTC, no asking PyPI for a newer ccc-mcp, and none of the developer's ccc-mcp settings.
+empty user folder with CI's Git settings, no codex or claude, UTC, no asking PyPI or local model servers, and none of the developer's ccc-mcp settings.
 A test that needs a tool brings its own stand-in. (The browser's language is set in browser_driver.)
 
 Not covered: what differs between operating systems, and Python versions. Only CI itself shows those: run the
@@ -79,6 +79,7 @@ def apply():
             del os.environ[name]
     os.environ["TZ"] = "UTC"
     os.environ["CCC_MCP_UPDATE_CHECK"] = "0"           # the console does not ask PyPI for a newer version
+    os.environ["CCC_MCP_LOCAL_MODELS"] = "0"           # nor Ollama or LM Studio for the models they have
     if hasattr(time, "tzset"):
         time.tzset()
     if sys.platform != "win32":      # a Windows runner has no such tools, and making links there needs rights

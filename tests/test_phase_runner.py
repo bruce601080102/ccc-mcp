@@ -109,6 +109,87 @@ def test_three_failed_attempts_stop_and_ask_and_nothing_more_runs_until_a_person
     assert again["budget"]["attempts"]["max"] == 6
 
 
+def test_a_redo_refused_for_used_up_tries_loses_nothing_and_a_lost_one_is_sent_again(env, tmp_path):
+    from ccc_mcp.core.phase_runner import BudgetExhausted
+
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail-a", "fail-b", "fail-c", "pass"]))
+    done = drive(env, start(env, goal)["id"])
+    assert done["reason"] == "ATTEMPTS_EXHAUSTED", done
+    task_id = done["task_id"]
+    problem = "SELECT status FROM flow_escalations WHERE task_id=? ORDER BY created DESC LIMIT 1"
+    assert env.store.one(problem, (task_id,))["status"] == "OPEN"
+    # Redo from the developer with no tries left: refused before anything is changed.
+    with pytest.raises(BudgetExhausted):
+        env.restart_from_step("demo", task_id, 2, "Try again")
+    assert env.store.one(problem, (task_id,))["status"] == "OPEN"
+
+    # Older builds marked the problem handled and reset the task first, then lost the step: nothing queued, nothing
+    # ran since (the restart is dated after every run so far).
+    env.store.execute(
+        "UPDATE flow_escalations SET status='RESOLVED',decision='retry',decided=?,"
+        "decision_note='The user restarted the task from step 3 (RD)' WHERE task_id=? AND status='OPEN'",
+        (env.store.one("SELECT MAX(created) AS t FROM agent_executions WHERE task_id=?", (task_id,))["t"] + "Z",
+         task_id))
+    env.store.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE id=?", (task_id,))
+    env.store.execute("INSERT INTO goal_events(project_id,goal_id,kind,actor,detail,created) VALUES(?,?,?,?,?,?)",
+                      ("demo", goal["id"], "phase_dispatch_refused", "system",
+                       json.dumps({"run_id": done["id"], "code": "ATTEMPTS_EXHAUSTED"}), "2999-01-01T00:00:00+00:00"))
+    n = len(builders(env, task_id))
+    env.resume_phase_run("demo", done["id"], "Use the other approach", spawn=False)
+    again = drive(env, done["id"])
+    assert len(builders(env, task_id)) > n, again
+    assert env.store.one("SELECT 1 FROM goal_events WHERE kind='phase_restart_recovered'")
+    sent = env.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='RD' "
+                         "ORDER BY created DESC LIMIT 1", (task_id,))["instruction"]
+    assert "Use the other approach" in sent
+    assert again["status"] == "PASSED", again
+
+
+def test_tests_stopped_at_the_time_limit_run_again_and_send_no_developer(env, tmp_path, monkeypatch):
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner.test_time_limit", lambda bridge, project_id: 1)
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["hang", "pass"]))
+    done = drive(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED", done
+    assert len(builders(env, done["task_id"])) == 1                 # nobody was sent to "fix" a slow test
+    assert not done["repairs"] and done["budget"]["attempts"]["used"] == 1
+
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["hang", "hang", "pass"]))
+    stuck = drive(env, start(env, goal, phase="P1")["id"])
+    assert stuck["status"] == "NEEDS_HUMAN" and stuck["reason"] == "HOST_TEST_TIMEOUT", stuck
+    assert len(builders(env, stuck["task_id"])) == 1 and not stuck["repairs"]
+
+
+def test_a_developer_stopped_by_the_time_limit_carries_on_by_itself_with_more_time(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+    from ccc_mcp.infra.errors import AgentTimeout
+
+    real_run, limits = FakeAgentAdapter.run, []
+
+    def run(self, package, instruction, cwd, timeout, cancelled):
+        if "RD" in package.get("role", "") and package.get("report_schema", "agent_report") == "agent_report":
+            limits.append(timeout)
+            if len(limits) <= stops:
+                raise AgentTimeout("Agent execution timed out")
+        return real_run(self, package, instruction, cwd, timeout, cancelled)
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", run)
+    stops = 1
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    done = drive(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED", done
+    assert limits == [1800, 3600]                       # sent on once, with an hour, on the same try
+    assert done["budget"]["attempts"]["used"] == 1
+    note = env.store.one("SELECT action,content FROM task_interventions WHERE task_id=? AND content LIKE '%time limit%'",
+                         (done["task_id"],))
+    assert note["action"] == "system_note"              # ccc-mcp's words, never shown as the person's
+
+    stops, limits[:] = 2, []
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    stuck = drive(env, start(env, goal, phase="P1")["id"])
+    assert stuck["status"] == "NEEDS_HUMAN" and stuck["reason"] == "PROVIDER_TIMEOUT", stuck
+    assert limits == [1800, 3600]
+
+
 def test_the_attempt_limit_holds_in_the_dispatch_gate_not_only_in_the_runner(env, tmp_path):
     from ccc_mcp.core.phase_runner import BudgetExhausted
 
@@ -151,10 +232,13 @@ def test_a_failure_that_comes_back_unchanged_is_not_retried_blindly(env, tmp_pat
     goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "fail", "pass"]))
     done = drive(env, start(env, goal)["id"])
 
-    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "NO_PROGRESS", done
-    assert done["detail"]["attempt"] == 2 and done["detail"]["changed_files"] == []
-    assert len(builders(env, done["task_id"])) == 2          # the third was not spent
-    assert done["budget"]["attempts"]["left"] == 1          # what is left is still there
+    # It no longer stops the stage: the next try is told the last repair changed nothing, and uses a try.
+    assert done["status"] == "PASSED", done
+    assert len(builders(env, done["task_id"])) == 3
+    repairs = [r["message"] for r in rows(env, "SELECT message FROM goal_phase_repairs ORDER BY seq")]
+    told = [message for message in repairs if "did not change the result" in (message or "")]
+    pm = rows(env, "SELECT input_summary FROM goal_phase_repairs ORDER BY seq")[-1]["input_summary"]
+    assert told or '"repeated": true' in (pm or ""), (repairs, pm)
 
 
 def test_a_failure_that_changes_is_progress_even_when_it_still_fails(env, tmp_path):
@@ -212,9 +296,8 @@ def test_a_review_that_does_not_pass_is_never_a_pass(env, tmp_path):
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
     done = drive(env, start(env, goal, fake_scenario="REVIEW:revision")["id"])
 
-    # the host test passes every time and the reviewer never does; the same objection coming back
-    # with nothing changed stops the loop for a person instead of spending the last attempt
-    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "NO_PROGRESS", done
+    # the host test passes every time and the reviewer never does: the tries run out and a person is asked
+    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "ATTEMPTS_EXHAUSTED", done
     assert done["status"] != "PASSED" and done["host_test"]["passed"] is True
     assert all(g["verdict"] != "PASS" for g in done["gates"])
     assert env.task("demo", done["task_id"])["state"] != "COMPLETED"
@@ -586,24 +669,12 @@ def test_cancel_ends_the_run_and_the_task_and_cannot_be_undone(env, tmp_path):
     assert again["id"] == run["id"] and again["already_started"] is True
 
 
-def test_manual_criteria_end_awaiting_a_persons_acceptance_not_passed(env, tmp_path):
+def test_a_criterion_only_a_person_can_judge_does_not_hold_the_stage(env, tmp_path):
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]), manual_in=1)
     done = drive(env, start(env, goal)["id"])
-    assert done["status"] == "AWAITING_ACCEPTANCE" and done["reason"] == "MANUAL_CRITERIA", done
-    assert done["detail"]["criteria"] == ["M1"]
-    info = env.accept_phase_description("demo", done["id"])
-    assert info["challenge"] == "ACCEPT GOAL-0001 P1" and "M1" in info["description"]
-    with pytest.raises(PermissionDenied, match="does not match"):
-        env.accept_phase_web("demo", done["id"], "yes")
-    assert env.get_phase_run("demo", done["id"])["status"] == "AWAITING_ACCEPTANCE"
-
-    passed = env.accept_phase_web("demo", done["id"], info["challenge"])
-    assert passed["status"] == "PASSED"
-    accepted = [e for e in passed["events"] if e["kind"] == "phase_run_passed"][-1]
-    assert accepted["detail"]["detail"]["accepted_criteria"] == ["M1"]
-    assert accepted["actor"] == local_identity()
-    with pytest.raises(BridgeError, match="not waiting"):
-        env.accept_phase_web("demo", done["id"], info["challenge"])
+    # It is asked once, at the end of the goal, with everything else left for the person.
+    assert done["status"] == "PASSED" and done["detail"]["person_later"] == ["M1"], done
+    assert "M1" not in done["detail"]["criteria"]
 
 
 def test_a_command_in_the_plan_that_is_not_the_projects_test_command_is_never_run(env, tmp_path):
@@ -622,7 +693,7 @@ def test_a_command_in_the_plan_that_is_not_the_projects_test_command_is_never_ru
     run = env.start_phase_run("demo", goal["id"], "P1")
     assert {c["id"]: c["coverage"] for c in run["criteria"]} == {"C1": "host_test", "X1": "needs_person"}
     done = drive(env, run["id"])
-    assert done["status"] == "AWAITING_ACCEPTANCE" and done["detail"]["criteria"] == ["X1"]
+    assert done["status"] == "PASSED" and done["detail"]["person_later"] == ["X1"], done   # left for the person
     assert done["host_test"]["command"][-1].endswith("gate_test.py")       # only the operator's command ran
     assert not __import__("pathlib").Path("/tmp/pwned").exists()
 
@@ -886,18 +957,6 @@ def test_a_runner_killed_during_the_host_test_is_recovered_without_replaying_the
                 psutil.Process(json.loads(row["child"])["pid"]).kill()
             except (psutil.Error, KeyError, ValueError):
                 pass
-
-
-def test_a_person_can_send_a_stalled_failure_back_to_the_pm_after_no_progress(env, tmp_path):
-    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "fail", "pass"]))
-    stopped = drive(env, start(env, goal)["id"])
-    assert stopped["reason"] == "NO_PROGRESS"
-    env.resume_phase_run("demo", stopped["id"], note="look at the second assertion", spawn=False)
-    after = drive(env, stopped["id"])
-    assert after["status"] == "PASSED", after
-    assert [a["status"] for a in after["attempts"]] == ["FAILED", "FAILED", "PASSED"]
-    assert after["budget"]["attempts"]["used"] == 3
-    assert after["repairs"][-1]["spec"] is not None
 
 
 def test_only_a_persons_resume_gives_more_tries_and_the_plans_budget_is_not_rewritten(env, tmp_path):

@@ -172,3 +172,41 @@ def test_warming_at_start_and_a_page_asking_meanwhile_ask_each_cli_once(monkeypa
 
     assert answers and answers[0]["codex"]["source"] == "cli"
     assert len(calls) == 2
+
+
+def test_models_on_this_computer_are_offered_under_codex_and_run_through_their_server(monkeypatch):
+    import http.server
+
+    from ccc_mcp.adapters.agents.codex import codex_model_flags
+
+    answers = {"/api/tags": {"models": [{"name": "gemma4:31b"}, {"name": "bad name"}]},
+               "/v1/models": {"data": [{"id": "qwen3-coder"}]}}
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(answers[self.path]).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        monkeypatch.setattr(model_catalog, "LOCAL_SERVERS", {
+            "ollama": ("Ollama", base + "/api/tags", "models", "name"),
+            "lmstudio": ("LM Studio", base + "/v1/models", "data", "id"),
+        })
+        assert model_catalog.local_models() == []                     # the tests never ask the real servers
+        monkeypatch.delenv("CCC_MCP_LOCAL_MODELS")
+        found = model_catalog.local_models()
+    finally:
+        server.shutdown()
+    assert [(item["id"], item["local"], item["efforts"]) for item in found] == [
+        ("ollama:gemma4:31b", True, []), ("lmstudio:qwen3-coder", True, [])]
+    assert codex_model_flags("ollama:gemma4:31b", "high") == ["-c", 'model_provider="ollama"', "--model", "gemma4:31b"]
+    assert codex_model_flags("gpt-5.5", "high") == ["--model", "gpt-5.5", "-c", "model_reasoning_effort=high"]
+    assert codex_model_flags("", "") == []

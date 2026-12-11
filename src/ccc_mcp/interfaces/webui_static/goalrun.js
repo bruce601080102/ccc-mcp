@@ -121,7 +121,9 @@ window.cccGoalRun = function (ctx) {
         const took = Number.isInteger(last) ? " " + esc(UI.translate("The last test run took {time}.")
           .replace("{time}", last >= 60 ? UI.translate("{m} min {s} s").replace("{m}", Math.floor(last / 60)).replace("{s}", last % 60)
             : UI.translate("{s} s").replace("{s}", last))) : "";
-        return T("The project test is running.") + took + " " + T("The next role starts once the tests pass.");
+        const limit = phase.host_test_limit_seconds;
+        const cap = Number.isInteger(limit) ? " " + esc(UI.translate("It is stopped after {n} minutes.").replace("{n}", Math.round(limit / 60))) : "";
+        return T("The project test is running.") + took + cap + " " + T("The next role starts once the tests pass.");
       }
       if (current && current.working) {
         const state = current.working.status === "QUEUED" ? "is queued for phase" : "is working on phase";

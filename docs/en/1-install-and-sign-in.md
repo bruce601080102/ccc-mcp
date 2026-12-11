@@ -60,6 +60,8 @@ ccc-mcp setup all
 
 The default role assignment for this route uses Codex for SA and REVIEW, and Claude Code for SD/RD. You can later assign all roles to one of them, or switch back to ChatGPT interactively; see [configuration](5-configuration.md).
 
+Models on your own computer: when [Ollama](https://ollama.com) or LM Studio is running, its models appear in every Codex model list as `<name> · Ollama` (stored as `ollama:<name>` or `lmstudio:<name>`). Codex then runs them through that server instead of OpenAI. They are slower than online models, and Codex needs a context length of at least 32k, which you set in Ollama's or LM Studio's settings.
+
 Prefer a browser? The Settings page in `ccc-mcp ui` can install, sign in to, and uninstall Codex
 and Claude Code too — no terminal needed. The sign-in flow's own output streams into the page,
 and any link it prints is a clickable link: open it in a browser on another device when the

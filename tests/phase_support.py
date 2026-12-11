@@ -95,8 +95,10 @@ def make_ready_goal(bridge, command, *, phases=2, manual_in=None, title="Slug to
     bridge.configure_workflow("demo", "standard")
     bridge.configure_test_command("demo", command)
     goal = bridge.create_goal("demo", REQUIREMENT, title=title)
-    bridge.import_goal_plan(
-        "demo", goal["id"], plan or plan_dict(command, phases, manual_in, budget), 0)
+    plan = plan or plan_dict(command, phases, manual_in, budget)
+    # The stories here count three tries; the product's default (five) is checked on its own.
+    plan.setdefault("budget", {"max_attempts_per_phase": 3})
+    bridge.import_goal_plan("demo", goal["id"], plan, 0)
     current = bridge.get_goal("demo", goal["id"])
     bridge.approve_goal_local("demo", goal["id"], current["plan"]["version"], current["plan"]["sha256"])
     return bridge.get_goal("demo", goal["id"])

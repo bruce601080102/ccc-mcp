@@ -427,6 +427,9 @@ def direct_instruction(failure, *, criteria, test_command, attempt_number, attem
         "",
         f"What did not pass: {failure.get('kind', 'a check')}",
     ]
+    if failure.get("repeated"):
+        lines += ["", "The last repair did not change the result: the same check failed the same way with the same "
+                      "changes. Do not repeat it. Find the real cause and take a different approach."]
     claims = [item for item in review.get("blocking") or [] if item.get("claim")]
     if claims:
         lines += ["", f"The reviewer ({review.get('role')}) asked for these changes; settle every one:"]

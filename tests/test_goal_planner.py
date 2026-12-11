@@ -236,7 +236,7 @@ def test_the_plan_declares_the_budget_and_the_plan_itself_never_enables_it(goals
     goal = plan(goals, goals.create_goal("demo", REQUIREMENT)["id"])
     budget = goal["plan"]["plan"]["budget"]
     assert (budget["max_attempts_per_phase"], budget["max_agent_dispatches"],
-            budget["max_wall_clock_minutes"], budget["enforced"]) == (3, 0, 0, False)     # 0 is "no limit"
+            budget["max_wall_clock_minutes"], budget["enforced"]) == (5, 0, 0, False)     # 0 is "no limit"
     # Stage B enforces the declared budget when a phase runs (core/phase_runner.py); the plan's own
     # `enforced` flag stays False and cannot be set by a plan. An unapproved goal cannot run.
     assert goal["budget_enforced"] is True and goal["execution"]["available"] is False

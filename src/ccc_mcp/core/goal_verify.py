@@ -351,6 +351,15 @@ class GoalVerifyMixin:
         for item in goal_run_plan["final_acceptance"]:
             criteria.append({"id": item["id"], "statement": item["statement"],
                              "kind": item["verify"]["kind"], "coverage": coverage(item, command)})
+        # what the stages left for a person to judge: asked here, once, instead of stopping each stage
+        for phase in self.store.all(
+                "SELECT phase_id, criteria, detail FROM goal_phase_runs WHERE goal_run_id=? AND status='PASSED' "
+                "ORDER BY created", (run["id"],)):
+            later = set((_json(phase["detail"], {}) or {}).get("person_later") or [])
+            for item in _json(phase["criteria"], []):
+                if item["id"] in later:
+                    criteria.append({"id": f"{phase['phase_id']}:{item['id']}", "statement": item["statement"],
+                                     "kind": "manual", "coverage": "needs_person"})
         return {
             "tree": {"head": now_tree["head"], "digest": now_tree["digest"], "before": before,
                      "changed_since_last_phase": drift},

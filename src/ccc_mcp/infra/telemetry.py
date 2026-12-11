@@ -16,6 +16,10 @@ PROCESS_OBSERVER = ContextVar("ccc_mcp_process_observer", default=None)
 # File descriptors run_process lets its child inherit (POSIX). A Host Test passes its lease here, so
 # the lease stays held for as long as the test process lives, even if the runner is killed.
 INHERITED_FDS = ContextVar("ccc_mcp_inherited_fds", default=())
+# Called by run_process every few seconds with the text its child printed since the last call (POSIX only:
+# the output files are shared with the child, so they are read without moving its position). A Host Test
+# uses it to show how far the tests are while they run.
+LIVE_OUTPUT = ContextVar("ccc_mcp_live_output", default=None)
 
 # Version of the normalised view built by canonical_usage(). Legacy `tokens` fields are
 # never rewritten; the normalised view is an additional, versioned reading of them.

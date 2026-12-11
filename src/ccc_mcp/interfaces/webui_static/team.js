@@ -101,6 +101,7 @@ window.cccTeam = function (ctx) {
     const info = providerInfo(provider);
     if (!info) return accepted;
     const found = (info.models || []).find((m) => m.id === model);
+    if (found && found.local) return [];          // a model on this computer is given no thinking level
     const listed = found && found.efforts.length ? found.efforts : info.efforts;
     return listed.filter((e) => accepted.includes(e));
   }
@@ -149,9 +150,12 @@ window.cccTeam = function (ctx) {
     const custom = Boolean(value) && !known;
     const option = (m) => `<option value="${esc(m.id)}"${m.id === value ? " selected" : ""}${m.description ? ` title="${esc(m.description)}"` : ""} data-no-i18n>${esc(m.label === m.id ? m.id : `${m.label} (${m.id})`)}</option>`;
     const note = info.source === "cli" ? "Read from the installed CLI." : "The CLI could not be read, so this is a built-in list.";
+    // A model on this computer works only when its server gives it room for Codex's long instructions.
+    const localNote = models.some((m) => m.local)
+      ? ` ${T("Models marked Ollama or LM Studio run on this computer. They are slower than online models, and Codex needs a context length of at least 32k: set it in Ollama's or LM Studio's settings.")}` : "";
     return `<select data-field="model"><option value="" data-no-i18n>${defaultLabel(defaultModel(provider))}</option>${models.map(option).join("")}<option value="${CUSTOM}"${custom ? " selected" : ""}>${T("Other (type a name)")}</option></select>`
       + `<input type="text" data-field="model_custom" value="${custom ? esc(value) : ""}" placeholder="${esc(UI.translate("Model name"))}" ${custom ? "" : "hidden"} />`
-      + `<small class="team-model-note">${T(note)}</small>`;
+      + `<small class="team-model-note">${T(note)}${localNote}</small>`;
   }
 
   // The model a field group currently holds ("" for the provider default).

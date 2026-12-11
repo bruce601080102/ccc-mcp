@@ -27,9 +27,9 @@ window.cccSkills = function (ctx) {
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     // what is on this computer, by folder name: the cards ask whether a skill is only writing, and whether shared
-    builtin.local = Object.fromEntries(discovered.filter((item) => item.usable).map((item) => [baseName(item.path), item]));
+    builtin.local = Object.fromEntries(discovered.filter((item) => item.usable).map((item) => [skillKey(item), item]));
     // who may have which skill run: read before the cards are drawn, so a ticked switch shows as ticked
-    builtin.access = Object.fromEntries(discovered.filter((item) => item.chatgpt).map((item) => [baseName(item.path), item.chatgpt]));
+    builtin.access = Object.fromEntries(discovered.filter((item) => item.chatgpt).map((item) => [skillKey(item), item.chatgpt]));
     const wanted = chosenProject || rememberedProject();
     const projectId = (projects.find((p) => p.id === wanted) || projects[0] || {}).id || "";
     chosenProject = projectId;
@@ -132,6 +132,7 @@ window.cccSkills = function (ctx) {
     bindSearch(builtin);
     bindChatgpt(render);
     bindShare(render);
+    bindCopy(discovered, render);
     bindMcpSearch(projectId, mcp.installed || {});
     const picked = document.getElementById("skills-project");
     if (picked) picked.onchange = () => { chosenProject = picked.value; render(); };
@@ -182,6 +183,34 @@ window.cccSkills = function (ctx) {
   // "ChatGPT may have this run by the AI on this computer": one switch per skill, with the tool that runs it.
   // the folder's name; Windows writes paths with backslashes
   const baseName = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  // a skill's name on this page: its folder, or the name a GitHub Copilot prompt file becomes
+  const skillKey = (item) => item.key || baseName(item.path);
+  const TOOL_NAMES = { "claude-code": "Claude Code", codex: "Codex", copilot: "GitHub Copilot" };
+
+  // Copy a skill found for one AI tool to the others; a Copilot prompt file is converted to a SKILL.md on the way.
+  function copyButtons(item) {
+    if (!item) return "";
+    const missing = Object.keys(TOOL_NAMES).filter((tool) => !(item.in_tools || []).includes(tool));
+    const note = item.format === "copilot-prompt"
+      ? `<p class="muted skill-why">${T("This is a GitHub Copilot prompt file. Copying it turns it into a skill the other tools can read; the questions VS Code would ask become questions the AI asks you.")}</p>` : "";
+    if (!missing.length) return note;
+    return `${note}<p class="skill-copy"><span class="muted">${T("Also use it in:")}</span> ${missing.map((tool) => `<button type="button" class="btn small" data-copy-skill="${item.index}" data-copy-tool="${tool}"><span data-no-i18n>${esc(TOOL_NAMES[tool])}</span></button>`).join(" ")}</p>`;
+  }
+
+  function bindCopy(discovered, render) {
+    document.querySelectorAll("[data-copy-skill]").forEach((button) => {
+      button.onclick = async () => {
+        const skill = discovered[Number(button.dataset.copySkill)];
+        const tool = button.dataset.copyTool;
+        button.disabled = true;
+        try {
+          await api("/skills/copy", { method: "POST", body: { id: skill.id, path: skill.path, tool } });
+          toast(UI.translate("Copied. {tool} can use it the next time it starts.").replace("{tool}", TOOL_NAMES[tool]));
+        } catch (err) { toast(err.message, true); }
+        await render();
+      };
+    });
+  }
   function chatgptSwitch(name, access) {
     return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-chatgpt-skill="${esc(name)}" ${access ? "checked" : ""} />
       <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;
@@ -329,7 +358,7 @@ window.cccSkills = function (ctx) {
     const row = (name) => rows.get(name) || rows.set(name, { name, found: [] }).get(name);
     (builtin.skills || []).forEach((skill) => { row(skill.id).listed = skill; });
     discovered.forEach((item, index) => {
-      if (item.usable) row(baseName(item.path)).found.push({ ...item, index });
+      if (item.usable) row(skillKey(item)).found.push({ ...item, index });
     });
     const claimed = new Set([...rows.values()].flatMap((r) => r.found.map((item) => item.id)).concat([...rows.keys()]));
     stored.filter((skill) => !claimed.has(skill.id)).forEach((skill) => { row(skill.id).stored = skill; });
@@ -366,14 +395,17 @@ window.cccSkills = function (ctx) {
       ? `<p><button type="button" class="btn small" data-give-roles="${item.index}">${T("Let AI roles read its guide")}</button></p>` : "";
     const unshare = stored && (!item || !item.text_only)
       ? `<p><button type="button" class="btn small danger" data-remove-skill="${esc(stored.id)}">${T(item ? "Stop AI roles reading it" : "Remove")}</button></p>` : "";
-    const run = item || (listed && where.length) ? chatgptSwitch(r.name, access) : "";
+    // a Copilot prompt file is no installed skill yet: it can be run once it is copied to Claude Code or Codex
+    const runnable = found.some((each) => each.format !== "copilot-prompt");
+    const run = (item && runnable) || (listed && where.length) ? chatgptSwitch(r.name, access) : "";
+    const copy = listed ? "" : copyButtons(found.find((each) => each.format === "skill") || item);
     const busy = job.skill === r.name && job.state !== "idle";
     const key = r.name;
     return `<details class="skill-row${listed?.from_market ? " is-market" : ""}" data-more="${esc(key)}"${listed ? ` data-builtin="${esc(listed.id)}"` : ""}${opened.has(key) || busy ? " open" : ""}>
         <summary><span class="skill-row-main"><strong data-no-i18n>${esc(listed?.name || r.name)}</strong><span class="skill-row-summary" data-no-i18n>${esc(summary)}</span></span><span class="skill-row-chips">${chips}</span></summary>
         <div class="skill-more">
           ${summary ? `<p class="muted" data-no-i18n>${esc(summary)}</p>` : ""}
-          ${share}${guide}${run}${unshare}
+          ${share}${copy}${guide}${run}${unshare}
           ${listed ? builtinDetail(builtin, listed, job) : item ? `<p class="muted mono" data-no-i18n>${found.map((each) => esc(each.path)).join("<br>")}</p>` : ""}
         </div>
       </details>`;

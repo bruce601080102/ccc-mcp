@@ -93,6 +93,8 @@ What it looks like in practice: a real ChatGPT conversation using an installed M
 
 The **Skills & MCP** page has a short list of skills ccc-mcp can install for you into Claude Code (`~/.claude/skills/`) and Codex (`~/.agents/skills/`), the places `npx skills add <repo> --skill <name> -a claude-code|codex -g -y` uses. The first one is [ppt-master](https://github.com/hugohe3/ppt-master), which makes editable PowerPoint decks.
 
+The page also finds GitHub Copilot skills (`~/.copilot/skills/`) and the Copilot prompt files VS Code keeps for you (`*.prompt.md` in VS Code's `User/prompts` folder). Open one and press **Claude Code**, **Codex** or **GitHub Copilot** under *Also use it in* to copy it there. A prompt file is turned into a SKILL.md on the way: Copilot's own settings (agent, model, tools) are left out, and the `${input:…}` values VS Code would ask for become questions the AI asks you. A different skill of the same name already in that tool is never overwritten.
+
 - With Node 22.20 or later, that `npx skills` command is what runs, with its usage reporting turned off. With an older Node, ccc-mcp fetches only the skill's folder from GitHub with git and copies it into the same places; `npx skills update` does not know about a copy made this way.
 - A skill that needs Python packages gets its own environment in `skill-env/` under the ccc-mcp home. Your own Python is not changed. ccc-mcp adds a note to the installed `SKILL.md` saying which Python to run its scripts with.
 - Installing downloads third-party software and runs it, so it asks first and shows what will happen. Only you can do it, from the console; no AI tool can. Only listed skills can be installed.

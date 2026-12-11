@@ -69,8 +69,8 @@ from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
 from .goal_repair import failure_signature, protected_changes, settings_changes
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
 from .host_test_run import stop_process
-from .phase_runner import AUTO_CONTINUE_MAX, BudgetExhausted, asks_the_person, phase_requirement
 from .phase_runner import REASONS as PHASE_REASONS
+from .phase_runner import BudgetExhausted, asks_the_person, phase_requirement
 from .tasks import REDO_NOW_ERROR
 
 ACTIVE = ("RUNNING", "VERIFYING")
@@ -153,17 +153,6 @@ def plan_budget(plan):
     """The budget a plan declares, capped. Frozen into the goal run when it starts."""
     budget = {key: plan.get("budget", {}).get(key, DEFAULT_BUDGET[key]) for key in DEFAULT_BUDGET}
     return {key: min(int(budget[key]), BUDGET_CAPS[key]) for key in DEFAULT_BUDGET}
-
-
-# What the card about changed tests says, in the project's language.
-_TEST_CHANGE_WORDS = {
-    "zh-TW": {"lead": "測試失敗後有變動，請確認沒有被放寬。", "changed": "改了：", "removed": "移除：",
-              "added": "新增：", "join": "；"},
-    "ch": {"lead": "测试失败后有变动，请确认没有被放宽。", "changed": "改了：", "removed": "移除：",
-           "added": "新增：", "join": "；"},
-    "en": {"lead": "Tests changed after they failed; check none was weakened. ", "changed": "Changed: ",
-           "removed": "Removed: ", "added": "Added: ", "join": "; "},
-}
 
 
 # What a stage changed that used to stop it. Now it carries on and the owner is only told.
@@ -1059,7 +1048,9 @@ class GoalRunHub(GoalVerifyMixin):
         stopped = self._set_goal_status(
             run["id"], "WAITING_USER", expect=ACTIVE, reason=code,
             detail={"message": reason_text(code), **base}, resume_to="RUNNING")
-        if stopped and base.get("unfinished") and base.get("auto", 0) >= AUTO_CONTINUE_MAX:
+        # It was sent on by itself and still did not finish (the rounds ran out, or its files stopped changing):
+        # smaller stages are asked for, instead of the person being asked what to do.
+        if stopped and base.get("unfinished") and base.get("auto", 0) >= 1:
             self._split_unfinished(self._goal_run(run["id"]), row)
         return {"status": "WAITING_USER", "acted": code.lower()}
 
@@ -1189,20 +1180,6 @@ class GoalRunHub(GoalVerifyMixin):
                 "said": said.get("said", ""), "next_action": said.get("next_action", ""),
                 "risks": [item for item in said.get("risks", []) if not is_environment(str(item))]}
 
-    def _changed_tests_card(self, run):
-        """One short text for a stage whose tests changed after they failed, or None."""
-        row = self.store.one(
-            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_tests_changed' "
-            "AND json_extract(detail,'$.run_id')=?", (run["project_id"], run["goal_id"], run["id"]))
-        if not row:
-            return None
-        language = self.get_project_settings(run["project_id"])["language"]
-        words = _TEST_CHANGE_WORDS.get(language, _TEST_CHANGE_WORDS["en"])
-        files = (_json(row["detail"], {}) or {}).get("files") or []
-        parts = [words[kind] + ", ".join(names) for kind in ("changed", "removed", "added")
-                 if (names := [item["path"] for item in files if item["change"] == kind])]
-        return words["lead"] + words["join"].join(parts)
-
     def _file_notes(self, run):
         """Lines telling the owner about files the stage's last developer step changed."""
         builders = self._builder_rows(run)
@@ -1243,9 +1220,9 @@ class GoalRunHub(GoalVerifyMixin):
             latest = {}
             for gate in self.flow_gate_history(run["project_id"], run["task_id"]):
                 latest[gate["role_ref"] or gate["role"]] = gate
-            changed = self._changed_tests_card(run)
-            if changed:
-                add(run["phase_id"], "test_change", changed, "major", False, "passed")
+            # Tests changed after they failed are checked by the stage's reviewer, who raises a finding only when one
+            # was made easier. They are no longer a card of their own: sent on, that card made a developer redo
+            # tests and the host run them all again, round after round.
             for line in self._file_notes(run):
                 add(run["phase_id"], "files", line, "minor", True, "passed", kind="note")
             passed_over = {item["role"] for item in self.let_through(run)}

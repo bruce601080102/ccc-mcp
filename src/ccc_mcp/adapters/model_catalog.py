@@ -14,11 +14,13 @@ core/configuration.py; this module only offers choices.
 """
 
 import json
+import os
 import re
 import subprocess
 import threading
 import time
 import tomllib
+import urllib.request
 from pathlib import Path
 
 from ..infra.errors import BridgeError
@@ -177,6 +179,42 @@ def own_defaults(provider):
             "effort": found["effort"] if found["effort"] in FALLBACK[provider]["efforts"] else ""}
 
 
+# Models running on this computer, which Codex runs with `--oss --local-provider <server>`. Each is offered under
+# Codex as "<server>:<model>" (core/configuration.py accepts that name; adapters/agents/codex.py splits it again).
+LOCAL_SERVERS = {
+    "ollama": ("Ollama", "http://127.0.0.1:11434/api/tags", "models", "name"),
+    "lmstudio": ("LM Studio", "http://127.0.0.1:1234/v1/models", "data", "id"),
+}
+
+
+def local_model(model):
+    """(server, model name) for a model run on this computer, else None."""
+    server, _, name = str(model or "").partition(":")
+    return (server, name) if server in LOCAL_SERVERS and name else None
+
+
+def local_models(timeout=1.5):
+    """The models Ollama and LM Studio have on this computer, when they are running. Asked every time: it is quick,
+    and a model pulled a minute ago should be offered."""
+    if os.environ.get("CCC_MCP_LOCAL_MODELS") == "0":
+        return []
+    found = []
+    for server, (label, url, key, field) in LOCAL_SERVERS.items():
+        try:
+            # straight to this computer, never through a proxy set for the internet
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout) as response:
+                items = json.load(response).get(key) or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for item in items:
+            name = item.get(field) if isinstance(item, dict) else None
+            if isinstance(name, str) and name and len(name) < 140 and not any(char.isspace() for char in name):
+                found.append({"id": f"{server}:{name}", "label": f"{name} · {label}",
+                              "description": f"Runs on this computer through {label}", "efforts": [],
+                              "effort_notes": {}, "default_effort": "", "local": True})
+    return found
+
+
 def _ask(provider, not_before):
     """Ask the CLI and keep the answer, unless someone else got one at or after `not_before`."""
     with _asking[provider]:
@@ -238,4 +276,6 @@ def provider_models(refresh=False):
             continue
         # With nothing kept, an answer another caller is getting right now is good enough.
         result[provider] = _ask(provider, now if refresh else 0)
+    local = local_models()
+    result["codex"] = {**result["codex"], "models": [*result["codex"]["models"], *local]}
     return {name: {**found, "defaults": configured_defaults(name)} for name, found in result.items()}

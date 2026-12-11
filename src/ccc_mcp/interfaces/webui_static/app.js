@@ -1565,7 +1565,7 @@
       type === "task_paused" ? "Task paused" :
       type === "resume_requested" ? "Work resumed" :
       type === "cancel_requested" ? "Stop requested" :
-      type === "task_cancelled" ? "Task stopped" : "System update";
+      type === "task_cancelled" ? "Task stopped" : type === "system_note" ? "Sent on by ccc-mcp" : "System update";
     let summary = event.summary || "";
     if (type === "agent_started") summary = "Execution dispatched; waiting for the result.";
     const closedNote = closedByUserEvent ? (event.summary || "").replace(/^Closed by the user:?\s*/, "") : "";
@@ -1587,6 +1587,10 @@
             setupFailed(event.detail) ? "The test environment could not be set up, so no test was run." : "The host ran the test command and it failed.") :
         `${UI.translate("Host verification is not complete:")} ${event.detail?.reason || UI.translate("no test was run")}`;
     }
+    if (type === "system_note") summary = /time limit/.test(summary) ?
+      "ccc-mcp's time limit stopped this step before it finished. It was sent on by itself with more time, keeping what was already written." :
+      /^CONTINUE \(automatic/.test(summary) ? "The work was not finished yet, so ccc-mcp sent it on to keep going." :
+        "ccc-mcp sent this step on again from the current files.";
     if (type === "agent_failed" && !summary) summary = "This execution ended without a verified result.";
     // Known failure reasons are explained in plain words instead of the raw English error.
     if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable|MCP servers failed to initialize|model is not supported|junction path is forbidden/i.test(summary)) summary = UI.error(summary);

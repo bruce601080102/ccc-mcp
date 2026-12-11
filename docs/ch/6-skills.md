@@ -115,6 +115,8 @@ ccc-mcp --project <id> mcp remove codebase-memory          # 移除該專案自�
 
 **技能與 MCP** 頁有一份短清單，ccc-mcp 可以幫你把它們裝進 Claude Code（`~/.claude/skills/`）和 Codex（`~/.agents/skills/`），也就是 `npx skills add <repo> --skill <name> -a claude-code|codex -g -y` 使用的位置。第一個是 [ppt-master](https://github.com/hugohe3/ppt-master)，用來做可編輯的 PowerPoint 簡報。
 
+這一頁也會找出 GitHub Copilot 的技能（`~/.copilot/skills/`），以及 VS Code 幫你存的 Copilot 提示檔（VS Code `User/prompts` 資料夾裡的 `*.prompt.md`）。打開一個，在「也給這些工具用」下面按 **Claude Code**、**Codex** 或 **GitHub Copilot**，就會複製過去。提示檔會在複製時轉成 SKILL.md：Copilot 專用的設定（agent、model、tools）會拿掉，原本 VS Code 會問你的 `${input:…}` 改由 AI 直接問你。那個工具裡如果已經有另一個同名但內容不同的技能，不會被覆蓋。
+
 - Node 22.20 以上時，實際執行的就是那條 `npx skills` 指令，並關閉它的使用回報。Node 較舊時，ccc-mcp 用 git 只抓該技能的資料夾，複製到同樣的位置；這樣裝的版本 `npx skills update` 不會認得。
 - 需要 Python 套件的技能，會在 ccc-mcp home 的 `skill-env/` 下有自己的環境，不動到你原本的 Python。ccc-mcp 會在安裝好的 `SKILL.md` 加一段說明，指出要用哪個 Python 執行它的程式。
 - 安裝會下載並執行第三方程式，所以會先詢問並列出要做什麼。只有你能在控制台安裝，任何 AI 工具都不行；只能安裝清單上的技能。

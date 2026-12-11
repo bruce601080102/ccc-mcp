@@ -801,3 +801,43 @@ def test_a_run_that_someone_else_already_closed_does_not_clear_the_flag(ready):
                          "WHERE status='RUNNING'")
     assert ready.task_control("demo", TASK)["host_test_running"] == 1
     assert [row["status"] for row in ledger(ready)] == ["INTERRUPTED"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the output is read while the test runs only on POSIX (os.pread)")
+def test_a_running_test_shows_its_last_lines_and_how_many_passed_and_failed(tmp_path):
+    from ccc_mcp.adapters.agents.base import run_process
+    from ccc_mcp.core.host_test_live import LiveTestLog, read_live
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    script = tmp_path / "fake_tests.py"
+    script.write_text(
+        "import sys, time\n"
+        "print('tests/test_a.py ..F.s  [ 40%]', flush=True)\n"
+        "print('--- FAIL: TestWizard (0.01s)', flush=True)\n"
+        "print('ok  \\texample.com/pkg/a\\t0.2s', flush=True)\n"
+        "print('FAIL\\texample.com/pkg/b\\t0.3s', flush=True)\n"
+        "print('token=ghp_' + 'a' * 36, flush=True)\n"
+        "time.sleep(3)\n", encoding="utf-8")
+    seen = []
+    log = LiveTestLog(tmp_path / "home", "HTRUN-x")
+    real_save = log.save
+
+    def save():
+        real_save()
+        seen.append(read_live(tmp_path / "home", "HTRUN-x"))
+
+    log.save = save
+    token = LIVE_OUTPUT.set(log)
+    try:
+        run_process([sys.executable, str(script)], str(tmp_path), "", 30, lambda: False)
+    finally:
+        LIVE_OUTPUT.reset(token)
+    while_running = next(item for item in seen if item and item["lines"])      # before the process ended
+    assert while_running["percent"] == 40
+    assert (while_running["passed"], while_running["failed"], while_running["skipped"]) == (3, 2, 1)
+    assert while_running["packages"] == {"passed": 1, "failed": 1}
+    assert while_running["failed_names"] == ["TestWizard"]
+    assert not any("a" * 36 in line for line in while_running["lines"])          # secrets are not kept
+    assert log.counted() == {"tests": 6, "packages": 2}
+    log.close()
+    assert read_live(tmp_path / "home", "HTRUN-x") is None

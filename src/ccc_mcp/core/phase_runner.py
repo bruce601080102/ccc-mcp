@@ -77,6 +77,8 @@ REASONS = {
     "CHATGPT_HANDOFF": ("A role is waiting for a ChatGPT handoff.", False),
     "MANUAL_CRITERIA": ("The tests passed. Some acceptance criteria can only be judged by a person.", False),
     "PAUSED_BY_USER": ("Paused by a person.", True),
+    "HOST_TEST_TIMEOUT": ("The project tests ran past their time limit twice and were stopped. Nothing is known to "
+                          "fail. A test may be stuck, or the computer was busy. Resume to run them again.", True),
     "ATTEMPTS_EXHAUSTED": ("Every try was used and the phase still does not pass. Say what to do, or let it try again.",
                            True),
     "DISPATCH_BUDGET": ("The goal's agent-dispatch budget is used up.", False),
@@ -119,7 +121,7 @@ ASSUMPTIONS_MESSAGE = (
 DECISIONS_MAX = 2 * LONG_TEXT
 # A developer that ends its turn unfinished, having asked nothing, is sent on by itself this many times in a
 # row before the person is asked. The person chose the number: each time spends tokens.
-AUTO_CONTINUE_MAX = 1            # more rounds of the same did not finish what one did not
+AUTO_CONTINUE_MAX = 3            # sent on while its files keep changing; one that changes nothing is stopped
 CONTINUE_PREFIX = "CONTINUE (automatic"
 
 
@@ -307,6 +309,18 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         # Once something did not pass, every later step (the reviewers too) knows what a test may become.
         if self.store.one("SELECT 1 FROM goal_phase_repairs WHERE run_id=?", (phase["id"],)):
             parts.append(TEST_RULE)
+        # A test changed after it failed may have been made easier. The reviewer looks, here, while it reviews: the
+        # person is only shown it when it really was, and nobody runs the tests again for it.
+        changed = self._changed_test_files(phase) if gate_step else []
+        if changed:
+            parts.append(
+                "These test files changed after the host test first failed in this stage: "
+                + ", ".join(f"{item['path']} ({item['change']})" for item in changed[:30])
+                + ". Read those changes. If one makes a test check less than before (an assertion removed or "
+                "loosened, a case skipped or deleted, an expected value changed to fit wrong output), report it as a "
+                "blocking finding `[major] test made easier: <file>: <what changed>`. If they only add checks or "
+                "correct a test that was wrong, say nothing about it. The host test result already stands: do not "
+                "run the tests again for this.")
         # The Delivery PM's repair messages travel the same way as the person's words, and are not theirs.
         # A stage made by splitting a stuck one keeps what the person had already decided there.
         tasks = [event["task_id"] for event in (json.loads(row["detail"]) for row in self.store.all(
@@ -495,7 +509,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         # A developer sent on to finish its own work is still on the same try, not a new one.
         builders = max(0, builders - self.store.one(
             "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind='phase_step_continued' AND json_extract(detail,'$.run_id')=?",
+            "AND kind IN ('phase_step_continued','phase_step_given_more_time') "
+            "AND json_extract(detail,'$.run_id')=?",
             (project_id, run["goal_id"], run["id"]))["n"])
         return {
             "attempts": {"used": builders, "max": allowed, "left": max(0, allowed - builders)},
@@ -1213,21 +1228,27 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "AND json_extract(detail,'$.run_id')=? AND seq>?",
             (run["project_id"], run["goal_id"], run["id"], resumed["seq"]))
 
-    def _recheck_host_test(self, run, escalation):
+    def _recheck_host_test(self, run, escalation, why=None):
         """Run the host test once more for a stop a person resumed. A pass sends the work on to the
         next step, with no developer and no try spent. Returns None when it still does not pass: the
         new result is the one the Delivery PM then reads."""
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
-        try:
-            evidence = self.run_configured_test_command(project_id, task_id)
-        except HostTestBusy:
-            return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
-        except (BridgeError, PermissionDenied) as exc:
-            self._stop_for_person(run_id, "HOST_TEST_UNSAFE", {"why": redact(str(exc))[:500]})
-            return {"status": "NEEDS_HUMAN", "acted": "host_test_unsafe"}
+        if self._host_test_skipped(project_id, task_id):
+            # The person has just called this very failure a problem of this computer. Take their word: running
+            # the tests again would only fail again (or differently, in the same tests) and send a developer
+            # to fix what they said needs no fixing.
+            evidence = self._latest_test_result(project_id, task_id) or {}
+        else:
+            try:
+                evidence = self.run_configured_test_command(project_id, task_id)
+            except HostTestBusy:
+                return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
+            except (BridgeError, PermissionDenied) as exc:
+                self._stop_for_person(run_id, "HOST_TEST_UNSAFE", {"why": redact(str(exc))[:500]})
+                return {"status": "NEEDS_HUMAN", "acted": "host_test_unsafe"}
         passed = bool(evidence.get("executed_by_host") and evidence.get("passed")
                       and not evidence.get("no_tests_collected"))
-        why = "The person resumed this stage, so the host ran the tests again and they passed."
+        why = why or "The person resumed this stage, so the host ran the tests again and they passed."
         skipped = not passed and self._host_test_skipped(project_id, task_id)
         if skipped:
             why = SKIPPED_TEST_NOTE
@@ -1253,8 +1274,11 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                         {"run_id": run_id, "phase_id": run["phase_id"], "passed": passed})
         if not go_on:
             return None
+        flow = self._task_flow(project_id, task_id)
+        # Skipped by the person: nothing is left for this stage, so it ends here instead of handing a reviewer
+        # a change it could only send back over the same tests.
         self._flow_continue(
-            project_id, task_id, self._task_flow(project_id, task_id), escalation["step_index"] + 1,
+            project_id, task_id, flow, len(flow["steps"]) if skipped else escalation["step_index"] + 1,
             escalation["adapter"], escalation["fake_scenario"], notes=[self._test_note(evidence), why])
         return {"status": "RUNNING", "acted": "host_test_rechecked"}
 
@@ -1672,6 +1696,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         }:
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
+        lost = self._lost_restart(run, task)
+        if lost:
+            return self._redo_lost_restart(run, lost)
         if self._finished_step_left_open(project_id, task) and self._continue_unfinished(run, task):
             return {"status": "RUNNING", "acted": "developer_continued"}
         # A step run by a local CLI that asked for a decision has nobody to carry it on: the engine hands
@@ -1683,6 +1710,66 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         return {"status": run["status"], "acted": None, "waiting_for": "engine"}
+
+    def _lost_restart(self, run, task):
+        """A restart that was recorded but never sent out: the open problem was marked handled ("redo from step N"),
+        then the dispatch was refused or failed, so nothing is queued and nothing ran since. Older builds did that
+        when a stage's tries were used up. Waiting would wait for ever. Returns {"step", "decided"} or None."""
+        project_id, task_id = run["project_id"], run["task_id"]
+        if task["state"] != "AWAITING_PM_REVIEW" or self._pending_dispatch_row(project_id, task_id):
+            return None
+        row = self.store.one(
+            "SELECT decision,decision_note,decided FROM flow_escalations WHERE project_id=? AND task_id=? "
+            "AND decided IS NOT NULL ORDER BY decided DESC LIMIT 1", (project_id, task_id))
+        found = re.match(r"The user restarted the task from step (\d+) ", (row["decision_note"] or "") if row else "")
+        if not found or row["decision"] != "retry":
+            return None
+        if self.store.one("SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? AND created>=?",
+                          (project_id, task_id, row["decided"])):
+            return None
+        refused = any(
+            item["created"] >= row["decided"] and json.loads(item["detail"] or "{}").get("run_id") == run["id"]
+            for item in self.store.all(
+                "SELECT created,detail FROM goal_events WHERE goal_id=? AND kind='phase_dispatch_refused'",
+                (run["goal_id"],)))
+        # Without a refusal on record, only once the restart has had time to send its step out itself.
+        if not refused and (datetime.now(UTC) - self._clock(row["decided"])).total_seconds() < 120:
+            return None
+        return {"step": int(found[1]) - 1, "decided": row["decided"]}
+
+    def _redo_lost_restart(self, run, lost):
+        """Send the lost restart out again, with what the person sent when they resumed (their cards), else their
+        last message to this step."""
+        project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
+        note = (json.loads(run["detail"] or "{}") or {}).get("note")
+        if not note:
+            said = self.store.one(
+                "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='user_message' "
+                "ORDER BY created DESC LIMIT 1", (project_id, task_id))
+            note = said["content"] if said else ""
+        message = (note or "Carry on from the current state of the files.")[:LONG_TEXT]
+        flow = self._task_flow(project_id, task_id)
+        steps = (flow or {}).get("steps") or []
+        if not 0 <= lost["step"] < len(steps):
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": "AWAITING_PM_REVIEW"})
+            return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
+        if steps[lost["step"]]["role"] in BUILDER_ROLES:
+            self._open_attempt(run, "REPAIR", None)
+        try:
+            self.restart_from_step(project_id, task_id, lost["step"], message)
+        except BudgetExhausted as exc:
+            if exc.code == "ATTEMPTS_EXHAUSTED":
+                self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"error": str(exc)})
+                return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
+            self._exhaust(run_id, exc.code, {"error": str(exc)})
+            return {"status": "EXHAUSTED", "acted": exc.code.lower()}
+        except (BridgeError, PermissionDenied) as exc:
+            self._stop_for_person(run_id, "PROVIDER_UNAVAILABLE", {"error": redact(str(exc))[:500]})
+            return {"status": "NEEDS_HUMAN", "acted": "dispatch_refused"}
+        with self.store.transaction() as conn:
+            self._event(conn, project_id, run["goal_id"], "phase_restart_recovered", "system",
+                        {"run_id": run_id, "step": lost["step"], "lost_since": lost["decided"]})
+        return {"status": "RUNNING", "acted": "restart_recovered"}
 
     def _auto_continues(self, run):
         """The automatic continuations of this stage, oldest first. A person's resume does not start the count
@@ -1740,7 +1827,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                         {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
                          "number": number, "digest": digest})
         try:
-            self.restart_from_step(project_id, task_id, index, message[:LONG_TEXT])
+            self.restart_from_step(project_id, task_id, index, message[:LONG_TEXT], by_system=True)
         except (BridgeError, PermissionDenied):
             return False
         return True

@@ -2192,3 +2192,15 @@ a.tab { text-decoration: none; }
   background: color-mix(in srgb, var(--accent, #4f8c76) 22%, transparent); color: inherit; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; white-space: nowrap; }
 .update-pill:hover { background: color-mix(in srgb, var(--accent, #4f8c76) 34%, transparent); }
 .update-pill:focus-visible { outline: 2px solid var(--accent, #4f8c76); outline-offset: 2px; }
+
+/* ---- copy a found skill to another AI tool ---- */
+.skill-copy { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* ---- what the running project test has printed ---- */
+.test-live { margin: 10px 0 4px; display: grid; gap: 4px; }
+.test-live p { margin: 0; }
+.test-live-bar { height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); overflow: hidden; }
+.test-live-bar i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width .4s ease; }
+.test-live-count.is-bad { color: var(--negative); }
+.test-live-lines pre { margin: 6px 0 0; max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .test-live-bar i { transition: none; } }

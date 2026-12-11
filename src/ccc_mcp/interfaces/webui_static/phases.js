@@ -219,7 +219,9 @@ window.cccPhases = function (ctx) {
   function signature(runs) {
     return JSON.stringify(runs.map((r) => [r.id, r.status, r.reason, r.attempts.length,
       r.repairs.map((x) => x.status + (x.restart_execution_id || "")).join(), r.executions.map((e) => e.status).join(),
-      r.budget.dispatches.used, r.stalled, r.host_test_running, r.events.length]));
+      r.budget.dispatches.used, r.stalled, r.host_test_running, r.events.length,
+      // what the running test printed: counts and its last line change while it runs
+      r.host_test_live && [r.host_test_live.updated, r.host_test_live.lines?.length]]));
   }
 
   function anyActive(runs) { return runs.some((r) => ACTIVE.includes(r.status)); }
