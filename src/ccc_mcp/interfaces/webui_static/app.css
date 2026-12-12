@@ -2035,6 +2035,29 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 .goal-issue.is-inflight .goal-issue-head .muted { display: none; }
 .goal-send-failed { color: var(--negative); font-weight: 700; }
 .goal-kept-answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-small); }
+/* the security review at the end of a goal */
+.goal-sec { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--raised); }
+.goal-sec.is-off { padding: 10px 16px; }
+.goal-sec-title { margin: 0 0 8px; font-size: 15px; }
+.goal-sec-switch, .work-security { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+.work-security { margin-top: 10px; }
+.goal-sec-score { display: inline-flex; align-items: baseline; gap: 6px; padding: 8px 14px; border-radius: var(--radius-control); border: 1px solid; }
+.goal-sec-score strong { font-size: 32px; line-height: 1; }
+.goal-sec-score em { font-style: normal; font-weight: 600; margin-left: 6px; }
+.goal-sec-score.is-green { background: var(--pill-positive-bg); color: var(--pill-positive-ink); border-color: var(--positive); }
+.goal-sec-score.is-yellow { background: var(--pill-warning-bg); color: var(--pill-warning-ink); border-color: var(--pill-warning-border); }
+.goal-sec-score.is-red { background: var(--pill-negative-bg); color: var(--pill-negative-ink); border-color: var(--danger-border); }
+.goal-sec-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
+.goal-sec-item { padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--surface); }
+.goal-sec-item > label { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; cursor: pointer; }
+.goal-sec-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.goal-sec-gain { font-weight: 600; color: var(--positive); white-space: nowrap; }
+.goal-sec-sev { font-size: 12px; padding: 1px 8px; border-radius: var(--radius-chip); white-space: nowrap; }
+.goal-sec-sev.is-critical, .goal-sec-sev.is-high { background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
+.goal-sec-sev.is-medium { background: var(--pill-warning-bg); color: var(--pill-warning-ink); }
+.goal-sec-sev.is-low { background: var(--accent-bg); color: var(--accent); }
+.goal-sec-file, .goal-sec-fix { margin: 4px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.goal-sec-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .goal-skipped > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .goal-skipped pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 

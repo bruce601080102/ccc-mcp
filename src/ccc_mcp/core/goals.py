@@ -583,6 +583,8 @@ class GoalHub:
                 "automatic_next_phase": summary["goal_run_id"] is not None,
             },
             "goal_run": self.get_goal_run_for_goal(project_id, goal["id"]),
+            # Chosen when the work was asked for: whether the start offers the final security review ticked.
+            "security_review": bool(json.loads(goal["role_settings"] or "{}").get("security_review")),
             "budget_enforced": True,
             "phase_runs": self.list_phase_runs(project_id, goal["id"]),
             "limits": {"max_phases": MAX_PHASES, "max_planning_runs": MAX_PLANNING_RUNS,

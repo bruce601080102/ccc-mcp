@@ -302,7 +302,7 @@ window.cccGoals = function (ctx) {
         </div>
         <button class="btn primary" id="goalrun-start" type="button" aria-describedby="goal-start-help"${busy || next ? " disabled" : ""}>${T("Start execution")}</button>
       </div>
-      ${confirmEachHtml()}
+      ${confirmEachHtml()}${securityStartHtml(goal)}
       <p class="goal-launch-feedback" id="goal-launch-feedback" role="status">${T(feedback)}</p>
       <div class="goal-launch-body">
         <ol class="goal-setup-checks" aria-label="${T("Run checklist")}">
@@ -1100,6 +1100,11 @@ window.cccGoals = function (ctx) {
           `<button class="btn primary" type="button" ${via('[data-grun-act="resume"]')}${disabled}>${esc(UI.translate("Reply and send back to {role}").replace("{role}", role))}</button>`,
           button("Change the plan instead", via('[data-grun-act="revise"]'), false),
         ];
+      } else if (run.reason === "SECURITY_REVIEW_READY") {
+        // The score, the problems and both answers are in the security review below.
+        title = "The security review is done";
+        text = "Tick the problems to fix in the security review below, or finish the goal.";
+        buttons = [];
       } else if (run.reason === "PRE_IMPLEMENTATION_REVIEW" || run.reason === "PLAN_REVISION_NEEDED" || run.reason === "FINAL_VERIFICATION_FAILED") {
         title = "The plan needs a change";
         text = run.reason === "PRE_IMPLEMENTATION_REVIEW"
@@ -1246,6 +1251,7 @@ window.cccGoals = function (ctx) {
     const issues = issuesHtml(goal, run, sendsBox);
     const going = (run.issues || []).filter((item) => item.state === "sent").length;
     if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong></p>${extra}`;
+    extra += securityPanelHtml(run);
     if (run.skipped_tests?.length) extra += `<details class="goal-skipped" data-key="goal-skipped"><summary>${esc(UI.translate("Tests you skipped ({n}): not verified").replace("{n}", run.skipped_tests.length))}</summary>${run.skipped_tests.map((lines) => `<pre data-no-i18n>${esc(lines.join("\n"))}</pre>`).join("")}</details>`;
     return `<div class="goal-next-wrap${issues ? " has-issues" : ""}"><section class="goal-next is-${tone}${steps === null ? "" : " goal-revision-card"}" aria-labelledby="goal-next-title">
       <div class="goal-next-main">
@@ -1259,6 +1265,78 @@ window.cccGoals = function (ctx) {
       ${effects ? `<div class="goal-next-effects"><p>${T("What each button does")}</p><ul>${effects}</ul></div>` : ""}
       ${other.length ? `<details class="goal-next-other" data-key="goal-next-other"><summary>${T("Other ways")}</summary>${other.map((item) => `<div class="goal-next-other-row">${item}${whenToUse(item) ? `<small class="muted">${T(whenToUse(item))}</small>` : ""}</div>`).join("")}</details>` : ""}
     </section>${issues}</div>${!issues && run.id ? `<div class="goal-own-add" data-key="goal-own-add">${addCardHtml()}</div>` : ""}${run.id ? `<section class="goal-usage" data-key="goal-usage" data-morph-skip></section>` : ""}`;
+  }
+
+  // The final security review: ticked when it was asked for with the work, off otherwise.
+  const securityChecked = () => document.getElementById("goal-security-review")?.checked ?? false;
+  function securityStartHtml(goal) {
+    return `<label class="goal-confirm-each"><input type="checkbox" id="goal-security-review"${goal.security_review ? " checked" : ""}>
+      <span>${T("Add a security review when everything is done")}</span>
+      <small class="muted">${T("After the last stage, a security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix.")}</small></label>`;
+  }
+
+  // The security review at the end: its score, what it found and what fixing each would give back.
+  const securityPicked = new Set();
+  const fixLabel = (sec, count, gain) => count
+    ? UI.translate(sec?.late ? "Fix the {n} chosen in a new goal (up to +{p} points)" : "Fix the {n} chosen (up to +{p} points)").replace("{n}", count).replace("{p}", gain)
+    : UI.translate("Choose the problems to fix");
+  const SEVERITY_WORD = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+  const BAND_WORD = { green: "Safe", yellow: "Needs attention", red: "Risky" };
+  function securityPanelHtml(run) {
+    const sec = run.security;
+    if (!sec) return "";
+    const live = ["RUNNING", "VERIFYING", "WAITING_USER", "PAUSED"].includes(run.status);
+    const switcher = live && ["off", "waiting"].includes(sec.state)
+      ? `<label class="goal-sec-switch"><input type="checkbox" data-sec-switch${sec.enabled ? " checked" : ""}> <span>${T("Run a security review at the end")}</span></label>` : "";
+    const head = `<h3 class="goal-sec-title">${T("Security review")}</h3>`;
+    // A goal that has passed cannot be changed, but a review of what it changed can still be asked for.
+    const later = sec.can_add
+      ? `<p><button class="btn" type="button" data-sec-late>${T("Add a security review now")}</button></p>
+         <p class="muted">${T("A security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix; the fixes become a new goal.")}</p>` : "";
+    if (sec.state === "off") return switcher ? `<section class="goal-sec is-off" data-key="goal-sec">${switcher}</section>`
+      : later ? `<section class="goal-sec is-off" data-key="goal-sec">${head}${later}</section>` : "";
+    if (sec.state === "waiting") {
+      return `<section class="goal-sec" data-key="goal-sec">${head}<p class="muted">${T("It runs once, after every stage and the final check have passed. It looks only at what this goal changed.")}</p>${switcher}</section>`;
+    }
+    if (sec.state === "running") {
+      return `<section class="goal-sec" data-key="goal-sec">${head}<p><span class="goal-spinner" aria-hidden="true"></span> ${T("The security reviewer is reading what this goal changed. Nothing is needed from you.")}</p></section>`;
+    }
+    if (sec.state === "failed") {
+      return `<section class="goal-sec" data-key="goal-sec">${head}<p>${T(sec.late ? "The security review could not be done." : "The security review could not be done, so the goal went on without it.")}</p>${sec.error ? `<p class="muted">${esc(UI.error(sec.error))}</p>` : ""}${later}</section>`;
+    }
+    const ready = sec.state === "ready" && ((run.status === "WAITING_USER" && run.reason === "SECURITY_REVIEW_READY")
+      || (run.status === "PASSED" && sec.late));
+    const items = [...(sec.items || [])].sort((a, b) => b.gain - a.gain);
+    for (const id of [...securityPicked]) if (!items.some((item) => item.id === id)) securityPicked.delete(id);
+    const earlier = (sec.history || []).length > 1 ? sec.history[sec.history.length - 2].score : null;
+    const score = `<div class="goal-sec-score is-${esc(sec.band || "green")}" role="img" aria-label="${esc(UI.translate("Security score {n} out of 100").replace("{n}", sec.score))}">
+        <strong>${esc(sec.score)}</strong><span>/ 100</span><em>${T(BAND_WORD[sec.band] || "")}</em></div>
+      ${earlier !== null ? `<p class="muted">${esc(UI.translate("Last time {a}, now {b}.").replace("{a}", earlier).replace("{b}", sec.score))}</p>` : ""}`;
+    if (!items.length) {
+      return `<section class="goal-sec" data-key="goal-sec">${head}${score}<p>${T("No security problem was found in what this goal changed.")}</p>${later}</section>`;
+    }
+    const rows = items.map((item) => `<li class="goal-sec-item">
+        <label>${ready ? `<input type="checkbox" data-sec-pick="${esc(item.id)}"${securityPicked.has(item.id) ? " checked" : ""}>` : ""}
+          <span class="goal-sec-sev is-${esc(item.severity)}">${T(SEVERITY_WORD[item.severity] || item.severity)}</span>
+          <span class="goal-sec-text" data-no-i18n>${esc(item.title)}</span>
+          <span class="goal-sec-gain">${esc(UI.translate("+{n} points").replace("{n}", item.gain))}</span></label>
+        ${item.file ? `<p class="goal-sec-file" data-no-i18n>${esc(item.file)}</p>` : ""}
+        ${item.fix ? `<p class="goal-sec-fix"><span>${T("How to fix:")}</span> <span data-no-i18n>${esc(item.fix)}</span></p>` : ""}</li>`).join("");
+    const picked = items.filter((item) => securityPicked.has(item.id));
+    const gain = Math.min(100 - sec.score, picked.reduce((sum, item) => sum + item.points, 0));
+    const actions = ready ? `<div class="goal-sec-actions">
+        <button class="btn primary" type="button" data-sec-fix${picked.length ? "" : " disabled"}>${esc(fixLabel(sec, picked.length, gain))}</button>
+        <button class="btn" type="button" data-sec-finish>${T(sec.late ? "No, put them on the list" : "No, finish the goal")}</button></div>
+      <p class="muted">${T(sec.late
+        ? "Fixing: a new goal is made for the chosen problems. A developer fixes them, the code reviewer checks the change, the project tests run, then its own security review scores it. Not fixing: the problems go to the list to solve later."
+        : "Fixing: a developer fixes them, the code reviewer checks the change, the project tests run, then the security review scores it again. Finishing: what was not fixed goes to the list to solve later.")}</p>` :
+      sec.state === "fixing" ? (sec.late
+        ? `<p>${esc(UI.translate("The goal {id} was made to fix the chosen problems. Its own security review scores it.").replace("{id}", sec.fixing || ""))}</p>`
+        : `<p><span class="goal-spinner" aria-hidden="true"></span> ${esc(UI.translate("Stage {id} is fixing the chosen problems; the review runs again after it.").replace("{id}", sec.fixing || ""))}</p>`)
+      : sec.state === "done" ? later : "";
+    return `<section class="goal-sec" data-key="goal-sec">${head}${score}
+      ${ready ? `<p>${T("Tick the problems you want fixed. Each shows how many points fixing it gives back.")}</p>` : ""}
+      <ul class="goal-sec-list">${rows}</ul>${actions}</section>`;
   }
 
   // Asking to confirm each stage is on unless the person turns it off.
@@ -1308,7 +1386,7 @@ window.cccGoals = function (ctx) {
         <button class="btn ${findings.length || canStart ? "" : "primary"}" id="goal-approve" type="button"${busy ? " disabled" : ""}>${T(canStart ? "Approve only" : "Approve this plan")}</button>
         ${canStart ? `<button class="btn ${findings.length ? "" : "primary"}" id="goal-approve-start" type="button"${busy ? " disabled" : ""}>${T("Approve and start")}</button>` : ""}
       </div>
-      ${canStart ? `${confirmEachHtml()}<p class="muted">${T("Approve and start confirms this exact plan once, then begins the run. Everything it needs is already set.")}</p>` : ""}
+      ${canStart ? `${confirmEachHtml()}${securityStartHtml(goal)}<p class="muted">${T("Approve and start confirms this exact plan once, then begins the run. Everything it needs is already set.")}</p>` : ""}
     </section>`;
   }
 
@@ -1705,8 +1783,50 @@ window.cccGoals = function (ctx) {
       }); });
     }
 
+    function bindSecurity() {
+      const url = `/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run?.id || "")}/security`;
+      const send = async (body, done) => {
+        try { await api(url, { method: "POST", body }); if (done) toast(done); await reload(); }
+        catch (error) { toast(error.message, true); }
+      };
+      document.querySelectorAll("[data-sec-switch]").forEach((box) => { box.onchange = () =>
+        send({ action: "switch", on: box.checked }, box.checked ? "The security review will run at the end." : "The security review is off."); });
+      const sec = goal.goal_run?.security;
+      document.querySelectorAll("[data-sec-pick]").forEach((box) => { box.onchange = () => {
+        if (box.checked) securityPicked.add(box.dataset.secPick); else securityPicked.delete(box.dataset.secPick);
+        const picked = (sec?.items || []).filter((item) => securityPicked.has(item.id));
+        const gain = Math.min(100 - (sec?.score || 0), picked.reduce((sum, item) => sum + item.points, 0));
+        const button = document.querySelector("[data-sec-fix]");
+        if (!button) return;
+        button.disabled = !picked.length;
+        button.textContent = fixLabel(sec, picked.length, gain);
+      }; });
+      document.querySelectorAll("[data-sec-fix]").forEach((button) => { button.onclick = async () => {
+        button.disabled = true;
+        const items = [...securityPicked];
+        securityPicked.clear();
+        await send({ action: "fix", items }, sec?.late ? "A new goal was made to fix them." : "Sent: a developer is fixing them.");
+      }; });
+      document.querySelectorAll("[data-sec-late]").forEach((button) => { button.onclick = async () => {
+        button.disabled = true;
+        await send({ action: "late" }, "The security reviewer is reading what this goal changed.");
+      }; });
+      document.querySelectorAll("[data-sec-finish]").forEach((button) => { button.onclick = () => showModal(sec?.late ? {
+        title: "Put the problems on the list",
+        body: "Nothing is fixed now. The problems go to the list to solve later.",
+        confirmLabel: "Put them on the list",
+        onSubmit: async () => { securityPicked.clear(); await send({ action: "finish" }, "They are on the list to be solved later."); },
+      } : {
+        title: "Finish the goal",
+        body: "The goal finishes with this security score. The problems that were not fixed go to the list to solve later.",
+        confirmLabel: "Finish the goal",
+        onSubmit: async () => { securityPicked.clear(); await send({ action: "finish" }, "The goal is finishing."); },
+      }); });
+    }
+
     function bind() {
       bindIssues();
+      bindSecurity();
       document.querySelectorAll("[data-skip-test]").forEach((button) => { button.onclick = () => showModal({
         title: "Skip this test",
         body: "Only do this when the failure comes from this computer, such as a missing tool or package. This stage ends here and the next one starts; the tests are not run again. You confirm it yourself at the end: the code is not verified by this test.",
@@ -1734,7 +1854,7 @@ window.cccGoals = function (ctx) {
       const sheet = document.getElementById("sheet");
       phasesUi.bind(sheet, { project, reload, runs, focusSection });
       goalRunUi.bind(sheet, { goal, project, reload, focusSection, assisted: chatgptRoles(goal).length > 0,
-        sendBackTo: sendBackRole(goal, runs), confirmEach: confirmEachChecked,
+        sendBackTo: sendBackRole(goal, runs), confirmEach: confirmEachChecked, securityReview: securityChecked,
         askedRole: roleLabel(goal, goal.goal_run?.detail?.asked_role) });
       sheet.querySelectorAll("[data-goal-step]").forEach((button) => {
         button.onclick = () => {
@@ -1844,7 +1964,7 @@ window.cccGoals = function (ctx) {
             if (typed !== challenge) throw new Error(UI.translate("Confirmation text did not match."));
             await api(`${path}/approve`, { method: "POST", body: { version, sha256, confirm: typed } });
             try {
-              await api(`${path}/run`, { method: "POST", body: { allow_chatgpt: chatgptRoles(goal).length > 0, confirm_each_phase: confirmEachChecked() } });
+              await api(`${path}/run`, { method: "POST", body: { allow_chatgpt: chatgptRoles(goal).length > 0, confirm_each_phase: confirmEachChecked(), security_review: securityChecked() } });
               toast("The goal is running.");
             } catch (err) {
               toast(`${UI.translate("The plan is approved, but the run did not start:")} ${err.message}`, true);

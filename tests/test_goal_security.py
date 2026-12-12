@@ -1,0 +1,212 @@
+"""The security review a person can ask for at the end of a goal: a score out of 100, what each fix gives back, and
+the choice to fix (developer, code reviewer, tests, review again) or to finish."""
+
+import pytest
+from phase_support import drive_goal, make_ready_goal, scripted_test
+from test_goal_run import start, two_phases
+
+from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+from ccc_mcp.core.goal_security import parse_security_findings, security_band, security_score
+from ccc_mcp.infra.errors import BridgeError
+
+
+@pytest.fixture
+def env(bridge, human, tmp_path, monkeypatch):
+    bridge.planning_adapter_default = "fake"
+    bridge.phase_adapter_default = "fake"
+    bridge.goal_adapter_default = "fake"
+    bridge.spawn_phase_worker = lambda run_id: None
+    bridge.spawn_goal_worker = lambda run_id: None
+    return bridge
+
+
+def reviewer_says(monkeypatch, *rounds):
+    """The security reviewer's findings, one list per review; the last list repeats."""
+    real_run, seen = FakeAgentAdapter.run, []
+
+    def run(self, package, instruction, cwd, timeout, cancelled):
+        report = real_run(self, package, instruction, cwd, timeout, cancelled)
+        if package.get("role") == "SEC":
+            seen.append(instruction)
+            said = rounds[min(len(seen), len(rounds)) - 1]
+            if isinstance(said, Exception):
+                raise said
+            report["findings"] = list(said)
+        return report
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", run)
+    return seen
+
+
+def roles_of(env, task_id):
+    return [r["role"] for r in env.store.all(
+        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
+
+
+def test_the_score_comes_from_fixed_weights_and_each_gain_is_what_fixing_it_gives_back():
+    items = parse_security_findings([
+        "[high] Token written in config | file: app/config.yml:3 | fix: read it from the environment",
+        "[low] Banner shows the version | file: web/app.py:10",
+        "[high] Token written in config | file: app/config.yml:3 | fix: the same problem twice counts once",
+        "A note without a tag is not a problem",
+    ])
+    assert [item["severity"] for item in items] == ["high", "low"]
+    assert items[0]["file"] == "app/config.yml:3" and items[0]["fix"] == "read it from the environment"
+    score, scored = security_score(items)
+    assert score == 72 and security_band(score) == "yellow"
+    assert [item["gain"] for item in scored] == [25, 3]
+    criticals = parse_security_findings([f"[critical] Secret number {n} | file: f{n}" for n in range(3)])
+    score, scored = security_score(criticals)
+    assert score == 0 and security_band(0) == "red"
+    assert all(item["gain"] == 0 for item in scored)                  # one alone still leaves the score at 0
+    assert security_band(100) == "green" and security_band(80) == "green" and security_band(79) == "yellow"
+    assert security_band(60) == "yellow" and security_band(59) == "red"
+
+
+def test_problems_found_wait_for_the_person_and_chosen_ones_are_fixed_then_scored_again(env, tmp_path, monkeypatch):
+    seen = reviewer_says(
+        monkeypatch,
+        ["[high] Password written in the settings | file: app.py:3 | fix: read it from the environment",
+         "[low] Debug mode left on | file: app.py:9"],
+        ["[low] Debug mode left on | file: app.py:9"])
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, security_review=True)
+    seen_run = drive_goal(env, run["id"])
+    assert seen_run["status"] == "WAITING_USER" and seen_run["reason"] == "SECURITY_REVIEW_READY", seen_run
+    sec = seen_run["security"]
+    assert sec["state"] == "ready" and sec["score"] == 72 and sec["band"] == "yellow"
+    assert "Review only what this goal changed" in seen[0]
+    high = next(item for item in sec["items"] if item["severity"] == "high")
+    assert high["gain"] == 25
+    with pytest.raises(BridgeError):
+        env.fix_security_items("demo", run["id"], ["not-a-problem"])
+
+    env.fix_security_items("demo", run["id"], [high["id"]])
+    again = drive_goal(env, run["id"])
+    fix = env.store.one("SELECT task_id,status FROM goal_phase_runs WHERE phase_id='SEC-1'")
+    assert fix["status"] == "PASSED"
+    roles = roles_of(env, fix["task_id"])
+    assert roles[0] == "RD" and "REVIEW" in roles and not {"SA", "SD"} & set(roles)   # developer, then reviewer
+    instruction = env.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='RD'",
+                                (fix["task_id"],))["instruction"]
+    assert "Password written in the settings" in instruction and "Debug mode" not in instruction
+    assert len(seen) == 2                                                      # scored again after the fix
+    assert again["reason"] == "SECURITY_REVIEW_READY" and again["security"]["score"] == 97
+    assert again["security"]["band"] == "green"
+    assert [h["score"] for h in again["security"]["history"]] == [72, 97]
+
+    env.finish_security_review("demo", run["id"])
+    done = drive_goal(env, run["id"])
+    assert done["status"] == "PASSED", done
+    assert done["security"]["state"] == "done"
+    left = [item for item in env.deferred_issues() if item["id"].startswith("security-")]
+    assert len(left) == 1 and "Debug mode" in left[0]["text"]                 # what was not fixed is kept
+
+
+def test_nothing_found_or_a_review_that_cannot_be_done_never_holds_the_goal(env, tmp_path, monkeypatch):
+    reviewer_says(monkeypatch, [])
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal, security_review=True)["id"])
+    assert done["status"] == "PASSED" and done["security"]["score"] == 100, done
+
+    reviewer_says(monkeypatch, RuntimeError("the reviewer crashed"))
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    done = drive_goal(env, start(env, goal, security_review=True)["id"])
+    assert done["status"] == "PASSED", done
+    assert done["security"]["state"] == "failed"
+    assert env.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE role='SEC' AND task_id=?",
+                         (f"{goal['id']}-SECURITY",))["n"] == 2                 # tried twice, then gone on
+
+
+def test_a_goal_without_the_review_ends_as_before_and_it_can_be_turned_on_while_running(env, tmp_path, monkeypatch):
+    seen = reviewer_says(monkeypatch, ["[medium] Input is not checked | file: app.py:1"])
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED" and not seen and done["security"]["state"] == "off"
+
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    run = start(env, goal)
+    env.set_goal_security_review("demo", run["id"], True)
+    waiting = drive_goal(env, run["id"])
+    assert waiting["reason"] == "SECURITY_REVIEW_READY" and waiting["security"]["score"] == 90, waiting
+
+
+def test_turning_the_review_on_at_the_last_question_runs_it_before_the_goal_can_be_accepted(env, tmp_path, monkeypatch):
+    seen = reviewer_says(monkeypatch, ["[medium] Input is not checked | file: app.py:1"])
+    command, plan = two_phases(tmp_path, manual_in="P1")
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    asked = drive_goal(env, run["id"])
+    assert asked["reason"] == "FINAL_ACCEPTANCE_NEEDED" and asked["security"]["state"] == "off" and not seen
+
+    env.set_goal_security_review("demo", run["id"], True)
+    waiting = drive_goal(env, run["id"])
+    assert seen and waiting["reason"] == "SECURITY_REVIEW_READY" and waiting["security"]["score"] == 90, waiting
+    with pytest.raises(BridgeError):
+        env.accept_goal_web("demo", run["id"], "ACCEPT GOAL-0001")        # the review is answered first
+
+    env.finish_security_review("demo", run["id"])
+    asked = drive_goal(env, run["id"])
+    assert asked["reason"] == "FINAL_ACCEPTANCE_NEEDED", asked            # then the question comes back
+    assert env.accept_goal_web("demo", run["id"], "ACCEPT GOAL-0001")["status"] == "PASSED"
+
+
+def passed_goal(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = drive_goal(env, start(env, goal)["id"])
+    assert run["status"] == "PASSED" and run["security"]["state"] == "off" and run["security"]["can_add"]
+    return run
+
+
+def read_late_review(env, run_id):
+    from phase_support import run_execution
+
+    for row in env.store.all("SELECT id FROM agent_executions WHERE status='QUEUED' ORDER BY created"):
+        run_execution(env, row["id"])
+    assert env.settle_late_security_reviews() == [run_id]
+    return env.get_goal_run("demo", run_id)
+
+
+def test_a_review_can_still_be_added_after_the_goal_passed_and_the_fixes_become_a_new_goal(env, tmp_path, monkeypatch):
+    seen = reviewer_says(monkeypatch, ["[high] Password written in the settings | file: app.py:3 | fix: use the environment"])
+    run = passed_goal(env, tmp_path)
+    asked = env.start_late_security_review("demo", run["id"])
+    assert asked["status"] == "PASSED" and asked["security"]["state"] == "running"
+    with pytest.raises(BridgeError, match="already under way"):
+        env.start_late_security_review("demo", run["id"])
+    read = read_late_review(env, run["id"])
+    assert seen and read["status"] == "PASSED"                       # the finished run is not touched
+    sec = read["security"]
+    assert sec["state"] == "ready" and sec["late"] and sec["score"] == 75 and sec["items"][0]["gain"] == 25
+    fixed = env.fix_security_items("demo", run["id"], [sec["items"][0]["id"]])
+    assert fixed["status"] == "PASSED" and fixed["security"]["state"] == "fixing"
+    new = fixed["security"]["fixing"]
+    assert new != run["goal_id"]
+    assert env.get_goal("demo", new)["security_review"] is True       # the new goal ends with its own review
+    assert "Password written in the settings" in env.store.one(
+        "SELECT requirement FROM goals WHERE id=?", (new,))["requirement"]
+
+
+def test_a_late_review_can_be_answered_by_putting_the_problems_on_the_list(env, tmp_path, monkeypatch):
+    reviewer_says(monkeypatch, ["[medium] Input is not checked | file: app.py:1"])
+    run = passed_goal(env, tmp_path)
+    env.start_late_security_review("demo", run["id"])
+    read = read_late_review(env, run["id"])
+    done = env.finish_security_review("demo", run["id"])
+    assert done["status"] == "PASSED" and done["security"]["state"] == "done"
+    deferred = env.store.all("SELECT detail FROM goal_events WHERE kind='goal_issues_deferred' AND goal_id=?",
+                             (run["goal_id"],))
+    assert deferred and "Input is not checked" in deferred[-1]["detail"]
+    assert read["security"]["score"] == 90
+
+
+def test_a_late_review_cannot_be_asked_of_a_goal_that_has_not_passed(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    with pytest.raises(BridgeError, match="has passed"):
+        env.start_late_security_review("demo", run["id"])

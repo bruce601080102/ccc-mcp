@@ -599,7 +599,8 @@ def test_a_tab_left_from_before_a_restart_says_it_no_longer_works(env):
         page.close()
 
 
-def test_a_finished_document_stage_asks_for_confirmation_from_the_top_card(env, tmp_path, monkeypatch):
+def test_a_document_goal_asks_for_confirmation_once_at_the_end_from_the_top_card(env, tmp_path, monkeypatch):
+    """No stage waits for the person: what only a person can judge is asked once, when everything is done."""
     bg = env["bg"]
     project = "demo"
     bg.authorize_project_web(project, project)
@@ -620,17 +621,13 @@ def test_a_finished_document_stage_asks_for_confirmation_from_the_top_card(env, 
     monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
-    assert drive_goal(bg, run["id"])["reason"] == "PHASE_AWAITING_ACCEPTANCE"
+    done = drive_goal(bg, run["id"])
+    assert done["reason"] == "FINAL_ACCEPTANCE_NEEDED", done
+    assert [phase["state"] for phase in done["phases"]] == ["PASSED", "PASSED"]       # neither stage stopped
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
     try:
-        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('等你確認')")
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('需要你決定')")
         assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('驗收');")
-        assert "測試" not in page.eval("return document.querySelector('.goal-next-state').textContent;")
-        assert "沒有執行任何程式測試" in page.eval("return document.querySelector('.goal-next').textContent;")
-        done = page.eval("return document.querySelector('.goal-next-done').textContent;")
-        first = plan["phases"][0]                       # what it delivered, and what is the person's to judge
-        for words in ("完成了什麼", first["outputs"][0], "要你判斷的", first["acceptance"][0]["statement"], "審查通過"):
-            assert words in done, (words, done)
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.getElementById('modal-overlay')")
     finally:
@@ -925,7 +922,9 @@ def test_a_rejection_before_development_is_answered_in_the_same_phase(env, tmp_p
         task_id = run_now["phases"][0]["task_id"]
         roles = [row["role"] for row in bg.store.all(
             "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task_id,))]
-        assert roles == ["SA", "SD", "AR", "SD", "AR"] and run_now["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+        # sent back twice by itself before it asked the person, then once more with the person's reply
+        assert roles == ["SA", "SD", "AR", "SD", "AR", "SD", "AR", "SD", "AR"], roles
+        assert run_now["reason"] == "PRE_IMPLEMENTATION_REVIEW"
         redo = bg.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='SD' "
                             "ORDER BY created DESC", (task_id,))["instruction"]
         assert "read-only probe" in redo
@@ -1523,7 +1522,8 @@ def test_a_stage_its_developer_cannot_finish_is_split_and_approving_the_split_ca
     smaller = plan_dict(command, phases=2)
     for number, item in enumerate(smaller["phases"]):
         item.update(id=f"P1{'AB'[number]}", depends_on=["P1A"] if number else [])
-    install_fake_cli(tmp_path, monkeypatch, unfinished=2, replan=smaller)
+    # sent on by itself three times, still unfinished: then it asks
+    install_fake_cli(tmp_path, monkeypatch, unfinished=4, replan=smaller)
     gid = bg.create_goal(project, "Too much for one stage")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]

@@ -351,7 +351,7 @@ window.cccGoalRun = function (ctx) {
           : "The developer roles will change the project's files and the project's own test command will run on your computer, phase after phase, until the goal is verified or something needs you. One set of limits (agent runs and minutes) covers the whole goal. Nothing is committed, pushed or released.",
         confirmLabel: "Start execution",
         onSubmit: async () => {
-          await api(`${base}/goals/${encodeURIComponent(goal.id)}/run`, { method: "POST", body: { allow_chatgpt: assisted, confirm_each_phase: env.confirmEach ? env.confirmEach() : false } });
+          await api(`${base}/goals/${encodeURIComponent(goal.id)}/run`, { method: "POST", body: { allow_chatgpt: assisted, confirm_each_phase: env.confirmEach ? env.confirmEach() : false, security_review: env.securityReview ? env.securityReview() : false } });
           toast("The goal is running.");
           if (await reload()) focusSection("goal-next-title");
         },

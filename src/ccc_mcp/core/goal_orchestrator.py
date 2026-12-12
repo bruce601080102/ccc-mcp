@@ -67,6 +67,7 @@ from .flows import (
 )
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
 from .goal_repair import failure_signature, protected_changes, settings_changes
+from .goal_security import GoalSecurityMixin
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
 from .host_test_run import stop_process
 from .phase_runner import REASONS as PHASE_REASONS
@@ -120,6 +121,8 @@ GOAL_REASONS = {
     "DEPENDENCY_DEADLOCK": ("No phase can start: the remaining ones depend on a phase that did not pass.", False),
     "PASSED": ("Every phase passed and the whole project passed the final verification.", False),
     "PASSED_WITH_ACCEPTANCE": ("A person accepted the final result.", False),
+    "SECURITY_REVIEW_READY": (
+        "The security review is done. Choose the problems to fix, or finish the goal.", False),
     "CANCELLED_BY_USER": ("Cancelled by a person.", False),
 }
 # A goal run stopped for these is waiting on the phase run named in its detail, and moves on by itself
@@ -202,7 +205,7 @@ def _changed_after(root, finished):
     return names[:5]
 
 
-class GoalRunHub(GoalVerifyMixin):
+class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
     # Which adapter goal runs use when the caller does not say. Tests and demos set "fake".
     goal_adapter_default = "real"
     # A run nobody is working on is woken after a few seconds, by itself. Only one that stays quiet this long after
@@ -289,7 +292,7 @@ class GoalRunHub(GoalVerifyMixin):
     def start_goal_run(
         self, project_id, goal_id, *, adapter=None, fake_scenario="success", pm_provider=None,
         pm_scenario="success", pm_timeout=300, allow_chatgpt=False, spawn=True,
-        confirm_each_phase=False,
+        confirm_each_phase=False, security_review=None,
     ):
         """Start the whole approved goal, on purpose. One call, one run: calling it again returns the
         run that exists and creates nothing. Everything that could stop it half way is checked first."""
@@ -367,13 +370,14 @@ class GoalRunHub(GoalVerifyMixin):
                 conn.execute(
                     "INSERT INTO goal_runs(id,project_id,goal_id,plan_version,plan_sha256,approval_id,"
                     "adapter,fake_scenario,pm_settings,pm_timeout,test_command,budget,base,status,"
-                    "creator,created,updated,role_overrides,allow_chatgpt,confirm_each) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?,?,?)",
+                    "creator,created,updated,role_overrides,allow_chatgpt,confirm_each,security_review) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?,?,?,?)",
                     (run_id, project_id, goal["id"], version["version"], version["sha256"],
                      approval["id"], adapter, fake_scenario if adapter == "fake" else None,
                      canonical(pm), pm_timeout, canonical(list(test_command or [])), canonical(budget),
                      canonical(base), actor, stamp, stamp, canonical(overrides),
-                     "yes" if allow_chatgpt else None, "yes" if confirm_each_phase else None))
+                     "yes" if allow_chatgpt else None, "yes" if confirm_each_phase else None,
+                     "yes" if security_review else None))
                 self._event(
                     conn, project_id, goal["id"], "goal_run_started", actor,
                     {"goal_run_id": run_id, "plan_version": version["version"],
@@ -2448,6 +2452,7 @@ class GoalRunHub(GoalVerifyMixin):
         summary["can_defer"] = {"ok": bool(way and count), "count": count, "reason": why}
         found = self._skippable_test(row, paused_phase)
         summary["can_skip_test"] = {"lines": found[1]} if found else None
+        summary["security"] = self.security_view(row)
         summary["skipped_tests"] = [_json(item["detail"], {}).get("lines") or [] for item in self.store.all(
             "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_host_test_skipped' "
             "ORDER BY seq", (project_id, row["goal_id"]))]
@@ -2595,7 +2600,8 @@ class GoalRunHub(GoalVerifyMixin):
         if status == "WAITING_USER" and reason != "CHATGPT_HANDOFF":
             if reason in ("FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON"):
                 actions.append("accept")
-            actions.append("revise")
+            if reason != "SECURITY_REVIEW_READY":       # answered in the security review itself
+                actions.append("revise")
         if status in LIVE:
             actions.append("cancel")
             actions.append("switch_tools")

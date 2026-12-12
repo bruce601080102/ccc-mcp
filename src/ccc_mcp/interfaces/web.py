@@ -1685,15 +1685,22 @@ async def work_get(request: Request):
 async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
-    body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow")
+    body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow",
+                 "security_review")
     workflow = body.get("workflow")
     if workflow is not None and not isinstance(workflow, str):
         raise BridgeError("workflow must be a team id")
-    return JSONResponse(await run(
+    security = body.get("security_review", False)
+    if not isinstance(security, bool):
+        raise BridgeError("security_review must be a boolean")
+    started = await run(
         bridge.start_goal_work, request.path_params["project_id"], body.get("requirement", ""),
         body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, True,
         workflow or None,
-    ))
+    )
+    if security and started.get("id") and started.get("status") == "created":
+        await run(bridge.set_goal_security_default, request.path_params["project_id"], started["id"], True)
+    return JSONResponse(started)
 
 
 @endpoint
@@ -1884,7 +1891,7 @@ async def phase_runs_recover(request: Request):
 @endpoint
 async def goal_run_start(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "pm_provider", "allow_chatgpt", "confirm_each_phase")
+    body = _only(await _body(request), "pm_provider", "allow_chatgpt", "confirm_each_phase", "security_review")
     if body.get("pm_provider") not in (None, "codex", "claude"):
         raise BridgeError("pm_provider must be codex or claude")
     allow_chatgpt = body.get("allow_chatgpt", False)
@@ -1893,10 +1900,13 @@ async def goal_run_start(request: Request):
     confirm_each = body.get("confirm_each_phase", False)
     if not isinstance(confirm_each, bool):
         raise BridgeError("confirm_each_phase must be a boolean")
+    security = body.get("security_review", False)
+    if not isinstance(security, bool):
+        raise BridgeError("security_review must be a boolean")
     return JSONResponse(await run(
         bridge.start_goal_run, request.path_params["project_id"], request.path_params["goal_id"],
         adapter="real", pm_provider=body.get("pm_provider"), allow_chatgpt=allow_chatgpt,
-        confirm_each_phase=confirm_each,
+        confirm_each_phase=confirm_each, security_review=security,
     ))
 
 
@@ -2038,6 +2048,24 @@ async def goal_run_skip_test(request: Request):
     _only(await _body(request))
     return JSONResponse(await run(
         bridge.skip_host_test, request.path_params["project_id"], request.path_params["run_id"]))
+
+
+@endpoint
+async def goal_run_security(request: Request):
+    """The final security review: turn it on or off, have the chosen problems fixed, or finish. Console only."""
+    bridge = bridge_of(request)
+    project_id, run_id = request.path_params["project_id"], request.path_params["run_id"]
+    body = _only(await _body(request), "action", "on", "items")
+    action = body.get("action")
+    if action == "switch":
+        return JSONResponse(await run(bridge.set_goal_security_review, project_id, run_id, body.get("on")))
+    if action == "fix":
+        return JSONResponse(await run(bridge.fix_security_items, project_id, run_id, body.get("items")))
+    if action == "finish":
+        return JSONResponse(await run(bridge.finish_security_review, project_id, run_id))
+    if action == "late":
+        return JSONResponse(await run(bridge.start_late_security_review, project_id, run_id))
+    raise BridgeError("action must be switch, fix, finish or late")
 
 
 @endpoint
@@ -2343,6 +2371,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/plain", goal_run_plain, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/translate", goal_run_translate, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/skip-test", goal_run_skip_test, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/security", goal_run_security, methods=["POST"]),
     Route("/api/deferred-issues", deferred_list, methods=["GET"]),
     Route("/api/projects/{project_id}/chat-options", chat_options_view, methods=["GET"]),
     Route("/api/projects/{project_id}/chats", chats_list, methods=["GET"]),
@@ -2411,6 +2440,10 @@ def _goal_watchdog(bridge, stop):
             pass
         try:
             bridge.wake_stalled_goal_runs()
+        except Exception:
+            continue
+        try:
+            bridge.settle_late_security_reviews()
         except Exception:
             continue
 

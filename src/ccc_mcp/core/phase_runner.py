@@ -968,6 +968,15 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 json.loads(run["team_snapshot"]) if run["team_snapshot"]
                 else self.goal_plan_workflow(version, run["workflow_id"], phase.get("workflow_phase_id", phase["id"]))
             )
+            if phase.get("from_builder"):
+                # A fix chosen at the end (the security review's): the developer and the steps after it, with
+                # no analysis or design again.
+                if frozen is None:
+                    with self.store.transaction() as conn:
+                        frozen = self.freeze_workflow(conn, project_id, (run["workflow_id"], "goal_plan", "fix"))
+                steps = frozen["steps"]
+                first = next((i for i, step in enumerate(steps) if step["role"] in BUILDER_ROLES), 0)
+                frozen = {**frozen, "steps": steps[first:]}
             if requirement is None:
                 requirement = phase_requirement(goal, phase, run["handoff"])
                 acceptance = [item["statement"] for item in json.loads(run["criteria"])]

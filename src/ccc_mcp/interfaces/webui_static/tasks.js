@@ -273,6 +273,8 @@ window.cccTasks = function (ctx) {
           <label for="work-team">${T("Which team should do it?")}</label>
           <select id="work-team"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
+          <label class="work-security"><input type="checkbox" id="work-security"> <span>${T("Add a security review when everything is done")}</span></label>
+          <p class="hint">${T("After the last stage, a security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix.")}</p>
         </div>
         <div class="work-new-actions">
           <button class="btn primary" id="work-start" type="button">${T("Start")}</button>
@@ -435,7 +437,8 @@ window.cccTasks = function (ctx) {
       startButton.disabled = true;
       try {
         const team = document.getElementById("work-team")?.value || "auto";
-        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team } });
+        const security = Boolean(document.getElementById("work-security")?.checked);
+        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
         if (result.status === "needs_choice") { showChoice(result); return; }
         requestKey = newKey();
         document.getElementById("work-text").value = "";

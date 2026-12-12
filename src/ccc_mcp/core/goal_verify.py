@@ -512,6 +512,11 @@ class GoalVerifyMixin:
         from .goal_orchestrator import reason_text
 
         run_id = run["id"]
+        if last["status"] in ("PASSED", "NEEDS_PERSON"):
+            # Asked for when the goal was started: a security review of what the goal changed, before it ends.
+            reviewed = self._security_step(run, last)
+            if reviewed:
+                return reviewed
         if last["status"] == "PASSED":
             return self._conclude_manual(run, last)
         if last["status"] == "NEEDS_PERSON":
@@ -582,7 +587,7 @@ class GoalVerifyMixin:
 
         used = self.store.one(
             "SELECT COUNT(*) AS n FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND kind="
-            "'INTEGRATION' AND plan_version=?", (run["project_id"], run["goal_id"], run["plan_version"]))["n"]
+            "'INTEGRATION' AND plan_version=? AND phase_id NOT LIKE 'SEC-%'", (run["project_id"], run["goal_id"], run["plan_version"]))["n"]
         budget = self.goal_budget(run["project_id"], run["goal_id"], _json(run["budget"], {}))
         if used >= MAX_INTEGRATION_RUNS or budget["dispatches"]["left"] < 1:
             code = "FINAL_VERIFICATION_FAILED"

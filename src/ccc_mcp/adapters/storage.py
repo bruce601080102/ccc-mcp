@@ -694,7 +694,7 @@ ADDED_COLUMNS = {
     # The name a person gave a goal in the console or in chat. `title` (the name it was created
     # with) never changes; the page shows display_title when there is one.
     "goals": ("display_title", "role_settings"),
-    "goal_runs": ("role_overrides", "allow_chatgpt", "confirm_each"),
+    "goal_runs": ("role_overrides", "allow_chatgpt", "confirm_each", "security_review"),
     "goal_plan_versions": ("team_snapshots", "phase_team_snapshots"),
 }
 
