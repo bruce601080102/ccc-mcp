@@ -2227,3 +2227,27 @@ a.tab { text-decoration: none; }
 .test-live-count.is-bad { color: var(--negative); }
 .test-live-lines pre { margin: 6px 0 0; max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .test-live-bar i { transition: none; } }
+
+/* ---- small corrections (same look, fixes only) ---- */
+/* The progress panel repeated the question card's message and count; the card above already says it. */
+.goal-next-wrap ~ .goal-run .run-status-summary,
+.goal-next-wrap ~ .goal-run .goalrun-summary { display: none; }
+/* Nothing a person must read is under 12px; small controls are big enough to press. */
+time, .chat-avatar.goal-avatar { font-size: 12px; }
+.work-toggle { width: 30px; height: 30px; }
+.btn.small.quiet { min-height: 32px; }
+/* A long project path wraps instead of running over the header. */
+.path-line .mono { font-size: 12px; color: var(--muted); }
+@media (max-width: 860px) {
+  .work-toggle { width: 40px; height: 40px; }
+  .btn.small.quiet { min-height: 40px; }
+  .project-row-meta { margin-left: 0; }
+  /* The row of pages scrolls sideways: no scrollbar line, a fade on the right edge says there is more,
+     and the "new version" tag is no longer cut off at the left. */
+  .sidebar { scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .update-pill { flex: none; align-self: center; margin: 0 8px 0 4px; white-space: nowrap; }
+}
+/* The task page is one column: the stepper, the question card and the progress panel share the same edges
+   (the 850px centred blocks sat inside a full-width card). */
+.goal-journey, .goal-plan, .goal-actions, .goal-page-details, .goal-versions, .goal-advanced { max-width: none; margin-inline: 0; }

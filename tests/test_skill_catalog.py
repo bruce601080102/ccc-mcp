@@ -313,3 +313,22 @@ def test_a_search_that_gets_a_web_page_says_so_and_what_to_check():
         catalog.search("slide deck", fetch=lambda url: b"<html><body>Access blocked</body></html>")
     with pytest.raises(BridgeError, match="not search results"):
         catalog.search("slide deck", fetch=lambda url: b"")
+
+
+def test_listing_skills_reads_only_each_guide_not_every_file_in_the_folder(machine, monkeypatch):
+    """The Skills page took seconds because every file of every skill was read just to list them."""
+    from pathlib import Path
+
+    user, home, _ = machine
+    folder = user / ".claude" / "skills" / "big"
+    (folder / "assets").mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: big\ndescription: A big one.\n---\n\nWrite the text.\n", encoding="utf-8")
+    (folder / "assets" / "data.bin").write_text("x" * 100, encoding="utf-8")
+    read = []
+    original = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (read.append(self.name), original(self))[1])
+
+    found = [item for item in discover_skills(home) if item["name"] == "big"]
+
+    assert found and found[0]["usable"]
+    assert "SKILL.md" in read and "data.bin" not in read

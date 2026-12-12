@@ -1406,3 +1406,30 @@ def test_the_person_can_close_a_task_from_the_console_and_it_is_recorded_as_thei
     # Test evidence is left alone: closing never makes a task host-verified.
     assert bridge.get_task_status("closing", task_id)["brief"]["tests"]["executed_by_host"] is False
     assert client.post(url, json={}).status_code >= 400
+
+
+def test_the_start_up_warm_up_reads_every_projects_tasks_and_never_stops_the_console():
+    """The first click after the console starts should not pay for cold caches; a failed read changes nothing."""
+    from ccc_mcp.interfaces.web import _warm_pages
+
+    class Bridge:
+        home = "/nowhere"
+
+        def __init__(self, fail=False):
+            self.fail, self.seen = fail, []
+
+        def list_projects(self):
+            if self.fail:
+                raise RuntimeError("database is busy")
+            return [{"id": "a"}, {"id": "b"}]
+
+        def project_activity(self):
+            self.seen.append("activity")
+
+        def work_overview(self, project_id):
+            self.seen.append(project_id)
+
+    ok = Bridge()
+    _warm_pages(ok)
+    assert ok.seen == ["activity", "a", "b"]
+    _warm_pages(Bridge(fail=True))      # does not raise

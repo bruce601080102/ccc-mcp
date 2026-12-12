@@ -86,6 +86,12 @@ class PhaseRepairMixin:
     def _builder_rows(self, run):
         return self.store.all(_BUILDER_SQL, (run["project_id"], run["task_id"]))
 
+    def _last_builder_row(self, run):
+        """The newest developer step alone: the same row as `_builder_rows(run)[-1]`, without reading, and
+        keeping in memory, every earlier step's whole report just to look at the last one."""
+        return self.store.one(_BUILDER_SQL.replace("ORDER BY created, id", "ORDER BY created DESC, id DESC LIMIT 1"),
+                              (run["project_id"], run["task_id"]))
+
     def _preimplementation_review(self, run, escalation=None):
         if escalation is None:
             escalation = self.store.one(

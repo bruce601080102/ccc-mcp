@@ -2448,6 +2448,22 @@ def _goal_watchdog(bridge, stop):
             continue
 
 
+def _warm_pages(bridge):
+    """Read what the pages show first, once, in the background, so the first click after the console starts is
+    not the one that pays for a cold database file and empty caches. Reads only; a failure is ignored, since the
+    page does the same read itself when it is opened."""
+    from ..adapters.skills import discover_skills
+
+    try:
+        projects = bridge.list_projects()
+        bridge.project_activity()
+        for project in projects:
+            bridge.work_overview(project["id"])
+        discover_skills(bridge.home)
+    except Exception:
+        pass
+
+
 def create_app(home=None, token=None, goal_watchdog=False):
     app = Starlette(routes=ROUTES)
     app.state.bridge = CCCMCP(home)
@@ -2466,6 +2482,7 @@ def create_app(home=None, token=None, goal_watchdog=False):
             except Exception:
                 pass
         app.state.goal_watchdog_stop = stop
+        threading.Thread(target=_warm_pages, args=(app.state.bridge,), daemon=True, name="warm-pages").start()
     app.state.ui_token = token or secrets.token_urlsafe(32)
     app.state.snapshots = {}
     app.state.connection_manager = ConnectionManager()

@@ -2928,13 +2928,19 @@
       lit.map(([kind]) => `<span class="project-light is-${kind}" data-no-i18n>${Number(counts[kind])}</span>`).join("")}</a>`;
   }
 
+  // A long folder path is hard to scan; the last two folders say which project it is, the full path stays in the tooltip.
+  function shortPath(root) {
+    const parts = String(root || "").split(/[\\/]+/).filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : String(root || "");
+  }
+
   function projectRowHtml(p) {
     const link = `#/p/${encodeURIComponent(p.id)}`;
     return `<div class="project-row" data-key="project:${esc(p.id)}" draggable="true" data-project="${esc(p.id)}">
         <a class="project-row-link" draggable="false" href="${link}/overview">
           <span class="project-row-text">
             <span class="project-row-name" data-no-i18n>${esc(p.id)}</span>
-            <span class="project-row-path mono">${esc(p.root)}</span>
+            <span class="project-row-path mono" title="${esc(p.root)}">${esc(shortPath(p.root))}</span>
           </span>
         </a>
         <span class="project-row-meta">${lightsHtml(p.id)}${accessPill(p.access)}<a class="btn small" href="${link}/tasks">Tasks</a></span>

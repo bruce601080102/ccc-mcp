@@ -197,7 +197,7 @@ def text_only(folder) -> bool:
 def asks_for_commands(folder) -> bool:
     """Whether the guide itself says to run commands. Judged from its words, so it can miss a plain sentence."""
     try:
-        return bool(_COMMANDS.search(skill_source(Path(folder))[0]))
+        return bool(_COMMANDS.search(skill_text(Path(folder))))
     except (OSError, UnicodeError):
         return False
 
@@ -206,7 +206,7 @@ def share_skill(home: Path, source: str, shared: bool) -> dict:
     """Put a text-only skill in ccc-mcp's own store, which ChatGPT and every AI role read, or take that copy out.
     Taking it out removes only a copy that still equals the skill it came from."""
     folder = Path(source)
-    text = skill_source(folder)[0]
+    text = skill_text(folder)
     meta, _ = _parse_skill_md(text)
     skill_id = identifier(_slug(meta.get("name", folder.name)))
     kept = _skills_dir(home) / skill_id / "SKILL.md"
@@ -288,6 +288,15 @@ def prompt_to_skill(text: str, name: str) -> str:
             f"<!-- Converted by ccc-mcp from the GitHub Copilot prompt file {name}{PROMPT_SUFFIX} -->\n\n{note}{body}\n")
 
 
+def skill_text(path: Path) -> str:
+    """Only the SKILL.md text of a skill folder (or of a converted Copilot prompt file). A page that lists skills
+    needs just this; reading every file of every skill, as `skill_source` does, took seconds on big skills."""
+    path = Path(path)
+    if is_prompt_file(path):
+        return prompt_to_skill(path.read_bytes().decode("utf-8"), prompt_name(path))
+    return (path / "SKILL.md").read_bytes().decode("utf-8")
+
+
 def skill_source(path: Path) -> tuple[str, dict[str, bytes]]:
     """The SKILL.md text and other files of a skill folder, or of a Copilot prompt file converted to one."""
     path = Path(path)
@@ -345,7 +354,7 @@ def _found_prompts(installed_ids: set) -> list[dict]:
                 continue
             skill_id = prompt_name(path)
             try:
-                text = skill_source(path)[0]
+                text = skill_text(path)
             except (OSError, UnicodeError) as exc:
                 found.append({"id": skill_id, "key": skill_id, "name": skill_id, "description": "",
                               "provider": "GitHub Copilot", "format": "copilot-prompt", "path": str(path),

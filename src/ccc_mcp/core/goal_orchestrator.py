@@ -1184,10 +1184,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 "said": said.get("said", ""), "next_action": said.get("next_action", ""),
                 "risks": [item for item in said.get("risks", []) if not is_environment(str(item))]}
 
-    def _file_notes(self, run):
+    def _file_notes(self, run, language=None):
         """Lines telling the owner about files the stage's last developer step changed."""
-        builders = self._builder_rows(run)
-        saved = (decode(builders[-1], "result").get("result") or {}) if builders else {}
+        last = self._last_builder_row(run)
+        saved = (decode(last, "result").get("result") or {}) if last else {}
         check = saved.get("comment_check") or {}
         found = {
             "settings": settings_changes(
@@ -1195,7 +1195,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "comments": [*(check.get("violations") or []), *(check.get("requires_human_review") or [])]
             if check.get("warning_only") else [],
         }
-        language = self.get_project_settings(run["project_id"])["language"]
+        language = language or self.get_project_settings(run["project_id"])["language"]
         words = _FILE_NOTE_WORDS.get(language, _FILE_NOTE_WORDS["en"])
         return [words[kind] + ", ".join(paths[:10]) for kind, paths in found.items() if paths]
 
@@ -1218,6 +1218,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 # what nobody has to fix: "env" (this computer), "host" (ccc-mcp does it), "note" (only a remark)
                 "kind": (kind or "env") if environment else (kind or "fix")})
 
+        # a project's reporting language is read once, not again for each of its stages
+        languages = {pid: self.get_project_settings(pid)["language"] for pid in {r["project_id"] for r in runs}}
         for run in runs:
             if run["status"] == "CANCELLED":
                 continue
@@ -1227,7 +1229,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             # Tests changed after they failed are checked by the stage's reviewer, who raises a finding only when one
             # was made easier. They are no longer a card of their own: sent on, that card made a developer redo
             # tests and the host run them all again, round after round.
-            for line in self._file_notes(run):
+            for line in self._file_notes(run, languages.get(run["project_id"])):
                 add(run["phase_id"], "files", line, "minor", True, "passed", kind="note")
             passed_over = {item["role"] for item in self.let_through(run)}
             for key, gate in latest.items():
