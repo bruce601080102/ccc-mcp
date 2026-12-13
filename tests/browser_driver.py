@@ -52,6 +52,21 @@ class Browser:
     """One headless Chrome; `page()` opens a tab (a second call is a second tab of the same browser)."""
 
     def __init__(self, chrome):
+        # A busy Windows runner sometimes starts a Chrome that never publishes its port, and then every test of the
+        # worker that owns it fails at once. A fresh Chrome nearly always starts, so a stuck one is replaced, twice.
+        for attempt in range(3):
+            try:
+                self._start(chrome)
+                break
+            except RuntimeError:
+                if attempt == 2:
+                    raise
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        self.session = self.run(self._session())
+
+    def _start(self, chrome):
         self.profile = tempfile.mkdtemp(prefix="ccc-chrome-")
         # GitHub-hosted Linux runners restrict the user namespaces Chrome's sandbox needs and have a
         # small /dev/shm; the browser only opens this program's own local pages there.
@@ -70,10 +85,6 @@ class Browser:
         except BaseException:
             self._stop_chrome()
             raise
-        self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
-        self.thread.start()
-        self.session = self.run(self._session())
 
     def _wait_for_port(self):
         # Chrome binds its own port and publishes it after listening. Reserving a port
