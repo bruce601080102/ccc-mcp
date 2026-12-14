@@ -117,7 +117,7 @@ Claude Code 先完成 `slugify`。使用者把交接 Prompt 帶到新的 Codex �
 2. **加入專案。** 從「專案」頁建立專案或加入現有資料夾，需要執行修改與主機測試時再啟用寫入。[專案設定指南](docs/ch/3-first-project.md)
 3. **連接 ChatGPT（兩邊都要設定）。** [連接指南](docs/ch/2-connect-chatgpt.md)
    1. 在 [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels) 建立 Tunnel，複製 `tunnel_...` ID，並準備一把 [runtime API key](https://platform.openai.com/settings/organization/api-keys)。
-   2. 到控制台「設定」貼上這兩個，按「連線」。執行 `ccc-mcp ui` 的終端機要保持開著。
+   2. 到控制台「設定」（頁首的「我該從哪裡開始？」會帶你到這一步）貼上這兩個，按「連線」。執行 `ccc-mcp ui` 的終端機要保持開著。
    3. 到 [ChatGPT Plugins](https://chatgpt.com/plugins) 新增 custom MCP server，名稱填 `ccc-mcp`：Connection 選 **Tunnel**，選同一個 ID，驗證方式選無驗證，建立後安裝。
    4. 開一個**新對話**，用 `@ccc-mcp` 選用它。
 4. **派一件事。** 在已連線的 ChatGPT 說「替會員列表加姓名搜尋，只搜尋目前可見的會員」，再到「任務」頁看結果。要執行多階段目標，先在本機核准計畫。
@@ -138,6 +138,10 @@ Claude Code 先完成 `slugify`。使用者把交接 Prompt 帶到新的 Codex �
 
 *目前原始碼。* 想直接看程式、改文字或用附件討論，可在「對話」分頁選 Codex 或 Claude Code。對話可使用 Skills 與本機 MCP，改檔也會更新共用 Context。要走多角色審查和主機驗收時，使用任務流程。[對話分頁](docs/ch/18-chat.md)
 
+## 內建 AI 助手：沒有 Codex 或 Claude Code 時
+
+*目前原始碼。* 「設定」可以安裝一個由 ccc-mcp 自己執行的 AI 助手，底層是 GitHub Copilot SDK。可以接 GitHub Copilot 的模型，或任何你有網址和金鑰的模型（Ollama、LM Studio、OpenAI、Anthropic、Azure OpenAI）。金鑰存進作業系統的安全儲存區，讀取、寫入、終端、網路、Git 等每一類動作都能各自設成詢問、允許或拒絕。它會出現在「對話」裡，顯示為 Copilot SDK，與 Codex、Claude Code 並列。[內建 AI 助手指南](docs/ch/20-built-in-agent.md)
+
 ## 帶得走的個人化 harness
 
 *目前原始碼。* 從「設定」匯出 Skills、MCP 設定和團隊範本，再到另一台電腦匯入。專案資料、登入資訊與金鑰不在匯出範圍。[設定指南](docs/ch/5-configuration.md)
@@ -156,12 +160,16 @@ Claude Code 先完成 `slugify`。使用者把交接 Prompt 帶到新的 Codex �
 
 執行 `ccc-mcp ui`，從「任務」頁追蹤多階段目標、單次任務和待解決問題，從「專案」頁設定團隊、權限與測試，並在[專案記憶](#結構化共用-context)分頁讀取或編輯共用 Context。終端機操作同一份專案資料。[CLI 參考](docs/ch/8-cli-reference.md)
 
+「設定」是一頁分成四段：ChatGPT、這台電腦上的 AI 工具、選用的內建 AI 助手、備份。頁首的「我該從哪裡開始？」會帶第一次使用的人到對的段落，並標出哪幾段已經設定好。[設定頁指南](docs/ch/19-settings-page.md)
+
+![設定頁：新手引導、跳轉列與 ChatGPT 連線段落](docs/assets/readme/settings-zh.png)
+
 ## 發行狀態
 
 | 版本 | 內容 |
 | --- | --- |
 | [PyPI 0.5.0](https://pypi.org/project/ccc-mcp/0.5.0/) | 多角色工作流、會議室、共用 Context、交接、主機測試，以及目標的規劃與分階段執行。 |
-| 目前原始碼 | 另有直接對話、問題卡與延後處理、測試自動修正、中途換工具、Skills 與 MCP 控制台、專案記憶 UI 及 harness 匯入匯出。從 clone 執行 `pip install -e .`。 |
+| 目前原始碼 | 另有直接對話、問題卡與延後處理、測試自動修正、中途換工具、Skills 與 MCP 控制台、專案記憶 UI、harness 匯入匯出、CLI 更新檢查、內建 AI 助手及有引導的設定頁。從 clone 執行 `pip install -e .`。 |
 
 ## 安全邊界
 

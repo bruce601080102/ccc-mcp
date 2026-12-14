@@ -1323,7 +1323,7 @@ def test_traditional_chinese_main_pages_and_imported_role_confirmation(env):
     page.wait_for("document.querySelector('#sheet h1')?.textContent === '任務討論'")
     page.eval("location.hash = '#/settings';")
     page.wait_for("document.querySelector('#connect-name')")
-    assert "連線" in page.eval("return document.querySelector('#sheet h1').textContent;")
+    assert "設定" in page.eval("return document.querySelector('#sheet h1').textContent;")
     assert "連線" in page.eval("return document.querySelector('[for=connect-name]').textContent;")
     page.close()
 
@@ -3699,3 +3699,17 @@ def test_goal_delivery_settings_persist_only_for_this_goal(env):
         assert not bg.goal_role_settings("demo", bg.get_goal("demo", other["id"]))["local_tools"]
     finally:
         page.close()
+
+
+def test_builtin_model_can_be_saved_from_the_console(env):
+    page = open_page(env, "#/settings")
+    page.wait_for("document.querySelector('#runtime-settings [data-op=model]')")
+    page.eval("""document.querySelector('#runtime-settings [data-op=model]').click();
+        const f = document.querySelector('#agent-edit form');
+        f.elements.name.value='Test endpoint';
+        f.elements.url.value='http://example.invalid/v1';
+        f.elements.model.value='local-test';
+        f.requestSubmit();""")
+    page.wait_for("document.querySelector('#runtime-settings [data-op=edit]')")
+    assert env["bg"].builtin_models()[0]["label"] == "Test endpoint"
+    page.close()

@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ..adapters.agents import ADAPTERS, FakeAgentAdapter
+from ..adapters.agents import FakeAgentAdapter, create_adapter
 from ..adapters.storage import decode, now, reads
 from ..infra.errors import (
     AgentCancelled,
@@ -871,7 +871,7 @@ class PhaseRepairMixin:
         }
         adapter = (
             FakeAgentAdapter(settings.get("scenario", "success"), 0.01)
-            if run["adapter"] == "fake" else ADAPTERS[provider]()
+            if run["adapter"] == "fake" else create_adapter(provider, self.home)
         )
 
         def keep(text):

@@ -59,7 +59,7 @@ def _detect_available_native_providers():
     dispatch time with a confusing "CLI not installed" error.
     """
     available = set()
-    for provider in ADAPTERS:
+    for provider in ("codex", "claude"):
         try:
             native_executable(provider)
             available.add(provider)
@@ -144,6 +144,8 @@ class ConfigurationHub:
             raise BridgeError("Effort not supported by this provider")
         if provider == "chatgpt" and model:
             raise BridgeError("Choose the ChatGPT web model in the conversation UI, not in ccc-mcp")
+        if quota_fallback and (provider == "copilot" or quota_fallback == "copilot"):
+            raise BridgeError("The built-in agent does not switch providers automatically")
         if quota_fallback is not None and (
             not isinstance(quota_fallback, str) or quota_fallback not in PROVIDERS
         ):
@@ -269,6 +271,8 @@ class ConfigurationHub:
                 "quota_fallback": configured["quota_fallback"],
             }
         )
+        if provider == "copilot":
+            resolved["quota_fallback"] = None
         if model is not None:
             resolved["model"] = model
         if effort is not None:

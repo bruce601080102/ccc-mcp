@@ -37,7 +37,7 @@ from pathlib import Path
 
 import portalocker
 
-from ..adapters.agents import ADAPTERS, FakeAgentAdapter
+from ..adapters.agents import ADAPTERS, FakeAgentAdapter, create_adapter
 from ..adapters.agents.base import native_executable
 from ..adapters.git import first_commit
 from ..adapters.storage import now, reads
@@ -361,6 +361,8 @@ class GoalHub:
         # A fake adapter (tests) never starts a real CLI, so nothing is "missing" there.
         fake = getattr(self, "goal_adapter_default", "real") == "fake"
         tools = {provider: fake or self._tool_installed(provider) for provider in ("codex", "claude")}
+        if self.builtin_models():
+            tools["copilot"] = fake or self._tool_installed("copilot")
         problems = []
         if preflight and not fake and plan and not goal["goal_run"] and goal.get("state") != "CANCELLED":
             problems = self._goal_start_problems(
@@ -368,6 +370,7 @@ class GoalHub:
             )
         return {
             "outputs": delivery.records(self, project_id, goal["id"]) if goal["goal_run"] else [],
+            "builtin_models": self.builtin_models(),
             "step_minutes": saved.get("step_minutes", 30),
             "delivery": saved.get("delivery", "team"),
             "local_tools": delivery.enabled(self, project_id, goal["id"]),
@@ -387,6 +390,9 @@ class GoalHub:
 
     @staticmethod
     def _tool_installed(provider):
+        if provider == "copilot":
+            from ..adapters.runtime_profiles import SDK, sdk_version
+            return sdk_version() == SDK
         try:
             native_executable(provider)
         except BridgeError:
@@ -450,7 +456,7 @@ class GoalHub:
     def save_goal_role_settings(self, project_id, goal_id, changes):
         self.project(project_id)
         planner = self._validated_goal_tool(
-            changes.get("planner"), ("codex", "claude", "chatgpt"),
+            changes.get("planner"), ("codex", "claude", "chatgpt", "copilot"),
             "The Delivery PM must be Codex, Claude Code or ChatGPT",
         )
         roles = changes.get("roles", {})
@@ -459,7 +465,7 @@ class GoalHub:
         overrides = {}
         for key, value in roles.items():
             overrides[key] = self._validated_goal_tool(
-                value, ("codex", "claude", "chatgpt"),
+                value, ("codex", "claude", "chatgpt", "copilot"),
                 "A goal role's tool must be Codex, Claude Code or ChatGPT",
             )
             if key not in AGENT_ROLES:
@@ -1081,6 +1087,13 @@ class GoalHub:
 
     # ---- the Delivery PM ----------------------------------------------------------------------
 
+    def _bind_builtin_model(self, settings):
+        selected = next((m for m in self.builtin_models()
+                         if (m["id"] == settings["model"] if settings.get("model") else m["default"])), None)
+        if not selected or not self._tool_installed("copilot"):
+            raise BridgeError("Install the supported Copilot SDK and select an enabled model")
+        return {**settings, "model": selected["id"], "quota_fallback": None}
+
     def _planning_settings(self, project_id, provider, adapter, *, override=None, allow_chatgpt=False):
         """The tool that writes or repairs plans. ChatGPT is accepted only where a run is being started
         (`allow_chatgpt`): this program cannot start it, so a run with ChatGPT as the Delivery PM analyses
@@ -1111,7 +1124,10 @@ class GoalHub:
                 "CCC_MCP_ENABLE_REAL_AGENTS=1"
             )
         try:
-            native_executable(settings["provider"])
+            if settings["provider"] == "copilot":
+                settings = self._bind_builtin_model(settings)
+            else:
+                native_executable(settings["provider"])
         except BridgeError as exc:
             raise BridgeError(f"The Delivery PM provider is unavailable: {exc}") from None
         return settings
@@ -1417,7 +1433,7 @@ class GoalHub:
             }
             adapter = (
                 FakeAgentAdapter(run["fake_scenario"] or "success", 0.01)
-                if run["adapter"] == "fake" else ADAPTERS[run["provider"]]()
+                if run["adapter"] == "fake" else create_adapter(run["provider"], self.home)
             )
 
             def keep(text):

@@ -24,6 +24,10 @@ window.cccAlive = (function () {
     const time = new Date(data.checked_at * 1000).toLocaleTimeString(ui.getLocale() === "zh-TW" ? "zh-TW" : "en-US", { hour12: false });
     const checked = `<small class="muted">${esc(fill("Checked at {time}. This line is looked at again every few seconds.", { time }))}</small>`;
     const line = (tone, title, text, extra = "") => `<span class="alive-dot is-${tone}" aria-hidden="true"></span><span><strong>${esc(ui.translate(title))}</strong> ${esc(text)}${extra}<br>${checked}</span>`;
+    if (data.verdict === "sdk") {
+      const events = (data.activity || []).map(item => `<li><code>${esc(item)}</code></li>`).join("");
+      return line("ok", "Copilot SDK", span(data.elapsed_seconds), `<ol>${events}</ol>`);
+    }
     if (data.verdict === "alive") {
       const tail = data.tool && data.tool.alive
         ? `<br><small class="muted">${esc(fill("Process {pid} · {mb} MB of memory. While an AI waits for its model, little processor time is normal.", { pid: data.tool.pid, mb: data.tool.memory_mb }))}</small>` : "";

@@ -66,7 +66,7 @@ Prefer a browser? The Settings page in `ccc-mcp ui` can install, sign in to, and
 and Claude Code too — no terminal needed. The sign-in flow's own output streams into the page,
 and any link it prints is a clickable link: open it in a browser on another device when the
 computer running `ccc-mcp ui` has no browser of its own (a remote or headless host, for
-example), finish signing in there, and come back to the Settings page to confirm it worked.
+example), finish signing in there, and come back to the Settings page to confirm it worked. How the page is laid out and how its start guide works is in [The Settings page](19-settings-page.md); with neither Codex nor Claude Code, use [the built-in assistant](20-built-in-agent.md) instead.
 
 ## Real-agent test suite
 

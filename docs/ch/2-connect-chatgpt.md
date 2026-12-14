@@ -99,6 +99,10 @@ ccc-mcp serve --transport streamable-http --host 127.0.0.1 --port 8765 --enable-
 
 此版本以單一 operator home 作為授權範圍；具 ccc-mcp scope 的使用者可存取該 home 內註冊的專案。需要不同使用者/專案 ACL 時，請分開 home 與服務帳戶或擴充授權檢查。不要讓多租戶共用此 MVP 的全域 scope。
 
+## 在控制台的哪裡
+
+「設定」頁頂端有「我該從哪裡開始？」卡片，選 *我想透過 ChatGPT 工作* 就會跳到連線的那一段。[設定頁](19-settings-page.md)
+
 ## 在 ChatGPT 加入
 
 目前官方流程是在 ChatGPT Plugins 選擇新增自訂 MCP server，連線方法選 HTTPS URL（含 `/mcp`）或 Tunnel，設定驗證後建立，再安裝該 plugin。在新對話以 `@` 選用並實際呼叫工具；不要求建立表單一定有工具清單。更動工具後可從帳戶介面提供的詳細設定更新 metadata，再以新對話驗證。是否能新增、呼叫寫入工具，取決於帳戶與 workspace 政策，不能由本機測試推定。[官方連線與測試步驟](https://developers.openai.com/plugins/deploy/connect-chatgpt)

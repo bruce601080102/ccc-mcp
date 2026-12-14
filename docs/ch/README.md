@@ -22,5 +22,7 @@
 16. [Phase 與它的自動修正迴圈](16-phase-runner.md)
 17. [執行整個 Goal：從核准的計畫到通過驗證的結果](17-goal-run.md)
 18. [對話分頁](18-chat.md)
+19. [設定頁](19-settings-page.md)
+20. [內建 AI 助手](20-built-in-agent.md)
 
 想快速判斷本專案是否適合你，先看[繁體中文 README](../../README_ZH.md)。英文版在 [docs/en](../en/README.md)。

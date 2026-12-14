@@ -1541,7 +1541,12 @@ async def provider_model_catalog(request: Request):
     """Models and effort levels the installed Codex / Claude Code CLIs offer (see
     adapters/model_catalog.py); `?refresh=1` asks the CLIs again instead of using the cache."""
     refresh = request.query_params.get("refresh") == "1"
-    return JSONResponse({"providers": await run(provider_models, refresh)})
+    providers = dict(await run(provider_models, refresh))
+    models = await run(bridge_of(request).builtin_models)
+    if models:
+        providers["copilot"] = {"models": [{**m, "efforts": []} for m in models], "efforts": [],
+                                "defaults": {"model": next((m["label"] for m in models if m["default"]), "")}}
+    return JSONResponse({"providers": providers})
 
 
 def _provider_login_manager(request: Request) -> ProviderLoginManager:
@@ -1791,7 +1796,7 @@ async def goal_git_baseline(request: Request):
 async def goal_plan(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "change_request", "base_version", "provider")
-    if body.get("provider") not in (None, "codex", "claude"):
+    if body.get("provider") not in (None, "codex", "claude", "copilot"):
         raise BridgeError("provider must be codex or claude")
     return JSONResponse(await run(
         bridge.request_goal_plan, request.path_params["project_id"],
@@ -1937,7 +1942,7 @@ async def phase_runs_recover(request: Request):
 async def goal_run_start(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "pm_provider", "allow_chatgpt", "confirm_each_phase", "security_review")
-    if body.get("pm_provider") not in (None, "codex", "claude"):
+    if body.get("pm_provider") not in (None, "codex", "claude", "copilot"):
         raise BridgeError("pm_provider must be codex or claude")
     allow_chatgpt = body.get("allow_chatgpt", False)
     if not isinstance(allow_chatgpt, bool):
@@ -2039,7 +2044,7 @@ async def goal_run_accept_preview(request: Request):
 async def goal_run_revise(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "change_request", "provider")
-    if body.get("provider") not in (None, "codex", "claude"):
+    if body.get("provider") not in (None, "codex", "claude", "copilot"):
         raise BridgeError("provider must be codex or claude")
     return JSONResponse(await run(
         bridge.draft_goal_revision, request.path_params["project_id"], request.path_params["run_id"],
@@ -2156,6 +2161,19 @@ async def deferred_dismiss(request: Request):
     body = _only(await _body(request), "ids")
     return JSONResponse(await run(
         bridge.dismiss_deferred_issues, request.path_params["project_id"], body.get("ids")))
+
+
+@endpoint
+async def runtime_options(request: Request):
+    from .runtime import manage
+
+    body = await _body(request)
+    try:
+        return JSONResponse(await manage(bridge_of(request).home, body))
+    except BridgeError:
+        raise
+    except Exception:
+        raise BridgeError("Check the model settings, account access and network connection") from None
 
 
 @endpoint
@@ -2317,6 +2335,7 @@ ROUTES = [
     Route("/api/projects", list_projects, methods=["GET"]),
     Route("/api/project-grouping", project_groups, methods=["GET", "POST"]),
     Route("/api/projects/{project_id}/security-score", project_security_score, methods=["GET"]),
+    Route("/api/agent-runtime", runtime_options, methods=["POST"]),
     Route("/api/project-activity", project_activity, methods=["GET"]),
     Route("/api/projects/add", add_project, methods=["POST"]),
     Route("/api/projects/create", create_project, methods=["POST"]),

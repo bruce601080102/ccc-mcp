@@ -40,7 +40,7 @@ window.cccGoals = function (ctx) {
     ERROR: "Planning failed.",
   };
   const base = (project) => `/projects/${encodeURIComponent(project)}/goals`;
-  const TOOLS = { chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
+  const TOOLS = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
   const localTool = (provider) => provider === "codex" || provider === "claude";
   // A stage stopped because an AI tool did not run (goal_orchestrator.TOOL_STOPS).
   const TOOL_STOPS = ["PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED", "PROVIDER_UNAVAILABLE"];
@@ -145,7 +145,8 @@ window.cccGoals = function (ctx) {
   }
 
   function plannerCanPlan(settings) {
-    return localTool(selectedTool(settings.planner) || settings.planner_default);
+    const tool = selectedTool(settings.planner) || settings.planner_default;
+    return localTool(tool) || tool === "copilot";
   }
 
   function chatgptRoles(goal) {
@@ -210,6 +211,7 @@ window.cccGoals = function (ctx) {
       <label class="goal-tool-field" for="goal-planner-provider"><span>${T("Delivery PM")}</span>
         <select id="goal-planner-provider" aria-describedby="goal-planner-help"${busy || goal.live_run ? " disabled" : ""}>
           ${toolOptions(selectedTool(settings.planner), defaultLabel, true, settings, "ChatGPT (no separate analysis)")}
+          ${(settings.builtin_models || []).map(m => `<option value="copilot:${esc(m.id)}">Copilot SDK · ${esc(m.label)}</option>`).join("")}
         </select>
       </label>
       <p class="muted" id="goal-planner-help">${ready
@@ -245,11 +247,12 @@ window.cccGoals = function (ctx) {
           return `<div class="goal-role-row" data-key="goal-tool-role-${esc(role.id)}">
           <label class="goal-tool-field">
             <span data-no-i18n>${esc(roleName(role))}</span>
-            <select data-goal-role="${esc(role.id)}">${toolOptions(selectedTool(settings.roles[role.id]), workflowDefault(role.provider), true, settings)}</select>
+            <select data-goal-role="${esc(role.id)}">${toolOptions(selectedTool(settings.roles[role.id]), workflowDefault(role.provider), true, settings)}
+            ${(settings.builtin_models || []).map(m => `<option value="copilot:${esc(m.id)}"${runtime.provider === "copilot" && runtime.model === m.id ? " selected" : ""}>Copilot SDK · ${esc(m.label)}</option>`).join("")}</select>
           </label>
           ${toolMissing(settings, runtime.provider) ? `<small class="goal-inline-error">${esc(UI.translate("{tool} is not installed on this computer").replace("{tool}", TOOLS[runtime.provider]))}</small>` : ""}
           ${runtime.provider === "chatgpt" ? `<small class="muted">${T("Choose the model and thinking level in your ChatGPT conversation.")}</small>`
-            : settings.available_providers ? modelSettingsHtml(runtime,
+            : runtime.provider !== "copilot" && settings.available_providers ? modelSettingsHtml(runtime,
             `data-goal-model-role="${esc(role.id)}" data-goal-model-workflow="${esc(flow.group)}"`, roleName(role), busy || readOnly) : ""}
         </div>`;
         }).join("")}
@@ -1970,8 +1973,10 @@ window.cccGoals = function (ctx) {
       if (local) local.onchange = () => saveTools({ local_tools: local.checked });
       const planner = document.getElementById("goal-planner-provider");
       if (planner) {
-        if (!busy) planner.value = selectedTool(goal.role_settings.planner);
-        planner.onchange = () => saveTools({ planner: planner.value || null }, goal.state === "READY");
+        const choice = goal.role_settings.planner;
+        if (!busy) planner.value = choice?.provider === "copilot" ? "copilot:" + choice.model : selectedTool(choice);
+        planner.onchange = () => saveTools({ planner: planner.value.startsWith("copilot:")
+          ? { provider:"copilot", model:planner.value.slice(8) } : planner.value || null }, goal.state === "READY");
       }
       on("goal-planner-model", () => {
         const settings = goal.role_settings;
@@ -1981,8 +1986,10 @@ window.cccGoals = function (ctx) {
       });
       sheet.querySelectorAll("[data-goal-role]").forEach((select) => {
         const key = select.dataset.goalRole;
-        if (!busy) select.value = selectedTool(goal.role_settings.roles[key]);
-        select.onchange = () => saveTools({ roles: { [key]: select.value || null } });
+        const choice = goal.role_settings.roles[key];
+        if (!busy) select.value = choice?.provider === "copilot" ? "copilot:" + choice.model : selectedTool(choice);
+        select.onchange = () => saveTools({ roles: { [key]: select.value.startsWith("copilot:")
+          ? { provider:"copilot", model:select.value.slice(8) } : select.value || null } });
       });
       sheet.querySelectorAll("[data-goal-model-role]").forEach((button) => {
         button.onclick = () => {

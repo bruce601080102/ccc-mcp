@@ -15,7 +15,7 @@ import time
 
 import portalocker
 
-from ..adapters.agents import ADAPTERS, FakeAgentAdapter
+from ..adapters.agents import FakeAgentAdapter, create_adapter
 from ..adapters.agents.base import native_executable
 from ..infra.errors import BridgeError
 from ..infra.security import atomic_write, canonical, digest, redact
@@ -248,13 +248,15 @@ class PlainHub:
         if run["adapter"] == "fake":
             return FakeAgentAdapter("success", 0.01), {"provider": "codex"}
         wanted = settings.get("provider")
+        if wanted == "copilot":
+            return create_adapter(wanted, self.home), self._bind_builtin_model(settings)
         for provider in ([wanted] if wanted in ("codex", "claude") else []) + ["codex", "claude"]:
             try:
                 native_executable(provider)
             except BridgeError:
                 continue
             # Rewording needs no deep thought: the lowest level keeps what it costs small.
-            return ADAPTERS[provider](), {
+            return create_adapter(provider, self.home), {
                 "provider": provider, "effort": "low",
                 "model": settings.get("model") if provider == wanted else None}
         raise BridgeError("Neither Codex nor Claude Code is installed on this computer")

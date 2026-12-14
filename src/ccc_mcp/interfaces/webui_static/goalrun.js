@@ -474,7 +474,7 @@ window.cccGoalRun = function (ctx) {
               UI.translate("Your choices are saved: they are shown here next time, and become this project's defaults for new work."),
               UI.translate("The Delivery PM turns a failure into instructions. With ChatGPT it does no analysis: the reviewer's findings and the test output go straight to the writer. Writing a new plan still needs Codex or Claude Code."),
             ].map((line) => `<p>${esc(line)}</p>`).join(""),
-            tool: "mixed", roles, tools: local.concat("chatgpt"), scoped: false, confirmLabel: "Save",
+            tool: "mixed", roles, tools: local.concat(goal.role_settings.builtin_models?.length ? ["copilot", "chatgpt"] : ["chatgpt"]), scoped: false, confirmLabel: "Save",
             availableProviders: goal.role_settings.available_providers,
           }, async (choice) => {
             // Only what the person actually changed, so an untouched role keeps its model and thinking level.

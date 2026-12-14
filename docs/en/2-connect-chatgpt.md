@@ -22,6 +22,8 @@ Add `--reload` to keep that terminal running across a later `ccc-mcp update`: it
 
 **Connecting again from the console.** Settings lists your saved connections; **Connect** on one needs no typing. The latest one is also filled into the form, and the key box says it is saved. The key stays on this computer and is never sent back to the page. The box is not a browser password field, so the browser's password manager does not ask who you are before filling it.
 
+**Where this is in the console.** Settings opens with a "Where do I start?" card; choose *I want to work through ChatGPT* to jump to the connection part. [The Settings page](19-settings-page.md)
+
 ## Diagnose a connection
 
 - A 401 from Tunnel poll normally means the runtime key or Tunnel ID is wrong; recreate or copy the current value and reconnect.

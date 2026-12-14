@@ -20,7 +20,7 @@ window.cccTeam = function (ctx) {
     RS: "Researcher", AN: "Data analyst", PL: "Planner", CS: "Consultant", WR: "Writer", ED: "Editor",
     VC: "Fact checker", RV: "Reviewer",
   };
-  const PROVIDER_LABEL = { chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
+  const PROVIDER_LABEL = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
   const SOFTWARE = new Set(["classic", "standard", "full"]);
 
   // What each role does, in plain words, so nobody has to guess from an abbreviation.
@@ -143,6 +143,10 @@ window.cccTeam = function (ctx) {
     }
     const info = providerInfo(provider);
     const models = (info && info.models) || [];
+    if (provider === "copilot") {
+      return `<select data-field="model"><option value="">${T("Default")}</option>${models.map(m =>
+        `<option value="${esc(m.id)}"${m.id === value ? " selected" : ""}>${esc(m.label)}</option>`).join("")}</select>`;
+    }
     if (!models.length) {
       return `<input type="text" data-field="model" value="${esc(value)}" placeholder="${esc(defaultModel(provider) || UI.translate("Provider default"))}" />`
         + `<small class="team-model-note">${catalog === false
@@ -232,7 +236,7 @@ window.cccTeam = function (ctx) {
       ${custom ? "" : `<div class="team-step-more" id="team-role-options-${index}" data-more-panel="${index}" hidden>
         <label>${T("Model")}<span class="team-model-field">${modelField(overview, entry.provider, entry.model)}</span></label>
         <label>${T("Thinking level")}<select data-field="effort"${entry.provider === "chatgpt" ? " disabled" : ""}>${effortOptions(overview, entry.provider, entry.model, entry.effort)}</select></label>
-        <label>${T("If quota runs out")}<select data-field="quota_fallback"><option value="">${esc(UI.translate("No fallback"))}</option>${Object.entries(PROVIDER_LABEL).map(([id, l]) => `<option value="${id}"${id === entry.quota_fallback ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+        <label>${T("If quota runs out")}<select data-field="quota_fallback"${entry.provider === "copilot" ? " disabled" : ""}><option value="">${esc(UI.translate("No fallback"))}</option>${Object.entries(PROVIDER_LABEL).filter(([id]) => id !== "copilot").map(([id, l]) => `<option value="${id}"${id === entry.quota_fallback ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
         <small><a href="#/settings">${T("CLI installation and sign-in")}</a></small>
       </div>`}
     </li>`;
@@ -537,7 +541,7 @@ window.cccTeam = function (ctx) {
 
   const runtime = (entry) => ({
     provider: entry.provider, model: entry.model || null, effort: entry.effort || null,
-    quota_fallback: entry.quota_fallback || null,
+    quota_fallback: entry.provider === "copilot" ? null : entry.quota_fallback || null,
   });
 
   // ---- dialogs ----------------------------------------------------------------------------------------
@@ -919,7 +923,7 @@ window.cccTeam = function (ctx) {
         <label class="field">${T("Model")}<span class="team-model-field" id="custom-model-field"></span></label>
         <label class="field">${T("Thinking level")}<select id="custom-effort"></select></label>
         <label class="field">${T("If quota runs out")}<select id="custom-fallback"><option value="">${T("No fallback")}</option>
-          ${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === initial.quota_fallback ? " selected" : ""}>${label}</option>`).join("")}
+          ${Object.entries(PROVIDER_LABEL).filter(([id])=>id!=="copilot").map(([id, label]) => `<option value="${id}"${id === initial.quota_fallback ? " selected" : ""}>${label}</option>`).join("")}
         </select></label>
         <a href="#/settings">${T("CLI installation and sign-in")}</a>
       </details>`}`, async (modal) => {

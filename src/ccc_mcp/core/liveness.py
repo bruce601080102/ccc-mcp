@@ -78,6 +78,8 @@ class LivenessHub:
                 worker = True
         if not worker:
             verdict = "gone"
+        elif row["agent"] == "copilot":
+            verdict = "sdk"
         elif tool and tool["alive"]:
             verdict = "alive"
         elif tool:
@@ -86,4 +88,4 @@ class LivenessHub:
             verdict = "starting"
         return {"running": True, "execution_id": row["id"], "role": row["role_ref"] or row["role"],
                 "agent": row["agent"], "status": row["status"], "elapsed_seconds": round(since),
-                "timeout": options.get("timeout"), "worker_alive": worker, "tool": tool, "verdict": verdict, "checked_at": time.time()}
+                "timeout": options.get("timeout"), "activity": options.get("activity", []), "worker_alive": worker, "tool": tool, "verdict": verdict, "checked_at": time.time()}

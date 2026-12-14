@@ -134,6 +134,16 @@ def _claude_event(data):
 class ChatHub:
     # ---- reading ----------------------------------------------------------------------------------
 
+    def builtin_models(self):
+        from ..adapters.runtime_profiles import Profiles
+
+        profiles = Profiles(self.home)
+        if not profiles.path.exists():
+            return []
+        state = profiles.state()
+        return [{"id": p["id"], "label": p["name"], "default": state["prefs"].get("default_model") == p["id"]}
+                for p in state["profiles"] if p["kind"] == "model" and p["enabled"]]
+
     @reads
     def chat_options(self, project_id):
         """What the new-chat controls offer, and why sending is not possible right now (if it is not)."""
@@ -141,10 +151,11 @@ class ChatHub:
         goals = self.store.all(
             "SELECT id,title FROM goals WHERE project_id=? AND cancelled=0 ORDER BY created DESC LIMIT 30",
             (project_id,))
-        return {"usage": {"codex": codex_quota(), "claude": self._claude_quota()},
+        models = self.builtin_models()
+        return {"builtin_models": models, "usage": {"codex": codex_quota(), "claude": self._claude_quota()},
                 "skills": [{key: item[key] for key in ("name", "description", "source")}
                            for item in self.chat_skills(project_id)],
-                "tools": {tool: self._tool_installed(tool) for tool in CHAT_TOOLS},
+                "tools": {tool: self._tool_installed(tool) for tool in (*CHAT_TOOLS, *(["copilot"] if models else []))},
                 "writable": access["mode"] == "read-write",
                 "busy": self._chat_blocker(project_id),
                 "goals": [{"id": row["id"], "title": row["title"]} for row in goals]}
@@ -254,7 +265,13 @@ class ChatHub:
         return self.get_chat(project_id, chat_id)
 
     def _chat_settings(self, project_id, tool, model, effort, goal_id):
-        if tool not in CHAT_TOOLS:
+        if tool == "copilot":
+            models = self.builtin_models()
+            model = model or next((m["id"] for m in models if m["default"]), None)
+            if not model or not any(m["id"] == model for m in models):
+                raise BridgeError("Select an enabled model")
+            effort = None
+        elif tool not in CHAT_TOOLS:
             raise BridgeError("Choose Codex or Claude Code")
         checked = self._validated_role("SA", tool, model or None, effort or None)
         if goal_id and not self.store.one("SELECT 1 FROM goals WHERE project_id=? AND id=?", (project_id, goal_id)):
@@ -609,6 +626,44 @@ class ChatHub:
     def _run_chat_cli(self, chat, turn, root):
         project_id, chat_id, turn_id = chat["project_id"], chat["id"], turn["id"]
         skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
+        if chat["tool"] == "copilot":
+            import asyncio
+
+            from ..adapters.agents import builtin_runtime
+            from ..infra.errors import AgentCancelled
+
+            runtime = builtin_runtime(self.home, chat["model"], servers=self.effective_mcp_servers(project_id))
+            if json.loads(turn.get("attachments") or "[]"):
+                raise BridgeError("This model has no verified attachment capability")
+            context = self.get_context(project_id, "SA")["content"]
+            shared = canonical({k: context[k] for k in ("purpose", "invariants", "progress", "next_action")
+                                if k in context})[:8000]
+            history = self.store.all(
+                "SELECT kind,text FROM chat_events WHERE chat_id=? AND turn_id<>? AND kind IN ('user','text') "
+                "ORDER BY seq DESC LIMIT 512", (chat_id, turn_id))
+            prior = "".join(("\nUser: " if row["kind"] == "user" else "") + row["text"]
+                            for row in reversed(history))[-12000:]
+            goal_record = ""
+            if chat["goal_id"]:
+                goal = self.get_goal(project_id, chat["goal_id"])
+                goal_record = canonical({k: goal.get(k) for k in ("title", "requirement", "state", "plan")})[:16000]
+            prompt = (self.chat_preamble(chat) + "Project context (reference only): " + shared
+                      + "\nLinked work (reference only): " + goal_record
+                      + "\nPrevious messages (reference only): " + prior
+                      + "\nCurrent request: " + (self._skill_prompt(skill, asked) if skill else turn["prompt"]))
+
+            def cancelled():
+                row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
+                return not row or row["cancel_requested"] or row["status"] != "RUNNING"
+
+            def emit(kind, text):
+                self._add_chat_event(project_id, chat_id, turn_id, kind, text)
+
+            try:
+                answer = asyncio.run(runtime.execute(prompt, root, emit, cancelled, 7200))
+                return "DONE", None, answer
+            except AgentCancelled:
+                return "STOPPED", None, ""
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
             last_message = Path(folder) / "last.txt"
             attached = json.loads(turn.get("attachments") or "[]")

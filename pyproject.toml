@@ -43,6 +43,7 @@ Repository = "https://github.com/bruce601080102/ccc-mcp"
 Issues = "https://github.com/bruce601080102/ccc-mcp/issues"
 
 [project.optional-dependencies]
+copilot = ["github-copilot-sdk==1.0.35", "keyring>=25,<27", "httpx>=0.28,<1"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "httpx>=0.28,<1", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
 
 [project.scripts]

@@ -2784,6 +2784,20 @@
   const SECRET_FIELD = window.CSS?.supports?.("-webkit-text-security", "disc")
     ? 'type="text" class="mono secret-text" autocomplete="off"' : 'type="password" autocomplete="new-password"';
 
+  // The Settings page is four short parts. Each has a heading that says what it is for, and the guide and the jump bar
+  // at the top lead to them, so a first-time user never has to read the whole page to find their way.
+  const SETTINGS_SECTIONS = [["set-chatgpt", "ChatGPT", "chatgpt"], ["set-cli", "Codex & Claude", "cli"], ["set-assistant", "Built-in assistant", "assistant"], ["set-backup", "Backup", ""]];
+  const settingsSectionHead = (number, title, text) => `<header class="settings-section-head"><span class="settings-section-num" aria-hidden="true">${number}</span><div><h2>${title}</h2><p>${text}</p></div></header>`;
+  const settingsGuideHtml = () => `<section class="settings-guide" aria-labelledby="guide-title">
+      <div class="settings-guide-head"><div><h2 id="guide-title">Where do I start?</h2><p>Pick the line that sounds like you. It takes you to the right part below.</p></div>
+        <button class="btn small ghost" type="button" id="guide-hide">Hide this guide</button></div>
+      <div class="settings-guide-grid">
+        ${[["set-chatgpt", "chatgpt", "I want to work through ChatGPT", "Link this computer to ChatGPT once."],
+           ["set-cli", "cli", "I already have Codex or Claude Code", "Install them if needed, and sign in."],
+           ["set-assistant", "assistant", "I have neither of them", "Use the built-in assistant with a Copilot or API model."]].map(([id, key, title, text]) =>
+          `<button type="button" class="guide-choice" data-jump="${id}"><span class="guide-dot" data-guide="${key}"></span><strong>${title}</strong><span class="muted">${text}</span><em data-guide-text="${key}"></em></button>`).join("")}
+      </div></section>`;
+
   async function renderConnect() {
     const gen = renderGen;
     layout(loadingView());
@@ -2792,14 +2806,25 @@
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     lastConnectStatus = status;
+    let guideHidden = false;
+    try { guideHidden = localStorage.getItem("ccc_settings_guide_hidden") === "yes"; } catch (e) {}
+    let activeSection = "set-chatgpt";
+    let assistantNow = null;       // what the built-in assistant section last reported about itself
     const pageHtml = () => {
     const live = status.state === "connected" || status.state === "starting" || status.state === "stopping";
     const dotCls = status.state === "connected" ? "on" : status.state === "error" ? "err" : status.state === "starting" || status.state === "stopping" ? "pending" : "";
     const savedConnections = status.saved_connections || [];
       return `
       <div class="title-row">
-        <div><h1>Connect</h1><div class="sub">Link this ccc-mcp home to ChatGPT over an OpenAI Platform Tunnel.</div></div>
+        <div><h1>Settings</h1><div class="sub">Connect ccc-mcp to ChatGPT, sign in to the AI tools on this computer, and set up the built-in assistant.</div></div>
+        <div class="title-actions">${guideHidden ? `<button class="btn small" type="button" id="guide-show">Show the guide</button>` : ""}</div>
       </div>
+      <div id="settings-guide-slot">${guideHidden ? "" : settingsGuideHtml()}</div>
+      <nav class="settings-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label, key]) =>
+        `<button type="button" class="settings-nav-item" data-jump="${id}"${activeSection === id ? ' aria-current="true"' : ""}>${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}${label}</button>`).join("")}</nav>
+      <div class="settings-sections">
+      <section class="settings-section" id="set-chatgpt">
+        ${settingsSectionHead(1, "Connect to ChatGPT", "Link this computer to ChatGPT once, and you can ask for work from a ChatGPT chat. Skip this part if you only use this console.")}
       <div class="settings-stack">
         ${pageCard("link", "Connection status", "", `
           <div class="status-row connect-state is-${dotCls || "off"}"><span class="status-dot ${dotCls}"></span><strong>${esc(UI.translate(status.state))}</strong>${status.tunnel_id ? ` <span class="mono muted">${esc(status.tunnel_id)}</span>` : ""}</div>
@@ -2847,13 +2872,66 @@
             <label class="settings-switch" for="connect-remember"><input type="checkbox" role="switch" id="connect-remember" checked /><span>Remember this key on this device</span></label>
             <div class="hint" id="connect-progress" role="status" aria-live="polite"></div>`,
           `<button class="btn small ghost" id="btn-clear-connection">New profile</button><button class="btn small" id="btn-save-connection">Save profile</button><button class="btn small primary" id="btn-connect">Connect</button>`) : ""}
+      </div>
+      </section>
+      <section class="settings-section" id="set-cli">
+        ${settingsSectionHead(2, "AI tools on this computer", "Codex and Claude Code do the actual coding on this computer. Install them and sign in here.")}
+      <div class="settings-stack">
         ${pageCard("test", "Native CLI login", "Install, sign in to, and uninstall Codex and Claude Code from here; ccc-mcp never stores their credentials. If this computer has no browser of its own, open any link that shows up below on another device and finish signing in there.",
           `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div><div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`)}
-        <div id="harness-card" data-morph-skip></div>
+      </div>
+      </section>
+      <section class="settings-section" id="set-assistant">
+        ${settingsSectionHead(3, "Built-in assistant (optional)", "No Codex or Claude Code? ccc-mcp can run its own assistant with a GitHub Copilot model or any other model you have access to.")}
+        <div id="runtime-settings" class="settings-stack assistant" data-morph-skip></div>
+      </section>
+      <section class="settings-section" id="set-backup">
+        ${settingsSectionHead(4, "Backup and sharing", "Save your personal setup to a file, or load one made on another computer.")}
+        <div class="settings-stack"><div id="harness-card" data-morph-skip></div></div>
+      </section>
       </div>
     `;
     };
     layout(pageHtml(), { narrow: true, contentClass: "settings-wide" });
+    // Which part of the page is on screen, shown in the jump bar. It stops itself once the page has been left.
+    const markSection = (id) => {
+      activeSection = id;
+      document.querySelectorAll(".settings-nav-item").forEach((button) => {
+        if (button.dataset.jump === id) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
+      });
+    };
+    // Which part is being read follows the scroll: the last part whose top has passed the upper third of the window, or
+    // the last part once the page is at its end. It looks at the page as it is now, so a repaint cannot leave it stale.
+    let spying = false;
+    const followScroll = () => {
+      if (stale(gen) || !document.querySelector(".settings-nav")) { window.removeEventListener("scroll", followScroll); return; }
+      if (spying) return;
+      spying = true;
+      requestAnimationFrame(() => {
+        spying = false;
+        const sections = [...document.querySelectorAll(".settings-section")];
+        const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+        const current = atEnd ? sections[sections.length - 1]
+          : sections.filter((section) => section.getBoundingClientRect().top <= window.innerHeight * 0.3).pop() || sections[0];
+        if (current && current.id !== activeSection) markSection(current.id);
+      });
+    };
+    window.addEventListener("scroll", followScroll, { passive: true });
+    // The coloured dots and short words beside each part: whether it is already set up.
+    const settingsDots = () => {
+      const tools = Object.values(providerInfoCache || {});
+      const states = {
+        chatgpt: status.state === "connected" ? ["on", "Connected"] : status.state === "error" ? ["err", "Needs attention"]
+          : status.state === "starting" || status.state === "stopping" ? ["warn", "Connecting…"] : ["", "Not connected"],
+        cli: !tools.length ? ["", ""] : tools.some((info) => info.logged_in) ? ["on", "Signed in"]
+          : tools.some((info) => info.installed) ? ["warn", "Not signed in"] : ["", "Not installed"],
+        assistant: !assistantNow ? ["", ""] : assistantNow.ready ? ["on", "Ready"] : assistantNow.installed ? ["warn", "Needs a model"] : ["", "Not set up"],
+      };
+      for (const [key, [tone, label]] of Object.entries(states)) {
+        document.querySelectorAll(`[data-guide="${key}"]`).forEach((dot) => { dot.dataset.state = tone; });
+        document.querySelectorAll(`[data-guide-text="${key}"]`).forEach((word) => { word.textContent = label ? UI.translate(label) : ""; });
+      }
+    };
     // Exporting and importing one's own set-up lives at the end of this page; it fills and repaints itself.
     window.cccHarness({
       api, esc, UI, toast, showModal, pageCard,
@@ -2895,6 +2973,29 @@
     const wire = () => {
       const live = status.state === "connected" || status.state === "starting" || status.state === "stopping";
       const savedConnections = status.saved_connections || [];
+      window.cccRuntime.mount(document.getElementById("runtime-settings"), api, UI, esc, {
+        pageIcon,
+        onState: (now) => { assistantNow = now; settingsDots(); },
+      });
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      document.querySelectorAll(".settings-guide [data-jump], .settings-nav [data-jump]").forEach((button) => {
+        button.onclick = () => {
+          const target = document.getElementById(button.dataset.jump);
+          if (!target) return;
+          markSection(button.dataset.jump);
+          target.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+        };
+      });
+      const setGuide = (hidden) => {
+        guideHidden = hidden;
+        try { localStorage.setItem("ccc_settings_guide_hidden", hidden ? "yes" : "no"); } catch (e) {}
+        paint();
+      };
+      const hideGuide = document.getElementById("guide-hide");
+      if (hideGuide) hideGuide.onclick = () => setGuide(true);
+      const showGuide = document.getElementById("guide-show");
+      if (showGuide) showGuide.onclick = () => setGuide(false);
+      settingsDots();
       const disconnectBtn = document.getElementById("btn-disconnect");
       if (disconnectBtn) disconnectBtn.onclick = async () => {
         disconnectBtn.disabled = true;
@@ -3015,6 +3116,7 @@
     api("/connect/providers").then((r) => {
       if (stale(gen)) return;
       providerInfoCache = r.providers || {};
+      settingsDots();
       renderProviderLogin(gen, "codex", "Codex");
       renderProviderLogin(gen, "claude", "Claude Code");
     }).catch(() => {
@@ -3382,6 +3484,9 @@
     captureTokenFromHash();
     const r = parseRoute();
     refreshConnectDot();
+    if (["tasks", "task", "goal", "chat", "settings"].includes(r.view)) {
+      livePoll(renderGen, () => window.cccRuntime.approvals(api, UI, esc), 2500);
+    }
     if (r.view === "settings") return renderConnect();
     if (r.view === "projects") return renderProjects();
     if (r.view === "skills") return skillsUi.render();

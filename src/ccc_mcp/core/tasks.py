@@ -1724,6 +1724,8 @@ class TaskHub:
         else:
             settings = self._task_agent_settings(project_id, task_id, role, agent, model, effort)
         agent = settings["provider"]
+        if agent == "copilot" and adapter == "real":
+            settings = self._bind_builtin_model(settings)
         if role == "SEC" and task_id.endswith("-SECURITY"):
             # The goal supervisor owns retries and tracks a single review execution.
             settings = {**settings, "quota_fallback": None}
@@ -2622,7 +2624,11 @@ class TaskHub:
                 )
                 continue
             try:
-                native_executable(provider)
+                if provider == "copilot":
+                    if not self._tool_installed(provider):
+                        raise BridgeError("Install the supported Copilot SDK version")
+                else:
+                    native_executable(provider)
                 checks.append(
                     {
                         "id": f"role_{role}",

@@ -259,6 +259,8 @@ class GoalSecurityMixin:
         choices = [project.get("SEC", {}).get("provider")]
         for role in ("CR", "RD"):
             choices.append(self.goal_tool_provider(roles.get(role)) or project.get(role, {}).get("provider"))
+        if "copilot" in choices:
+            return "copilot"
         for tool in dict.fromkeys([*choices, "codex", "claude"]):
             if tool in ("codex", "claude") and (run["adapter"] == "fake" or self._tool_installed(tool)):
                 return tool
@@ -311,9 +313,19 @@ class GoalSecurityMixin:
         """Start the read-only security reviewer on what the goal changed."""
         goal = self.store.one("SELECT * FROM goals WHERE project_id=? AND id=?", (run["project_id"], run["goal_id"]))
         task_id = self._security_task(run)
+        provider = self._security_provider(run)
+        model = None
+        if provider == "copilot":
+            overrides = _json(run["role_overrides"], {})
+            project = self.get_project_settings(run["project_id"])["roles"]
+            for role in ("SEC", "CR", "RD"):
+                config = overrides.get(role) or project.get(role)
+                if self.goal_tool_provider(config) == provider:
+                    model = config.get("model") if isinstance(config, dict) else None
+                    break
         return self.dispatch_agent(
-            run["project_id"], task_id, self._security_provider(run), "SEC", self.latest(run["project_id"])["version"],
-            self._security_instruction(run, goal), adapter=run["adapter"],
+            run["project_id"], task_id, provider, "SEC", self.latest(run["project_id"])["version"],
+            self._security_instruction(run, goal), adapter=run["adapter"], model=model,
             fake_scenario=run["fake_scenario"] or "success", read_only=True)
 
     def _record_security_review(self, run, tree, execution, **more):

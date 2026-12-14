@@ -78,7 +78,7 @@ window.cccChat = function (ctx) {
   const { api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen, livePoll, morphContent, loadingView,
     errorView, rememberedProject, promptAuthorize, showModal } = ctx;
   const T = (text) => esc(UI.translate(text));
-  const NAMES = { codex: "Codex", claude: "Claude Code" };
+  const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code" };
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
   const attached = new Map();            // the same key -> files waiting to go with the next message
   const sizeText = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -116,7 +116,12 @@ window.cccChat = function (ctx) {
     if (chat) {
       events = chat.events;
       Object.assign(picked, { tool: chat.tool, model: chat.model || "", effort: chat.effort || "", goal_id: chat.goal_id || "" });
+    } else if (options.tools.copilot && options.builtin_models.some(m => m.default)) {
+      picked.tool = "copilot"; picked.model = options.builtin_models.find(m => m.default).id;
     } else if (!options.tools.codex && options.tools.claude) picked.tool = "claude";
+    else if (!options.tools.codex && options.tools.copilot) {
+      picked.tool = "copilot"; picked.model = options.builtin_models[0].id;
+    }
 
     const key = chatId || `new:${project}`;
     // "/" at the start of a message lists the skills, as in Claude Code.
@@ -171,8 +176,10 @@ window.cccChat = function (ctx) {
       return parts.length ? `<small class="muted" data-no-i18n>${esc(parts.join(" · "))}</small>` : "";
     }
 
+    let saving = false;
+    const checks = new Map();
     const controls = () => {
-      const info = models?.[picked.tool] || {};
+      const info = picked.tool === "copilot" ? {models:options.builtin_models} : models?.[picked.tool] || {};
       const list = info.models || [];
       const standard = info.defaults || {};
       const fallback = (value) => `${UI.translate("Default")}${value ? ` · ${value}` : ""}`;
@@ -180,20 +187,33 @@ window.cccChat = function (ctx) {
       // a model that lists no levels of its own (the Claude CLI does not) offers the tool's levels, not none
       const own = list.find((m) => m.id === picked.model)?.efforts;
       const efforts = own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
-      const locked = chat?.running ? " disabled" : "";
+      const locked = chat?.running || saving ? " disabled" : "";
       return `<div class="chat-controls">
-        <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
+        <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
         <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
-        <label>${T("Thinking level")}<select id="chat-effort"${list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
+        <label>${T("Thinking level")}<select id="chat-effort"${picked.tool === "copilot" || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
         <label>${T("Record to work")}<select id="chat-goal"${locked}><option value="">${T("None")}</option>${options.goals.map((g) => option(g.id, `${g.id} ${g.title}`.slice(0, 60), picked.goal_id)).join("")}</select></label>
       </div>
+      ${picked.tool === "copilot" ? `<button class="btn small" type="button" id="chat-test"${locked}>${T("Test chat")}</button>
+        <span role="status">${esc(checks.get(picked.model) || UI.translate("Connection not tested"))}</span>` : ""}
       ${modelsError ? `<p class="hint" role="alert">${esc(UI.translate("The model list could not be read ({reason}).").replace("{reason}", modelsError))}</p>`
         : models ? "" : `<p class="hint">${T("Reading the model list…")}</p>`}
-      <p class="hint">${T(picked.tool === "claude"
+      <p class="hint">${T(picked.tool === "copilot" ? "Built-in agent · settings and permissions apply to the next message." : picked.tool === "claude"
         ? "Claude Code can change files and run commands directly on this computer: there is no sandbox."
         : "Codex can change files and run commands inside the project folder (sandbox, no network).")}</p>
-      ${limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;
+      ${picked.tool === "copilot" ? "" : limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;
     };
+
+    function transcript() {
+      const rows = [];
+      for (const event of events) {
+        const last = rows.at(-1);
+        if (event.kind === "text" && last?.kind === "text" && last.turn_id === event.turn_id) {
+          last.text += event.text;
+        } else rows.push({...event});
+      }
+      return rows.map(eventHtml).join("");
+    }
 
     const html = () => {
       const running = Boolean(chat?.running);
@@ -213,7 +233,7 @@ window.cccChat = function (ctx) {
           <section class="chat-main">
             ${controls()}
             <div class="chat-log" id="chat-log" aria-live="polite">
-              ${events.length ? events.map(eventHtml).join("") : `<p class="muted">${T("Ask anything about this project, or tell it what to do. It works right away; there is no plan to approve.")}</p>`}
+              ${events.length ? transcript() : `<p class="muted">${T("Ask anything about this project, or tell it what to do. It works right away; there is no plan to approve.")}</p>`}
               ${running ? `<div class="chat-item is-working" data-key="working">${T("Working…")}</div>` : ""}
               ${turn?.status === "STOPPED" ? `<p class="muted" data-key="stopped">${T("Stopped. What was already changed stays.")}</p>` : ""}
             </div>
@@ -260,10 +280,15 @@ window.cccChat = function (ctx) {
 
     const saveSettings = async () => {
       if (!chatId) { draw(); return; }
+      if (saving) return;
+      saving = true;
+      draw();
       try {
         const next = await api(`${base}/chats/${encodeURIComponent(chatId)}`, { method: "POST", body: picked });
         chat = next; toast("Saved.");
       } catch (err) { toast(err.message, true); }
+      Object.assign(picked, {tool:chat.tool, model:chat.model || "", effort:chat.effort || "", goal_id:chat.goal_id || ""});
+      saving = false;
       draw();
     };
 
@@ -274,6 +299,7 @@ window.cccChat = function (ctx) {
         <button type="button" class="chat-chip-x" data-unattach="${index}" aria-label="${T("Remove")}">✕</button></li>`).join("")}</ul>` : "";
 
     const attach = async (files) => {
+      if (picked.tool === "copilot") return toast("This model has no verified attachment capability", true);
       const list = waiting();
       attached.set(key, list);
       for (const file of [...files]) {
@@ -287,6 +313,8 @@ window.cccChat = function (ctx) {
     };
 
     const send = async () => {
+      if (saving) return;
+      if (picked.tool === "copilot" && waiting().length) return toast("Remove attachments before switching models", true);
       const text = (drafts.get(key) || "").trim();
       const files = waiting();
       if (!text && !files.some((file) => file.id)) return;
@@ -309,8 +337,18 @@ window.cccChat = function (ctx) {
 
     function bind() {
       const el = (id) => document.getElementById(id);
+      if (el("chat-test")) el("chat-test").onclick = async () => {
+        const id = picked.model;
+        checks.set(id, UI.translate("Working…"));
+        draw();
+        try {
+          await api("/agent-runtime", {method:"POST",body:{action:"test",id}});
+          checks.set(id, UI.translate("Connected"));
+        } catch(err) { checks.set(id, UI.translate(err.message)); }
+        if(!stale(gen)) draw();
+      };
       el("chat-project").onchange = (event) => navTo(`/p/${encodeURIComponent(event.target.value)}/chat`);
-      el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = ""; picked.effort = ""; saveSettings(); };
+      el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = picked.tool === "copilot" ? (options.builtin_models.find(m=>m.default) || options.builtin_models[0]).id : ""; picked.effort = ""; saveSettings(); };
       el("chat-model").onchange = (event) => { picked.model = event.target.value; saveSettings(); };
       el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
       el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(); };

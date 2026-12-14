@@ -148,6 +148,21 @@ def run_execution(bridge, execution_id):
                     cwd = expected
             if row["adapter"] == "fake":
                 adapter = FakeAgentAdapter(options["scenario"], options["delay"])
+            elif row["agent"] == "copilot":
+                adapter = ADAPTERS["copilot"](bridge.home)
+                activity = []
+
+                def record_activity(kind, text):
+                    if kind not in ("tool", "output", "usage"):
+                        return
+                    activity.append(redact(text)[:300])
+                    bridge.store.execute(
+                        "UPDATE agent_executions SET options=json_set(options,'$.activity',json(?)) "
+                        "WHERE id=? AND status='RUNNING'", (canonical(activity[-10:]), execution_id))
+                    if kind == "usage":
+                        audit.setdefault("sdk_usage", []).append(json.loads(text)["turn"])
+
+                adapter.emit = record_activity
             elif row["agent"] in ADAPTERS:
                 adapter = ADAPTERS[row["agent"]]()
             else:
@@ -293,6 +308,8 @@ def run_execution(bridge, execution_id):
                 "quota_fallback"
             )
             already_fallback = bool(json.loads(row["options"]).get("fallback_from"))
+            if row["agent"] == "copilot" or fallback_agent == "copilot":
+                fallback_agent = None
             if quota and fallback_agent:
                 if fallback_agent == row["agent"]:
                     fallback_info = {

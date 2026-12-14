@@ -117,7 +117,7 @@ Claude Code implemented `slugify`. The user brought the handoff prompt to a new 
 2. **Add a project.** Create one or add an existing folder on the Projects page. Enable write access when you're ready to allow changes and host tests. [Project setup guide](docs/en/3-first-project.md)
 3. **Connect ChatGPT (both sides need setting up).** [Connection guide](docs/en/2-connect-chatgpt.md)
    1. On the [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels), create a Tunnel, copy its `tunnel_...` ID, and get a [runtime API key](https://platform.openai.com/settings/organization/api-keys).
-   2. In the console, open Settings, paste both and press Connect. Keep the terminal running `ccc-mcp ui` open.
+   2. In the console, open Settings (its "Where do I start?" card points you to this step), paste both and press Connect. Keep the terminal running `ccc-mcp ui` open.
    3. In [ChatGPT Plugins](https://chatgpt.com/plugins), add a custom MCP server named `ccc-mcp`: set Connection to **Tunnel**, pick the same ID, choose no authentication, create it, then install it.
    4. Start a **new conversation** and pick it with `@ccc-mcp`.
 4. **Send a request.** In the connected ChatGPT conversation, try “Add name search to the member list, limited to members I can already see.” Open Tasks to follow it. Approve the plan locally for multi-phase Goals.
@@ -138,6 +138,10 @@ In `hello-demo`, “Turn this sum function into a service” went through analys
 
 *Current source.* Use the Chat tab for a direct conversation with Codex or Claude Code in your project, with support for file attachments, Skills, and local MCP tools. File changes update shared Context. Use a task when you want a team workflow with review and host verification. [Chat guide](docs/en/18-chat.md)
 
+## Built-in assistant, if you have no Codex or Claude Code
+
+*Current source.* Settings can install an agent that ccc-mcp runs itself, using the GitHub Copilot SDK. Give it a GitHub Copilot model or any model you reach with your own address and key (Ollama, LM Studio, OpenAI, Anthropic, Azure OpenAI). Keys go to the operating system's secure storage, and each kind of action (read, write, terminal, network, Git and others) is set to ask, allow or deny. It appears in Chat, listed as Copilot SDK, next to Codex and Claude Code. [Built-in assistant guide](docs/en/20-built-in-agent.md)
+
 ## Your own harness, portable
 
 *Current source.* Export your Skills, MCP settings, and a team template from Settings, then import them on another computer. The bundle excludes project data, sign-in details, and keys. [Configuration guide](docs/en/5-configuration.md)
@@ -156,12 +160,16 @@ Open a task to see each role's reply, the current step, and what's holding it up
 
 Run `ccc-mcp ui` to follow Goals, single tasks, and open issues on the Tasks page. Use Projects to configure the team, permissions, and tests, and the [Project memory](#structured-shared-context) tab to read or edit shared Context. The CLI works with the same project state. [CLI reference](docs/en/8-cli-reference.md)
 
+Settings is one page in four parts: ChatGPT, the AI tools on this computer, the optional built-in assistant, and backup. A short "Where do I start?" guide at the top sends a first-time user to the right part and shows which ones are already set up. [Settings guide](docs/en/19-settings-page.md)
+
+![Settings page with the start guide, the jump bar and the ChatGPT connection part](docs/assets/readme/settings-en.png)
+
 ## Release status
 
 | Version | Included |
 | --- | --- |
 | [PyPI 0.5.0](https://pypi.org/project/ccc-mcp/0.5.0/) | Multi-role workflows, meeting room, shared Context, handoffs, host tests, and multi-phase Goal planning and execution. |
-| Current source | Also includes direct Chat, issue cards and deferral, automatic test repair, mid-run tool changes, the Skills & MCP console, the Project memory UI, and harness import/export. Run `pip install -e .` from a clone. |
+| Current source | Also includes direct Chat, issue cards and deferral, automatic test repair, mid-run tool changes, the Skills & MCP console, the Project memory UI, harness import/export, CLI update checks, the built-in assistant, and the guided Settings page. Run `pip install -e .` from a clone. |
 
 ## Security boundary
 

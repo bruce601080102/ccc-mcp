@@ -498,7 +498,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             raise BridgeError("Choose at least one role and the tool it should use")
         if pm:
             pm = self._validated_goal_tool(
-                {"model": None, "effort": None, **pm}, {"chatgpt", "codex", "claude"},
+                {"model": None, "effort": None, **pm}, {"chatgpt", "codex", "claude", "copilot"},
                 "Choose ChatGPT, Codex or Claude Code for the Delivery PM")
             if (run["adapter"] != "fake" and pm["provider"] != "chatgpt"
                     and not self._tool_installed(pm["provider"])):
@@ -519,7 +519,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         switched = {}
         for key, value in roles.items():
             checked = self._validated_goal_tool(
-                {"model": None, "effort": None, **value}, {"chatgpt", "codex", "claude"},
+                {"model": None, "effort": None, **value}, {"chatgpt", "codex", "claude", "copilot"},
                 "Choose ChatGPT, Codex or Claude Code")
             # A model or level sent as null means "back to the default"; left out, only the tool was chosen.
             explicit = checked["model"] or checked["effort"] or {"model", "effort"} & value.keys()
