@@ -347,8 +347,8 @@ window.cccGoalRun = function (ctx) {
       click(start, () => showModal({
         title: "Start execution",
         body: assisted
-          ? "This goal uses ChatGPT for some roles. When one is ready, copy its prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal resumes when ChatGPT submits the result. The run can edit project files and run the project's test command."
-          : "The developer roles will change the project's files and the project's own test command will run on your computer, phase after phase, until the goal is verified or something needs you. One set of limits (agent runs and minutes) covers the whole goal. Nothing is committed, pushed or released.",
+          ? "This goal uses ChatGPT for some roles. When one is ready, copy its prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal resumes when ChatGPT submits the result. The AI chooses relevant checks for each phase."
+          : "The developer roles will change project files. The AI chooses relevant checks for each phase. One set of limits (agent runs and minutes) covers the whole goal. Nothing is committed, pushed or released.",
         confirmLabel: "Start execution",
         onSubmit: async () => {
           await api(`${base}/goals/${encodeURIComponent(goal.id)}/run`, { method: "POST", body: { allow_chatgpt: assisted, confirm_each_phase: env.confirmEach ? env.confirmEach() : false, security_review: env.securityReview ? env.securityReview() : false } });

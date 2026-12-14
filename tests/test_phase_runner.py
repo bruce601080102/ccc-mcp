@@ -190,6 +190,25 @@ def test_a_developer_stopped_by_the_time_limit_carries_on_by_itself_with_more_ti
     assert limits == [1800, 3600]
 
 
+def test_long_step_stops_once_without_an_automatic_restart(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+    from ccc_mcp.infra.errors import AgentTimeout
+
+    limits = []
+
+    def run(self, package, instruction, cwd, timeout, cancelled):
+        limits.append(timeout)
+        raise AgentTimeout("Agent execution timed out")
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", run)
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    saved = env.save_goal_role_settings("demo", goal["id"], {"step_minutes": 120})
+    assert saved["step_minutes"] == 120
+    stopped = drive(env, start(env, goal)["id"])
+    assert stopped["reason"] == "PROVIDER_TIMEOUT"
+    assert limits == [7200]
+
+
 def test_the_attempt_limit_holds_in_the_dispatch_gate_not_only_in_the_runner(env, tmp_path):
     from ccc_mcp.core.phase_runner import BudgetExhausted
 
@@ -426,6 +445,32 @@ def test_a_provider_failure_of_the_delivery_pm_pauses_and_never_loops(env, tmp_p
     assert len(again["repairs"]) == 1
 
 
+def test_a_delivery_pm_that_fails_does_not_stop_the_stage_the_failure_goes_to_the_developer(env, tmp_path, monkeypatch):
+    """The Delivery PM timed out and the stage stopped on "could not run", asking a person to change its tool or wait,
+    while the developer, who could have fixed the failing check, was never asked."""
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
+    done = drive(env, start(env, goal, pm_scenario="error")["id"])
+    assert done["status"] == "PASSED", done
+    assert len(builders(env, done["task_id"])) == 2
+    kinds = [r["status"] for r in done["repairs"]]
+    assert kinds[0] == "FAILED" and kinds[-1] == "SUCCEEDED", kinds
+
+
+def test_a_delivery_pm_that_only_asks_for_a_person_is_not_waited_for(env, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
+    done = drive(env, start(env, goal, pm_scenario="needs_human")["id"])
+    assert done["status"] == "PASSED", done
+
+
+def test_a_delivery_pm_that_asks_to_change_the_approved_plan_still_waits_for_a_person(env, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
+    done = drive(env, start(env, goal, pm_scenario="plan_change")["id"])
+    assert done["status"] == "NEEDS_HUMAN" and done["reason"] == "PM_NEEDS_HUMAN", done
+
+
 def test_a_repair_that_asks_for_new_analysis_goes_back_to_the_designer(env, tmp_path):
     goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
     done = drive(env, start(env, goal, pm_scenario="reanalysis")["id"])
@@ -585,12 +630,13 @@ def test_a_read_only_project_is_refused(bridge, human, tmp_path):
     assert bridge.list_tasks("demo") == []
 
 
-def test_starting_a_single_phase_still_needs_a_test_command_someone_can_see(env, tmp_path):
+def test_missing_command_uses_review_without_running_an_arbitrary_script(env, tmp_path):
     command = scripted_test(tmp_path, ["pass"])
     goal = make_ready_goal(env, command)
     env.configure_test_command("demo", None)
-    with pytest.raises(BridgeError, match="could not tell how to test this project"):
-        start(env, goal)
+    run = start(env, goal)
+    assert not run["test_command"]
+    assert all(c["coverage"] == "needs_person" for c in run["criteria"])
 
 
 def test_switching_to_classic_does_not_override_a_saved_plan(env, tmp_path):
@@ -1106,3 +1152,72 @@ def test_a_project_that_ran_a_step_workflow_can_be_removed(env, tmp_path):
     assert task["id"]
     env.remove_project_web("demo", "REMOVE demo")
     assert env.store.one("SELECT COUNT(*) AS n FROM task_flows")["n"] == 0
+
+
+def test_a_reviewer_in_front_of_the_developer_is_told_no_code_exists_yet(env, tmp_path):
+    """It sent a design back five times for the routes and tests only the developer could write."""
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
+    done = drive(env, start(env, goal, pm_scenario="needs_human")["id"])
+    before = env.phase_standing_notes("demo", done["task_id"], True, True)
+    assert "BEFORE the developer" in before and "Never block because routes" in before
+    assert "BEFORE the developer" not in env.phase_standing_notes("demo", done["task_id"], True)
+    assert "BEFORE the developer" not in env.phase_standing_notes("demo", done["task_id"], False)
+
+
+def test_identical_failed_repairs_stop_before_spending_all_five_attempts(env, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    monkeypatch.setattr(env, "_tree_fingerprint", lambda execution: "same-files")
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail"]), budget={"max_attempts_per_phase": 5})
+    done = drive(env, start(env, goal)["id"])
+    assert done["reason"] == "NO_PROGRESS", done
+    assert len(builders(env, done["task_id"])) == 3
+    assert done["budget"]["attempts"]["left"] == 2
+
+
+def test_resuming_old_pm_timeout_directly_dispatches_repair(env, tmp_path, monkeypatch):
+    from ccc_mcp.infra.errors import AgentTimeout
+
+    calls = []
+
+    def timeout(*args):
+        calls.append(1)
+        raise AgentTimeout("Agent execution timed out")
+
+    monkeypatch.setattr(env, "_run_delivery_pm", timeout)
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]))
+    stopped = drive(env, start(env, goal)["id"])
+    assert stopped["reason"] == "PM_TIMEOUT"
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    env.resume_phase_run("demo", stopped["id"], spawn=False)
+    done = drive(env, stopped["id"])
+    assert done["status"] == "PASSED", done
+    assert len(calls) == 1
+    assert len(builders(env, done["task_id"])) == 2
+
+
+def test_nested_python_goal_does_not_run_the_parent_go_suite(env, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ccc_mcp.adapters import test_runner
+
+    command = ["python", "-m", "pytest", "dependency/tests", "-q"]
+    plan = plan_dict(command, 2)
+    plan["phases"][0]["acceptance"][0]["verify"] = {
+        "kind": "reviewer_check", "description": "Inspect the release inputs"}
+    goal = make_ready_goal(env, ["go", "test", "./..."], plan=plan)
+    calls = []
+
+    def observe(argv, cwd, *args, **kwargs):
+        calls.append(argv)
+        return "1 passed", ""
+
+    monkeypatch.setattr(test_runner, "run_process", observe)
+    first = start(env, goal)
+    assert drive(env, first["id"])["status"] == "PASSED"
+    assert not calls
+    second = start(env, goal, "P2")
+    assert second["test_command"] == command
+    result = drive(env, second["id"])
+    assert result["status"] == "PASSED", result["detail"]
+    assert calls == [command]
+    assert Path(result["host_test"]["command"][3]).parts == ("dependency", "tests")

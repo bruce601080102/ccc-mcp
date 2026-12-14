@@ -168,7 +168,9 @@ class PhaseRepairMixin:
             # A document team is judged by its reviewers, no code test exists to be missing or blocked:
             # whatever stopped it is the reviewer's verdict.
             return "review_not_passed"
-        if test and test.get("runtime_blocked"):
+        from ..adapters.test_runner import missing_pytest
+
+        if test and (test.get("runtime_blocked") or missing_pytest(test)):
             return "environment_blocked"
         if test and test.get("interrupted"):
             return "host_test_interrupted"
@@ -190,6 +192,8 @@ class PhaseRepairMixin:
         last = builders[-1] if builders else None
         saved = (decode(last, "result").get("result") or {}) if last else {}
         changed = list(saved.get("changed_files") or [])
+        local = saved.get("delivery") or {}
+        changed.extend(path for path in local.get("files", []) if path not in changed)
         untracked = list(saved.get("untracked_files") or [])
         diff_raw = self._artifact_text(project_id, saved["diff_reference"]) if saved.get(
             "diff_reference") else ""
@@ -220,7 +224,8 @@ class PhaseRepairMixin:
         }
         if kind == "review_not_passed":
             claims = sorted(
-                f"{item.get('severity')}:{item.get('claim')}" for item in review["blocking"])
+                f"{item.get('severity')}:{item.get('original_claim') or item.get('claim')}"
+                for item in review["blocking"])
             digest = hashlib.sha256("\n".join(claims or [review["reason"] or ""]).encode()).hexdigest()
             signature, signature_lines, failing_lines = digest[:16], claims[:30], claims[:8]
         failure = {
@@ -230,6 +235,7 @@ class PhaseRepairMixin:
         }
         observation = {
             "kind": kind, "signature": signature, "signature_lines": signature_lines,
+            "tree": detail.get("tree") or (self._tree_fingerprint(last) if last else None),
             "failing_lines": failing_lines,
             "changed_files": changed[:60], "untracked_files": untracked[:60],
             "diff_sha256": hashlib.sha256(diff_raw.encode("utf-8", "replace")).hexdigest()
@@ -240,6 +246,10 @@ class PhaseRepairMixin:
             "review": {"role": review["role"], "claims": len(review["blocking"])},
             "builder_execution": last["id"] if last else None,
         }
+        baseline = local.get("baseline") or {}
+        if (kind == "host_test_failed" and signature and signature == baseline.get("signature")
+                and baseline.get("command") == test.get("command")):
+            observation["baseline_match"] = True
         return failure, observation
 
     def _host_test_timing(self, project_id, task_id, control):
@@ -346,7 +356,9 @@ class PhaseRepairMixin:
         """The Task finished through its own Review Gate. The phase passes only if the host also saw
         the tests pass, nothing protected was touched, and every criterion is accounted for."""
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
-        configured = json.loads(run["test_command"])
+        from .task_checks import phase_check
+
+        configured = phase_check(self, run)
         flow = self._task_flow(project_id, task_id)
         document = self._untested_document_task(project_id, task_id, flow)
         test = None if document else self._latest_test_result(project_id, task_id)
@@ -499,7 +511,11 @@ class PhaseRepairMixin:
             observation = {**current["evidence"], **{k: v for k, v in observation.items() if v}}
         # A test that failed because of the computer (a wrong or too old program) is put right and run again here,
         # before anybody is asked and before a writer is sent to "fix" code that is not wrong.
-        healed = self._heal_test_environment(run, escalation, failure)
+        from ..adapters.test_runner import missing_pytest
+
+        test = self._latest_test_result(run["project_id"], run["task_id"]) or {}
+        pytest_blocked = missing_pytest(test) or (test.get("dependencies") or {}).get("pytest") == "blocked"
+        healed = None if pytest_blocked else self._heal_test_environment(run, escalation, failure)
         if healed is not None:
             return healed
         if kind in NOT_A_CODE_PROBLEM:
@@ -511,6 +527,11 @@ class PhaseRepairMixin:
         ):
             self._stop_for_person(run_id, "PROTECTED_PATH", {"paths": observation["protected"][:20]})
             return {"status": "NEEDS_HUMAN", "acted": "protected_path"}
+        if observation.get("baseline_match") and current and not self._resumed_past(
+                run, "NO_PROGRESS", current["finished"]):
+            self._stop_for_person(run_id, "NO_PROGRESS", {"failure": "baseline_match",
+                                  "lines": observation.get("failing_lines", [])})
+            return {"status": "NEEDS_HUMAN", "acted": "baseline_match"}
         budget = self.phase_budget(run)
         if budget["attempts"]["left"] < 1:
             self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget, "last_failure": kind})
@@ -529,6 +550,14 @@ class PhaseRepairMixin:
             # The same failure with the same changes. That no longer stops the stage: the next try is told so
             # and uses one of the tries left, which still bound it.
             failure["repeated"] = True
+            # Give one changed approach a chance. Three identical failures on the same files
+            # must not spend the remaining budget, even across automatic supervisor resumes.
+            if (len(attempts) >= 3 and attempts[-3]["status"] == "FAILED"
+                    and all(a["evidence"].get(key) == observation.get(key)
+                            for a in attempts[-3:] for key in ("kind", "signature", "tree"))
+                    and observation.get("tree")):
+                self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
+                return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
         return self._analyse(run, task, escalation, failure, observation, attempts)
 
     # ---- the Delivery PM -----------------------------------------------------------------------------
@@ -537,7 +566,9 @@ class PhaseRepairMixin:
         run_id, project_id = run["id"], run["project_id"]
         goal, version, phase, plan = self._bound_phase(run)
         criteria = json.loads(run["criteria"])
-        configured = json.loads(run["test_command"])
+        from .task_checks import phase_check
+
+        configured = phase_check(self, run)
         repairs = self._repair_rows(run)
         for stale in (r for r in repairs if r["status"] == "RUNNING"):
             self._interrupt_repair(stale)
@@ -576,9 +607,12 @@ class PhaseRepairMixin:
                    "changed_files": len(failure["changed_files"]),
                    "diff_chars": len(failure["diff"]), "tests_passed": (
                        (failure["host_test"] or {}).get("passed"))}
-        from .phase_runner import BudgetExhausted
+        from .phase_runner import BudgetExhausted, ask_before_deciding
 
-        if self._phase_pm_settings(run).get("provider") == "chatgpt":
+        # A run stopped by an earlier version may still have a timed-out analysis on this attempt.
+        timed_out = (repairs and repairs[-1]["after_attempt"] == number
+                     and repairs[-1]["failure_kind"] == "TIMEOUT" and not ask_before_deciding())
+        if timed_out or self._phase_pm_settings(run).get("provider") == "chatgpt":
             with self.store.transaction() as conn:      # no AI call here, so no dispatch is counted
                 self._record_analysis(conn, run, repair_id, seq, number, sha, summary, failure)
             return self._direct_repair(run, escalation, criteria, configured, repair_id, bundle, budget, number)
@@ -602,13 +636,30 @@ class PhaseRepairMixin:
             settings = self.goal_pm_settings(run["project_id"], run["goal_id"], run["goal_run_id"], settings)
         return settings
 
+    def _repair_without_the_pm(self, run, escalation, criteria, configured, failed_id, bundle, budget, number):
+        """The Delivery PM gave no usable analysis (it timed out, its tool is unavailable or out of quota, its answer was
+        unusable, or it only asked for a person): nobody is asked. The failure and the reviewers' findings go to the
+        developer as they are, as when ChatGPT is the PM, and the tests and reviewers judge the result. The tries still
+        bound it. Returns what was done, or None to stop for the person as before."""
+        from .phase_runner import ask_before_deciding
+
+        if ask_before_deciding():
+            return None
+        failed = self._repair_by_id(failed_id)
+        seq = self.store.one("SELECT COUNT(*) AS n FROM goal_phase_repairs WHERE run_id=?", (run["id"],))["n"] + 1
+        repair_id = "PREP-" + uuid.uuid4().hex[:16]
+        with self.store.transaction() as conn:
+            self._record_analysis(conn, run, repair_id, seq, number, failed["input_sha256"],
+                                  _json(failed["input_summary"], {}) or {}, bundle["failure"])
+        return self._direct_repair(run, escalation, criteria, configured, repair_id, bundle, budget, number)
+
     def _direct_repair(self, run, escalation, criteria, configured, repair_id, bundle, budget, number):
         """The person chose ChatGPT for the Delivery PM. This program cannot call ChatGPT, so nothing
         is analysed: the findings and the test output go to the writing role as they are. The same
         limits on tries and on going nowhere still apply, and the gates still judge the result."""
         run_id, project_id = run["id"], run["project_id"]
         target = self._repair_target(self._task_flow(project_id, run["task_id"]), escalation["step_index"], False)
-        audit = {"provider": "chatgpt", "source": "direct", "cli_invoked": False}
+        audit = {"provider": self._phase_pm_settings(run).get("provider"), "source": "direct", "cli_invoked": False}
         if target is None:
             self._finish_repair(repair_id, "FAILED", "INVALID_OUTPUT",
                                 "This workflow has no developer step a repair could go back to", invocation=audit)
@@ -651,6 +702,9 @@ class PhaseRepairMixin:
             return {"status": self._phase_run(run_id)["status"], "acted": "analysis_cancelled"}
         except AgentTimeout as exc:
             self._finish_repair(repair_id, "FAILED", "TIMEOUT", redact(str(exc)))
+            direct = self._repair_without_the_pm(run, escalation, criteria, configured, repair_id, bundle, budget, number)
+            if direct:
+                return direct
             self._stop_for_person(run_id, "PM_TIMEOUT", {"repair_id": repair_id})
             return {"status": "NEEDS_HUMAN", "acted": "pm_timeout"}
         except Exception as exc:
@@ -662,6 +716,9 @@ class PhaseRepairMixin:
             else:
                 code, why = "PM_UNAVAILABLE", "PROVIDER_UNAVAILABLE"
             self._finish_repair(repair_id, "FAILED", why, redact(text)[:1500])
+            direct = self._repair_without_the_pm(run, escalation, criteria, configured, repair_id, bundle, budget, number)
+            if direct:
+                return direct
             self._stop_for_person(run_id, code, {"repair_id": repair_id, "error": redact(text)[:500]})
             return {"status": "NEEDS_HUMAN", "acted": code.lower()}
         try:
@@ -672,6 +729,9 @@ class PhaseRepairMixin:
             self._finish_repair(repair_id, "FAILED", "INVALID_OUTPUT", str(exc)[:1500],
                                 raw=redact(canonical(report))[:20_000] if isinstance(report, dict)
                                 else None, invocation=audit)
+            direct = self._repair_without_the_pm(run, escalation, criteria, configured, repair_id, bundle, budget, number)
+            if direct:
+                return direct
             self._stop_for_person(
                 run_id, "PM_INVALID_OUTPUT",
                 {"repair_id": repair_id, "problems": exc.problems[:8]})
@@ -679,6 +739,11 @@ class PhaseRepairMixin:
         if spec["decision"] == "needs_human":
             self._finish_repair(repair_id, "SUCCEEDED", None, None, spec=spec, decision="needs_human",
                                 message=spec["message"], invocation=audit)
+            # Only a change of the approved plan is a person's to approve: anything else goes to the developer as it is.
+            direct = None if spec.get("plan_change_needed") else self._repair_without_the_pm(
+                run, escalation, criteria, configured, repair_id, bundle, budget, number)
+            if direct:
+                return direct
             self._stop_for_person(
                 run_id, "PM_NEEDS_HUMAN",
                 {"repair_id": repair_id, "why": spec["needs_human_reason"],
@@ -929,6 +994,17 @@ class PhaseRepairMixin:
              if item["execution_id"] == latest["id"]), None)
         if pending is None:
             return {"status": run["status"], "acted": None, "waiting_for": "engine"}
+        if (report.get("needs_revision") and not self._person_took_step(latest) and report.get("summary")
+                and report.get("next_action") and not (report.get("simulated") and run["adapter"] != "fake")):
+            # The analyst's questions are not for the person to answer: the phase's scope is fixed and approved, so
+            # the work goes on with it, what lacks approved information stays blocked and is named in risks.
+            from .phase_runner import ask_before_deciding
+
+            if not ask_before_deciding():
+                try:
+                    self._take_flagged_step(run, "", by_system=True)
+                except (BridgeError, PermissionDenied):
+                    pass
         if ((report.get("needs_revision") and not self._person_took_step(latest))
                 or not report.get("summary") or not report.get("next_action")
                 or (report.get("simulated") and run["adapter"] != "fake")):
@@ -1061,7 +1137,7 @@ class PhaseRepairMixin:
             return
         message = (
             "The previous run of this step did not finish "
-            f"({redact(latest['error'] or 'no result')[:300]}). A person resumed the work: do the "
+            f"({redact(latest['error'] or 'no result')[:300]}). Resume the "
             "step again from the current state of the files."
         )
         if longer:
@@ -1172,7 +1248,7 @@ class PhaseRepairMixin:
         task_id = row["task_id"]
         sent_on = {_json(e["detail"], {}).get("execution_id") for e in self.store.all(
             "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind IN ('phase_step_continued','phase_step_given_more_time')",
+            "AND kind IN ('phase_step_continued','phase_step_given_more_time','phase_step_decided')",
             (project_id, row["goal_id"]))}
         executions = [
             {"id": e["id"], "role": e["role"], "agent": e["agent"], "status": e["status"],

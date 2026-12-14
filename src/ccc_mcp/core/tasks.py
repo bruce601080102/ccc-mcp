@@ -1724,6 +1724,9 @@ class TaskHub:
         else:
             settings = self._task_agent_settings(project_id, task_id, role, agent, model, effort)
         agent = settings["provider"]
+        if role == "SEC" and task_id.endswith("-SECURITY"):
+            # The goal supervisor owns retries and tracks a single review execution.
+            settings = {**settings, "quota_fallback": None}
         if adapter not in {"real", "fake"}:
             raise BridgeError("Unsupported adapter")
         if report_schema not in REPORT_SCHEMAS:
@@ -1745,8 +1748,14 @@ class TaskHub:
         with self.lock(project_id):
             self.task(project_id, task_id)
             self._require_task_runnable(project_id, task_id)
+            phase = self._phase_run_of_task(project_id, task_id)
+            if phase and timeout in (1800, 3600) and agent != "chatgpt":
+                goal = self.store.one("SELECT role_settings FROM goals WHERE project_id=? AND id=?",
+                                      (project_id, phase["goal_id"]))
+                minutes = json.loads(goal["role_settings"] or "{}").get("step_minutes")
+                if minutes in (60, 120):
+                    timeout = max(timeout, minutes * 60)
             if adapter == "real" and agent == "chatgpt":
-                phase = self._phase_run_of_task(project_id, task_id)
                 if phase and not (phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]):
                     raise BridgeError("This phase was started without ChatGPT handoffs")
             # A Task a goal's phase run supervises obeys the goal's declared budget (a no-op for
@@ -3021,8 +3030,15 @@ class TaskHub:
                      "reason": "Only documents changed, so no code test was run"},
                 )
             else:
-                command = self.get_project_settings(project_id).get("test_command")
-                result = execute_test_command(self, project_id, task_id, command, access["identity"])
+                from .task_checks import phase_check
+
+                phase = self._phase_run_of_task(project_id, task_id)
+                command = phase_check(self, phase) if phase else self.get_project_settings(project_id).get("test_command")
+                if phase and not command:
+                    result = record_test_evidence(self, project_id, task_id, {
+                        "executed_by_host": False, "reason": "This phase calls for review only."})
+                else:
+                    result = execute_test_command(self, project_id, task_id, command, access["identity"])
             outcome[0] = outcome_of(result)
             return result
 

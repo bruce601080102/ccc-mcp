@@ -55,6 +55,7 @@ from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import sign_in_tool, unusable_model
 from .context import identifier
+from .design_review import checked_design_points
 from .flows import (
     BUILDER_ROLES,
     GATE_ROLES,
@@ -72,6 +73,7 @@ from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
 from .host_test_run import stop_process
 from .phase_runner import REASONS as PHASE_REASONS
 from .phase_runner import BudgetExhausted, asks_the_person, phase_requirement
+from .roles import ROLE_CATALOG
 from .tasks import REDO_NOW_ERROR
 
 ACTIVE = ("RUNNING", "VERIFYING")
@@ -339,7 +341,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         # What the request or the specification says about the language decides the project's runtime
         # before anything is checked against it. Document-only goals run no code, so they leave it be.
         runtime_auto = test_auto = None
-        if not all(skips_code_test(phase) for phase in plan["phases"]):
+        from .task_checks import final_check, pytest_path, select_check
+
+        checks = [select_check(p["acceptance"], []) for p in plan["phases"] if not skips_code_test(p)]
+        if checks and not all(pytest_path(command) for command in checks):
             runtime_auto = self.auto_configure_runtime(project_id, goal["requirement"], plan)
             test_auto = self.auto_configure_test_command(project_id, goal["requirement"], plan)
         access, test_command = None, None
@@ -350,6 +355,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     version=version, role_overrides=overrides, allow_chatgpt=allow_chatgpt)
             except (BridgeError, PermissionDenied) as exc:
                 raise type(exc)(f"Phase {phase['id']} cannot run: {exc}") from None
+        test_command = final_check(plan, self.get_project_settings(project_id).get("test_command"))
         pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"), allow_chatgpt=True)
         if adapter == "fake":
             pm = {**pm, "scenario": pm_scenario}
@@ -1019,6 +1025,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         status = row["status"]
         if status not in ("PAUSED", "NEEDS_HUMAN", "AWAITING_ACCEPTANCE"):
             return None
+        # A stopped phase has no worker. Its owner sees the stop under the goal lock and
+        # can resume it once before publishing a request for human intervention.
+        if status == "NEEDS_HUMAN" and self._resume_for_the_person(row):
+            return {"status": run["status"], "acted": "phase_auto_resumed"}
         detail = _json(row["detail"], {}) or {}
         reason = self._phase_stop_reason(row)
         base = {"phase_id": row["phase_id"], "phase_run_id": row["id"], "phase_reason": reason,
@@ -1206,12 +1216,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         missing and the failing test."""
         found = []
 
-        def add(phase_id, role, claim, severity, environment, state, evidence=None, rated=True, kind=None):
+        def add(phase_id, role, claim, severity, environment, state, evidence=None, rated=True, kind=None, original=None):
             claim = redact(str(claim or "")).strip()[:600]
             if not claim or any(i["phase_id"] == phase_id and i["text"] == claim for i in found):
                 return
             found.append({
-                "id": self._issue_id(phase_id, role, claim),
+                "id": self._issue_id(phase_id, role, original or claim),
                 "phase_id": phase_id, "role": role, "environment": environment, "state": state,
                 "rated": rated, "urgency": SEVERITY_RANK.get(severity, 3), "text": claim,
                 "evidence": redact(str(evidence or ""))[:300],
@@ -1224,7 +1234,9 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             if run["status"] == "CANCELLED":
                 continue
             latest = {}
-            for gate in self.flow_gate_history(run["project_id"], run["task_id"]):
+            history = self.flow_gate_history(run["project_id"], run["task_id"])
+            checked = checked_design_points(history)
+            for gate in history:
                 latest[gate["role_ref"] or gate["role"]] = gate
             # Tests changed after they failed are checked by the stage's reviewer, who raises a finding only when one
             # was made easier. They are no longer a card of their own: sent on, that card made a developer redo
@@ -1237,12 +1249,15 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 for item in detail.get("environment") or []:
                     add(run["phase_id"], key, item.get("claim"), item.get("severity"), True, "passed",
                         item.get("evidence"), kind=item.get("kind"))
+                if detail.get("for_implementation") or gate["source_execution_id"] in checked:
+                    # The builder and the code reviewer received this checklist. It is not a user decision.
+                    continue
                 if gate["verdict"] != "PASS":
                     state = "let_through" if gate["role"] in passed_over else "open"
                     for item in detail.get("blocking") or []:
                         severity, claim, evidence = parse_findings([item.get("claim")])[0]
                         add(run["phase_id"], key, claim, severity or item.get("severity"), False, state,
-                            evidence or item.get("evidence"))
+                            evidence or item.get("evidence"), original=self._original_claim(item))
         if stopped:
             facts = self._flagged_step(stopped)
             role = facts.get("asked_role")
@@ -1348,7 +1363,57 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     # ---- put off now, solved later ---------------------------------------------------------------------------
 
-    def _sent_since_it_stopped(self, run, issues, accepted, done, withdrawn=None):
+    def _stage_steps(self, run):
+        """The steps of the stage's workflow with where the stage is, for the progress bar: each step is done,
+        now or still to come, and says how many times it has run (a step sent back runs again). Nothing here
+        starts or changes anything."""
+        flow = self._task_flow(run["project_id"], run["task_id"])
+        steps = (flow or {}).get("steps") or []
+        if not steps:
+            return []
+        rows = self.store.all(
+            "SELECT options,status FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created",
+            (run["project_id"], run["task_id"]))
+        ran = [0] * len(steps)
+        here = None
+        for row in rows:
+            index = _json(row["options"], {}).get("flow_step")
+            if not isinstance(index, int) or not 0 <= index < len(steps):
+                continue
+            if row["status"] == "SUCCEEDED":
+                ran[index] += 1
+            # the newest step decides where the stage is: still working, or finished and the next one is due
+            here = index if row["status"] in ("QUEUED", "RUNNING") else min(index + 1, len(steps))
+        if here is None:
+            here = 0
+        return [{"role": step["role"], "name": (ROLE_CATALOG.get(step["role"]) or (None, step["role"]))[1],
+                 "state": "done" if index < here else "now" if index == here else "todo", "rounds": ran[index]}
+                for index, step in enumerate(steps)]
+
+    def _settled_early(self, runs, item):
+        """When a card that was sent is already fixed, though its stage is still working: the reviewer that raised it
+        has since passed the work, or the failing host test has since passed. Both are checked by the program, so
+        the card is settled at once. What only the stage passing can show (a developer's own list of risks, a card
+        the person wrote) waits for it. None while nothing shows it."""
+        role = item.get("role")
+        if role in (None, "person", "test_change", "files") or item.get("kind") == "heads_up":
+            return None
+        phase = next((r for r in runs if r["phase_id"] == item.get("phase_id") and r["status"] != "CANCELLED"), None)
+        if not phase:
+            return None
+        if role == "host_test":
+            return phase["updated"] if self._host_test_passed(phase["project_id"], phase["task_id"]) else None
+        latest = None
+        history = self.flow_gate_history(phase["project_id"], phase["task_id"])
+        for gate in history:
+            if (gate["role_ref"] or gate["role"]) == role:
+                latest = gate
+        if latest and latest.get("source_execution_id") in checked_design_points(history):
+            return next(g["created"] for g in reversed(history) if g["verdict"] == "PASS"
+                        and latest["source_execution_id"] in g["detail"].get("checked_design", []))
+        return latest["created"] if latest and latest["verdict"] == "PASS" else None
+
+    def _sent_since_it_stopped(self, run, issues, accepted, done, withdrawn=None, runs=()):
         """`issues` with what the person sent, and the work has not stopped over since, marked as such: being
         worked on ("sent"), written into a new plan that waits for them ("planned"), or never taken because that
         plan failed ("send_failed"). Taken from what was sent, so a card neither looks untouched nor vanishes."""
@@ -1356,13 +1421,20 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         since = self.store.one(
             "SELECT COALESCE(MAX(seq),0) AS seq FROM goal_events WHERE project_id=? AND goal_id=? AND "
             "kind='goal_run_waiting_user'", where)["seq"]
-        sent = {}
+        sent, tried = {}, {}
         for event in self.store.all(
-                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_issues_sent' "
-                "AND seq>? ORDER BY seq", (*where, since)):
+                "SELECT seq,detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_issues_sent' "
+                "AND json_extract(detail,'$.goal_run_id')=? ORDER BY seq", (*where, run["id"])):
             detail = _json(event["detail"], {})
-            if detail.get("goal_run_id") == run["id"]:
+            if event["seq"] > since:
                 sent.update({item["id"]: (item, detail.get("sent")) for item in detail.get("items") or []})
+            elif detail.get("sent") == "stage":
+                tried.update({item["id"]: item for item in detail.get("items") or []})
+        for item in issues:
+            previous = tried.get(item["id"])
+            if (previous and item["state"] == "open" and previous.get("target") == item["phase_id"]
+                    and item["phase_id"] != withdrawn):
+                item.update(state="tried", last_answer=previous.get("answer") or "")
         if not sent:
             return issues
         latest = self.store.one(
@@ -1377,7 +1449,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         listed = {item["id"]: item for item in issues}
         marked = [item for item in issues if item["id"] not in sent]
         for issue_id, (item, how) in sent.items():
-            if issue_id in accepted or item.get("target") in done:
+            if issue_id in accepted or item.get("target") in done or self._settled_early(runs, item):
                 continue
             gone = how == "stage" and withdrawn and item.get("target") == withdrawn
             marked.append({**item, "evidence": "", **listed.get(issue_id, {}), "state": "open" if gone else state(how),
@@ -1582,6 +1654,11 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                             {"ids": [i for i in ids if waiting[i]["goal_id"] == goal_id], **extra})
 
     @staticmethod
+    def _original_claim(item):
+        original = item.get("original_claim")
+        return redact(parse_findings([original])[0][1]).strip()[:600] if original else None
+
+    @staticmethod
     def _issue_id(phase_id, role, claim):
         return hashlib.sha256(f"{phase_id}|{role}|{claim}".encode()).hexdigest()[:12]
 
@@ -1614,7 +1691,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                         severity, claim, _ = parse_findings([item.get("claim")])[0]
                         claim = redact(str(claim or "")).strip()[:600]
                         if claim:
-                            add({"id": self._issue_id(phase["phase_id"], role, claim), "phase_id": phase["phase_id"],
+                            key = self._original_claim(item) or claim
+                            add({"id": self._issue_id(phase["phase_id"], role, key), "phase_id": phase["phase_id"],
                                  "role": role, "text": claim, "environment": False, "rated": True,
                                  "urgency": SEVERITY_RANK.get(severity or item.get("severity"), 3)},
                                 "review", history[-1]["created"])
@@ -1636,6 +1714,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     add(item, "sent", awaiting[where]["updated"], note=item.get("answer") or "")
                 elif own and run["status"] == "PASSED":
                     add(item, "sent", run["updated"], note=item.get("answer") or "")
+                elif (when := self._settled_early(runs, item)):
+                    add(item, "sent", when, note=item.get("answer") or "")
         for item in self.deferred_issues():
             if item["project_id"] == project_id and item["goal_id"] == goal_id and item["state"] == "solved":
                 if "chat" in item:
@@ -2423,7 +2503,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             state = "yours" if not sent or withdrawn else "tried" if row["status"] == "WAITING_USER" else "sent"
             summary["issues"].append({**card, "state": state})
         if row["status"] not in TERMINAL:
-            summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done, replaced)
+            summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done, replaced, runs)
         summary["issues"].sort(key=lambda item: (-item["urgency"], item["environment"]))
         self.attach_translations(project_id, summary)         # cards written in another language than the project's
         if (row["status"] == "WAITING_USER" and paused_phase
@@ -2505,7 +2585,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                         (project_id, r["task_id"]))
                     entry["working"] = dict(active) if active else None
                     current = {"phase_id": item["id"], "phase_run_id": r["id"],
-                               "working": entry["working"]}
+                               "working": entry["working"], "steps": self._stage_steps(r)}
             phases.append(entry)
         verifications = [
             {"id": v["id"], "seq": v["seq"], "status": v["status"], "outcome": v["outcome"],
@@ -2536,7 +2616,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "SELECT 1 FROM goal_phase_repairs WHERE project_id=? AND goal_id=? AND status='RUNNING' UNION ALL "
             "SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? AND status IN ('QUEUED','RUNNING')",
             (project_id, row["goal_id"], project_id, row["goal_id"])))
-        stalled = bool(row["status"] in ACTIVE and not alive and not phase_busy
+        reviewing = summary["security"]["state"] == "running"
+        stalled = bool(row["status"] in ACTIVE and not alive and not phase_busy and not reviewing
                        and idle > self.goal_stall_seconds)
         return {
             **summary,

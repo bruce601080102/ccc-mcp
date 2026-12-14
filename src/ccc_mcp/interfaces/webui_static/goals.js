@@ -160,10 +160,40 @@ window.cccGoals = function (ctx) {
     return [
       { id: "tools", label: "Delivery PM and workflows", done: goal.plan.plan.phases.every((phase) =>
         workflows.has(phase.workflow)) && plannerReady(settings) && !startProblems(goal).length },
-      { id: "test", label: "Test command", done: settings.test_command_configured },
       { id: "git", label: "Git baseline", done: settings.git_baseline },
       { id: "access", label: "Write access", done: settings.project_writable },
     ];
+  }
+
+  function deliveryHtml(goal, busy) {
+    const settings = goal.role_settings;
+    if (!settings || goal.state === "CANCELLED") return "";
+    const disabled = busy || goal.live_run ? " disabled" : "";
+    const files = settings.outputs || [];
+    const failure = goal.phase_runs?.find(p => p.status === "NEEDS_HUMAN")?.detail?.failure;
+    const warning = failure === "baseline_match" ? "The same test failed before work started. Review the existing failure before changing other files."
+      : failure === "delivery_stalled" ? "The last step could not make progress. Check the missing tool or input before retrying." : "";
+    const extra = (warning ? `<p role="status">${T(warning)}</p>` : "") + (files.length ? `<details class="goal-page-details">
+      <summary>${T("Files produced or updated")} (${files.length})</summary>
+      <ul>${files.map(name => `<li><code data-no-i18n>${esc(name)}</code></li>`).join("")}</ul></details>` : "");
+    if (goal.goal_run && !["RUNNING", "WAITING_USER", "PAUSED", "VERIFYING"].includes(goal.goal_run.status)) return extra;
+    return `${extra}<section class="goal-actions goal-tools" data-key="delivery-settings">
+      <label class="goal-tool-field"><span>${T("How should the team work?")}</span>
+      <select id="goal-delivery"${disabled}>${[["team", "Keep my team"], ["smart", "Smart · shorten simple phases"],
+        ["quick", "Quick · developer first"]].map(([value, label]) =>
+        `<option value="${value}"${settings.delivery === value ? " selected" : ""}>${T(label)}</option>`).join("")}</select></label>
+      <p class="muted">${T("Smart keeps a reviewer for medium risk. Quick skips planning roles on ordinary development phases. High-risk and custom teams stay intact.")}</p>
+      ${goal.plan ? `<p class="muted">${T("Mode changes apply to unstarted phases. Tool access changes apply to the next developer run. Saving will not restart or resume work.")}</p>` : ""}
+      ${goal.plan && !goal.goal_run ? Object.keys(settings.tools || {}).filter(tool => settings.tools[tool]).map(tool =>
+        `<button type="button" class="btn small" data-delivery-team="${esc(tool)}"${disabled}>${T("Use this AI for the whole team")} · ${esc(TOOLS[tool])}</button>`).join(" ") : ""}
+      <label class="goal-tool-field"><span>${T("Time per CLI step (from the next launch)")}</span>
+      <select id="goal-minutes"${disabled}>${[30, 60, 120].map(m =>
+        `<option value="${m}"${m === (settings.step_minutes || 30) ? " selected" : ""}>${m} ${T("min")}</option>`).join("")}</select></label>
+      <p class="muted">${T("30 min allows one extra 60 min run. Longer limits stop on timeout. Existing work keeps its limit.")}</p>
+      <label class="checkbox-row"><input type="checkbox" id="goal-local-tools"${settings.local_tools ? " checked" : ""}${disabled}>
+      ${T("Let the AI prepare dependencies, build files and run checks for this goal")}</label>
+      <p class="muted">${T("Only enable on trusted projects. Developers can use the network and run commands. Claude commands can access files outside the project with your account permissions.")}</p>
+    </section>`;
   }
 
   function plannerHtml(goal, busy) {
@@ -202,32 +232,6 @@ window.cccGoals = function (ctx) {
 
   const roleName = (role) => role.custom ? role.name : UI.translate(role.name);
 
-  function suggestedTest(goal) {
-    const plan = goal.plan.plan;
-    const commands = [...plan.final_acceptance, ...plan.phases.flatMap((phase) => phase.acceptance)]
-      .filter(({ verify }) => verify.kind === "host_test" && verify.command?.length)
-      .map(({ verify }) => JSON.stringify(verify.command));
-    const unique = [...new Set(commands)];
-    return unique.length === 1 ? JSON.parse(unique[0]) : null;
-  }
-
-  function testSetupHtml(goal, busy) {
-    const suggested = suggestedTest(goal);
-    return `<form id="goal-test-setup" class="goal-step-form">
-      <p class="muted" id="goal-test-help">${T("Enter the command ccc-mcp should run to verify this project after each phase.")}</p>
-      ${suggested ? `<div class="goal-suggested-test">
-        <code data-no-i18n>${esc(suggested.join(" "))}</code>
-        <button id="goal-fill-test" class="btn small quiet" type="button"${busy ? " disabled" : ""}>${T("Fill in the plan’s test command")}</button>
-      </div>` : ""}
-      <label for="goal-test-command">${T("Project test command")}</label>
-      <div class="goal-setup-form">
-        <input id="goal-test-command" aria-describedby="goal-test-help" type="text" class="mono" required
-          autocomplete="off" spellcheck="false"${busy ? " disabled" : ""} />
-        <button class="btn primary" type="submit"${busy ? " disabled" : ""}>${T("Save and continue")}</button>
-      </div>
-    </form>`;
-  }
-
   function roleToolsHtml(goal, busy, readOnly = false) {
     const settings = goal.role_settings;
     if (!settings.workflows.length) return "";
@@ -260,18 +264,23 @@ window.cccGoals = function (ctx) {
     const step = (title, content) => `<div class="goal-current-step" data-key="setup-${next.id}">
       <h3 id="goal-current-step" tabindex="-1">${T(title)}</h3>${content}
     </div>`;
-    if (next.id === "test") return step("Set the project test command", testSetupHtml(goal, busy));
     if (next.id === "git") return step("Create the first Git commit", `
       <p>${T("Git saves a starting point so the console can show what changed.")}</p>
-      <ol class="goal-git-steps">
-        <li>${T("Open this project’s folder in your Git app. Initialize a repository if it does not have one.")}</li>
-        <li>${T("Review the files, then save the first commit.")}</li>
-        <li>${T("Return here and select Check again.")}</li>
-      </ol>
       <div class="goal-buttons">
-        <button id="goal-check-git" class="btn primary" type="button"${disabled}>${T("Check again")}</button>
-        <a class="btn" href="#/p/${encodeURIComponent(goal.project_id)}/overview">${T("View project folder path")}</a>
-      </div>`);
+        <button id="goal-make-git" class="btn primary" type="button"${disabled}>${T("Create it for me")}</button>
+      </div>
+      <p class="muted">${T("ccc-mcp starts a repository if there is none, leaves out keys, passwords and very large files, and saves the first commit.")}</p>
+      <details class="goal-git-manual"><summary>${T("Or do it yourself in a Git app")}</summary>
+        <ol class="goal-git-steps">
+          <li>${T("Open this project’s folder in your Git app. Initialize a repository if it does not have one.")}</li>
+          <li>${T("Review the files, then save the first commit.")}</li>
+          <li>${T("Return here and select Check again.")}</li>
+        </ol>
+        <div class="goal-buttons">
+          <button id="goal-check-git" class="btn" type="button"${disabled}>${T("Check again")}</button>
+          <a class="btn" href="#/p/${encodeURIComponent(goal.project_id)}/overview">${T("View project folder path")}</a>
+        </div>
+      </details>`);
     if (next.id === "access") return step("Allow this project to run", `
       <p>${T("Write access lets ccc-mcp edit the project and run its test command.")}</p>
       <div class="goal-buttons"><button class="btn primary" type="button" id="goal-enable-write"${disabled}>${T("Enable write")}</button></div>`);
@@ -361,7 +370,7 @@ window.cccGoals = function (ctx) {
     const { short, fill, quotaHtml } = window.cccUsage(esc, UI);
     const names = { codex: "Codex", claude: "Claude Code" };
     const limits = (data.tools || []).map((tool) => `<div class="goal-usage-tool"><strong data-no-i18n>${esc(names[tool] || tool)}</strong>
-      ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Claude Code limits appear after a message on the Chat page." : "No limit figures yet.")}</div>`).join("");
+      ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Waiting for Claude Code to report limits during a task or chat." : "No limit figures yet.")}</div>`).join("");
     const spent = data.spent;
     const total = spent?.steps ? `<p data-no-i18n>${esc(fill("This goal so far: {input} read ({cached} from cache), {output} written, in {steps} AI steps.", {
       input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>`
@@ -570,14 +579,14 @@ window.cccGoals = function (ctx) {
         ${issueHead(item)}${issueBody(goal, item)}</li>`).join("")}</ul></section>`;
   }
   // Worked on once and waiting for the check: it may be sent again, or deleted when it is the person's own.
-  function triedHtml(goal, key, items) {
+  function triedHtml(goal, key, items, extra) {
     const draft = solveDrafts.get(key) || new Map();
     const waiting = items.filter((item) => !draft.has(item.id));
     if (!waiting.length) return "";
     return `<section class="goal-tried" data-key="goal-tried"><h4>${esc(UI.translate("Worked on, waiting to be checked ({n})").replace("{n}", waiting.length))}</h4>
       <ul class="goal-issue-list">${waiting.map((item) => `<li class="${issueClass(item)}" data-key="tried-${esc(item.id)}">${issueHead(item)}${issueBody(goal, item)}
         <button type="button" class="btn small quiet" data-solve-add="${esc(item.id)}">${T("Send it again")}</button>
-        <button type="button" class="btn small quiet" data-remove-issue="${esc(item.id)}">${T("Delete this card")}</button></li>`).join("")}</ul></section>`;
+        ${extra(item)}</li>`).join("")}</ul></section>`;
   }
 
   const FYI_WORDS = { host: "ccc-mcp does this itself after the step: nothing to do", note: "Only a remark: nothing to change",
@@ -640,7 +649,7 @@ window.cccGoals = function (ctx) {
       ${addCardHtml()}
       ${inflightHtml(goal, inflight)}
       ${sendable.length || !inflight.length ? boxHtml(goal, run.id, sendable, { blocked, more, guide: Boolean(sendsBox) }) : ""}
-      ${triedHtml(goal, run.id, tried)}
+      ${triedHtml(goal, run.id, tried, accept)}
       ${cardsHtml(goal, run.id, sendable, blocked ? () => "" : accept, (item) => item.state !== "tried", { sendable: !blocked })}
       ${fyiHtml(fyi)}
       ${accepted}${solvedHtml(goal, solved)}</aside>`;
@@ -700,6 +709,29 @@ window.cccGoals = function (ctx) {
   }
 
   // Where the run is: which stage, how many are left, and how many tries are left before it stops and waits.
+  // Where the stage's own steps stand (analyst, designer, reviewers, developer...), so a long wait shows movement.
+  function stepsHtml(run) {
+    const steps = run.status === "RUNNING" ? run.current?.steps || [] : [];
+    if (steps.length < 2) return "";
+    // a role that appears twice (the security review before and after the developer) is told apart by its number
+    const total = {};
+    steps.forEach((step) => { total[step.name] = (total[step.name] || 0) + 1; });
+    const seen = {};
+    const named = steps.map((step) => {
+      seen[step.name] = (seen[step.name] || 0) + 1;
+      return { ...step, label: UI.translate(step.name) + (total[step.name] > 1 ? ` (${seen[step.name]}/${total[step.name]})` : "") };
+    });
+    const at = Math.max(0, named.findIndex((step) => step.state === "now"));
+    const now = named[at];
+    const again = now.rounds > 0 ? ` · ${UI.translate("Run {n}").replace("{n}", now.rounds + 1)}` : "";
+    const say = UI.translate("Step {i} of {n}: {name}").replace("{i}", at + 1).replace("{n}", named.length).replace("{name}", now.label);
+    return `<div class="goal-steps" data-key="goal-steps">
+      <p class="goal-steps-text"><strong data-no-i18n>${esc(say)}</strong><span class="muted" data-no-i18n>${esc(again)}</span></p>
+      <ol class="goal-steps-bar" aria-label="${T("Steps of this stage")}">${named.map((step) =>
+        `<li class="is-${step.state}"${step.state === "now" ? ' aria-current="step"' : ""} title="${esc(step.label)}"><i aria-hidden="true"></i><span data-no-i18n>${esc(step.label)}${step.rounds > 1 ? ` ×${step.rounds}` : ""}</span></li>`).join("")}</ol>
+    </div>`;
+  }
+
   function progressHtml(run) {
     const stages = (run.phases || []).filter((phase) => phase.state !== "CANCELLED");
     // a withdrawn stage is not counted, so "2 of 2 passed" would read as finished
@@ -819,6 +851,13 @@ window.cccGoals = function (ctx) {
       since = goal.live_run.started || goal.live_run.created;
       buttons = [button("Stop planning", 'id="goal-stop-plan"', false)];
       steps = 0;
+    } else if (run.status === "VERIFYING" && run.security?.state === "running") {
+      tone = run.security.manual ? "attention" : "working";
+      title = "Security review";
+      text = run.security.manual ? "You selected ChatGPT for security. Ask it to review {task}."
+        : "Both development and verification are complete. The security review continues automatically.";
+      lead = `<p>${esc(UI.translate(text).replace("{task}", goal.id + "-SECURITY"))}</p>`;
+      buttons = [];
     } else if (run.status === "RUNNING" || run.status === "VERIFYING") {
       tone = "working";
       title = run.status === "VERIFYING" ? "Testing the whole project" : "Working on your goal";
@@ -1013,7 +1052,6 @@ window.cccGoals = function (ctx) {
         buttons = [
           button("Let the team fix it", "data-next-fix", true),
           button("Tell the team what to do", via('[data-grun-act="resume"]'), false),
-          button("Change the test command", 'data-next-nav="overview"', false),
           button("Ask for a new plan", via('[data-grun-act="revise"]'), false),
         ];
         shown = 2;
@@ -1188,7 +1226,6 @@ window.cccGoals = function (ctx) {
       buttons.push(`<button class="btn quiet" type="button" data-skip-test${disabled}>${T("It is this computer's problem: skip this test")}</button>`);
     }
     const whenToUse = (item) => item.includes("data-redo") ? "Costs more AI time: the developer writes the whole step again. Use it only if the files above are wrong."
-      : item.includes('data-next-nav="overview"') ? "Use when the test command itself is wrong, for example a code test on a stage that only writes documents."
       : item.includes('data-grun-act="revise"') ? "Use when this stage itself should be different."
       : item.includes('data-grun-act="switch-tools"') ? "Use when you want another AI to do it." : "";
     const effect = (item) => item.includes("data-next-assume")
@@ -1250,14 +1287,14 @@ window.cccGoals = function (ctx) {
     }[tone];
     const issues = issuesHtml(goal, run, sendsBox);
     const going = (run.issues || []).filter((item) => item.state === "sent").length;
-    if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong></p>${extra}`;
+    if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong>${run.current?.working ? ` <span class="muted" data-no-i18n>${esc(UI.translate("All of them are handled together in this step: {role}").replace("{role}", UI.translate((run.current.steps || []).find((step) => step.state === "now")?.name || run.current.working.role)))}</span>` : ""}</p>${extra}`;
     extra += securityPanelHtml(run);
     if (run.skipped_tests?.length) extra += `<details class="goal-skipped" data-key="goal-skipped"><summary>${esc(UI.translate("Tests you skipped ({n}): not verified").replace("{n}", run.skipped_tests.length))}</summary>${run.skipped_tests.map((lines) => `<pre data-no-i18n>${esc(lines.join("\n"))}</pre>`).join("")}</details>`;
     return `<div class="goal-next-wrap${issues ? " has-issues" : ""}"><section class="goal-next is-${tone}${steps === null ? "" : " goal-revision-card"}" aria-labelledby="goal-next-title">
       <div class="goal-next-main">
         <p class="goal-next-state is-${state[0]}"><span class="goal-next-dot" aria-hidden="true"></span>${T(state[1])}</p>
         <h2 id="goal-next-title" tabindex="-1">${T(title)}</h2>
-        ${progressHtml(run)}
+        ${progressHtml(run)}${stepsHtml(run)}
         ${lead || (text ? `<p>${T(text)}</p>` : "")}${extra}${talk}${stepper}
         ${since ? `<p class="goal-next-elapsed"><span class="goal-next-pulse" aria-hidden="true"></span>${T("Running for")} <time data-since="${esc(since)}"></time></p>` : ""}
       </div>
@@ -1270,7 +1307,13 @@ window.cccGoals = function (ctx) {
   // The final security review: ticked when it was asked for with the work, off otherwise.
   const securityChecked = () => document.getElementById("goal-security-review")?.checked ?? false;
   function securityStartHtml(goal) {
-    return `<label class="goal-confirm-each"><input type="checkbox" id="goal-security-review"${goal.security_review ? " checked" : ""}>
+    const selected = selectedTool(goal.role_settings?.roles?.SEC) || "";
+    const picker = goal.role_settings?.workflows?.some(flow => flow.roles.some(role => role.id === "SEC")) ? "" :
+      `<label class="goal-tool-field"><span>${T("Security reviewer")}</span>
+       <select id="goal-security-provider">${[["", "Automatic · native CLI"], ["codex", "Codex"],
+         ["claude", "Claude Code"], ["chatgpt", "ChatGPT (manual handoff)"]].map(([value, label]) =>
+         `<option value="${value}"${value === selected ? " selected" : ""}>${T(label)}</option>`).join("")}</select></label>`;
+    return `${picker}<label class="goal-confirm-each"><input type="checkbox" id="goal-security-review"${goal.security_review ? " checked" : ""}>
       <span>${T("Add a security review when everything is done")}</span>
       <small class="muted">${T("After the last stage, a security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix.")}</small></label>`;
   }
@@ -1298,6 +1341,8 @@ window.cccGoals = function (ctx) {
     if (sec.state === "waiting") {
       return `<section class="goal-sec" data-key="goal-sec">${head}<p class="muted">${T("It runs once, after every stage and the final check have passed. It looks only at what this goal changed.")}</p>${switcher}</section>`;
     }
+    if (sec.state === "running" && run.status === "VERIFYING") return "";
+    if (sec.state === "running" && sec.manual) return `<p>${esc(UI.translate("You selected ChatGPT for security. Ask it to review {task}.").replace("{task}", run.goal_id + "-SECURITY"))}</p>`;
     if (sec.state === "running") {
       return `<section class="goal-sec" data-key="goal-sec">${head}<p><span class="goal-spinner" aria-hidden="true"></span> ${T("The security reviewer is reading what this goal changed. Nothing is needed from you.")}</p></section>`;
     }
@@ -1312,6 +1357,9 @@ window.cccGoals = function (ctx) {
     const score = `<div class="goal-sec-score is-${esc(sec.band || "green")}" role="img" aria-label="${esc(UI.translate("Security score {n} out of 100").replace("{n}", sec.score))}">
         <strong>${esc(sec.score)}</strong><span>/ 100</span><em>${T(BAND_WORD[sec.band] || "")}</em></div>
       ${earlier !== null ? `<p class="muted">${esc(UI.translate("Last time {a}, now {b}.").replace("{a}", earlier).replace("{b}", sec.score))}</p>` : ""}`;
+    if (!items.length && sec.files === 0) {
+      return `<section class="goal-sec" data-key="goal-sec">${head}<p>${T("No changed files were listed for this review. The score cannot confirm the safety of the deliverables.")}</p>${later}</section>`;
+    }
     if (!items.length) {
       return `<section class="goal-sec" data-key="goal-sec">${head}${score}<p>${T("No security problem was found in what this goal changed.")}</p>${later}</section>`;
     }
@@ -1592,6 +1640,7 @@ window.cccGoals = function (ctx) {
           ${goal.state === "CANCELLED" ? `<div class="sub">${T(goal.next_action)}</div>` : ""}
           ${goal.restarted_from ? `<div class="sub"><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.restarted_from.goal_id)}">${T("Previous execution")} <span class="mono">${esc(goal.restarted_from.goal_id)}</span></a></div>` : ""}</div></div>
         ${journeyHtml(goal)}
+        ${deliveryHtml(goal, busy)}
         ${reviewHtml(goal, busy)}
         ${executionHtml(goal, busy, feedback)}
         ${nextHtml(goal, runs, busy)}
@@ -1712,6 +1761,7 @@ window.cccGoals = function (ctx) {
       if (!stale(gen)) {
         draw();
         if (editingModel) toast(feedback);
+        if ("step_minutes" in changes || "delivery" in changes || "local_tools" in changes) toast("Goal execution settings saved.");
         if (advance && goal.state === "READY") focusNextSetup();
       }
     };
@@ -1903,6 +1953,21 @@ window.cccGoals = function (ctx) {
           } catch (err) { toast(err.message, true); }
         };
       });
+      document.querySelectorAll("[data-delivery-team]").forEach(button => {
+        button.onclick = () => {
+          const provider = button.dataset.deliveryTeam;
+          const roles = goal.role_settings.workflows.flatMap(flow => flow.roles.map(role => [role.id, provider]));
+          saveTools({ planner: provider, roles: Object.fromEntries(roles) });
+        };
+      });
+      const reviewer = document.getElementById("goal-security-provider");
+      if (reviewer) reviewer.onchange = () => saveTools({ roles: { SEC: reviewer.value || null } }, false);
+      const delivery = document.getElementById("goal-delivery");
+      if (delivery) delivery.onchange = () => saveTools({ delivery: delivery.value });
+      const local = document.getElementById("goal-local-tools");
+      const minutes = document.getElementById("goal-minutes");
+      if (minutes) minutes.onchange = () => saveTools({ step_minutes: Number(minutes.value) });
+      if (local) local.onchange = () => saveTools({ local_tools: local.checked });
       const planner = document.getElementById("goal-planner-provider");
       if (planner) {
         if (!busy) planner.value = selectedTool(goal.role_settings.planner);
@@ -1957,7 +2022,7 @@ window.cccGoals = function (ctx) {
         const challenge = "APPROVE " + goal.id + " v" + version;
         showModal({
           title: "Approve and start",
-          body: "You approve this exact plan version and the run starts right away. The developer roles will change the project's files and the project's own test command will run on your computer. Nothing is committed, pushed or released.",
+          body: "You approve this exact plan version and the run starts right away. The developer roles will change project files. The AI chooses relevant checks for each phase. Nothing is committed, pushed or released.",
           fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],
           confirmLabel: "Approve and start",
           onSubmit: async ([typed]) => {
@@ -2057,6 +2122,26 @@ window.cccGoals = function (ctx) {
         feedback = "Write authorization enabled.";
         if (await reload()) focusNextSetup();
       }));
+      on("goal-make-git", async () => {
+        if (busy) return;
+        busy = true;
+        writeEpoch += 1;
+        feedback = "Creating the first Git commit…";
+        draw();
+        let made = null;
+        try { made = await api(`/projects/${encodeURIComponent(project)}/git-baseline`, { method: "POST", body: {} }); }
+        catch (err) { toast(err.message, true); }
+        const checked = await reload();
+        busy = false;
+        if (!stale(gen)) {
+          const out = (made?.left_out || []).map((item) => item.path);
+          feedback = !made ? "Could not create the first Git commit."
+            : `${UI.translate("First Git commit saved ({n} files).").replace("{n}", made.files)}${out.length
+              ? ` ${UI.translate("Left out because they look like keys, passwords or very large files: {names}").replace("{names}", out.join(", "))}` : ""}`;
+          draw();
+          if (checked && made) focusNextSetup();
+        }
+      });
       on("goal-check-git", async () => {
         if (busy) return;
         busy = true;
@@ -2077,40 +2162,6 @@ window.cccGoals = function (ctx) {
           roles: Object.fromEntries(chatgptRoles(goal).map((role) => [role.id, button.dataset.goalFillTool])),
         }, true);
       });
-      const testForm = document.getElementById("goal-test-setup");
-      if (testForm) {
-        const testField = document.getElementById("goal-test-command");
-        const suggestion = suggestedTest(goal);
-        on("goal-fill-test", () => {
-          testField.value = suggestion.join(" ");
-          testField.focus();
-        });
-        testForm.onsubmit = async (event) => {
-          event.preventDefault();
-          const typed = testField.value.trim();
-          if (!typed) { testField.focus(); return; }
-          if (busy) return;
-          busy = true;
-          writeEpoch += 1;
-          feedback = "";
-          draw();
-          try {
-            const command = suggestion?.join(" ") === typed ? suggestion : typed.split(/\s+/);
-            await api(`/projects/${encodeURIComponent(project)}/config/test-command`, {
-              method: "POST", body: { command },
-            });
-            feedback = "Test command saved.";
-          } catch (err) {
-            feedback = err.message;
-            busy = false;
-            if (!stale(gen)) draw();
-            return;
-          }
-          if (!stale(gen)) document.getElementById("goal-execution-heading")?.focus({ preventScroll: true });
-          busy = false;
-          if (await reload()) focusNextSetup();
-        };
-      }
       on("goal-delete", () => confirmDeleteGoal(project, goal.id, goal.title, () => navTo(`/p/${encodeURIComponent(project)}/tasks`), !REMOVABLE_GOAL.includes(goal.state)));
       on("goal-rename", () => showModal({
         title: "Rename this work", body: "Only the name changes. The request and the plan stay as they were.",

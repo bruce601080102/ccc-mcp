@@ -366,3 +366,57 @@ def test_only_go_test_and_pytest_commands_are_narrowed_and_only_when_it_is_safe(
     assert narrowed_command(["pytest", "tests/"], ["tests/a.py::t"], tmp_path) is None   # it names its own tests
     assert narrowed_command(["npm", "test"], names, tmp_path) is None
     assert failed_test_names({"passed": False, "executed_by_host": True, "timed_out": True, "stdout": go_output}) == []
+
+
+def test_nested_pytest_prepared_once_in_managed_interpreter(bridge, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import test_runner
+    from ccc_mcp.core.phase_repair import PhaseRepairMixin
+    from ccc_mcp.infra.errors import AgentProcessError
+
+    module = tmp_path / "dependency"
+    module.mkdir()
+    (module / "pyproject.toml").write_text('[project]\nname="dep"\n')
+    python = venv_python_path(tmp_path / "isolated")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(test_runner, "ensure_project_venv", lambda *args: python)
+    monkeypatch.setattr(test_runner, "record_test_evidence", lambda *args: args[-1])
+    monkeypatch.setattr(test_runner, "revision", lambda cwd: "rev")
+    command = ["python", "-m", "pytest", "dependency/tests", "-q"]
+    calls = []
+    installed = blocked = False
+
+    def observe(argv, cwd, *args, **kwargs):
+        nonlocal installed
+        calls.append(argv)
+        assert argv[0] == str(python)
+        if argv[1:3] == ["-m", "pytest"]:
+            assert installed and cwd == tmp_path
+            return "1 passed", ""
+        assert cwd == module
+        if argv[1:3] == ["-I", "-c"] and not installed:
+            raise AgentProcessError(42, "", "")
+        if argv[-1] == "pytest":
+            if blocked:
+                raise AgentProcessError(1, "", "offline")
+            installed = True
+        return "", ""
+
+    monkeypatch.setattr(test_runner, "run_process", observe)
+
+    def run():
+        return test_runner.execute_test_command(bridge, "demo", "TASK-0001", command, "test", cwd=tmp_path)
+
+    assert run()["dependencies"]["pytest"] == "installed"
+    assert run()["dependencies"]["pytest"] == "available"
+    assert sum(argv[-1] == "pytest" for argv in calls) == 1
+    installed, blocked = False, True
+    calls.clear()
+    result = run()
+    assert not result["executed_by_host"] and not result["passed"]
+    assert not any(argv[1:3] == ["-m", "pytest"] for argv in calls)
+    assert PhaseRepairMixin._classify(result, {}) == "environment_blocked"
+    old = dict(command=command, passed=False, executed_by_host=True, stderr="python: No module named pytest\n")
+    assert PhaseRepairMixin._classify(old, {}) == "environment_blocked"
+    old["stderr"] = "AssertionError"
+    assert PhaseRepairMixin._classify(old, {}) == "host_test_failed"

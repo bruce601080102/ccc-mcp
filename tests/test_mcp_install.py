@@ -539,3 +539,13 @@ def test_a_skill_is_judged_by_its_files_and_by_what_its_guide_tells_the_reader_t
         assert asks_for_commands(tmp_path), said
     (tmp_path / "convert").write_text("#!/usr/bin/env python\n", encoding="utf-8")     # a program with no ending
     assert not text_only(tmp_path)
+
+
+def test_local_delivery_cli_permissions_only_apply_to_writable_roles(monkeypatch, tmp_path):
+    for role, writable in [("RD", True), ("SA", False), ("REVIEW", False)]:
+        package = {"role": role, "local_tools": True}
+        args = run_adapter(monkeypatch, package)["argv"]
+        assert ("Bash" in args[args.index("--tools") + 1]) == writable
+        assert ("--safe-mode" not in args) == writable
+        codex = run_codex_adapter(monkeypatch, tmp_path, package)
+        assert ("sandbox_workspace_write.network_access=true" in codex) == writable

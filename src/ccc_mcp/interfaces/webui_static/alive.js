@@ -27,8 +27,15 @@ window.cccAlive = (function () {
     if (data.verdict === "alive") {
       const tail = data.tool && data.tool.alive
         ? `<br><small class="muted">${esc(fill("Process {pid} · {mb} MB of memory. While an AI waits for its model, little processor time is normal.", { pid: data.tool.pid, mb: data.tool.memory_mb }))}</small>` : "";
+      const samples = (data.samples || []).map(s => `<li>${esc(s)}</li>`).join("");
+      const limit = data.timeout ? fill("Step limit {limit} · about {left} left", {
+        limit: span(data.timeout), left: span(data.timeout - data.elapsed_seconds) }) : "";
+      const panel = `<br><strong>${esc(limit)}</strong>
+        <details data-key="cli-${esc(data.execution_id)}"><summary style="cursor:pointer">${esc(data.role)} · ${esc(ui.translate("View CLI activity"))}</summary>
+        <small>${esc(ui.translate("Recent samples while this page is open. CPU activity and child tools do not confirm progress. No command arguments are shown."))}</small>
+        <ol>${samples}</ol></details>`;
       return line("ok", "Really running.", fill("{tool} has been working for {elapsed}. Its AI tool has used {cpu} s of processor time so far.", {
-        tool, elapsed: span(data.elapsed_seconds), cpu: data.tool ? data.tool.cpu_seconds : 0 }), tail);
+        tool, elapsed: span(data.elapsed_seconds), cpu: data.tool ? data.tool.cpu_seconds : 0 }), tail + panel);
     }
     if (data.verdict === "finishing") return line("ok", "Nearly done.", ui.translate("The AI tool has ended and ccc-mcp is saving what it produced."));
     if (data.verdict === "starting") return line("wait", "Starting.", fill("The background process was started {elapsed} ago and the AI tool has not begun yet.", { elapsed: span(data.elapsed_seconds) }));
@@ -51,7 +58,17 @@ window.cccAlive = (function () {
     if (!document.hidden) {
       await Promise.all(keys.map(async (key) => {
         const [project, task] = key.split("/");
-        try { cache[key] = await ask(`/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(task)}/liveness`); }
+        try {
+          const prior = cache[key];
+          const data = await ask(`/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(task)}/liveness`);
+          if (data.tool?.alive) {
+            const history = prior?.execution_id === data.execution_id ? prior.samples || [] : [];
+            const stamp = new Date(data.checked_at * 1000).toLocaleTimeString();
+            const names = (data.tool.tools || []).join(", ") || "—";
+            data.samples = [`${stamp} · CPU ${data.tool.cpu_seconds}s · ${names}`, ...history.slice(0, 11)];
+          }
+          cache[key] = data;
+        }
         catch (_) { cache[key] = { failed: true }; }
       }));
       paint();

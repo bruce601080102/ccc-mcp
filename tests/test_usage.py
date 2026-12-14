@@ -148,3 +148,41 @@ def test_a_goal_says_what_its_steps_used_and_what_is_left(bridge, human, codex, 
     bridge.store.execute("UPDATE agent_executions SET result=?", (empty,))
     nothing = bridge.goal_run_usage("demo", run["id"])["spent"]
     assert nothing == {"steps": 0, "without": len(steps), "input": 0, "cached": 0, "output": 0}
+
+
+def test_claude_task_stream_keeps_quota_and_final_report_only():
+    from ccc_mcp.adapters.agents.claude import result_output
+    from ccc_mcp.infra.telemetry import audit_scope
+
+    audit = {}
+    end = '{"type":"result","structured_output":{"summary":"ok"}}'
+    with audit_scope(audit):
+        assert result_output('\n'.join([
+            '{"type":"assistant","message":"private"}',
+            '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.42}}',
+            '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"seven_day","status":"allowed"}}',
+            end])) == end
+    assert [w["used_percent"] for w in audit["quota"]["windows"]] == [42, None]
+    assert "private" not in str(audit)
+    assert result_output('{"result":"ok"}') == '{"result":"ok"}'
+
+
+def test_project_score_checks_existing_files_without_reading_contents(bridge):
+    from pathlib import Path
+
+    from ccc_mcp.adapters.git import git
+
+    root = Path(bridge.project("demo")["root"])
+    sub = root / "sub"
+    sub.mkdir()
+    (sub / "package.json").write_text("{}")
+    (sub / ".env").write_text("private contents")
+    git(root, "add", "-f", "sub/.env")
+    client = TestClient(create_app(bridge.home, token="t"))
+    url = "/api/projects/demo/security-score"
+    assert client.get(url).status_code in (401, 403)
+    result = client.get(url, headers={"X-CCC-UI-Token": "t"}).json()
+    assert "private contents" not in str(result)
+    assert result["score"] <= 40
+    (sub / "package-lock.json").write_text("{}")
+    assert bridge.project_security_score("demo")["score"] == result["score"] + 15

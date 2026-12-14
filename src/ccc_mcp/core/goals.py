@@ -39,6 +39,7 @@ import portalocker
 
 from ..adapters.agents import ADAPTERS, FakeAgentAdapter
 from ..adapters.agents.base import native_executable
+from ..adapters.git import first_commit
 from ..adapters.storage import now, reads
 from ..infra.config import LONG_TEXT, setting_env
 from ..infra.errors import (
@@ -303,6 +304,8 @@ class GoalHub:
         row = self.store.one(
             "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"])
         )
+        from . import delivery
+
         saved = json.loads(row["role_settings"] or "{}")
         project = self.get_project_settings(project_id)
         plan = goal["plan"]
@@ -315,7 +318,13 @@ class GoalHub:
             )
             snapshots = json.loads(version["team_snapshots"] or "{}")
             catalog = None
-            edited = json.loads(version["phase_team_snapshots"] or "{}")
+            started = {row["phase_id"]: row for row in self.store.all(
+                "SELECT phase_id,team_snapshot FROM goal_phase_runs WHERE project_id=? AND goal_id=? "
+                "AND plan_version=?", (project_id, goal["id"], plan["version"]))}
+            edited = delivery.pending_teams(version, [p for p in plan["plan"]["phases"] if p["id"] not in started], saved)
+            for key, started_row in started.items():
+                if started_row["team_snapshot"]:
+                    edited[key] = json.loads(started_row["team_snapshot"])
             for phase in plan["plan"]["phases"]:
                 flow_id, phase_id = phase["workflow"], phase["id"]
                 group = f"{flow_id}/{phase_id}" if phase_id in edited else flow_id
@@ -358,6 +367,10 @@ class GoalHub:
                 project_id, goal["id"], plan, version, saved, project, list(workflows.values()), tools,
             )
         return {
+            "outputs": delivery.records(self, project_id, goal["id"]) if goal["goal_run"] else [],
+            "step_minutes": saved.get("step_minutes", 30),
+            "delivery": saved.get("delivery", "team"),
+            "local_tools": delivery.enabled(self, project_id, goal["id"]),
             "planner": saved.get("planner"), "roles": saved.get("roles", {}),
             "tools": tools, "start_problems": problems,
             "planner_default": project["roles"]["SA"]["provider"],
@@ -367,7 +380,7 @@ class GoalHub:
             "available_providers": {provider: sorted(levels) for provider, levels in EFFORTS.items()},
             "workflows": list(workflows.values()), "phase_teams": phase_teams,
             "test_command_configured": bool(project["test_command"]) or bool(
-                plan and self.pick_test_command(project_id, goal["requirement"], plan)),
+                plan and self.pick_test_command(project_id, goal.get("requirement", ""), plan)),
             "project_writable": self.get_project_access(project_id)["mode"] == "read-write",
             "git_baseline": self.goal_has_git_baseline(project_id) if plan and not goal["goal_run"] else None,
         }
@@ -425,6 +438,15 @@ class GoalHub:
         except FileNotFoundError:
             return False
 
+    def create_goal_git_baseline(self, project_id):
+        """Console only: make the project's first Git commit for the person, the step they would otherwise do in a
+        Git app. Files that look like keys or passwords are kept out and named in the answer."""
+        root = self.project(project_id)["root"]
+        try:
+            return first_commit(root)
+        except FileNotFoundError:
+            raise BridgeError("Git is not installed on this computer") from None
+
     def save_goal_role_settings(self, project_id, goal_id, changes):
         self.project(project_id)
         planner = self._validated_goal_tool(
@@ -444,11 +466,17 @@ class GoalHub:
                 self.get_custom_role(project_id, identifier(key))
         with self.store.transaction() as conn:
             goal = self._goal(conn, project_id, goal_id)
-            if goal["cancelled"] or conn.execute(
-                "SELECT 1 FROM goal_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id),
-            ).fetchone():
+            run = conn.execute("SELECT status FROM goal_runs WHERE project_id=? AND goal_id=?",
+                               (project_id, goal_id)).fetchone()
+            if goal["cancelled"] or (run and (
+                run["status"] not in ("RUNNING", "PAUSED", "WAITING_USER", "VERIFYING")
+                or not changes or set(changes) - {"delivery", "local_tools", "step_minutes"}
+            )):
                 raise BridgeError("Goal role settings are locked once the goal starts or is cancelled")
             settings = json.loads(goal["role_settings"] or "{}")
+            from . import delivery
+
+            delivery.configure(self, conn, project_id, goal, changes, settings)
             if "planner" in changes:
                 settings["planner"] = planner
             current = settings.setdefault("roles", {})
@@ -810,6 +838,14 @@ class GoalHub:
             saved = json.loads(previous["phase_team_snapshots"] or "{}") if previous else {}
             phase_snapshots = {phase.id: saved[phase.id] for phase in model.phases
                                if phase.id in saved and saved[phase.id]["id"] == phase.workflow}
+        if not based_on and not phase_snapshots:
+            from .delivery import roster
+
+            mode = json.loads(goal["role_settings"] or "{}").get("delivery")
+            for phase in model.phases:
+                flow = snapshots.get(phase.workflow)
+                if flow and (chosen := roster(mode, phase, flow)) != flow:
+                    phase_snapshots[phase.id] = {**chosen, "automatic_delivery": True}
         if phase_snapshots:
             digest = hashlib.sha256(canonical({"plan": json.loads(text), "phase_teams": phase_snapshots}).encode()).hexdigest()
         conn.execute(
@@ -893,6 +929,7 @@ class GoalHub:
                         step["snapshot_id"] = self._snapshot_in(conn, project_id, step["role_ref"])
                     else:
                         step["runtime"] = settings["roles"][step["role"]]
+                flow.pop("automatic_delivery", None)
                 edited[phase_id] = flow
                 model = validate_plan(plan, known_workflows={item["workflow"] for item in plan["phases"]})
                 next_version, _ = self._commit_plan_version(
@@ -959,20 +996,18 @@ class GoalHub:
             lines.append(f"  {index}. [{phase['id']}] {phase['title']}{after}")
             if roles := (phase_teams or {}).get(phase["id"]):
                 lines.append("     Roles: " + " → ".join(role["name"] for role in roles))
-        # Who will decide each criterion, said before the person approves: the host's configured test
-        # command decides only the criteria whose command is exactly that command; every other
-        # criterion is left to the person, whatever the plan says about it.
+        from .task_checks import select_check
+
         lines += ["", "Who decides each acceptance criterion:"]
-        if test_command:
-            lines.append(f"  The host runs only the project's test command: {' '.join(test_command)}")
-        else:
-            lines.append("  No test command is configured yet, so no criterion can be decided by the host.")
         groups = [(f"[{p['id']}]", p["acceptance"]) for p in plan["plan"]["phases"]]
         groups.append(("[goal]", plan["plan"]["final_acceptance"]))
         for label, criteria in groups:
+            chosen = select_check(criteria, test_command)
+            if chosen:
+                lines.append(f"  {label} Host check: {' '.join(chosen)}")
             for item in criteria:
                 who = (
-                    "host test" if test_command and coverage(item, test_command) == "host_test"
+                    "host test" if chosen and coverage(item, chosen) == "host_test"
                     else "you (a person)"
                 )
                 lines.append(f"  {label} {item['id']}: {item['statement']} -> {who}")
@@ -1303,17 +1338,11 @@ class GoalHub:
             "asked to use another team; only a workflow with goal_ready true can run a phase, "
             "because a phase is accepted on host tests of what a developer changed), a risk "
             "level, and acceptance criteria.\n"
-            "Every criterion needs a verify block. Use kind host_test or host_command for anything a "
-            "command can check: give `command` as an argument list (program first, never a shell "
-            "string, no pipes or redirects, no git changes, no network or publishing tools). The program may "
-            "not be a shell either (bash, sh, zsh and the like are refused, and the whole plan with them): to "
-            "run a script of the repository give the script itself, such as [\"./scripts/check.sh\"], only "
-            "when it is executable; otherwise use the project's test command (host_test) or reviewer_check. And "
-            "optionally expect_exit_code. Use reviewer_check or manual, with a description, only for "
-            "what no command can decide. Add final_acceptance for the goal as a whole.\n"
-            "A phase that lists a host_test criterion has the project's test command run on it, whatever "
-            "team does it. Give host_test only to a phase that writes or changes code; a phase that only "
-            "writes documents uses reviewer_check or manual.\n"
+            "Choose verification for each phase and final acceptance independently. Use reviewer_check for "
+            "inspection or when no relevant automated test exists. Use manual for human-only decisions. "
+            "For host_test use a relevant test in the target module, e.g. [\"python\",\"-m\",\"pytest\","
+            "\"module/tests\",\"-q\"] for nested Python tests. Do not run unrelated parent suites. "
+            "No shell or arbitrary commands. Avoid repeating phase tests at final review unless needed.\n"
             "List decisions_needed for choices the user must make, plus assumptions and risks. Do not "
             "propose commit, push, release, deploy, raising permissions or a bigger budget.\n"
             + (

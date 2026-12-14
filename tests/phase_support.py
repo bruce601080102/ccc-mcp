@@ -233,7 +233,7 @@ if role in ("RD", "SD/RD") and schema == "agent_report":
 unfinished = role == "RD" and schema == "agent_report" and nth <= config.get("unfinished", 0)
 if unfinished and not config.get("idle"):
     open(os.path.join(cwd, f"part_{{nth}}.py"), "w").write(f"PART = {{nth}}\\n")
-asks = role in cfg("flags", []) and nth == 1
+asks = (role in cfg("flags", []) and nth == 1) or role in cfg("always_asks", [])
 sends_back = role in cfg("always_revises", [])
 only_env = role in cfg("env_only", [])
 
@@ -282,7 +282,7 @@ def make_slug_project(bridge, tmp_path):
 def install_fake_cli(tmp_path, monkeypatch, **config):
     """Put the scripted CLI first on PATH as `codex` and `claude`; returns (config path, log path).
     `config` may hold: initial, variants, pm_fix, pm_scenario, pm_out_of_quota (the tools whose Delivery PM
-    calls fail), fail, also_write, sleep, flags (roles whose first report asks the person a question),
+    calls fail), fail, also_write, sleep, flags (roles whose first report asks the person a question), always_asks (roles whose every report does),
     unfinished (how many developer turns end unfinished, asking nothing), idle (those turns change no file),
     replan (the plan the scripted planner answers a planning request with), always_revises (roles whose every report
     sends the work back with a new finding), env_only (roles that ask for a revision over [env] findings only),

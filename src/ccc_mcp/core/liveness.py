@@ -26,16 +26,23 @@ def _tool_view(child):
         if abs(process.create_time() - child["create_time"]) > 0.001 or process.status() == psutil.STATUS_ZOMBIE:
             return view
         cpu, memory, count = 0.0, 0, 0
+        tools = set()
         for item in [process, *process.children(recursive=True)]:
             try:
                 times = item.cpu_times()
                 cpu += times.user + times.system
                 memory += item.memory_info().rss
                 count += 1
+                if item != process:
+                    name = item.name().lower().removesuffix(".exe")
+                    tools.add(name if name in {
+                        "git", "python", "python3", "node", "npm", "pytest", "go", "cargo", "zip", "unzip",
+                        "bash", "sh", "zsh", "powershell", "pwsh", "rg", "curl", "pip", "uv", "make",
+                    } else "…")
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         view.update(alive=True, cpu_seconds=round(cpu, 1),
-                    memory_mb=round(memory / 1e6), processes=count)
+                    memory_mb=round(memory / 1e6), processes=count, tools=sorted(tools))
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
         pass
     return view
@@ -79,4 +86,4 @@ class LivenessHub:
             verdict = "starting"
         return {"running": True, "execution_id": row["id"], "role": row["role_ref"] or row["role"],
                 "agent": row["agent"], "status": row["status"], "elapsed_seconds": round(since),
-                "worker_alive": worker, "tool": tool, "verdict": verdict, "checked_at": time.time()}
+                "timeout": options.get("timeout"), "worker_alive": worker, "tool": tool, "verdict": verdict, "checked_at": time.time()}

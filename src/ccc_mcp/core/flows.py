@@ -269,10 +269,8 @@ def is_document_flow(flow):
 
 
 def skips_code_test(phase):
-    """Whether a stage of an approved plan runs no code test: a document team's stage that lists no host
-    test. A stage that does list one was approved to be tested, and a document team writing code is not
-    allowed to pass it untested."""
-    return phase["workflow"] in DOCUMENT_FLOW_IDS and not any(
+    """Only approved host-test criteria request automatic execution."""
+    return not any(
         item["verify"]["kind"] == "host_test" for item in phase["acceptance"])
 
 

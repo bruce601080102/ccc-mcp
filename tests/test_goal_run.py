@@ -450,6 +450,29 @@ def test_a_running_goal_whose_step_task_was_deleted_ends_plainly_instead_of_fail
     assert env.get_phase_run("demo", phase["phase_run_id"])["status"] == "CANCELLED"
 
 
+def test_a_failed_agent_run_is_resumed_by_ccc_mcp_without_asking(env, tmp_path, monkeypatch):
+    """A stop that only asks "try again?" was shown to the person, who could only press resume."""
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="RD:error,success")
+    done = drive_goal(env, run["id"])
+    assert done["status"] == "PASSED", done
+    # The fake scenario starts over on each task. Each phase fails once and recovers exactly once.
+    events = rows(env, "SELECT detail FROM goal_events WHERE kind='phase_auto_resumed' ORDER BY seq")
+    assert [json.loads(event["detail"])["phase_id"] for event in events] == ["P1", "P2"]
+
+
+def test_a_stage_that_keeps_stopping_is_resumed_twice_and_then_left_to_the_person(env, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, fake_scenario="RD:error,error,error,error,error,error")
+    done = drive_goal(env, run["id"])
+    assert done["status"] == "WAITING_USER", done
+    assert env.store.one("SELECT COUNT(*) AS n FROM goal_events WHERE kind='phase_auto_resumed'")["n"] == 2
+
+
 def test_a_design_reviewer_asking_for_changes_is_answered_automatically_inside_a_phase(env, tmp_path):
     command, plan = two_phases(tmp_path)
     plan["phases"][0]["workflow"] = "full"
@@ -1196,3 +1219,60 @@ def test_a_goal_whose_project_tests_are_running_is_not_shown_as_stopped(env, tmp
                           "VALUES(?,?,?,?,?,?,?)", (f"HT-{status}", "demo", task, "test", status, started, finished))
     phase = env.get_phase_run("demo", rows(env, "SELECT id FROM goal_phase_runs")[0]["id"])
     assert (phase["host_test_started"], phase["host_test_last_seconds"]) == ("2026-01-01T00:10:00+00:00", 235)
+
+
+def test_missing_implementation_is_checked_after_build_without_repeating_design(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    original = FakeAgentAdapter.run
+    claim = "Registration, sign-in and sign-out routes and screens are still missing."
+
+    def review(self, package, *args, **kwargs):
+        report = original(self, package, *args, **kwargs)
+        if package.get("role") == "AR":
+            report.update(needs_revision=True, findings=[
+                f"[blocker] {claim} | evidence: app/main.py:3",
+                "[blocker] The required authentication protections are still missing, including password hashing, "
+                "sessions and CSRF checks. | evidence: app/main.py:4",
+                "[major] Authentication failure paths have no phase-specific tests. | evidence: tests/test_auth.py"])
+        return report
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", review)
+    command, plan = two_phases(tmp_path)
+    plan["phases"][0]["workflow"] = "full"
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED", done
+    task = done["phases"][0]["task_id"]
+    steps = rows(env, "SELECT role,instruction FROM agent_executions WHERE task_id=? ORDER BY created", task)
+    assert [s["role"] for s in steps] == ["SA", "SD", "AR", "SR", "SEC", "RD", "REVIEW", "SEC", "QA"]
+    for step in steps:
+        if step["role"] in ("RD", "REVIEW", "QA"):
+            assert claim in step["instruction"]
+    assert not any(card["text"] == claim for card in done["issues"])
+
+
+def test_design_or_security_objections_still_block_even_with_missing_implementation():
+    from ccc_mcp.core.design_review import can_handoff, implementation_only
+
+    absent = {"claim": "Authentication routes and screens are still missing."}
+    assert implementation_only({"blocking": [absent]})
+    assert not implementation_only({"blocking": [absent, {"claim": "Sessions can be forged."}]})
+    assert not implementation_only({"blocking": [{"claim": "The proposed routes are missing."}]})
+    assert not can_handoff([{"role": "AR"}, {"role": "RD"}], 0)
+    assert not can_handoff([{"role": "RD"}, {"role": "AR"}, {"role": "REVIEW"}], 1)
+
+
+def test_reworded_prior_cards_keep_their_identity_and_regressions_stay_separate():
+    from ccc_mcp.core.design_review import link_recheck
+    from ccc_mcp.core.flows import only_what_is_rechecked
+
+    previous = [{"claim": "First"}, {"claim": "Second", "original_claim": "Original"}]
+    report = {"findings": ["[major] [prior] [#2] Still broken | evidence: module.py:31",
+                           "[major] [regression] New problem", "[major] [prior] Ambiguous"]}
+    linked, origins = link_recheck(report, previous)
+    assert origins == {"Still broken": "Original"}
+    checked = only_what_is_rechecked(linked, ["First", "Second"])
+    assert checked["findings"][0] == "[major] Still broken | evidence: module.py:31"
+    assert checked["findings"][1] == "[major] New problem"

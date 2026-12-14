@@ -1433,3 +1433,148 @@ def test_the_start_up_warm_up_reads_every_projects_tasks_and_never_stops_the_con
     _warm_pages(ok)
     assert ok.seen == ["activity", "a", "b"]
     _warm_pages(Bridge(fail=True))      # does not raise
+
+
+def test_folder_picker_remembers_the_parent_only_after_success_across_sessions(tmp_path, client):
+    root = tmp_path / "work area"
+    root.mkdir()
+    selected = root / "existing"
+    selected.mkdir()
+    assert client.post("/api/projects/add", json={"path": str(selected)}).status_code == 200
+    url = "/api/browse?recent=1"
+    assert client.get(url).json()["path"] == str(root)
+    other = tmp_path / "another"
+    target = other / "new-project"
+    created = client.post("/api/projects/create", json={"id": "new-project", "path": str(target)})
+    assert created.status_code == 200 and (target / ".git").exists()
+    assert client.post("/api/projects/create", json={"id": "duplicate", "path": str(root)}).status_code == 400
+    again = TestClient(create_app(tmp_path / "home", token=TOKEN), headers={"X-CCC-UI-Token": TOKEN})
+    assert again.get(url).json()["path"] == str(other)
+    other.rename(tmp_path / "moved")
+    assert again.get(url).json()["remembered"] is False
+
+
+def test_cli_versions_are_private_and_upgrades_are_verified_and_blocked_during_login(client, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import cli_updates
+
+    endpoint = "/api/connect/providers/claude/version"
+    assert TestClient(client.app).post(endpoint).status_code == 401
+    assert client.post(endpoint, json={"command": "arbitrary"}).status_code == 400
+    assert client.post(endpoint, json={"auto": "false"}).status_code == 400
+    assert client.get(endpoint.replace("claude", "other")).status_code == 400
+    path = tmp_path / ".local" / "bin" / "claude"
+    path.parent.mkdir(parents=True)
+    path.write_text("2.0.0")
+    calls = []
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_updates, "native_executable", lambda name: str(path))
+    monkeypatch.setattr(cli_updates, "_release", lambda *args: ("2.1.0", "2026-01-01T00:00:00Z"))
+
+    def run(argv, timeout=12):
+        if argv == [str(path), "--version"]:
+            return path.read_text() + " (Claude Code)"
+        assert argv == [str(path), "update"]
+        calls.append(argv)
+        path.write_text("2.1.0")
+        return "success"
+
+    monkeypatch.setattr(cli_updates, "_run", run)
+    found = client.get(endpoint).json()
+    assert found["newer"] and not found["auto"] and found["file_time"] and found["checked_at"]
+    assert client.post(endpoint, json={"auto": True}).json()["auto"]
+    managers = client.app.state.provider_login_managers
+    managers["claude"].state = "running"
+    assert client.post(endpoint).json()["result"] == "busy"
+    assert not calls
+    managers["claude"].state = "idle"
+    result = client.post(endpoint).json()
+    assert result["result"] == "updated" and result["info"]["current"] == "2.1.0"
+    assert not result["info"]["newer"] and len(calls) == 1
+
+
+def test_cli_update_does_not_install_a_second_copy_under_a_different_npm_prefix(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import cli_updates
+
+    path = tmp_path / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    assert cli_updates._installation("codex", path) == "npm"
+    monkeypatch.setattr(cli_updates.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(cli_updates, "_run", lambda argv: str(tmp_path / "elsewhere"))
+    assert cli_updates._command("codex", path, "npm") is None
+    monkeypatch.setattr(cli_updates, "_run", lambda argv: str(tmp_path / "node_modules"))
+    assert cli_updates._command("codex", path, "npm") == ["npm", "install", "-g", "@openai/codex@latest"]
+
+
+def test_cli_watch_checks_both_but_only_updates_opted_in_cli_and_defers_when_busy(monkeypatch):
+    import threading
+
+    from ccc_mcp.adapters import cli_updates
+
+    stop = threading.Event()
+    checked, attempts, delays = [], [], []
+
+    def check(bridge, provider, refresh):
+        assert refresh
+        checked.append(provider)
+        return {"auto": provider == "claude", "newer": True}
+
+    def upgrade(bridge, managers, provider, automatic):
+        attempts.append((provider, automatic))
+        return {"result": "busy"}
+
+    def wait(delay):
+        delays.append(delay)
+        stop.set()
+
+    monkeypatch.setattr(stop, "wait", wait)
+    monkeypatch.setattr(cli_updates, "status", check)
+    monkeypatch.setattr(cli_updates, "update", upgrade)
+    cli_updates.watch(None, {}, stop)
+    assert sorted(checked) == ["claude", "codex"]
+    assert attempts == [("claude", True)]
+    assert delays == [600]
+
+
+def test_updates_from_different_tabs_wait_for_the_other_cli_but_reject_duplicates(client, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ccc_mcp.adapters import cli_updates
+
+    bridge = client.app.state.bridge
+    first = threading.Event()
+    waiting = threading.Event()
+    release = threading.Event()
+    calls = []
+    lock = cli_updates.portalocker.Lock
+    versions = {"codex": "1.0.0", "claude": "1.0.0"}
+
+    def observe(path, timeout):
+        if path.name == "cli-update.lock" and first.is_set():
+            waiting.set()
+        return lock(path, timeout=timeout)
+
+    def run(command, timeout):
+        provider = command[0]
+        calls.append(provider)
+        if provider == "codex":
+            first.set()
+            assert release.wait(10)
+        versions[provider] = "1.1.0"
+
+    monkeypatch.setattr(cli_updates.portalocker, "Lock", observe)
+    monkeypatch.setattr(cli_updates, "status", lambda bridge, provider: {"current": versions[provider]})
+    monkeypatch.setattr(cli_updates, "native_executable", lambda provider: provider)
+    monkeypatch.setattr(cli_updates, "_installation", lambda *args: "native")
+    monkeypatch.setattr(cli_updates, "_run", run)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codex = pool.submit(cli_updates.update, bridge, {}, "codex")
+        try:
+            assert first.wait(5)
+            assert cli_updates.update(bridge, {}, "codex")["result"] == "busy"
+            claude = pool.submit(cli_updates.update, bridge, {}, "claude")
+            assert waiting.wait(5)
+            assert calls == ["codex"]
+        finally:
+            release.set()
+        assert codex.result()["result"] == claude.result()["result"] == "updated"
+        assert calls == ["codex", "claude"]

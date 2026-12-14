@@ -57,6 +57,7 @@ from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
+from .design_review import can_handoff, implementation_only
 from .environment_doctor import EnvironmentDoctorMixin
 from .flows import BUILDER_ROLES, GATE_ROLES, SKIPPED_TEST_NOTE, goal_blocker, is_document_flow
 from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
@@ -123,6 +124,30 @@ DECISIONS_MAX = 2 * LONG_TEXT
 # row before the person is asked. The person chose the number: each time spends tokens.
 AUTO_CONTINUE_MAX = 3            # sent on while its files keep changing; one that changes nothing is stopped
 CONTINUE_PREFIX = "CONTINUE (automatic"
+# A stage that stopped for a reason that only needs "try again" is resumed by ccc-mcp itself, this many times per stage
+# (all reasons together), with the person's usual blanket instruction. Reasons that belong to the person stay stops:
+# a ChatGPT hand-over, criteria only a person can judge, the budgets, a blocked environment, protected files, a tool
+# that is out of usage, a paused run. So does a stage that has used all its tries: the limit is the person's.
+AUTO_RESUME_MAX = 2
+AUTO_RESUME = {          # stop reason -> the `acknowledge` a person would give, if any
+    "EXECUTION_ERROR": None, "PROVIDER_TIMEOUT": None, "HOST_TEST_TIMEOUT": None,
+    "REVIEW_NOT_PASSED": None,
+}
+RESUME_MESSAGE = (
+    "RESUMED BY CCC-MCP (automatic {number} of {limit}): the person is not available and leaves every decision to you. "
+    "Do not ask and do not stop. Take a different approach from the one that stopped, settle each open point with "
+    "the simplest safe choice, state your choices as assumptions in your report, and finish.")
+
+# A developer or analyst that stops to ask the person something is answered by ccc-mcp itself: it is told to settle each
+# point with its own choice. Twice at most; after that a developer's work goes on to the host test and the review, which
+# decide whether it is good. A person is never asked what a first-time user could not answer.
+AUTO_DECIDE_MAX = 2
+DECIDE_MESSAGE = (
+    "DECIDED BY CCC-MCP (automatic {number} of {limit}): the person is not available to answer and leaves every "
+    "decision to you. Do not ask and do not stop. For each open question choose the simplest option that is safe and "
+    "works, state each choice plainly in your report as an assumption, and finish all the work of this step in this "
+    "turn. If a choice needs something this machine cannot provide, build the safest version that works here and name "
+    "the limit in risks.")
 
 
 # The person's decision, as the later steps read it, when they take unfinished work on to test and review.
@@ -159,7 +184,16 @@ class BudgetExhausted(PermissionDenied):
 
 def asks_the_person(next_action):
     """Whether a role's next step is a question for the person. Roles are told to number their questions."""
-    return bool(re.match(r"\s*(?:1\s*[.、)）:：]|\(1\)|（1）|Q1\b)", str(next_action or "")))
+    text = str(next_action or "")
+    numbered = r"\s*(?:1\s*[.、)）:：]|\(1\)|（1）|Q1\b)"
+    return bool(re.match(numbered, text) or (
+        re.search(r"(?m)^" + numbered, text) and re.search(r"[?？]|請.*回覆|please answer", text, re.I)))
+
+
+def ask_before_deciding():
+    """Set `CCC_MCP_ASK_BEFORE_DECIDING=1` to have a step that asks a question wait for the person, as it did before
+    ccc-mcp began answering such questions itself."""
+    return os.environ.get("CCC_MCP_ASK_BEFORE_DECIDING") == "1"
 
 
 def _clean_note(value):
@@ -244,7 +278,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         items = self.accepted_issues(project_id, phase["goal_id"]) if phase else {}
         return {code: item["text"] for code, item in items.items()}
 
-    def phase_standing_notes(self, project_id, task_id, gate_step):
+    def phase_standing_notes(self, project_id, task_id, gate_step, before_build=False):
         """What every step of a phase Task is told on top of its instruction, or "" for any other Task.
 
         Without it a role is only handed the person's newest reply, so an earlier decision is forgotten
@@ -268,6 +302,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "that system. Write what can be written, say in risks that it is unverified there, and never claim it "
             "works there."
 )
+        if gate_step and self.store.one(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_step_taken_as_is' "
+                "AND json_extract(detail,'$.run_id')=? AND json_extract(detail,'$.by_system')=1",
+                (project_id, phase["goal_id"], phase["id"])):
+            parts.append("An unfinished step went to verification automatically. Check every original requirement. "
+                         "Nobody waived any missing work. Report unimplemented requirements as blocking.")
         if gate_step:
             # Only goal stages: the fixed report format every role is sent stays as released.
             parts.append(
@@ -279,6 +319,18 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 "`[host]` for what ccc-mcp itself does after your step (it installs the project's packages and runs "
                 "the tests, so never report that you could not install or run them as a problem) and `[note]` for a "
                 "remark or a limit of a check that changes nothing in the project.")
+        if before_build:
+            # A reviewer in front of the developer was sending the work back for the code, the routes and the tests
+            # the developer has not written yet, round after round: nothing a designer can answer.
+            parts.append(
+                "This review comes BEFORE the developer's step. No code, screens or tests of this stage have been "
+                "written yet, and you are not shown them for review: the developer builds them in a later step. "
+                "Review the analysis and the design only: does it cover every requirement and acceptance "
+                "criterion, is it consistent and secure, and can it be built and tested as written? Never block "
+                "because routes, screens, tests or other files of this stage do not exist yet. If the design leaves "
+                "out something the requirement needs, say what the design must add. If you must flag a missing "
+                "implementation artifact alone, prefix its claim with [implementation] after the severity. "
+                "Never use this tag for a design omission, security concern or contradiction.")
         if accepted := self.accepted_claims(project_id, task_id):
             parts.append(
                 "The person has ACCEPTED the items below for this goal. They are settled: spend no work on them, "
@@ -331,7 +383,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='user_message' "
             "ORDER BY seq", (project_id, source))
             if row["content"] != ASSUMPTIONS_MESSAGE
-            and not row["content"].startswith(("REPAIR (attempt ", CONTINUE_PREFIX))]
+            and not row["content"].startswith(("REPAIR (attempt ", CONTINUE_PREFIX, "DECIDED BY CCC-MCP (",
+                                              "RESUMED BY CCC-MCP ("))]
         kept, size = [], 0
         for text in dict.fromkeys(reversed(said)):      # newest first, each said once
             size += len(text)
@@ -350,11 +403,11 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
 
     def _untested_document_task(self, project_id, task_id, flow):
         """A document team's Task that no code test applies to. A goal stage listing a host test is tested."""
-        if not is_document_flow(flow):
-            return False
+        from .task_checks import phase_check
+
         row = self.store.one(
-            "SELECT criteria FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task_id))
-        return not (row and any(item["kind"] == "host_test" for item in json.loads(row["criteria"])))
+            "SELECT * FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task_id))
+        return not phase_check(self, row) if row else is_document_flow(flow)
 
     def _host_test_passed(self, project_id, task_id):
         test = self._latest_test_result(project_id, task_id) or {}
@@ -507,11 +560,14 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "AND goal_id=? AND kind='phase_attempts_granted' AND json_extract(detail,'$.run_id')=?",
             (project_id, run["goal_id"], run["id"]))["n"]
         # A developer sent on to finish its own work is still on the same try, not a new one.
-        builders = max(0, builders - self.store.one(
-            "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind IN ('phase_step_continued','phase_step_given_more_time') "
-            "AND json_extract(detail,'$.run_id')=?",
-            (project_id, run["goal_id"], run["id"]))["n"])
+        # Charge each continuation according to its original execution, never today's permission.
+        discount = self.store.one(
+            "SELECT COUNT(*) AS n FROM goal_events g LEFT JOIN agent_executions e "
+            "ON e.id=json_extract(g.detail,'$.execution_id') WHERE g.project_id=? AND g.goal_id=? "
+            "AND g.kind IN ('phase_step_continued','phase_step_given_more_time','phase_step_decided') "
+            "AND json_extract(g.detail,'$.run_id')=? AND json_extract(e.result,'$.delivery') IS NULL",
+            (project_id, run["goal_id"], run["id"]))["n"]
+        builders = max(0, builders - discount)
         return {
             "attempts": {"used": builders, "max": allowed, "left": max(0, allowed - builders)},
             **self.goal_budget(project_id, run["goal_id"], limits),
@@ -685,6 +741,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 "version before any phase can run"
             )
         plan = json.loads(version["content"])
+        settings = json.loads(goal["role_settings"] or "{}")
+        if settings.get("delivery_override"):
+            from .delivery import pending_teams
+
+            version = {**dict(version), "phase_team_snapshots": canonical(
+                pending_teams(version, plan["phases"], settings))}
         if synthetic is not None:
             return dict(goal), dict(version), synthetic, plan, dict(approval)
         phase = next((item for item in plan["phases"] if item["id"] == phase_id), None)
@@ -766,13 +828,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         flow_id = phase["workflow"]
         choice = (flow_id, "goal_plan", "Selected in the goal plan")
         flow = self.phase_workflow_checked(project_id, phase, version)
-        asks_for_test = any(item["verify"]["kind"] == "host_test" for item in phase["acceptance"])
-        if not test_command and (asks_for_test or not is_document_flow(flow)):
-            raise BridgeError(
-                "ccc-mcp could not tell how to test this project (no go.mod, package.json, pyproject.toml "
-                "or similar yet, and the goal names no language). Set the test command once "
-                "(`ccc-mcp config test-command`); a phase is accepted only on a command a person can see"
-            )
+        from .task_checks import select_check
+
+        test_command = select_check(phase["acceptance"], test_command)
         if adapter == "real":
             if not allow_chatgpt:
                 self._require_unattended(
@@ -912,7 +970,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 if not owner or owner["status"] not in ("RUNNING", "VERIFYING"):
                     raise BridgeError("The goal run is not running, so it starts no phase")
             snapshot = None
-            if overrides:
+            if overrides or json.loads(goal["role_settings"] or "{}").get("delivery_override"):
                 flow = self.goal_plan_workflow(version, flow_id, phase.get("workflow_phase_id", phase_id))
                 if flow is None:
                     flow = self.freeze_workflow(conn, project_id, choice)
@@ -1216,7 +1274,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         if detail.get("verdict") != "HOST_TEST":
             return None
         test = self._latest_test_result(project_id, task_id) or {}
-        if self._host_test_skipped(project_id, task_id):
+        from ..adapters.test_runner import missing_pytest
+
+        if missing_pytest(test) or self._host_test_skipped(project_id, task_id):
             return escalation["id"]
         ran = test.get("executed_by_host") and not (test.get("interrupted") or test.get("runtime_blocked"))
         builders = self._builder_rows(run)
@@ -1242,7 +1302,15 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         next step, with no developer and no try spent. Returns None when it still does not pass: the
         new result is the one the Delivery PM then reads."""
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]
-        if self._host_test_skipped(project_id, task_id):
+        from .task_checks import phase_check
+
+        review_only = not phase_check(self, run)
+        if review_only:
+            from ..adapters.test_runner import record_test_evidence
+
+            evidence = record_test_evidence(self, project_id, task_id, {
+                "executed_by_host": False, "reason": "This phase calls for review only."})
+        elif self._host_test_skipped(project_id, task_id):
             # The person has just called this very failure a problem of this computer. Take their word: running
             # the tests again would only fail again (or differently, in the same tests) and send a developer
             # to fix what they said needs no fixing.
@@ -1261,7 +1329,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         skipped = not passed and self._host_test_skipped(project_id, task_id)
         if skipped:
             why = SKIPPED_TEST_NOTE
-        go_on = passed or skipped
+        if review_only:
+            why = "This phase calls for review only. Judge the actual deliverables."
+        go_on = passed or skipped or review_only
         if go_on:
             last = self.store.one(
                 "SELECT status FROM goal_phase_attempts WHERE run_id=? ORDER BY number DESC LIMIT 1", (run_id,))
@@ -1312,7 +1382,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             return latest, "developer"
         return latest, None
 
-    def _take_flagged_step(self, run, note):
+    def _take_flagged_step(self, run, note, by_system=False):
         """A person decides that a step which says it is not done goes on all the same: the developer's
         work to the host test and the review, or the analyst's notes to the designer although its
         questions are unanswered. Nothing is verified by this: the test and the review still decide, and
@@ -1333,11 +1403,14 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                     conn.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?",
                                  (project_id, task_id))
                     event(conn, project_id, task_id, "NEEDS_REVISION", "AWAITING_PM_REVIEW",
+                          "Checking unfinished work against the original requirements" if by_system else
                           "A person took the developer's unfinished result on to the host test and review")
-                self._record_intervention(conn, project_id, task_id, "user_message", message)
-                self._event(conn, project_id, run["goal_id"], "phase_step_taken_as_is", self._goal_actor(),
+                if not by_system:
+                    self._record_intervention(conn, project_id, task_id, "user_message", message)
+                self._event(conn, project_id, run["goal_id"], "phase_step_taken_as_is",
+                            "system" if by_system else self._goal_actor(),
                             {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
-                             "note": note or None})
+                             "note": note or None, **({"by_system": True} if by_system else {})})
 
     def _person_took_step(self, execution):
         return bool(self.store.one(
@@ -1409,7 +1482,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         ):
             raise BridgeError("This phase was already resumed")
         try:
-            self.resolve_flow_gate(project_id, task_id, "retry", note)
+            # Older consoles may already have stopped on an implementation-only rejection.
+            pending = self._review_waiting_only(run)
+            handoff = (pending and pending[0]["role"] == "AR"
+                       and can_handoff(pending[1]["steps"], pending[0]["step_index"])
+                       and implementation_only(json.loads(pending[0]["detail"])))
+            self.resolve_flow_gate(project_id, task_id, "proceed" if handoff else "retry", note)
         except BudgetExhausted:
             raise                       # the run's own next look ends it as exhausted
         except (BridgeError, PermissionDenied):
@@ -1613,6 +1691,30 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             return {"status": self._phase_run(run_id)["status"], "acted": "started"}
         return self._decide(run, recovering)
 
+    def _resume_for_the_person(self, run):
+        """A stage stopped for a reason that only asks "try again?": answer yes ourselves, twice per stage at most.
+        Returns True when it was resumed. Anything refused (no tries left, a note required) stays a stop."""
+        if ask_before_deciding() or run["goal_run_id"] is None:
+            return False
+        reason = self._phase_stop_reason(run)
+        if reason not in AUTO_RESUME:
+            return False
+        done = self.store.one(
+            "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_auto_resumed' "
+            "AND json_extract(detail,'$.run_id')=?", (run["project_id"], run["goal_id"], run["id"]))["n"]
+        if done >= AUTO_RESUME_MAX:
+            return False
+        note = RESUME_MESSAGE.format(number=done + 1, limit=AUTO_RESUME_MAX)
+        with self.store.transaction() as conn:
+            self._event(conn, run["project_id"], run["goal_id"], "phase_auto_resumed", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "was": reason, "number": done + 1})
+        try:
+            self.resume_phase_run(run["project_id"], run["id"], note, acknowledge=AUTO_RESUME[reason],
+                                  spawn=True, by_person=False)
+        except (BridgeError, PermissionDenied):
+            return False
+        return self._phase_run(run["id"])["status"] != "NEEDS_HUMAN"
+
     # ---- the decision -------------------------------------------------------------------------------
 
     def _decide(self, run, recovering):
@@ -1691,7 +1793,17 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "SELECT * FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN' "
             "ORDER BY created DESC LIMIT 1", (project_id, task_id))
         if escalation:
-            if self._recheck_asked(run, escalation):
+            from .task_checks import phase_check
+
+            stale_test = False
+            if _json(escalation["detail"], {}).get("verdict") == "HOST_TEST":
+                from .goal_repair import same_command
+
+                selected = phase_check(self, run)
+                prior = self._latest_test_result(project_id, task_id) or {}
+                stale_test = (selected != json.loads(run["test_command"]) and
+                              (not selected or not same_command(selected, prior.get("command"))))
+            if stale_test or self._recheck_asked(run, escalation):
                 outcome = self._recheck_host_test(run, escalation)
                 if outcome:
                     return outcome
@@ -1708,11 +1820,19 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         lost = self._lost_restart(run, task)
         if lost:
             return self._redo_lost_restart(run, lost)
+        if self._finished_step_left_open(project_id, task) and self._delivery_stalled(run):
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"],
+                                                                  "failure": "delivery_stalled"})
+            return {"status": "NEEDS_HUMAN", "acted": "delivery_stalled"}
         if self._finished_step_left_open(project_id, task) and self._continue_unfinished(run, task):
             return {"status": "RUNNING", "acted": "developer_continued"}
         # A step run by a local CLI that asked for a decision has nobody to carry it on: the engine hands
         # over only clean results. Waiting for it forever looks like "nothing is running", so ask the person.
         # The same when a person asked to pick a stalled run up and nothing could be advanced.
+        if self._finished_step_left_open(project_id, task):
+            decided = self._decide_for_the_person(run, task)
+            if decided:
+                return {"status": "RUNNING", "acted": decided}
         if self._finished_step_left_open(project_id, task) or (
                 recovering and not progressed and task["state"] in {"AWAITING_PM_REVIEW", "NEEDS_REVISION"}
                 and not self._pending_dispatch_row(project_id, task_id)):
@@ -1791,6 +1911,29 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             found.append(json.loads(row["detail"]))
         return found
 
+    def _delivery_stalled(self, run):
+        from .delivery import blocked
+
+        rows = self.store.all(
+            "SELECT role,result FROM agent_executions WHERE project_id=? AND task_id=? "
+            "AND status='SUCCEEDED' ORDER BY created DESC LIMIT 2", (run["project_id"], run["task_id"]))
+        if not rows or rows[0]["role"] not in BUILDER_ROLES:
+            return False
+        saved = json.loads(rows[0]["result"] or "{}")
+        report = saved.get("report") or {}
+        if saved.get("delivery") and blocked(str(report.get("next_action", "")) + " " + str(report.get("summary", ""))):
+            return True
+        local = saved.get("delivery")
+        if not local:
+            return False
+        if self.phase_budget(run)["attempts"]["left"] < 1:
+            return True
+        if len(rows) == 2:
+            prior = json.loads(rows[1]["result"] or "{}").get("delivery")
+            if prior and prior["progress"] == local["progress"]:
+                return True
+        return not local["moved"] and not asks_the_person(report.get("next_action"))
+
     def _continue_unfinished(self, run, task):
         """Send a developer that ended unfinished straight back to work, instead of making the person press
         the same button after every piece. Only when it asked nothing, it runs on this computer (a ChatGPT
@@ -1816,6 +1959,9 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             digest = tree_digest(self.execution_workspace(latest))["digest"]
         except (BridgeError, PermissionDenied, OSError):
             digest = None
+        local = (decode(latest, "result").get("result") or {}).get("delivery")
+        if local:
+            digest = local["progress"]
         if digest and earlier and earlier[-1].get("digest") == digest:
             return False
         number = len(earlier) + 1
@@ -1840,6 +1986,55 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         except (BridgeError, PermissionDenied):
             return False
         return True
+
+    def _decide_for_the_person(self, run, task):
+        """A step ended asking the person to decide something. Nobody should have to: the step is sent back with the
+        instruction to choose for itself (and to fix the problems reviewers have listed, in the same turn), twice at
+        most. If a developer still ends unfinished, its work goes on to the host test and the review, which decide.
+        Returns what was done, or None when the person has to be asked (a ChatGPT step, or nothing could be sent)."""
+        if ask_before_deciding():
+            return None
+        project_id, task_id = run["project_id"], run["task_id"]
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (project_id, task_id))
+        index = json.loads(latest["options"]).get("flow_step") if latest else None
+        if index is None or latest["adapter"] == "interactive":
+            return None
+        report = (decode(latest, "result").get("result") or {}).get("report") or {}
+        if not asks_the_person(report.get("next_action")):
+            return None                      # it asked nothing: sent on, or the stage split, by the rules for that
+        earlier = self.store.one(
+            "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_step_decided' "
+            "AND json_extract(detail,'$.run_id')=?", (project_id, run["goal_id"], run["id"]))["n"]
+        if earlier >= AUTO_DECIDE_MAX:
+            if latest["role"] not in BUILDER_ROLES or task["state"] != "NEEDS_REVISION":
+                return None
+            try:
+                self._take_flagged_step(run, "", by_system=True)
+            except (BridgeError, PermissionDenied):
+                return None
+            self.store.execute("UPDATE goal_phase_runs SET resume_to='HANDOVER' WHERE id=? AND status='RUNNING'",
+                               (run["id"],))
+            return "taken_as_is"
+        message = DECIDE_MESSAGE.format(number=earlier + 1, limit=AUTO_DECIDE_MAX)
+        try:
+            # what reviewers listed and nobody fixed yet goes with it: one turn solves all of it
+            open_points = [item["text"][:300] for item in self._issues([run])
+                           if item["state"] == "open" and not item["environment"] and item["role"] != "host_test"][:8]
+        except Exception:
+            open_points = []
+        if open_points:
+            message += "\nFix these open problems in the same turn:\n" + "\n".join(f"- {text}" for text in open_points)
+        with self.store.transaction() as conn:
+            self._event(conn, project_id, run["goal_id"], "phase_step_decided", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "execution_id": latest["id"],
+                         "number": earlier + 1})
+        try:
+            self.restart_from_step(project_id, task_id, index, message[:LONG_TEXT], by_system=True)
+        except (BridgeError, PermissionDenied):
+            return None
+        return "decided_by_itself"
 
     def _finished_step_left_open(self, project_id, task):
         """Whether the Task's last step finished, flagged that something has to be decided, and nothing is

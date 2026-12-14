@@ -226,7 +226,7 @@ def test_approval_guides_the_user_through_setup_and_into_execution(env, monkeypa
         page.wait_for("!document.getElementById('modal-overlay') && "
                       "document.activeElement.id === 'goal-execution-heading'")
         assert page.eval("return document.getElementById('goalrun-start').disabled;")
-        assert page.eval("return document.getElementById('goal-test-setup') !== null;")
+        assert page.eval("return document.getElementById('goal-test-setup') === null;")
         assert page.eval("return document.querySelector('.goal-launch').compareDocumentPosition("
                          "document.getElementById('goal-plan-details')) & Node.DOCUMENT_POSITION_FOLLOWING;")
 
@@ -253,22 +253,23 @@ def test_approval_guides_the_user_through_setup_and_into_execution(env, monkeypa
         page.eval(
                   "document.getElementById('goal-return-to-setup').click();")
         assert page.eval("return document.activeElement.id === 'goal-execution-heading';")
-        page.eval("document.getElementById('goal-fill-test').click();")
-        assert page.eval("return document.getElementById('goal-test-command').value;") == "python -m pytest -q"
-        page.eval("document.getElementById('goal-test-setup').requestSubmit();")
-        page.wait_for("document.activeElement.id === 'goal-current-step' && "
-                      "document.getElementById('goal-check-git')")
+        page.wait_for("document.getElementById('goal-check-git')")
         assert page.eval("return window.startButton.disabled;")
         page.eval("document.getElementById('goal-check-git').click();")
         page.wait_for("document.getElementById('goal-launch-feedback').textContent.includes('還沒有 Git 提交')")
         with pytest.raises(BridgeError, match="initial Git commit"):
             bg.start_goal_run(project, gid, adapter="real", spawn=False)
         assert bg.get_goal(project, gid)["goal_run"] is None
-        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.invalid",
-                        "commit", "--allow-empty", "-q", "-m", "initial baseline"], check=True)
-        page.eval("document.getElementById('goal-check-git')?.click();")
+        # the person asks the console to make the first commit; a password file is kept out of it
+        (root / ".env").write_text("TOKEN=abc\n")
+        (root / "server.pem").write_text("not a real key\n")
+        page.eval("document.getElementById('goal-make-git').click();")
         page.wait_for("!document.getElementById('goalrun-start').disabled")
+        assert bg.goal_has_git_baseline(project)
+        assert not {".env", "server.pem"} & set(subprocess.run(
+            ["git", "-C", str(root), "ls-tree", "-r", "--name-only", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.split())
+        assert page.eval("return document.getElementById('goal-launch-feedback').textContent.includes('server.pem');")
         assert page.eval("return window.startButton === document.getElementById('goalrun-start');")
         assert page.eval("return document.querySelectorAll('.goal-current-step').length === 1 && "
                          "!document.getElementById('goal-check-git');")
@@ -435,12 +436,25 @@ def test_a_finished_stage_asks_for_a_one_click_confirmation(env, tmp_path, monke
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('完成了')")
         assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('沒有在執行');")
         assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('繼續');")
+        page.eval("const e=document.querySelector('#goal-delivery'); e.value='quick'; "
+                  "e.dispatchEvent(new Event('change'))")
+        page.wait_for("document.querySelector('#goal-delivery:enabled')?.value === 'quick'")
+        page.eval("document.querySelector('#goal-local-tools').click()")
+        page.wait_for("document.querySelector('#goal-local-tools:enabled')?.checked")
+        current = bg.get_goal(project, gid)
+        assert current["goal_run"]["reason"] == "PHASE_CHECKPOINT"
+        settings = bg.goal_role_settings(project, current)
+        assert settings["local_tools"] and len(settings["phase_teams"]["P1"]) == 4
+        assert [step["id"] for step in settings["phase_teams"]["P2"]] == ["RD"]
+        with pytest.raises(BridgeError, match="locked"):
+            bg.save_goal_role_settings(project, gid, {"delivery": "team", "roles": {"RD": "claude"}})
         # continue, stop here, or change which AI does the next stages
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
         assert labels == ["看起來沒問題，繼續", "到此為止", "更換 AI 工具"], labels
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.querySelector('.goal-next-state')?.classList.contains('is-running')")
         assert drive_goal(bg, run["id"])["status"] == "PASSED"      # the second stage ran, no second stop
+        assert [step["role"] for step in bg._task_flow(project, gid + "-P2")["steps"]] == ["RD"]
     finally:
         page.close()
 
@@ -466,7 +480,7 @@ def test_a_delivery_pm_stop_shows_the_command_the_reason_and_asks_for_an_instruc
         text = page.eval("return document.querySelector('.goal-next').textContent;")
         assert "測試指令" in text and "gate_test.py" in text            # the command that failed is named
         labels = page.eval("return [...document.querySelectorAll('.goal-next .btn')].map((b) => b.textContent);")
-        assert any("告訴團隊" in label for label in labels) and any("修改測試指令" in label for label in labels), labels
+        assert any("告訴團隊" in label for label in labels) and not any("修改測試指令" in label for label in labels), labels
         # One thing to press, saying what it does; the rest is folded away.
         assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent;") == "讓團隊自己修"
         assert "不用打字" in text
@@ -479,8 +493,6 @@ def test_a_delivery_pm_stop_shows_the_command_the_reason_and_asks_for_an_instruc
         page.eval("document.getElementById('modal-confirm').click();")                       # nothing written
         page.wait_for("document.querySelector('#modal-overlay')?.textContent.includes('請先寫下')")
         page.eval("document.getElementById('modal-cancel').click();")
-        page.eval("[...document.querySelectorAll('.goal-next .btn')].find((b) => b.textContent.includes('修改測試指令')).click();")
-        page.wait_for("location.hash === '#/p/demo/overview'")
     finally:
         bg.cancel_goal_run(project, run["id"])
         page.close()
@@ -1121,14 +1133,18 @@ def test_projects_and_settings_pages_obey_the_same_rule(env):
     assert caret(page, "#connect-name")[0] == "Work profile"
 
     page.eval("location.hash = '#/p/demo/overview'; return 1;")
-    page.wait_for("document.getElementById('test-command')")
+    page.wait_for("document.getElementById('runtime-version')")
+    assert page.eval("return !document.getElementById('test-command')")
     token = mark(page)
-    page.eval("document.getElementById('test-command').focus(); return 1;")
-    page.key("python -m pytest")
+    assert page.eval("return !document.querySelector('#save-test-command')")
+    page.eval("const lang=document.getElementById('runtime-language'); lang.value='python'; "
+              "lang.dispatchEvent(new Event('change')); const e=document.getElementById('runtime-version'); "
+              "e.value=''; e.focus();")
+    page.key("3.12")
     bg.start_goal_work("demo", "An unrelated background change to the project", title="Noise")
     time.sleep(3.5)
     assert not_reloaded(page, token)
-    assert caret(page, "#test-command")[0] == "python -m pytest"
+    assert caret(page, "#runtime-version")[0] == "3.12"
     page.close()
 
 
@@ -1665,6 +1681,7 @@ def test_the_change_tool_dialog_shows_what_each_role_already_runs_on(env, tmp_pa
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
     install_fake_cli(tmp_path, monkeypatch, flags=["RD"])
+    monkeypatch.setenv("CCC_MCP_ASK_BEFORE_DECIDING", "1")      # the question is only a way to reach a stopped stage
     gid = bg.create_goal(project, "Remember my model")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -3352,6 +3369,35 @@ def test_a_card_shows_its_plain_wording_with_the_original_under_it(env, tmp_path
         path.unlink(missing_ok=True)
 
 
+def test_a_running_stage_shows_its_own_steps_as_a_bar_with_the_current_one_marked(env, tmp_path, monkeypatch):
+    """A long wait gave no sign of which step was running or whether anything was."""
+    bg = env["bg"]
+    project = "demo"
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    install_fake_cli(tmp_path, monkeypatch)
+    gid = bg.create_goal(project, "Steps")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    for name in ("spawn_goal_worker", "spawn_phase_worker", "spawn_worker"):
+        monkeypatch.setattr(CCCMCP, name, lambda *args: None)
+    run = bg.start_goal_run(project, gid, spawn=False)
+    for _ in range(6):
+        bg.step_goal_run(run["id"])
+    page = open_page(env, f"#/p/{project}/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-steps')")
+        assert page.eval("return document.querySelectorAll('.goal-steps-bar li').length;") == 4
+        assert page.eval("return document.querySelectorAll('.goal-steps-bar li.is-now').length;") == 1
+        assert "第 1 步（共 4 步）" in page.eval("return document.querySelector('.goal-steps-text').innerText;")
+        assert page.eval("return document.querySelector('.goal-steps-bar li.is-now span').innerText;") == "系統分析師"
+    finally:
+        bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
 def test_the_stop_page_says_where_the_run_is_and_shows_urgency_as_a_lamp(env, tmp_path, monkeypatch):
     bg = env["bg"]
     project = "demo"
@@ -3522,4 +3568,134 @@ def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, 
         assert "這個目標累計" in page.eval("return document.querySelector('.goal-usage').textContent;")
     finally:
         bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_create_project_from_a_folder_and_reopen_at_its_siblings(env, tmp_path):
+    root = tmp_path.resolve()
+    parent = root / "projects here"
+    parent.mkdir()
+    bg = env["bg"]
+    bg.store.execute("INSERT OR REPLACE INTO operator_settings VALUES ('last_project_parent',?)", (str(root),))
+    page = open_page(env, "#/")
+
+    def click(selector):
+        page.eval("document.querySelector(%r).click()" % selector)
+
+    try:
+        page.wait_for("document.querySelector('#btn-create-project')")
+        click("#btn-create-project")
+        page.wait_for("document.querySelector('[data-dir=\"projects here\"]')")
+        page.eval("const id=document.querySelector('#mf-0'); id.value='picked-project'; id.dispatchEvent(new Event('input'))")
+        click('[data-dir="projects here"]')
+        page.wait_for("document.querySelector('#mf-1').value === %s" % json.dumps(str(parent / "picked-project")))
+        click("#modal-confirm")
+        page.wait_for("location.hash.includes('picked-project')", 20)
+        assert (parent / "picked-project" / ".git").is_dir()
+        page.eval("location.hash='#/'")
+        page.wait_for("document.querySelector('#btn-add-project')")
+        for button in ("#btn-add-project", "#btn-create-project"):
+            click(button)
+            page.wait_for("document.querySelector('[data-dir=\"picked-project\"]')")
+            assert page.eval("return document.querySelector('#folder-path').value") == str(parent)
+            click("#modal-cancel")
+    finally:
+        page.close()
+        bg.store.execute("DELETE FROM operator_settings WHERE key='last_project_parent'")
+
+
+def test_version_card_updates_the_active_cli_and_refreshes_the_model_picker(env, monkeypatch):
+    from ccc_mcp.adapters import cli_updates, model_catalog
+
+    providers = {"claude": {"installed": True, "logged_in": True}, "codex": {"installed": False}}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: providers)
+    info = {"installed": True, "current": "1.0.0", "latest": "1.1.0", "newer": True, "kind": "native",
+            "checked_at": "2026-12-12T12:30:00Z", "file_time": "2026-12-10T01:00:00Z"}
+    monkeypatch.setattr(cli_updates, "status", lambda *args: info)
+    refreshed = []
+
+    def catalog(refresh):
+        refreshed.append(refresh)
+        return {p: model_catalog._fallback(p, "") for p in providers}
+
+    def upgrade(*args):
+        info.update(current="1.1.0", newer=False)
+        return {"result": "updated", "info": info}
+
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", catalog)
+    monkeypatch.setattr(cli_updates, "update", upgrade)
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.querySelector('[data-cli-update]')")
+        assert page.eval("return document.querySelectorAll('[data-cli-version] time').length") == 2
+        page.eval("document.querySelector('[data-cli-update]').click()")
+        page.wait_for("document.querySelector('[data-cli-version]')?.dataset.version === '1.1.0'")
+        page.wait_for("performance.getEntriesByType('resource').some(e => e.name.includes('provider-models?refresh'))")
+        assert True in refreshed
+        page.eval("location.hash='#/p/demo/overview'")
+        page.wait_for("document.querySelector('.team-step [data-field=provider]')")
+        page.eval("const p=document.querySelector('.team-step [data-field=provider]'); p.value='claude';"
+                  "p.dispatchEvent(new Event('change',{bubbles:true}))")
+        page.wait_for("document.querySelector('.team-step option[value=haiku]')")
+        assert page.eval("return !!document.querySelector('.team-step option[value=claude-haiku-5-5]')")
+    finally:
+        page.close()
+
+
+def test_cli_updates_queue_both_cards_even_when_the_first_fails(env, monkeypatch):
+    from ccc_mcp.adapters import cli_updates
+
+    providers = {p: {"installed": True, "logged_in": True} for p in ("codex", "claude")}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: providers)
+    info = {p: {"installed": True, "current": "1.0.0", "latest": "1.1.0", "newer": True,
+                "kind": "native"} for p in providers}
+    monkeypatch.setattr(cli_updates, "status", lambda bridge, provider, refresh=False: info[provider])
+    first = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def upgrade(bridge, managers, provider):
+        calls.append(provider)
+        if provider == "codex":
+            first.set()
+            assert release.wait(20)
+            return {"result": "failed"}
+        info[provider].update(current="1.1.0", newer=False)
+        return {"result": "updated", "info": info[provider]}
+
+    monkeypatch.setattr(cli_updates, "update", upgrade)
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.querySelectorAll('[data-cli-update]').length === 2")
+        page.eval("document.querySelector('#provider-login-codex [data-cli-update]').click()")
+        assert first.wait(10)
+        page.eval("document.querySelector('#provider-login-claude [data-cli-update]').click()")
+        page.wait_for("document.querySelector('#provider-login-claude [data-cli-version]').textContent"
+                      ".match(/Queued|已排入/)")
+        assert calls == ["codex"]
+        release.set()
+        page.wait_for("document.querySelector('#provider-login-claude [data-cli-version]').dataset.version === '1.1.0'")
+        page.wait_for("document.querySelector('#provider-login-codex [data-cli-update]:enabled')")
+        assert calls == ["codex", "claude"]
+    finally:
+        release.set()
+        page.close()
+
+
+def test_goal_delivery_settings_persist_only_for_this_goal(env):
+    bg = env["bg"]
+    goal = bg.create_goal("demo", "Prepare an archive for a trusted project")
+    page = open_page(env, "#/p/demo/tasks/%s" % goal["id"])
+    try:
+        page.wait_for("document.querySelector('#goal-delivery:enabled')")
+        page.eval("const e=document.querySelector('#goal-delivery'); e.value='smart'; "
+                  "e.dispatchEvent(new Event('change'))")
+        page.wait_for("document.querySelector('#goal-delivery:enabled')?.value === 'smart'")
+        page.eval("document.querySelector('#goal-local-tools').click()")
+        page.wait_for("document.querySelector('#goal-local-tools:enabled')?.checked")
+        current = bg.get_goal("demo", goal["id"])
+        assert bg.goal_role_settings("demo", current)["local_tools"]
+        other = bg.create_goal("demo", "Another goal with independent settings")
+        assert not bg.goal_role_settings("demo", bg.get_goal("demo", other["id"]))["local_tools"]
+    finally:
         page.close()

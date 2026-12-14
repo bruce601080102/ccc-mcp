@@ -147,7 +147,7 @@ def scripted_goal_repair(scenario, package):
     scenarios return answers the validator must refuse or downgrade."""
     content = package.get("content", {})
     criteria = content.get("acceptance_criteria", [])
-    command = content.get("host_test_command") or ["python", "-m", "pytest", "-q"]
+    command = content.get("host_test_command", ["python", "-m", "pytest", "-q"])
     failure = content.get("failure", {})
     stdout = (failure.get("host_test") or {}).get("stdout", "") or ""
     review = failure.get("review") or {}

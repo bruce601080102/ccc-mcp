@@ -129,6 +129,8 @@ class CodexAdapter(BaseAgentAdapter):
                 str(cwd),
                 "-",
             ]
+            if not readonly and package.get("local_tools") is True:
+                argv[-1:-1] = ["-c", "sandbox_workspace_write.network_access=true"]
             mcp = package.get("mcp_servers") or {}
             for name, spec in mcp.items():
                 if not Path(spec["command"]).is_file():

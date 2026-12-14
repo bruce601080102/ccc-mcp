@@ -11,11 +11,14 @@ A review that cannot be done (the reviewer failed twice) never holds the goal: i
 
 import hashlib
 import json
+import os
 import re
+from pathlib import Path
 
 from ..adapters.git import git, revision
+from ..adapters.storage import now
 from ..infra.errors import BridgeError, PermissionDenied
-from ..infra.security import redact
+from ..infra.security import redact, safe_path
 from .context import identifier
 
 WEIGHTS = {"critical": 50, "high": 25, "medium": 10, "low": 3}
@@ -81,6 +84,60 @@ def security_band(score):
 class GoalSecurityMixin:
     """Used by GoalRunHub. Everything it remembers is in goal_events, so it is the same after a restart."""
 
+    def project_security_score(self, project_id):
+        """Local metadata checks only. No file contents, agents, installs or project writes."""
+        root = Path(self.project(project_id)["root"])
+        tracked = git(root, "ls-files", "-z", check=False)
+        if tracked.returncode:
+            raise BridgeError("Could not check the project file list")
+        index = set(tracked.stdout.decode("utf-8", "replace").split("\0"))
+        counts = {"tracked_private": 0, "writable": 0, "unlocked": 0, "tracked_build": 0}
+        weights = {"tracked_private": 45, "writable": 25, "unlocked": 15, "tracked_build": 15}
+        checked = skipped = 0
+        omitted = {".git", ".ccc-mcp", ".agentbridge", "node_modules", ".venv", "venv",
+                   "__pycache__", ".cache", ".pytest_cache", "dist", "build", "target"}
+        locks = {"package.json": {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+                                  "bun.lock", "bun.lockb"}, "go.mod": {"go.sum"}, "Cargo.toml": {"Cargo.lock"},
+                 "pyproject.toml": {"uv.lock", "poetry.lock", "pdm.lock", "requirements.lock", "pylock.toml"}}
+        def inaccessible(_):
+            nonlocal skipped
+            skipped += 1
+
+        for folder, dirs, files in os.walk(root, onerror=inaccessible):
+            here = Path(folder)
+            keep = [d for d in dirs if d not in omitted and not (here / d).is_symlink()
+                    and not getattr(here / d, "is_junction", lambda: False)()]
+            skipped += len(dirs) - len(keep)
+            dirs[:] = keep
+            names = set(files)
+            for name in files:
+                path = here / name
+                if checked >= 50000:
+                    return {"score": None, "checked": checked, "skipped": skipped, "checks": []}
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        skipped += 1
+                        continue
+                    mode = path.stat().st_mode
+                except OSError:
+                    skipped += 1
+                    continue
+                checked += 1
+                if os.name != "nt" and mode & 0o002:
+                    counts["writable"] += 1
+                if name in locks and not names.intersection(locks[name]):
+                    counts["unlocked"] += 1
+                if path.relative_to(root).as_posix() in index:
+                    if name in {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"} or name.endswith(
+                            (".key", ".p12", ".pfx")):
+                        counts["tracked_private"] += 1
+                    if name.endswith((".pyc", ".log", ".bak")):
+                        counts["tracked_build"] += 1
+        checks = [{"kind": key, "count": n, "points": weights[key] if n else 0}
+                  for key, n in counts.items() if key != "writable" or os.name != "nt"]
+        return {"score": 100 - sum(c["points"] for c in checks) if checked else None,
+                "checked": checked, "skipped": skipped, "checks": checks}
+
     # ---- what was recorded -------------------------------------------------------------------------------------
 
     def _security_events(self, run, kind):
@@ -113,18 +170,27 @@ class GoalSecurityMixin:
     def _goal_changed_files(self, run):
         """(changed by this goal, already changed before it started): the files that differ from where the goal
         started, against the commit it started on."""
+        from .delivery import records
+
         root = self.project(run["project_id"])["root"]
+        delivered = set()
+        for name in records(self, run["project_id"], run["goal_id"]):
+            try:
+                if safe_path(Path(root), name).is_file():
+                    delivered.add(name)
+            except (BridgeError, OSError):
+                continue
         base = _json(run["base"], {}) or {}
         head = base.get("head")
         if not head or head == "UNBORN" or revision(root) == "UNBORN":
-            return [], []
+            return sorted(delivered), []
         tracked = git(root, "diff", head, "--name-only", "-z", "--", ".", ":(exclude).ccc-mcp",
                       ":(exclude).agentbridge", check=False).stdout
         fresh = git(root, "ls-files", "--others", "--exclude-standard", "-z", check=False).stdout
         paths = sorted({p for p in (tracked + b"\0" + fresh).decode("utf-8", "replace").split("\0")
                         if p and "__pycache__" not in p and not p.startswith((".ccc-mcp/", ".agentbridge/"))})
         before = set(base.get("dirty") or [])
-        return [p for p in paths if p not in before], [p for p in paths if p in before]
+        return sorted(delivered | (set(paths) - before)), sorted((set(paths) & before) - delivered)
 
     def _security_instruction(self, run, goal):
         changed, before = self._goal_changed_files(run)
@@ -184,12 +250,43 @@ class GoalSecurityMixin:
                     "verification": last["id"]}, resume_to="RUNNING")
         return {"status": "WAITING_USER", "acted": "security_review_ready"}
 
+    def _security_provider(self, run):
+        roles = _json(run["role_overrides"], {})
+        explicit = self.goal_tool_provider(roles.get("SEC"))
+        if explicit:
+            return explicit
+        project = self.get_project_settings(run["project_id"])["roles"]
+        choices = [project.get("SEC", {}).get("provider")]
+        for role in ("CR", "RD"):
+            choices.append(self.goal_tool_provider(roles.get(role)) or project.get(role, {}).get("provider"))
+        for tool in dict.fromkeys([*choices, "codex", "claude"]):
+            if tool in ("codex", "claude") and (run["adapter"] == "fake" or self._tool_installed(tool)):
+                return tool
+        raise BridgeError("No native CLI available for the security review")
+
+    def _security_pending(self, run, execution):
+        if not execution or execution["status"] not in ("QUEUED", "RUNNING"):
+            return False
+        if execution["adapter"] != "interactive" or execution["agent"] != "chatgpt":
+            return True
+        if self.goal_tool_provider(_json(run["role_overrides"], {}).get("SEC")) == "chatgpt":
+            return True
+        # Legacy implicit handoff. Never interrupt a native worker or replace a submitted report.
+        with self.store.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE agent_executions SET status='CANCELLED',finished=?,error=? "
+                "WHERE id=? AND project_id=? AND task_id=? AND role='SEC' AND adapter='interactive' "
+                "AND status IN ('QUEUED','RUNNING')",
+                (now(), "Replaced implicit ChatGPT handoff", execution["id"], run["project_id"],
+                 f"{run['goal_id']}-SECURITY"))
+            return not changed.rowcount
+
     def _security_review_now(self, run, tree):
         started = [item for item in self._security_events(run, "goal_security_started") if item.get("tree") == tree]
         execution = self.store.one("SELECT * FROM agent_executions WHERE id=?",
                                    (started[-1]["execution_id"],)) if started and started[-1].get("execution_id") \
             else None
-        if execution and execution["status"] in ("QUEUED", "RUNNING"):
+        if self._security_pending(run, execution):
             return {"status": run["status"], "acted": None, "waiting_for": "security_review"}
         if execution and execution["status"] == "SUCCEEDED":
             self._record_security_review(run, tree, execution)
@@ -215,7 +312,7 @@ class GoalSecurityMixin:
         goal = self.store.one("SELECT * FROM goals WHERE project_id=? AND id=?", (run["project_id"], run["goal_id"]))
         task_id = self._security_task(run)
         return self.dispatch_agent(
-            run["project_id"], task_id, "auto", "SEC", self.latest(run["project_id"])["version"],
+            run["project_id"], task_id, self._security_provider(run), "SEC", self.latest(run["project_id"])["version"],
             self._security_instruction(run, goal), adapter=run["adapter"],
             fake_scenario=run["fake_scenario"] or "success", read_only=True)
 
@@ -247,7 +344,9 @@ class GoalSecurityMixin:
         lines = "\n".join(
             f"- [{item['severity']}] {item['title']}" + (f" (file: {item['file']})" if item.get("file") else "")
             + (f"\n  Suggested fix: {item['fix']}" if item.get("fix") else "") for item in fix["items"])
-        test_command = _json(run["test_command"], [])
+        from .task_checks import final_check
+
+        test_command = final_check(plan, _json(run["test_command"], []))
         synthetic = {
             "id": fix["phase_id"], "title": f"Security fixes {fix['phase_id'][len(FIX_PREFIX):]}",
             "scope": (
@@ -413,7 +512,7 @@ class GoalSecurityMixin:
         tree = started[-1]["tree"]
         execution = self.store.one("SELECT * FROM agent_executions WHERE id=?",
                                    (started[-1]["execution_id"],)) if started[-1].get("execution_id") else None
-        if execution and execution["status"] in ("QUEUED", "RUNNING"):
+        if self._security_pending(run, execution):
             return False
         if execution and execution["status"] == "SUCCEEDED":
             self._record_security_review(run, tree, execution, late=True)
@@ -465,14 +564,17 @@ class GoalSecurityMixin:
         finished = {item.get("review_seq") for item in self._security_events(run, "goal_security_finished")}
         fixes = self._security_events(run, "goal_security_fix_requested")
         last = reviews[-1] if reviews else None
+        manual = False
         state = "off" if not run["security_review"] and not reviews else "waiting"
         if started and (not last or started[-1]["seq"] > last["seq"]):
             state = "running"
+            manual = self.goal_tool_provider(_json(run["role_overrides"], {}).get("SEC")) == "chatgpt"
         elif last:
             state = ("failed" if last.get("error") else "done" if last["seq"] in finished or not last["items"]
                      else "fixing" if any(f["review_seq"] == last["seq"] for f in fixes) else "ready")
         return {
-            "enabled": bool(run["security_review"]), "state": state,
+            "enabled": bool(run["security_review"]), "state": state, "manual": manual,
+            "files": last.get("files") if last else None,
             "score": last["score"] if last else None, "band": last["band"] if last else None,
             "items": last["items"] if last else [], "summary": (last or {}).get("summary") or "",
             "error": (last or {}).get("error"), "reviewed": last["created"] if last else None,

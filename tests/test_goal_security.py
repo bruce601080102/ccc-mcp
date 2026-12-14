@@ -210,3 +210,63 @@ def test_a_late_review_cannot_be_asked_of_a_goal_that_has_not_passed(env, tmp_pa
     run = start(env, goal)
     with pytest.raises(BridgeError, match="has passed"):
         env.start_late_security_review("demo", run["id"])
+
+
+def test_implicit_chatgpt_review_is_replaced_once_and_never_offers_recovery(env, tmp_path, monkeypatch):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, security_review=True)
+    original = env._dispatch_security
+    dispatched = []
+
+    def dispatch(row):
+        result = original(row)
+        dispatched.append(result["execution_id"])
+        if len(dispatched) == 1:
+            env.store.execute("UPDATE agent_executions SET agent='chatgpt',adapter='interactive',status='RUNNING' "
+                              "WHERE id=?", (dispatched[0],))
+        return result
+
+    monkeypatch.setattr(env, "_dispatch_security", dispatch)
+    monkeypatch.setattr(env, "_supervisor_alive", lambda *_: False)
+    monkeypatch.setattr(env, "goal_stall_seconds", -1)
+    step = env.step_goal_run
+
+    def observe(*args, **kwargs):
+        result = step(*args, **kwargs)
+        if result.get("waiting_for") == "security_review":
+            view = env.get_goal_run("demo", run["id"])
+            assert view["security"]["state"] == "running" and not view["stalled"]
+        return result
+
+    monkeypatch.setattr(env, "step_goal_run", observe)
+    drive_goal(env, run["id"])
+    assert len(dispatched) == 2
+    assert env.store.one("SELECT status FROM agent_executions WHERE id=?", (dispatched[0],))["status"] == "CANCELLED"
+    current = env.store.one("SELECT agent,status FROM agent_executions WHERE id=?", (dispatched[1],))
+    assert current["agent"] in ("codex", "claude") and current["status"] == "SUCCEEDED"
+
+
+def test_chatgpt_security_requires_an_explicit_goal_choice(env, monkeypatch):
+    row = {"project_id": "demo", "adapter": "real", "role_overrides": "{}"}
+    monkeypatch.setattr(env, "get_project_settings", lambda _: {"roles": {"SEC": {"provider": "chatgpt"}}})
+    monkeypatch.setattr(env, "_tool_installed", lambda tool: tool == "claude")
+    assert env._security_provider(row) == "claude"
+    row["role_overrides"] = '{"SEC":"chatgpt"}'
+    assert env._security_provider(row) == "chatgpt"
+    assert env._security_pending(row, {"adapter": "interactive", "agent": "chatgpt", "status": "RUNNING"})
+
+
+def test_security_includes_delivered_files_ignored_by_outer_git(env, monkeypatch):
+    from pathlib import Path
+
+    from ccc_mcp.core import delivery
+
+    root = Path(env.project("demo")["root"])
+    sub = root / "dependency"
+    sub.mkdir()
+    (sub / "installer.py").write_text("pass")
+    (root / ".gitignore").write_text("dependency/\n")
+    monkeypatch.setattr(delivery, "records", lambda *_: ["dependency/installer.py", "../outside", "deleted"])
+    files, _ = env._goal_changed_files({"project_id": "demo", "goal_id": "GOAL-0001", "base": "{}"})
+    assert files == ["dependency/installer.py"]

@@ -671,27 +671,49 @@
     AGENT_RUNNING: "Agent running",
   };
 
-  async function browseFolder(path) {
-    let data;
-    try {
-      data = await api("/browse?path=" + encodeURIComponent(path || ""));
-    } catch (err) {
-      toast(err.message, true);
-      return;
+  function childPath(parent, name) {
+    const sep = parent.includes("\\") && !parent.includes("/") ? "\\" : "/";
+    return parent.replace(/[\\/]$/, "") + sep + name;
+  }
+
+  // Both dialogs navigate the host's folders. A slow reply must not replace a newer choice.
+  function folderBrowser(overlay, onFolder) {
+    const list = overlay.querySelector("#folder-list");
+    const input = overlay.querySelector("#folder-path");
+    const submit = overlay.querySelector("#modal-confirm");
+    let request = 0;
+    async function browse(path, recent = false) {
+      const number = ++request;
+      submit.disabled = true;
+      list.setAttribute("aria-busy", "true");
+      try {
+        const data = await api("/browse?path=" + encodeURIComponent(path) + (recent ? "&recent=1" : ""));
+        if (number !== request || !overlay.isConnected) return;
+        input.value = data.path;
+        list.dataset.path = data.path;
+        list.dataset.parent = data.parent || "";
+        onFolder?.(data, recent);
+        const dirs = data.directories.map((name) =>
+          `<button class="folder-row" type="button" data-dir="${esc(name)}" data-no-i18n>${esc(name)}/</button>`).join("");
+        list.innerHTML = (data.parent ? `<button class="folder-row" type="button" data-dir="..">${esc(UI.translate(".. (parent)"))}</button>` : "") + dirs;
+        list.scrollTop = 0;
+        submit.disabled = false;
+      } catch (err) {
+        if (number !== request || !overlay.isConnected) return;
+        if (recent) return browse("", false);
+        toast(UI.translate("Cannot open this folder. Choose another location.") + " " + err.message, true);
+      } finally {
+        if (number === request) list.removeAttribute("aria-busy");
+      }
     }
-    const list = document.getElementById("folder-list");
-    const pathInput = document.getElementById("folder-path");
-    if (pathInput) pathInput.value = data.path;
-    if (!list) return;
-    const rows = data.directories.map((name) => `<button class="folder-row" type="button" data-dir="${esc(name)}">${esc(name)}/</button>`).join("");
-    list.innerHTML = (data.parent ? `<button class="folder-row" type="button" data-dir="..">${esc(UI.translate(".. (parent)"))}</button>` : "") + rows;
-    list.querySelectorAll(".folder-row").forEach((row) => {
-      row.addEventListener("click", () => {
-        const dir = row.dataset.dir;
-        const next = dir === ".." ? data.parent : (data.path.replace(/\/$/, "") + "/" + dir);
-        browseFolder(next);
-      });
-    });
+    list.onclick = (event) => {
+      const row = event.target.closest("[data-dir]");
+      if (row && !list.hasAttribute("aria-busy")) browse(row.dataset.dir === ".." ? list.dataset.parent : childPath(list.dataset.path, row.dataset.dir));
+    };
+    input.oninput = () => { request++; submit.disabled = true; list.removeAttribute("aria-busy"); };
+    input.onchange = () => browse(input.value.trim());
+    input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); browse(input.value.trim()); } };
+    browse("", true);
   }
 
   function openAddProjectModal() {
@@ -736,8 +758,7 @@
     document.getElementById("add-write").addEventListener("change", (e) => {
       document.getElementById("add-write-hint").style.display = e.target.checked ? "block" : "none";
     });
-    document.getElementById("folder-path").addEventListener("change", (e) => browseFolder(e.target.value));
-    browseFolder("");
+    folderBrowser(overlay);
     document.getElementById("modal-confirm").addEventListener("click", async () => {
       const confirm = document.getElementById("modal-confirm");
       if (confirm.disabled) return;
@@ -764,12 +785,12 @@
   }
 
   function openCreateProjectModal() {
-    showModal({
+    const overlay = showModal({
       title: "Create a new project",
       body: "Creates a new directory with a Git baseline. It never overwrites an existing folder. Starts on the chatgpt-only profile — no Codex or Claude Code install needed; change this later in Settings if you want.",
       fields: [
         { label: "Project ID", placeholder: "hello-demo" },
-        { label: "Path (optional)", placeholder: "leave empty to use the default projects directory" },
+        { label: "New project folder", placeholder: "leave empty to use the default projects directory" },
       ],
       confirmLabel: "Create",
       onSubmit: async ([id, path]) => {
@@ -782,6 +803,33 @@
         toast(`Created ${created.id}`);
         navTo(`/p/${encodeURIComponent(created.id)}/overview`);
       },
+    });
+    const id = overlay.querySelector("#mf-0");
+    const target = overlay.querySelector("#mf-1");
+    const panel = document.createElement("div");
+    panel.className = "field project-parent";
+    panel.innerHTML = `
+      <label for="folder-path">Choose a parent folder</label>
+      <input type="text" id="folder-path" autocomplete="off" />
+      <div class="folder-list" id="folder-list"></div>
+      <div class="hint">Choose where to put the project. Its ID becomes the new folder name.</div>
+      <button type="button" class="btn small ghost" id="default-folder">Use the default projects folder</button>`;
+    target.closest(".field").before(panel);
+    UI.localize(panel);
+    let parent = "";
+    function preview() {
+      target.value = parent && id.value.trim() ? childPath(parent, id.value.trim()) : "";
+      target.scrollLeft = target.scrollWidth;
+    }
+    id.oninput = preview;
+    target.oninput = () => { parent = ""; id.oninput = null; };
+    const choose = (path) => { parent = path; id.oninput = preview; preview(); };
+    const reset = panel.querySelector("#default-folder");
+    let defaultParent = "";
+    reset.onclick = () => choose(defaultParent);
+    folderBrowser(overlay, (data, recent) => {
+      if (recent) defaultParent = data.default_parent;
+      choose(recent && !data.remembered ? defaultParent : data.path);
     });
   }
 
@@ -1030,11 +1078,6 @@
     const runtime = overview.editable.runtime || {};
     return `
         ${teamUi.html(overview)}
-        ${pageCard("test", "Test command", "After each change, ccc-mcp runs the tests on this computer. The result comes from the test run, never from an AI's word.",
-          `<div class="field">
-            <input type="text" id="test-command" class="mono" value="${esc((overview.editable.test_command || []).join(" "))}" placeholder="e.g. python -m pytest -q" aria-label="${esc(UI.translate("Test command"))}" />
-            <div class="hint">Leave blank to test changed Python test files automatically. Goals that run on their own need a command here.</div>
-          </div>`, `<button class="btn small primary" id="save-test-command">Save</button>`)}
         <div id="project-runtime">
         ${pageCard("runtime", "Language and version for tests", "Choose which programming language and version the host uses to install packages and run this project's tests. Leave the language on the default to use ccc-mcp's own Python.",
           `<div class="settings-grid">
@@ -1114,11 +1157,6 @@
     const base = `/projects/${encodeURIComponent(id)}/config`;
     document.getElementById("save-language").onclick = async () => {
       try { await api(`${base}/language`, { method: "POST", body: { language: document.getElementById("language-select").value } }); toast("Saved."); }
-      catch (err) { toast(err.message, true); }
-    };
-    document.getElementById("save-test-command").onclick = async () => {
-      const typed = document.getElementById("test-command").value.trim();
-      try { await api(`${base}/test-command`, { method: "POST", body: { command: typed ? typed.split(/\s+/) : null } }); toast("Saved."); }
       catch (err) { toast(err.message, true); }
     };
     const status = document.getElementById("runtime-status");
@@ -1254,6 +1292,9 @@
         <div class="kpi"><div class="v">${accessPill(access)}</div><div class="l">Access</div></div>
       </div>
       <div class="settings-stack">
+        ${pageCard("shield", "Project security checks", "Check existing files locally, including subfolders. No AI tokens. Checks file metadata, not code behavior. Dependencies, build folders and symbolic links are excluded.",
+          '<div id="project-score" aria-live="polite"></div>',
+          '<button type="button" class="btn" id="check-project-security">Check project security score</button>')}
         ${latest ? pageCard("clock", "Latest task", "The most recent work request in this project.",
           `<a class="latest-task" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(latest.id)}">
             <span class="latest-task-id mono">${esc(latest.id)}</span>
@@ -1283,6 +1324,21 @@
           </div>`, "", { tone: "danger" })}
       </div>
     `, { narrow: true, contentClass: "settings-wide" });
+    document.getElementById("check-project-security").onclick = async ({ currentTarget: button }) => {
+      const box = document.getElementById("project-score");
+      const labels = { tracked_private: "Potential private files tracked by Git", writable: "Files writable by everyone",
+        unlocked: "Manifests without a nearby lock file", tracked_build: "Logs, backups or bytecode tracked by Git" };
+      button.disabled = true;
+      box.textContent = UI.translate("Checking existing files…");
+      try {
+        const result = await api(`/projects/${encodeURIComponent(id)}/security-score`);
+        const title = result.score == null ? UI.translate("No score. No files found or the 50,000 file limit was exceeded.")
+          : `${result.score} / 100`;
+        box.innerHTML = `<strong>${esc(title)}</strong><p>${esc(UI.translate("Files checked {n} · skipped files or directories {s}").replace("{n}", result.checked).replace("{s}", result.skipped))}</p>
+          ${result.checks.map(c => `<div class="kv-row"><span>${esc(UI.translate(labels[c.kind]))} (${c.count})</span><strong>${c.points ? "−" + c.points : "✓"}</strong></div>`).join("")}`;
+      } catch (_) { box.textContent = UI.translate("Could not check the project. Check folder access and Git."); }
+      finally { button.disabled = false; }
+    };
     document.getElementById("btn-copy-path").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(project.root); toast("Path copied."); }
       catch (_) { toast("Could not copy. Select the path and copy it manually.", true); }
@@ -1624,7 +1680,7 @@
       return `<article class="chat-post is-typing" data-event-id="${esc(event.event_id)}">
         ${avatar}
         <div class="chat-post-body"><div class="chat-post-meta"><strong data-no-i18n>${esc(speakerName)}</strong><span>${esc(UI.translate(label))}</span><span class="typing-label">${esc(UI.translate("is typing…"))}</span></div>
-        <div class="chat-bubble typing-bubble" role="status" aria-label="${esc(speakerName)} ${esc(UI.translate("is typing…"))}"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></div></div>
+        <div class="chat-bubble typing-bubble" role="status" aria-label="${esc(speakerName)} ${esc(UI.translate("is typing…"))}"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></div>${typingIds.activity()}</div>
       </article>`;
     }
     return `<article class="chat-post ${isUser ? "is-user" : ""} ${isPm ? "is-pm" : ""} ${type === "agent_failed" ? "has-error" : ""}" data-event-id="${esc(event.event_id)}">
@@ -1874,6 +1930,7 @@
     const events = timeline.events || [];
     const live = (status.executions || []).filter((e) => ["RUNNING", "QUEUED"].includes(e.status));
     const typingIds = new Set(live.filter((e) => e.adapter !== "interactive").map((e) => e.id));
+    typingIds.activity = () => window.cccAlive.html(id, taskId, UI, esc);
     typingIds.waiting = new Set(live.filter((e) => e.adapter === "interactive").map((e) => e.id));
     const doneRoles = new Set(events.filter((e) => e.event_type === "agent_completed").map((e) => e.role));
     const workflow = brief.workflow || {};
@@ -2526,6 +2583,7 @@
       <div class="provider-login" data-provider="${esc(provider)}">
         <div class="provider-login-head"><strong>${esc(label)}</strong>${pill}</div>
         ${hint}
+        ${installed && !running ? `<div data-cli-version>${esc(UI.translate("Checking…"))}</div>` : ""}
         <div class="provider-login-actions">${actions}</div>
         ${log}
         ${inputRow}
@@ -2533,7 +2591,89 @@
     `;
   }
 
+  // Serialize manual installs across cards. A failed install must also release the next one.
+  const cliInstalls = new Map();
+  function queueCliUpdate(provider, path, box) {
+    if (cliInstalls.has(provider)) return cliInstalls.get(provider);
+    const previous = Array.from(cliInstalls.values()).pop();
+    if (previous) box.textContent = UI.translate("Queued. This update will start when the other CLI finishes.");
+    const install = async () => {
+      box.textContent = UI.translate("Updating CLI…");
+      return api(path, { method: "POST", body: {} });
+    };
+    const pending = (previous ? previous.then(install, install) : install())
+      .finally(() => cliInstalls.delete(provider));
+    cliInstalls.set(provider, pending);
+    return pending;
+  }
+
+  function bindCliVersion(gen, provider, el) {
+    const box = el.querySelector("[data-cli-version]");
+    if (!box) return;
+    const path = `/connect/providers/${provider}/version`;
+    const T = (s) => esc(UI.translate(s));
+    const time = (s) => s ? esc(new Date(s).toLocaleString(UI.getLocale())) : "—";
+    const results = {
+      updated: "CLI updated. Refreshing the model list.",
+      busy: "A task, sign-in or update is running. Try again when it finishes.",
+      external: "Use the original installer to update this copy, then check again.",
+      unchanged: "The version did not change. Check your installer and release channel.",
+      unknown: "Could not read the installed version. Check the installation and try again.",
+      failed: "Update failed. Check your network and installation permissions, then try again.",
+    };
+    let busy = false;
+    async function load(action = "status", enabled) {
+      if (busy || !box.isConnected || stale(gen)) return;
+      busy = true;
+      const buttons = (action === "update" ? el : box).querySelectorAll("button, input");
+      buttons.forEach((b) => { b.disabled = true; });
+      box.setAttribute("aria-busy", "true");
+      try {
+        const response = action === "update" ? await queueCliUpdate(provider, path, box)
+          : await api(path + (action === "refresh" ? "?refresh=1" : ""),
+            action === "auto" ? { method: "POST", body: { auto: enabled } } : { timeout: 25000 });
+        const info = response.result ? response.info || await api(path, { timeout: 25000 }) : response;
+        if (response.result === "updated" || action === "refresh" || (box.dataset.version && box.dataset.version !== info.current)) {
+          teamUi.refreshModels();
+        }
+        if (!box.isConnected || stale(gen)) return;
+        box.dataset.version = info.current || "";
+        const notice = results[response.result] || (!info.current ? results.unknown
+          : !info.latest ? "Could not check for a newer release. You can still use the installed version."
+          : info.newer ? "An update is available." : "No newer release found.");
+        const external = info.kind === "external";
+        box.innerHTML = `
+          <div class="cli-versions">
+            <span>${T("Installed version")} <strong data-no-i18n>${esc(info.current || "—")}</strong></span>
+            <span>${T("Latest release")} <strong data-no-i18n>${esc(info.latest || "—")}</strong></span>
+          </div>
+          <div class="cli-versions hint">
+            <span>${T("CLI file updated")} <time data-no-i18n>${time(info.file_time)}</time></span>
+            <span>${T("Last checked")} <time data-no-i18n>${time(info.checked_at)}</time></span>
+          </div>
+          <div role="status" class="hint">${T(notice)}</div>
+          ${external ? `<div class="hint">${T(results.external)}</div>` : `<label class="checkbox-row"><input type="checkbox" data-cli-auto ${info.auto ? "checked" : ""} />${T("Automatically update when idle")}</label>`}
+          <div class="provider-login-actions">
+            ${!external && info.current && (info.newer || !info.latest) ? `<button class="btn small primary" data-cli-update>${T("Update CLI")}</button>` : ""}
+            <button class="btn small" data-cli-check>${T("Check again")}</button>
+          </div>`;
+        box.querySelector("[data-cli-update]")?.addEventListener("click", () => load("update"));
+        box.querySelector("[data-cli-auto]")?.addEventListener("change", (e) => load("auto", e.target.checked));
+      } catch (_) {
+        box.innerHTML = `<div class="hint" role="alert">${T("Could not read the CLI status. Please check again.")}</div><button class="btn small" data-cli-check>${T("Check again")}</button>`;
+      } finally {
+        box.querySelector("[data-cli-check]")?.addEventListener("click", () => load("refresh"));
+        buttons.forEach((b) => { b.disabled = false; });
+        box.removeAttribute("aria-busy");
+        busy = false;
+      }
+    }
+    box.checkVersion = () => load();
+    load();
+  }
+
   function bindProviderCard(gen, provider, label, el) {
+    bindCliVersion(gen, provider, el);
     el.querySelector('[data-provider-action="install"]')?.addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -2543,6 +2683,7 @@
         const fresh = await api("/connect/providers");
         if (stale(gen)) return;
         providerInfoCache = fresh.providers || {};
+        teamUi.refreshModels();
         toast(`${label}: ${UI.translate("installed")}`);
         renderProviderLogin(gen, provider, label);
       } catch (err) { toast(err.message, true); button.disabled = false; }
@@ -2576,6 +2717,7 @@
           const fresh = await api("/connect/providers");
           if (stale(gen)) return;
           providerInfoCache = fresh.providers || {};
+          teamUi.refreshModels();
           toast(result.still_present ? result.hint : `${label}: ${UI.translate("uninstalled")}`, !!result.still_present);
           renderProviderLogin(gen, provider, label);
         },
@@ -2867,6 +3009,9 @@
       paintedOnce = true;
     };
     paint();
+    livePoll(gen, async () => {
+      if (!document.hidden) await Promise.all([...document.querySelectorAll("[data-cli-version]")].map((box) => box.checkVersion?.()));
+    }, 300000);
     api("/connect/providers").then((r) => {
       if (stale(gen)) return;
       providerInfoCache = r.providers || {};

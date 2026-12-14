@@ -25,10 +25,11 @@ window.cccUsage = function (esc, UI) {
       const reset = item.resets_at && !over ? fill("resets {time}", { time: when(item.resets_at) }) : "";
       const bar = !over && left !== null
         ? `<span class="chat-quota-bar${left <= 15 ? " is-low" : ""}"><span style="width:${left}%"></span></span>` : "";
-      return `<li data-no-i18n><strong>${esc(name)}</strong>${bar}<span>${esc([state, reset].filter(Boolean).join(" · "))}</span></li>`;
+      const stamp = item.captured_at ? fill("as of {time}", { time: when(item.captured_at) }) : "";
+      return `<li data-no-i18n><strong>${esc(name)}</strong>${bar}<span>${esc([state, reset, stamp].filter(Boolean).join(" · "))}</span></li>`;
     }).join("");
-    const note = [quota.captured_at ? fill("as of {time}", { time: when(quota.captured_at) }) : "",
-      tool === "claude" ? UI.translate("Claude Code does not report a percentage.")
+    const note = [tool !== "claude" && quota.captured_at ? fill("as of {time}", { time: when(quota.captured_at) }) : "",
+      tool === "claude" ? UI.translate("Updated when Claude Code reports limits. Some notices only include status.")
         : UI.translate("Plans report percentages, not a number of tokens.")].filter(Boolean).join(" · ");
     return `<div class="chat-quota" aria-label="${esc(UI.translate("Limits"))}"><ul>${rows}</ul><small class="muted" data-no-i18n>${esc(note)}</small></div>`;
   }

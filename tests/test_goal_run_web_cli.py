@@ -33,6 +33,14 @@ FIX = {"file": "app.py", "old": 'return text.lower().replace(" ", "-")',
        "new": 'return "-".join(text.lower().split())'}
 
 
+@pytest.fixture(autouse=True)
+def _questions_wait_for_a_person(monkeypatch):
+    """ccc-mcp answers a developer's or analyst's question itself. Many tests here use such a question only as a
+    convenient way to reach a stopped stage, so they ask for the old behaviour; the tests of the new one switch it
+    back on with `monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")`."""
+    monkeypatch.setenv("CCC_MCP_ASK_BEFORE_DECIDING", "1")
+
+
 def git_repo(path):
     path.mkdir()
     (path / "app.py").write_text("def slugify(text):\n    raise NotImplementedError\n", encoding="utf-8")
@@ -1711,3 +1719,103 @@ def _waiting_for_acceptance(client, tmp_path, monkeypatch, tools):
     run_id = client.post(path + "/run", json={"allow_chatgpt": "chatgpt" in roles.values()}).json()["id"]
     return service, run_id
 
+
+
+def test_a_developer_that_asks_the_person_to_decide_is_answered_by_ccc_mcp_and_the_stage_goes_on(
+        client, tmp_path, monkeypatch):
+    """The person only ever pressed the green button with nothing written. Now ccc-mcp tells the developer to choose
+    for itself, and nobody is asked."""
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    install_fake_cli(tmp_path, monkeypatch, flags=["RD"],
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED", "EXHAUSTED"), timeout=90)
+    assert done["status"] == "PASSED", done
+    task = service.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (goal,))["task_id"]
+    developers = service.store.all(
+        "SELECT instruction FROM agent_executions WHERE task_id=? AND role='RD' ORDER BY created", (task,))
+    assert len(developers) == 2 and "DECIDED BY CCC-MCP" in developers[-1]["instruction"], developers
+    assert "phase_step_decided" in [e["kind"] for e in service.store.all(
+        "SELECT kind FROM goal_events WHERE goal_id=?", (goal,))]
+
+
+def test_a_developer_that_keeps_asking_is_answered_twice_and_then_its_work_goes_to_test_and_review(
+        client, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    install_fake_cli(tmp_path, monkeypatch, always_asks=["RD"],
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    service = client.app.state.bridge
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED", "EXHAUSTED"), timeout=120)
+    assert done["status"] == "PASSED", done
+    task = service.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (goal,))["task_id"]
+    assert [r["role"] for r in service.store.all(
+        "SELECT role FROM agent_executions WHERE task_id=? ORDER BY created", (task,))].count("RD") == 3
+    kinds = [e["kind"] for e in service.store.all("SELECT kind FROM goal_events WHERE goal_id=?", (goal,))]
+    assert kinds.count("phase_step_decided") == 2 and "phase_step_taken_as_is" in kinds
+    assert service.store.one("SELECT actor FROM goal_events WHERE goal_id=? AND kind='phase_step_taken_as_is'",
+                             (goal,))["actor"] == "system"
+
+
+def test_an_analyst_that_asks_questions_is_not_waited_for(client, tmp_path, monkeypatch):
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    install_fake_cli(tmp_path, monkeypatch, flags=["SA"],
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    done = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED", "EXHAUSTED"), timeout=90)
+    assert done["status"] == "PASSED", done
+
+
+def test_the_running_stage_reports_the_steps_of_its_workflow_and_which_one_is_working(client, tmp_path, monkeypatch):
+    """A long wait looked frozen: nothing said which of the stage's steps was running."""
+    install_fake_cli(tmp_path, monkeypatch, sleep={"RD": 6},
+                     phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
+    goal = ready(client, phases=1)
+    run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
+    working = wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "WAITING_USER", "FAILED") or (
+        r["current"] and (r["current"].get("working") or {}).get("role") == "RD"), timeout=60)
+    steps = working["current"]["steps"]
+    roles = [step["role"] for step in steps]
+    here = roles.index("RD")
+    assert [step["state"] for step in steps] == (
+        ["done"] * here + ["now"] + ["todo"] * (len(steps) - here - 1)), steps
+    assert all(step["name"] and step["rounds"] >= 0 for step in steps)
+    assert wait_for(client, run_id, lambda r: r["status"] in ("PASSED", "FAILED", "WAITING_USER"),
+                    timeout=90)["status"] == "PASSED"
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_local_delivery_one_builder_and_ignored_products(client, tmp_path, monkeypatch, provider):
+    install_fake_cli(tmp_path, monkeypatch, initial=[{"file": "app.py", "content": FIXED}],
+                     also_write=[{"file": "bundle.zip", "content": "not a valid archive"}])
+    service = client.app.state.bridge
+    service.authorize_project_local("demo")
+    service.configure_test_command("demo", PYTEST)
+    service.configure_role("demo", "RD", provider)
+    goal = service.create_goal("demo", "Fix slug")
+    path = f"/api/projects/demo/goals/{goal['id']}"
+    settings = path + "/role-settings"
+    assert client.post(settings, json={"local_tools": "false"}).status_code == 400
+    response = client.post(settings, json={"delivery": "quick", "local_tools": True, "planner": provider})
+    assert response.status_code == 200, response.text
+    assert response.json()["local_tools"]
+    imported = client.post(path + "/import", json={"plan": plan_dict(PYTEST, 1), "base_version": 0})
+    assert imported.status_code == 200, imported.text
+    shown = client.get(path).json()
+    assert [s["id"] for s in shown["role_settings"]["phase_teams"]["P1"]] == ["RD"]
+    assert client.post(settings, json={"delivery": "team"}).status_code == 200
+    assert len(client.get(path).json()["role_settings"]["phase_teams"]["P1"]) == 4
+    assert client.post(settings, json={"delivery": "quick"}).status_code == 200
+    done = client.post(path + "/approve", json={"version": 1, "sha256": shown["plan"]["sha256"],
+                                              "confirm": f"APPROVE {goal['id']} v1"})
+    assert done.status_code == 200, done.text
+    started = client.post(path + "/run", json={})
+    assert started.status_code == 200, started.text
+    seen = wait_for(client, started.json()["id"], lambda r: r["status"] not in ("RUNNING", "VERIFYING"), 80)
+    assert seen["status"] == "PASSED", (seen["reason"], seen["detail"])
+    assert "bundle.zip" in client.get(path).json()["role_settings"]["outputs"]
+    assert client.post(settings, json={"local_tools": False}).status_code == 400

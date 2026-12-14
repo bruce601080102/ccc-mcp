@@ -28,6 +28,14 @@ def pytest_configure(config):
         clean_machine.apply()
 
 
+@pytest.fixture(autouse=True)
+def _ccc_mcp_waits_for_a_person_in_old_tests(monkeypatch):
+    """ccc-mcp decides for the person where it can (answers a step's question, sends a failed Delivery PM's work to the
+    developer). Most tests use such a stop only as a convenient place to reach, so they ask for the old behaviour; the
+    tests of the new one switch it back on with `monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")`."""
+    monkeypatch.setenv("CCC_MCP_ASK_BEFORE_DECIDING", "1")
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--shard", default="1/1",

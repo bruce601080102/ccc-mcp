@@ -391,7 +391,21 @@ class BaseAgentAdapter(ABC):
 
     def prompt(self, package, instruction):
         language = package.get("language")
-        return operator_policy(language) + meeting_mode_policy(
+        policy = operator_policy(language)
+        if package.get("local_tools") and not package.get("read_only"):
+            policy = (policy.replace("不要執行測試。", "").replace("不要执行测试。", "")
+                      .replace("Do not execute tests. ", "")
+                      .replace("本角色被禁止執行測試、", "").replace("本角色被禁止执行测试、", "")
+                      .replace("this role may not run tests or ", ""))
+            policy += (
+                "Use shell and network for this approved task. Reuse existing work. Prepare isolated local "
+                "dependencies, fetch required public inputs from official sources, pin and verify versions, "
+                "build real deliverables and run targeted checks yourself. Verify archive contents, platform "
+                "and offline usage when requested. Never substitute fixtures for real inputs. Host tests "
+                "remain independent. Do not change unrelated files or fix unrelated baseline failures. "
+                "If blocked, state the missing capability and last failed command once in next_action. "
+                "Keep handoff brief: completed files, evidence, remaining delta.\n")
+        return policy + meeting_mode_policy(
             package.get("report_schema", "agent_report"), language
         ) + delivery_pm_policy(package.get("report_schema", "agent_report"), language) + canonical(
             {"context_package": package, "instruction": instruction}

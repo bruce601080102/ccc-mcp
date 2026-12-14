@@ -2251,3 +2251,34 @@ time, .chat-avatar.goal-avatar { font-size: 12px; }
 /* The task page is one column: the stepper, the question card and the progress panel share the same edges
    (the 850px centred blocks sat inside a full-width card). */
 .goal-journey, .goal-plan, .goal-actions, .goal-page-details, .goal-versions, .goal-advanced { max-width: none; margin-inline: 0; }
+
+/* The start options sit inside the launch card, in line with its heading, not on its edge */
+.goal-launch > .goal-confirm-each { padding-inline: clamp(16px, 3vw, 24px); max-width: calc(60ch + 48px); margin-block: 6px; }
+.goal-launch > .goal-confirm-each:last-of-type { margin-bottom: 14px; }
+.goal-git-manual { margin-top: 14px; }
+.goal-git-manual > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.goal-git-manual .goal-git-steps { margin-top: 10px; }
+
+/* The stage's own steps: a bar that shows where it is, the current one moving so a wait does not look frozen */
+.goal-steps { margin: 2px 0 12px; }
+.goal-steps-text { margin: 0 0 6px; }
+.goal-steps-bar { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.goal-steps-bar li { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; }
+.goal-steps-bar i { display: block; height: 6px; border-radius: 3px; background: var(--control); overflow: hidden; position: relative; }
+.goal-steps-bar .is-done i { background: var(--positive); }
+.goal-steps-bar .is-now i { background: var(--accent-bg); }
+.goal-steps-bar .is-now i::after { content: ""; position: absolute; inset: 0; width: 40%; border-radius: 3px; background: var(--accent); animation: goal-steps-run 1.4s ease-in-out infinite; }
+.goal-steps-bar { align-items: start; }
+.goal-steps-bar span { font-size: 12px; line-height: 1.3; color: var(--muted); overflow-wrap: anywhere; }
+.goal-steps-bar .is-now span { color: var(--text); font-weight: 650; }
+@keyframes goal-steps-run { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .goal-steps-bar .is-now i::after { animation: none; width: 100%; opacity: .6; } }
+@media (max-width: 860px) { .goal-steps-bar span { font-size: 11px; } }
+
+.project-parent .folder-list { margin: 8px 0; max-height: min(22vh, 206px); }
+.project-parent .folder-row { overflow-wrap: anywhere; }
+.project-parent .hint { margin-bottom: 6px; }
+.cli-versions { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-bottom: 6px; }
+.cli-versions strong, .cli-versions time { font-variant-numeric: tabular-nums; }
+[data-cli-version] .checkbox-row { margin: 12px 0; font-weight: 400; }
+[data-cli-version][aria-busy="true"] { opacity: .75; }

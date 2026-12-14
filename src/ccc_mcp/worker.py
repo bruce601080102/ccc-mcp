@@ -9,6 +9,7 @@ import portalocker
 
 from .adapters.agents import ADAPTERS, FakeAgentAdapter
 from .adapters.git import git, tracked_snapshot, working_snapshot, worktree
+from .core import delivery
 from .core.evidence import warning_only
 from .core.goal_verify import tree_digest
 from .core.host_test_run import child_identity
@@ -78,6 +79,9 @@ def run_execution(bridge, execution_id):
                 # Leave a paused queued execution untouched; stopping is finalized by
                 # cancel_task, which marks this execution and closes it outside the lock.
                 return
+            phase = (bridge._phase_run_of_task(row["project_id"], row["task_id"], conn)
+                     if row["role"] in ("RD", "SD/RD") and row["adapter"] == "real" else None)
+            granted = phase and delivery.enabled(bridge, row["project_id"], phase["goal_id"])
             conn.execute("UPDATE agent_executions SET status='RUNNING' WHERE id=?", (execution_id,))
         audit = {
             "provider": row["agent"],
@@ -124,9 +128,10 @@ def run_execution(bridge, execution_id):
                     )
                 before = tracked_snapshot(cwd)
                 # Kept so that, if this process dies, it can be told whether anything was changed.
+                initial_tree = tree_digest(cwd)["digest"]
                 bridge.store.execute(
                     "UPDATE agent_executions SET worktree=?,options=json_set(options,'$.tree_before',?) WHERE id=?",
-                    (str(cwd), tree_digest(cwd)["digest"], execution_id)
+                    (str(cwd), initial_tree, execution_id)
                 )
                 note(execution_id, "working folder ready")
                 package["repository_reference"] = str(cwd)
@@ -169,8 +174,16 @@ def run_execution(bridge, execution_id):
                         "UPDATE agent_executions SET options=json_set(options,'$.child',json(?)) "
                         "WHERE id=?", (canonical(child), execution_id))
 
+            package.pop("local_tools", None)
+            local = implementation and granted
             observer = PROCESS_OBSERVER.set(remember_child)
             try:
+                if local:
+                    baseline, previous = delivery.prepare(bridge, phase, cwd, cancelled)
+                    scope = bridge.task(project_id, task_id)["requirement"]
+                    start_files = delivery.products(cwd, scope)
+                    package.update(local_tools=True, tools_on_path=delivery.environment(),
+                                   previous_outputs=previous, baseline_failures=baseline.get("lines", []))
                 with audit_scope(audit):
                     note(execution_id, f"calling {row['agent']}")
                     report = adapter.run(
@@ -196,6 +209,15 @@ def run_execution(bridge, execution_id):
             }
             state = None
             if implementation:
+                if local:
+                    end_files = delivery.products(cwd, scope)
+                    files = [p for p, mark in end_files.items() if start_files.get(p) != mark]
+                    end_tree = tree_digest(cwd)["digest"]
+                    extras["delivery"] = {
+                        "files": sorted(files, key=lambda p: not p.lower().endswith(".zip"))[:60], "baseline": baseline,
+                        "progress": delivery.progress(end_tree, end_files),
+                        "moved": start_files != end_files or end_tree != initial_tree,
+                    }
                 after = working_snapshot(cwd)
                 check = without_accepted(
                     comment_check(before, after), before, after, bridge.accepted_changes(row["project_id"]))

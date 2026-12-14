@@ -17,6 +17,7 @@ from ..adapters.storage import event, now, reads
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
+from .design_review import build_checklist, can_handoff, implementation_only, link_recheck
 from .flows import (
     BUILDER_ROLES,
     BUILTIN_FLOWS,
@@ -31,6 +32,7 @@ from .flows import (
     flow_definition,
     judge_gate,
     only_what_is_rechecked,
+    parse_findings,
     step_instruction,
 )
 from .roles import return_greeting
@@ -225,8 +227,10 @@ class FlowHub:
             requirement = self.task(project_id, task_id)["requirement"]
         identity = self._step_identity(step)
         earlier = self._sent_back_points(project_id, task_id, index) if role in GATE_ROLES else []
-        scope = (REVIEW_AGAIN + "\n".join(f"- {claim}" for claim in earlier) if earlier else REVIEW_EVERYTHING
-                 if role in GATE_ROLES else None)
+        scope = REVIEW_EVERYTHING if role in GATE_ROLES else None
+        if earlier:
+            scope = (REVIEW_AGAIN + "Keep each item's number after [prior], e.g. [major] [prior] [#1] ...\n"
+                     + "\n".join(f"- [#{i}] {item['claim']}" for i, item in enumerate(earlier, 1)))
         if identity:
             instruction = self.compose_pinned_instruction(
                 project_id, step["snapshot_id"], requirement, feedback, gate=gate, review_scope=scope
@@ -237,7 +241,19 @@ class FlowHub:
                 max_rounds=gate["max_rounds"], feedback=feedback,
                 document=self._untested_document_task(project_id, task_id, flow), review_scope=scope,
             )
-        instruction += self.phase_standing_notes(project_id, task_id, role in GATE_ROLES)
+        # a review that sits before the developer's step reads a design: the code it would look for is not written yet
+        before_build = (role in GATE_ROLES and not any(item["role"] in BUILDER_ROLES for item in flow["steps"][:index])
+                        and any(item["role"] in BUILDER_ROLES for item in flow["steps"][index + 1:]))
+        instruction += self.phase_standing_notes(project_id, task_id, role in GATE_ROLES, before_build)
+        if (role in BUILDER_ROLES or (role in VERIFYING_GATES and not before_build)) and self._phase_run_of_task(
+                project_id, task_id):
+            checklist = build_checklist(self.flow_gate_history(project_id, task_id), flow["steps"])
+            points = list(dict.fromkeys(point for group in checklist.values() for point in group))
+            if points:
+                action = ("Implement and test" if role in BUILDER_ROLES else "Verify against the actual files and tests")
+                instruction += (f"\n\n{action} each item deferred from design review. Report evidence for each. "
+                                "Flag any unfinished item as blocking. On a re-check use [prior] for these items.\n"
+                                + "\n".join(f"- {point}" for point in points)[:6000])
         # Fake-scenario rounds are counted per role *as it appears in the workflow*, so two
         # custom roles on the same base, or one used at two steps, each start at round zero.
         prior = self.store.one(
@@ -258,7 +274,7 @@ class FlowHub:
                  if g["step_index"] == index and g["source_execution_id"] != before]
         if not gates or gates[-1]["verdict"] == "PASS":
             return []
-        return [item["claim"] for item in gates[-1]["detail"].get("blocking") or [] if item.get("claim")]
+        return [item for item in gates[-1]["detail"].get("blocking") or [] if item.get("claim")]
 
     @staticmethod
     def _step_identity(step):
@@ -304,8 +320,7 @@ class FlowHub:
         elif role in BUILDER_ROLES and self._untested_document_task(project_id, task_id, flow):
             # A document team: the project's code test command says nothing about a document, so it is not
             # run. The reviewers after this step judge the document itself.
-            notes.append("This is a document team: no code test was run. Judge the document itself, "
-                         "against the requirement and its acceptance criteria.")
+            notes.append("No automated test was selected. Review the deliverables against the acceptance criteria.")
         elif role in BUILDER_ROLES:
             evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = evidence
@@ -453,11 +468,20 @@ class FlowHub:
         saved = json.loads(source["result"]) if source["result"] else {}
         report = saved.get("report") or {}
         earlier = self._sent_back_points(project_id, task_id, index, before=source["id"])
+        origins = {}
         if earlier:
-            report = only_what_is_rechecked(report, earlier)
+            report, origins = link_recheck(report, earlier)
+            report = only_what_is_rechecked(report, [item["claim"] for item in earlier])
         settings = self._task_gate(project_id, task_id)
         strictness = settings["ar_strictness"] if role == "AR" else None
         gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id))
+        for item in gate["blocking"]:
+            claim = parse_findings([item["claim"]])[0][1]
+            if claim in origins:
+                item["original_claim"] = origins[claim]
+        if (role == "AR" and implementation_only(gate) and self._phase_run_of_task(project_id, task_id)
+                and can_handoff(self._task_flow(project_id, task_id)["steps"], index)):
+            gate["for_implementation"] = True
         if role in VERIFYING_GATES and gate["verdict"] == "PASS":
             reason = None
             if self._host_test_failed(project_id, task_id):
@@ -472,6 +496,11 @@ class FlowHub:
                 )
             if reason:
                 gate = {**gate, "verdict": "NEEDS_REVISION", "reason": reason}
+            elif "each item deferred from design review" in source["instruction"]:
+                checklist = build_checklist(self.flow_gate_history(project_id, task_id),
+                                            self._task_flow(project_id, task_id)["steps"])
+                gate["checked_design"] = [key for key, points in checklist.items()
+                                          if all(f"- {point}" in source["instruction"] for point in points)]
         gate = {**gate, "role": role, "step_index": index, "strictness": strictness}
         if source["role_ref"]:
             gate = {**gate, "role_ref": source["role_ref"], "step_id": source["step_id"]}
@@ -499,6 +528,10 @@ class FlowHub:
 
     def _flow_gate_failed(self, project_id, task_id, flow, index, gate, adapter, fake_scenario):
         if self._phase_run_of_task(project_id, task_id):
+            if gate.get("for_implementation"):
+                self._settle_unblocking_review(project_id, task_id, "Implementation checks moved to code review")
+                return {"continued_after_review": index, **self._flow_continue(
+                    project_id, task_id, flow, index + 1, adapter, fake_scenario)}
             if gate["verdict"] != "REJECT" and not self._has_builder_run(project_id, task_id):
                 # A design-stage reviewer asked for a revision before any code exists. Nobody should
                 # have to read that: the producer redoes it once, then the work carries on with the

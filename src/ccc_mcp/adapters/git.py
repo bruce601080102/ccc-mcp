@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 from ..infra.errors import BridgeError
-from ..infra.security import safe_path
+from ..infra.security import atomic_write, safe_path
 
 
 def git(root, *args, check=True):
@@ -107,3 +107,75 @@ def working_snapshot(root):
         if target.is_file():
             result[path] = target.read_bytes()
     return result
+
+
+_DEFAULT_IGNORE = ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\n"
+_SECRET_NAMES = {".env", ".npmrc", ".pypirc", "credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".jks")
+_EXAMPLE_ENDINGS = (".example", ".sample", ".template", ".dist")
+_BIGGEST_FILE = 5_000_000
+
+
+def _unsafe_for_first_commit(root, mode, path):
+    """Why a file is left out of the first commit, or None. A key or password file would sit in the history for
+    good, a very large file makes every later look slow, and a link that leaves the project is refused by every
+    later run."""
+    name = Path(path).name.lower()
+    full = Path(root) / path
+    if mode == _NESTED_REPOSITORY_MODE:
+        return None
+    if mode == _LINK_MODE:
+        base = Path(root).resolve()
+        try:
+            if not (full.parent / os.readlink(full)).resolve().is_relative_to(base):
+                return "link"
+        except OSError:
+            return "link"
+        return None
+    if name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or (
+            name.startswith(".env.") and not name.endswith(_EXAMPLE_ENDINGS)):
+        return "secret"
+    try:
+        if full.stat().st_size > _BIGGEST_FILE:
+            return "large"
+        if full.stat().st_size and b"PRIVATE KEY-----" in full.read_bytes():
+            return "secret"
+    except OSError:
+        pass
+    return None
+
+
+def first_commit(root):
+    """Give a folder with no commit its first one, the way a person would: start a repository when there is none,
+    keep `.env`, keys and the like out, and commit what is left. Returns how many files went in and which were left
+    out. A folder inside someone else's repository is refused: committing there would commit that whole project."""
+    root = Path(root)
+    top = git(root, "rev-parse", "--show-toplevel", check=False)
+    if top.returncode == 0:
+        if Path(top.stdout.decode("utf-8", "replace").strip()).resolve() != root.resolve():
+            raise BridgeError("This folder is inside another Git repository, so ccc-mcp will not commit for it")
+        if revision(root) != "UNBORN":
+            return {"created": False, "files": 0, "left_out": []}
+    else:
+        git(root, "init")
+    if not (root / ".gitignore").exists():
+        atomic_write(root / ".gitignore", _DEFAULT_IGNORE)
+    git(root, "add", "-A")
+    left_out = []
+    for entry in git(root, "ls-files", "-s", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
+            continue
+        mode, _, rest = entry.partition(" ")
+        path = rest.split("\t", 1)[1] if "\t" in rest else ""
+        why = _unsafe_for_first_commit(root, mode, path) if path else None
+        if why:
+            git(root, "rm", "--cached", "-q", "-f", "--", path)
+            left_out.append({"path": path, "why": why})
+    # a person's own name is used when Git has one; otherwise a plain stand-in, so the commit never stops on it
+    identity = []
+    for key, fallback in (("user.name", "ccc-mcp"), ("user.email", "ccc-mcp@localhost")):
+        if not git(root, "config", key, check=False).stdout.strip():
+            identity += ["-c", f"{key}={fallback}"]
+    git(root, *identity, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "Initial commit")
+    count = len(git(root, "ls-tree", "-r", "--name-only", "HEAD").stdout.decode("utf-8", "replace").splitlines())
+    return {"created": True, "files": count, "left_out": left_out[:20]}

@@ -73,7 +73,7 @@ def test_the_catalog_comes_from_the_cli_and_is_kept_for_a_while(monkeypatch):
     first = model_catalog.provider_models()
     assert first["codex"]["source"] == "cli"
     assert first["codex"]["efforts"] == ["low", "high", "medium"]
-    assert [m["id"] for m in first["claude"]["models"]] == ["fable", "opus", "sonnet"]
+    assert [m["id"] for m in first["claude"]["models"]] == ["fable", "opus", "sonnet", "haiku", "claude-haiku-5-5"]
     model_catalog.provider_models()
     assert len(calls) == 2                      # the second call used the cache
     model_catalog.provider_models(refresh=True)
@@ -88,7 +88,7 @@ def test_a_missing_or_unreadable_cli_falls_back_to_a_built_in_list_and_says_so(m
     result = model_catalog.provider_models()
     assert result["codex"]["source"] == "builtin" and result["codex"]["reason"] == "not_installed"
     assert result["codex"]["models"] == []       # no list to offer: the console shows a text box
-    assert [m["id"] for m in result["claude"]["models"]] == ["opus", "sonnet", "haiku"]
+    assert [m["id"] for m in result["claude"]["models"]] == ["opus", "sonnet", "haiku", "claude-haiku-5-5"]
 
     model_catalog._cache.clear()
     monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
@@ -210,3 +210,20 @@ def test_models_on_this_computer_are_offered_under_codex_and_run_through_their_s
     assert codex_model_flags("ollama:gemma4:31b", "high") == ["-c", 'model_provider="ollama"', "--model", "gemma4:31b"]
     assert codex_model_flags("gpt-5.5", "high") == ["--model", "gpt-5.5", "-c", "model_reasoning_effort=high"]
     assert codex_model_flags("", "") == []
+
+
+def test_replacing_cli_refreshes_only_its_models_immediately(tmp_path, monkeypatch):
+    codex = tmp_path / "codex"
+    codex.write_text("old")
+    monkeypatch.setattr(model_catalog, "native_executable", lambda name: str(tmp_path / name))
+    calls = []
+
+    def read(argv):
+        calls.append(argv[0])
+        return CODEX_CATALOG.replace("gpt-a", codex.read_text()) if argv[1] == "debug" else CLAUDE_HELP
+
+    monkeypatch.setattr(model_catalog, "_run", read)
+    assert model_catalog.provider_models()["codex"]["models"][0]["id"] == "old"
+    codex.write_text("new-model")
+    assert model_catalog.provider_models()["codex"]["models"][0]["id"] == "new-model"
+    assert calls == [str(codex), str(tmp_path / "claude"), str(codex)]

@@ -76,7 +76,15 @@ SQLite stores the history, and `.ccc-mcp/` provides readable Markdown in the pro
 
 ChatGPT opens a **Goal** for larger work or work that takes multiple rounds of testing. A new member management app could have three phases: set up the data model and sign-in, build member management, then verify permissions and launch criteria. Each phase shows deliverables, dependencies, and acceptance criteria before work starts.
 
-**Plan → approve locally → run and test each phase → verify the whole Goal.** A software Goal needs write authorization, a Git baseline, and a configured test command. A phase can use a team that includes security review. [Goal planning](docs/en/15-goal-planner.md) · [Whole-Goal execution](docs/en/17-goal-run.md)
+**Plan → approve locally → run and test each phase → verify the whole Goal.** A software Goal needs write authorization and a Git baseline. The AI selects relevant checks per phase. A review-only phase does not run the parent project’s suite. A phase can use a team that includes security review. [Goal planning](docs/en/15-goal-planner.md) · [Whole-Goal execution](docs/en/17-goal-run.md)
+
+### Shorter phases and local tools
+
+Choose Smart or Quick on the goal page, even after starting. Changes apply to phases that have not started. Keeping the existing team is the default. Smart uses a developer alone for low-risk phases with up to two criteria and keeps a reviewer for other ordinary phases. Quick uses a developer alone for low- and medium-risk phases. Only the built-in Standard and Classic teams are shortened. High-risk phases, custom teams and host verification stay in place. After planning, you can choose one local AI for the team.
+
+**Enable local tools only for a trusted project.** You can allow the AI to prepare dependencies, build files and run checks. This permission applies to one goal on this machine from the next developer run. Saving does not interrupt or resume work. Claude developers can run shell commands as your account, including access outside the project. Codex developers gain network access in the workspace sandbox. Dependency installation can run package scripts. Review the plan and sources first.
+
+For a ZIP, name the archive, source and target platform in the phase outputs. The host checks the output record, ZIP structure and CRC. Include installation and offline checks to verify that the contents actually work.
 
 ### When a stage stops
 

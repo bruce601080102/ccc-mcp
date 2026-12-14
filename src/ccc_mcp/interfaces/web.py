@@ -30,8 +30,8 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .. import __version__
+from ..adapters import cli_updates, model_catalog, self_update
 from ..adapters import mcp_servers as mcp_registry
-from ..adapters import self_update
 from ..adapters.agent_setup import LOGIN_ARGS, ensure_installed, uninstall_provider
 from ..adapters.agents.base import native_executable
 from ..adapters.model_catalog import provider_models
@@ -291,6 +291,10 @@ async def project_groups(request: Request):
 
 
 @endpoint
+async def project_security_score(request: Request):
+    return JSONResponse(await run(bridge_of(request).project_security_score, request.path_params["project_id"]))
+
+
 async def project_activity(request: Request):
     return JSONResponse(await run(bridge_of(request).project_activity))
 
@@ -302,7 +306,16 @@ async def browse(request: Request):
     `project add <any path>` could not already reach from the CLI — only directory
     *names*, never file contents — and every path a user actually submits is still
     re-validated by register_project/create_project's own symlink/traversal checks."""
-    raw = request.query_params.get("path") or str(Path.home())
+    raw = request.query_params.get("path")
+    recent = not raw and request.query_params.get("recent") == "1"
+    remembered = False
+    if recent:
+        bridge = bridge_of(request)
+        previous = bridge.store.one("SELECT value FROM operator_settings WHERE key='last_project_parent'")
+        if previous and Path(previous["value"]).is_dir():
+            raw = previous["value"]
+            remembered = True
+    raw = raw or str(Path.home())
     target = Path(raw).expanduser()
     if not target.is_absolute():
         raise BridgeError("Path must be absolute")
@@ -323,8 +336,14 @@ async def browse(request: Request):
             "path": str(target),
             "parent": str(target.parent) if target.parent != target else None,
             "directories": entries,
+            **({"remembered": remembered, "default_parent": str(bridge.projects_directory())} if recent else {}),
         }
     )
+
+
+def _remember_parent(bridge, project):
+    bridge.store.execute("INSERT INTO operator_settings VALUES('last_project_parent',?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(Path(project["root"]).parent),))
 
 
 @endpoint
@@ -348,6 +367,7 @@ async def add_project(request: Request):
             **registered,
             "access": await run(bridge.authorize_project_web, registered["id"], confirm),
         }
+    await run(_remember_parent, bridge, registered)
     return JSONResponse(registered)
 
 
@@ -372,6 +392,7 @@ async def create_project(request: Request):
             **created,
             "access": await run(bridge.authorize_project_web, created["id"], confirm),
         }
+    await run(_remember_parent, bridge, created)
     return JSONResponse(created)
 
 
@@ -1532,16 +1553,33 @@ def _provider_login_manager(request: Request) -> ProviderLoginManager:
 
 
 @endpoint
+async def provider_version(request: Request):
+    provider = _provider_login_manager(request).provider
+    bridge = bridge_of(request)
+    if request.method == "POST":
+        body = _only(await _body(request), "auto")
+        if "auto" in body:
+            await run(cli_updates.set_auto, bridge, provider, body["auto"])
+        else:
+            return JSONResponse(await run(cli_updates.update, bridge, request.app.state.provider_login_managers,
+                                          provider))
+    return JSONResponse(await run(cli_updates.status, bridge, provider, request.query_params.get("refresh") == "1"))
+
+
+@endpoint
 async def provider_install(request: Request):
     provider = _provider_login_manager(request).provider
     path = await run(ensure_installed, provider)
+    await run(model_catalog.invalidate, provider)
     return JSONResponse({"provider": provider, "path": path})
 
 
 @endpoint
 async def provider_uninstall(request: Request):
     provider = _provider_login_manager(request).provider
-    return JSONResponse(await run(uninstall_provider, provider))
+    result = await run(uninstall_provider, provider)
+    await run(model_catalog.invalidate, provider)
+    return JSONResponse(result)
 
 
 @endpoint
@@ -1735,11 +1773,18 @@ async def goal_get(request: Request):
 @endpoint
 async def goal_save_role_settings(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "planner", "roles")
+    body = _only(await _body(request), "planner", "roles", "delivery", "local_tools", "step_minutes")
     return JSONResponse(await run(
         bridge.save_goal_role_settings, request.path_params["project_id"],
         request.path_params["goal_id"], body,
     ))
+
+
+@endpoint
+async def goal_git_baseline(request: Request):
+    """Make the project's first Git commit, for the goal's start checklist. Console only."""
+    _only(await _body(request))
+    return JSONResponse(await run(bridge_of(request).create_goal_git_baseline, request.path_params["project_id"]))
 
 
 @endpoint
@@ -2256,6 +2301,7 @@ ROUTES = [
     Route("/api/skills/copy", copy_discovered_skill, methods=["POST"]),
     Route("/api/skills/{skill_id}/remove", remove_global_skill, methods=["POST"]),
     Route("/api/mcp/calls", mcp_calls, methods=["GET"]),
+    Route("/api/connect/providers/{provider}/version", provider_version, methods=["GET", "POST"]),
     Route("/api/connect/providers/{provider}/install", provider_install, methods=["POST"]),
     Route("/api/connect/providers/{provider}/uninstall", provider_uninstall, methods=["POST"]),
     Route("/api/connect/providers/{provider}/login", provider_login_start, methods=["POST"]),
@@ -2270,6 +2316,7 @@ ROUTES = [
     Route("/api/browse", browse),
     Route("/api/projects", list_projects, methods=["GET"]),
     Route("/api/project-grouping", project_groups, methods=["GET", "POST"]),
+    Route("/api/projects/{project_id}/security-score", project_security_score, methods=["GET"]),
     Route("/api/project-activity", project_activity, methods=["GET"]),
     Route("/api/projects/add", add_project, methods=["POST"]),
     Route("/api/projects/create", create_project, methods=["POST"]),
@@ -2343,6 +2390,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
           methods=["POST"]),
+    Route("/api/projects/{project_id}/git-baseline", goal_git_baseline, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/plan", goal_plan, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/plan/cancel", goal_plan_cancel,
           methods=["POST"]),
@@ -2492,5 +2540,8 @@ def create_app(home=None, token=None, goal_watchdog=False):
         "codex": ProviderLoginManager("codex"),
         "claude": ProviderLoginManager("claude"),
     }
+    if goal_watchdog:
+        threading.Thread(target=cli_updates.watch, args=(app.state.bridge, app.state.provider_login_managers, stop),
+                         daemon=True, name="cli-updates").start()
     app.add_middleware(BaseHTTPMiddleware, dispatch=_token_guard)
     return app

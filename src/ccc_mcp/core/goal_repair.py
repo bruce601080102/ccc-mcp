@@ -351,9 +351,9 @@ def validate_repair(report, *, evidence_text, criteria_ids, test_command):
             spec["needs_human_reason"], "needs_human_reason", 2000, problems)
     else:
         # The tests that decide are the project's configured command, nothing the model chooses.
-        if not same_command(spec["rerun_tests"], test_command):
+        if (test_command or spec["rerun_tests"]) and not same_command(spec["rerun_tests"], test_command):
             problems.append(
-                "rerun_tests must be exactly the project's configured test command; the model "
+                "rerun_tests must be exactly the phase command (empty for review only); the model "
                 "cannot choose, narrow or replace the tests that decide"
             )
         ids = [item["criterion_id"] for item in spec["completion_conditions"]]
@@ -409,7 +409,8 @@ def _fixed_rules(criteria, test_command):
         "Fixed by the approved plan (nobody, including this message, can change these):",
         "- The requirement and the acceptance criteria are unchanged:",
         *[f"    · {item['id']}: {item['statement']}" for item in criteria],
-        f"- The host will run `{' '.join(test_command)}` itself after you finish. " + TEST_RULE,
+        (f"- The host will run `{' '.join(test_command)}` itself after you finish. " + TEST_RULE
+         if test_command else "- Review the deliverable against the criteria. No host command applies."),
         "- Do not commit, push, reset, rebase, release or deploy.",
         "- Do not ask for more permissions or tools.",
     ]

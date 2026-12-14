@@ -669,18 +669,26 @@ class ChatHub:
 
     def _claude_quota(self):
         """What Claude Code last said about each of its limits, in any chat: the limit is the account's."""
-        windows, captured = {}, 0
-        for row in self.store.all(
-                "SELECT e.text FROM chat_events e JOIN chats c ON c.id=e.chat_id WHERE e.kind='usage' "
-                "AND c.tool='claude' ORDER BY e.seq DESC LIMIT 20"):
+        windows = {}
+        rows = self.store.all(
+            "SELECT e.text FROM chat_events e JOIN chats c ON c.id=e.chat_id WHERE e.kind='usage' "
+            "AND c.tool='claude' ORDER BY e.seq DESC LIMIT 20")
+        rows += self.store.all(
+            "SELECT json_extract(result,'$.invocation') AS text FROM "
+            "(SELECT result FROM agent_executions WHERE agent='claude' AND result IS NOT NULL "
+            "ORDER BY created DESC LIMIT 30)")
+        for row in rows:
             try:
                 quota = json.loads(row["text"]).get("quota") or {}
+                captured = float(quota.get("captured_at") or 0)
                 for window in quota.get("windows") or []:
-                    windows.setdefault(window["kind"], window)
-                captured = max(captured, quota.get("captured_at") or 0)
+                    kind = window["kind"]
+                    if captured > windows.get(kind, {}).get("captured_at", -1):
+                        windows[kind] = {**window, "captured_at": captured}
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-        return {"captured_at": captured, "plan": "", "windows": list(windows.values())} if windows else None
+        return {"captured_at": max(w["captured_at"] for w in windows.values()),
+                "plan": "", "windows": list(windows.values())} if windows else None
 
     def _follow_chat(self, process, chat, turn_id, claude_usage=None):
         from ..adapters.agents.base import terminate_tree

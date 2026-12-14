@@ -33,13 +33,13 @@ COMMAND_TIMEOUT = 25
 # ones core/configuration.py accepts for the provider.
 FALLBACK = {
     "claude": {
-        "models": ["opus", "sonnet", "haiku"],
+        "models": ["opus", "sonnet", "haiku", "claude-haiku-5-5"],
         "efforts": ["low", "medium", "high", "xhigh", "max"],
     },
     "codex": {"models": [], "efforts": ["low", "medium", "high", "xhigh"]},
 }
 
-_cache: dict[str, tuple[float, dict]] = {}
+_cache: dict[str, tuple[float, dict, tuple | None]] = {}
 _lock = threading.Lock()
 # One question at a time per CLI: whoever arrives while it is being asked takes the same answer.
 _asking = {"codex": threading.Lock(), "claude": threading.Lock()}
@@ -95,18 +95,17 @@ def parse_claude_help(text):
     )
 
 
+def _claude_choice(name):
+    label = "Haiku 5.5" if name == "claude-haiku-5-5" else name.capitalize()
+    return {"id": name, "label": label, "description": "", "efforts": [], "effort_notes": {}, "default_effort": ""}
+
+
 def _claude(executable):
     aliases, efforts = parse_claude_help(_run([executable, "--help"]))
     if not aliases and not efforts:
         raise BridgeError("Claude Code's help did not name models or effort levels")
-    models = [
-        {
-            "id": alias, "label": f"{alias.capitalize()} (latest)",
-            "description": f"The latest {alias} model", "efforts": [], "effort_notes": {},
-            "default_effort": "",
-        }
-        for alias in aliases or FALLBACK["claude"]["models"]
-    ]
+    # --help shows examples, not an exhaustive catalog. Keep both the rolling alias and the pinned ID.
+    models = [_claude_choice(name) for name in dict.fromkeys([*aliases, *FALLBACK["claude"]["models"]])]
     return models, efforts or FALLBACK["claude"]["efforts"]
 
 
@@ -120,11 +119,7 @@ def _codex(executable):
 
 def _fallback(provider, reason):
     spec = FALLBACK[provider]
-    models = [
-        {"id": name, "label": name.capitalize(), "description": "", "efforts": [],
-         "effort_notes": {}, "default_effort": ""}
-        for name in spec["models"]
-    ]
+    models = [_claude_choice(name) for name in spec["models"]] if provider == "claude" else []
     return {"source": "builtin", "models": models, "efforts": list(spec["efforts"]), "reason": reason}
 
 
@@ -215,11 +210,28 @@ def local_models(timeout=1.5):
     return found
 
 
+def _identity(provider):
+    try:
+        path = Path(native_executable(provider)).resolve()
+        stat = path.stat()
+        return str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns
+    except (BridgeError, OSError):
+        return None
+
+
+def invalidate(provider):
+    with _asking[provider], _lock:
+        _cache.pop(provider, None)
+
+
 def _ask(provider, not_before):
     """Ask the CLI and keep the answer, unless someone else got one at or after `not_before`."""
     with _asking[provider]:
         with _lock:
             hit = _cache.get(provider)
+        identity = _identity(provider)
+        if hit and hit[2] != identity:
+            hit = None
         if hit and hit[0] >= not_before:
             return hit[1]
         found = _discover(provider)
@@ -228,7 +240,7 @@ def _ask(provider, not_before):
                 and found["reason"] != "not_installed"):
             found = hit[1]
         with _lock:
-            _cache[provider] = (time.monotonic(), found)
+            _cache[provider] = (time.monotonic(), found, identity)
         return found
 
 
@@ -269,7 +281,7 @@ def provider_models(refresh=False):
     for provider in ("codex", "claude"):
         with _lock:
             hit = _cache.get(provider)
-        if hit and not refresh:
+        if hit and not refresh and hit[2] == _identity(provider):
             if now - hit[0] >= CACHE_SECONDS:
                 _in_background(provider)
             result[provider] = hit[1]

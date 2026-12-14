@@ -28,9 +28,10 @@ from ..adapters.storage import decode, now
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
-from .flows import skips_code_test
+from .design_review import checked_design_points
 from .goal_repair import clip, coverage, failure_signature, protected_changes, same_command
 from .host_test_run import HostTestBusy, outcome_of
+from .task_checks import final_check
 
 MAX_INTEGRATION_RUNS = 1          # per plan version; each is also paid for out of the goal's budget
 HANDOFF_BLOCK, HANDOFF_TOTAL = 1100, 6000
@@ -123,8 +124,12 @@ def compose_handoff(records):
         if files:
             lines.append("  Files: " + ", ".join(files[:12]) + (" ..." if len(files) > 12 else ""))
         test = ev["test"]
-        lines.append(f"  Verified: `{' '.join(test.get('command') or [])}` passed on the host"
-                     f" (git {str(test.get('git_revision'))[:10]})")
+        if test.get("executed_by_host") and test.get("passed") and test.get("command"):
+            revision = test.get("git_revision")
+            lines.append(f"  Verified: `{' '.join(test['command'])}` passed on the host"
+                         + (f" (git {revision[:10]})" if revision else ""))
+        else:
+            lines.append("  No passing host test recorded for this phase.")
         for attempt in ev["attempts"]:
             if attempt["status"] == "FAILED":
                 lines.append(f"  Attempt {attempt['number']} failed ({attempt['outcome']})"
@@ -197,6 +202,7 @@ class GoalVerifyMixin:
                      "executed_by_host": test.get("executed_by_host"),
                      "git_revision": test.get("git_revision")},
             "files": {"changed": list(saved.get("changed_files") or [])[:80],
+                      **({"products": saved["delivery"]["files"]} if saved.get("delivery") else {}),
                       "untracked": list(saved.get("untracked_files") or [])[:80]},
             "git": {"head": tree["head"], "tree_digest": tree["digest"]},
             "criteria": [{"id": c["id"], "coverage": c["coverage"]}
@@ -292,7 +298,16 @@ class GoalVerifyMixin:
     def _checks(self, run, goal_run_plan, ledger, root):
         """Everything around the test run that a pass must also satisfy (see the module docstring).
         Each problem is {"code", "detail"}; any problem means a person decides."""
+        from . import delivery
+
         problems = []
+        if self.store.one(
+            "SELECT 1 FROM goal_phase_runs p JOIN agent_executions e ON e.project_id=p.project_id "
+            "AND e.task_id=p.task_id WHERE p.goal_run_id=? AND json_extract(e.result,'$.delivery') IS NOT NULL LIMIT 1",
+            (run["id"],),
+        ):
+            files = delivery.records(self, run["project_id"], run["goal_id"])
+            problems.extend(delivery.archive_problems(root, goal_run_plan, files))
         base = _json(run["base"], {})
         now_tree = tree_digest(root)
         before = ledger[-1]["evidence"]["git"]["tree_digest"] if ledger else base.get("tree_digest")
@@ -331,8 +346,13 @@ class GoalVerifyMixin:
                 "AND status='OPEN'", (run["project_id"], task_id)):
                 review.append(f"{task_id}: {row['role']} {row['reason']}")
             last = {}
-            for gate in self.flow_gate_history(run["project_id"], task_id):
-                last[gate["role"]] = gate["verdict"]
+            history = self.flow_gate_history(run["project_id"], task_id)
+            checked = checked_design_points(history)
+            for gate in history:
+                if gate["source_execution_id"] in checked:
+                    last.pop(gate["role"], None)
+                else:
+                    last[gate["role"]] = gate["verdict"]
             review += [f"{task_id}: {role} verdict {verdict}" for role, verdict in last.items()
                        if verdict != "PASS"]
         if review:
@@ -347,7 +367,7 @@ class GoalVerifyMixin:
         if deviations:
             problems.append({"code": "DEVIATION_ACKNOWLEDGED", "detail": deviations[0]})
         criteria = []
-        command = _json(run["test_command"], [])
+        command = final_check(goal_run_plan, _json(run["test_command"], []))
         for item in goal_run_plan["final_acceptance"]:
             criteria.append({"id": item["id"], "statement": item["statement"],
                              "kind": item["verify"]["kind"], "coverage": coverage(item, command)})
@@ -397,13 +417,10 @@ class GoalVerifyMixin:
                 (verification_id, run["id"], project_id, goal_id, seq, anchor, now()))
             self._event(conn, project_id, goal_id, "goal_verification_started", "system",
                         {"goal_run_id": run["id"], "verification_id": verification_id, "seq": seq})
-        command = _json(run["test_command"], [])
+        command = final_check(plan, _json(run["test_command"], []))
         root = Path(self.project(project_id)["root"])
         access = self.get_project_access(project_id)
-        # A goal made only of document phases has no code for a code test to judge: its phases passed on
-        # their reviewers and on the person's confirmations, and the final criteria are the person's.
-        # One stage that lists a host test is enough to test the whole project here.
-        document_only = bool(plan["phases"]) and all(skips_code_test(phase) for phase in plan["phases"])
+        document_only = not command
         if access["mode"] != "read-write":
             self._finish_verification(
                 verification_id, "INTERRUPTED", "not authorized", {"why": "project is not authorized"})
@@ -458,7 +475,7 @@ class GoalVerifyMixin:
                 "detail": "The host test did not pass; you skipped it as a problem of this computer."}]
         if green and not evidence["problems"]:
             status, outcome_text = "PASSED", (
-                "every phase passed its reviewers and no code test applies to a document" if document_only
+                "no automated final check selected; remaining criteria require review" if document_only
                 else "the configured test command passes on the whole project")
         elif green:
             status, outcome_text = "NEEDS_PERSON", "tests pass, but a person has to decide"
@@ -611,7 +628,7 @@ class GoalVerifyMixin:
         except BridgeError:
             facts = "(the failing output is withheld because it looks like it contains a secret)"
         ledger = self._ledger(run["id"])
-        test_command = _json(run["test_command"], [])
+        test_command = final_check(plan, _json(run["test_command"], []))
         phase_id = f"INT-{number}"
         synthetic = {
             "id": phase_id, "title": f"Integration fix {number}",

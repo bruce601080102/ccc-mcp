@@ -396,6 +396,28 @@ def _venv_environment(venv_scripts_dir):
     return env
 
 
+def _prepare_pytest(python, cwd, env):
+    """Check the managed interpreter after project extras, never install into the host."""
+    probe = [python, "-I", "-c", "import importlib.util, sys; "
+             "sys.exit(42) if importlib.util.find_spec('pytest') is None else None; import pytest"]
+    try:
+        run_process(probe, cwd, "", 30, lambda: False, env=env)
+        return "available"
+    except AgentProcessError as exc:
+        if exc.returncode != 42:
+            raise
+    run_process([python, "-I", "-m", "pip", "install", "--no-input", "pytest"],
+                cwd, "", 180, lambda: False, env=env)
+    run_process(probe, cwd, "", 30, lambda: False, env=env)
+    return "installed"
+
+
+def missing_pytest(result):
+    command = result.get("command") or []
+    return (command[1:3] == ["-m", "pytest"] and not result.get("passed")
+            and (result.get("stderr") or "").strip().endswith(": No module named pytest"))
+
+
 def _resolve_against_venv(command, venv_scripts_dir):
     """Rewrite command[0] to the venv's own executable when it names a common
     interpreter/console-script found there.
@@ -499,8 +521,16 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
     cwd = cwd or _implementation_workspace(bridge, project_id, task_id)
     if command is None:
         command, selection = automatic_test_command(cwd)
+    from ..core.task_checks import scoped_root
+
     settings = bridge.get_project_settings(project_id)
+    module = scoped_root(cwd, command)
+    setup_root = module or cwd
     runtime = settings.get("runtime")
+    if module:
+        selection = {"mode": "module", "path": str(module.relative_to(Path(cwd).resolve()))}
+        if runtime and runtime["language"] != "python":
+            runtime = None
     selected = None
     if runtime:
         if runtime["language"] != "python" and not settings.get("test_command"):
@@ -517,8 +547,8 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
             })
     try:
         dependencies = (
-            install_dependencies(cwd, home=bridge.home, project_id=project_id, runtime=runtime)
-            if runtime else install_dependencies(cwd, home=bridge.home, project_id=project_id)
+            install_dependencies(setup_root, home=bridge.home, project_id=project_id, runtime=runtime)
+            if runtime else install_dependencies(setup_root, home=bridge.home, project_id=project_id)
         )
     except (BridgeError, OSError, subprocess.TimeoutExpired) as exc:
         return record_test_evidence(bridge, project_id, task_id, {
@@ -534,6 +564,21 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         env = _venv_environment(scripts_dir) if scripts_dir else runtime_environment(selected) if selected else None
         if scripts_dir:
             command = _resolve_against_venv(command, scripts_dir)
+            python = str(venv_python_path(Path(scripts_dir).parent))
+            if command[0] == "pytest" or Path(command[0]) == Path(scripts_dir) / (
+                "pytest.exe" if os.name == "nt" else "pytest"
+            ):
+                command = [python, "-m", "pytest", *command[1:]]
+            if command[:3] == [python, "-m", "pytest"]:
+                try:
+                    dependencies["pytest"] = _prepare_pytest(python, setup_root, env)
+                except (BridgeError, OSError, subprocess.TimeoutExpired) as exc:
+                    return record_test_evidence(bridge, project_id, task_id, {
+                        "passed": False, "executed_by_host": False, "runtime_blocked": True,
+                        "reason": "Could not prepare pytest in the project environment. Tests did not start.",
+                        "stderr": redact(str(exc))[:1500], "dependencies": dependencies | {"pytest": "blocked"},
+                        "command": command, "runtime": selected, "selection": selection,
+                    })
         elif selected:
             command = resolve_runtime_command(command, selected, env)
         limit = test_time_limit(bridge, project_id)
@@ -612,6 +657,8 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         **({"selection": selection} if selection else {}),
         **({"failed_tests_first": first} if first else {}),
     }
+    if missing_pytest(result):
+        result.update(runtime_blocked=True, executed_by_host=False, reason="pytest is missing. Tests did not start.")
     return record_test_evidence(bridge, project_id, task_id, result)
 
 

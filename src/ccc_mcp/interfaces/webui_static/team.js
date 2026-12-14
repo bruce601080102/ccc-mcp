@@ -81,14 +81,17 @@ window.cccTeam = function (ctx) {
   const CUSTOM = "__custom__";
   const providerInfo = (provider) => (catalog && catalog[provider]) || null;
 
-  function loadModelCatalog() {
-    if (catalog) return Promise.resolve();
+  let readAt = 0;
+  function loadModelCatalog(force = false) {
+    if (force && catalogRequest) return catalogRequest.then(() => loadModelCatalog(true));
+    if (!force && catalog && Date.now() - readAt < 60000) return Promise.resolve();
     if (!catalogRequest) {
       // Asking the CLIs can take far longer than reading a page (Codex may refresh its own list), and the
       // server keeps the answer once it has it: wait longer, and try once more before saying it failed.
-      const ask = () => api("/provider-models", { timeout: 60000 });
+      const ask = () => force ? api("/provider-models?refresh=1", { timeout: 60000 })
+        : api("/provider-models", { timeout: 60000 });
       catalogRequest = ask().catch(ask)
-        .then((answer) => { catalog = answer.providers; })
+        .then((answer) => { catalog = answer.providers; readAt = Date.now(); })
         .catch((err) => { catalog = false; catalogError = err.message || String(err); })
         .finally(() => { catalogRequest = null; });
     }
@@ -149,7 +152,8 @@ window.cccTeam = function (ctx) {
     const known = models.some((m) => m.id === value);
     const custom = Boolean(value) && !known;
     const option = (m) => `<option value="${esc(m.id)}"${m.id === value ? " selected" : ""}${m.description ? ` title="${esc(m.description)}"` : ""} data-no-i18n>${esc(m.label === m.id ? m.id : `${m.label} (${m.id})`)}</option>`;
-    const note = info.source === "cli" ? "Read from the installed CLI." : "The CLI could not be read, so this is a built-in list.";
+    const note = info.source !== "cli" ? "The CLI could not be read, so this is a built-in list."
+      : provider === "claude" ? "Claude aliases use the version available to your account." : "Read from the installed CLI.";
     // A model on this computer works only when its server gives it room for Codex's long instructions.
     const localNote = models.some((m) => m.local)
       ? ` ${T("Models marked Ollama or LM Studio run on this computer. They are slower than online models, and Codex needs a context length of at least 32k: set it in Ollama's or LM Studio's settings.")}` : "";
@@ -402,7 +406,7 @@ window.cccTeam = function (ctx) {
       readFields();
       repaint(overview, working);
     };
-    if (catalog === null) {
+    if (catalog === null || (catalog && Date.now() - readAt >= 60000)) {
       loadModelCatalog().then(() => { if (card.isConnected) card.refreshCatalog(); });
     }
     card.oninput = (event) => {
@@ -465,6 +469,9 @@ window.cccTeam = function (ctx) {
         const panel = card.querySelector(`[data-more-panel="${more.dataset.more}"]`);
         panel.hidden = !panel.hidden;
         more.setAttribute("aria-expanded", String(!panel.hidden));
+        if (!panel.hidden && event.isTrusted && (!catalog || Date.now() - readAt >= 60000)) {
+          loadModelCatalog().then(() => { if (catalog && card.isConnected) card.refreshCatalog(); });
+        }
       }
       const preset = event.target.closest("[data-team-preset]");
       if (preset) {
@@ -974,5 +981,10 @@ window.cccTeam = function (ctx) {
     }
   }
 
-  return { html, bind, prefetchModels: loadModelCatalog, editModelSettings, changeTaskTool, automateDialog, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
+  async function refreshModels() {
+    await loadModelCatalog(true);
+    document.getElementById("team-card")?.refreshCatalog?.();
+  }
+
+  return { html, bind, refreshModels, prefetchModels: loadModelCatalog, editModelSettings, changeTaskTool, automateDialog, editWorkflowSteps, refreshRoles: () => document.getElementById("team-card")?.refreshRoles() };
 };
