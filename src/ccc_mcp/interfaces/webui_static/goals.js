@@ -373,12 +373,15 @@ window.cccGoals = function (ctx) {
     const rows = data.evidence || [];
     if (!rows.length) return "";
     const a = data.automatic || {};
-    const states = { ok: T("Call succeeded"), failed: T("Call failed"), unknown: T("Outcome unknown") };
+    const states = { empty: T("Empty result"), ok: T("Call succeeded"), failed: T("Call failed"), unknown: T("Outcome unknown") };
     const list = (label, names) => names?.length ? `<div>${T(label)} · <span data-no-i18n>${esc(names.join(", "))}</span></div>` : "";
     const steps = rows.map((step) => {
       const info = step.resources;
       const calls = (info?.calls || []).map((c) => `<div data-no-i18n>${esc(c.server)}.${esc(c.tool)} × ${esc(c.count)} · ${states[c.state]}</div>`).join("");
-      return `<li data-key="proof-${esc(step.id)}"><strong data-no-i18n>${esc(step.phase)} · ${esc(step.role)} · ${esc(step.agent)}</strong>
+      return `<li data-key="proof-${esc(step.id)}"><strong data-no-i18n>${esc(step.phase)} · ${esc(step.role)} · ${esc(step.agent)} · ${esc(step.id)}</strong>
+        ${info?.index_matches ? `<div>${T("Index matches verified against project files")} · ${esc(info.index_matches)}</div>` : ""}
+        ${list("Index differs or cannot be verified. Read these files again.", info?.index_stale)}
+        ${info?.edit_before_call ? `<strong>${T("An edit was reported before the required MCP call.")}</strong>` : ""}
         ${info?.required ? list("Required for this step", Object.values(info.required)) : ""}
         ${info ? list("MCP in request", info.servers) + list("MCP unavailable", info.excluded)
           + list("Skill text in request", info.included) + list("Skill text missing", info.omitted) : ""}
@@ -402,7 +405,21 @@ window.cccGoals = function (ctx) {
     const total = spent?.steps ? `<p data-no-i18n>${esc(fill("This goal so far: {input} read ({cached} from cache), {output} written, in {steps} AI steps.", {
       input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>`
       : spent?.without ? `<p class="muted" data-no-i18n>${esc(fill("The {n} AI steps so far reported no token figures (ChatGPT steps never do).", { n: spent.without }))}</p>` : "";
-    const proof = evidenceHtml(data);
+    const limit = data.token_limit;
+    const warning = limit && limit.used >= limit.max ? T("Token limit reached. New AI steps will stop.")
+      : limit && limit.used >= limit.max * 0.9 ? T("At least 90% used. Review before continuing.")
+      : limit && limit.used >= limit.max * 0.7 ? T("At least 70% used.") : "";
+    const usage = limit ? `<p><strong>${T("Reported tokens")} ${esc(limit.used)} / ${esc(limit.max)}</strong> ${warning}
+      · ${T("Steps without figures")} ${esc(limit.missing)}</p>` : "";
+    const attempts = (data.history || []).filter(item => item.failed.length);
+    const trend = attempts.length ? `<details data-key="repair-trend"><summary>${T("Failed checks by attempt")}</summary>
+      <p class="muted">${T("Only names found in the test output are shown. A missing name does not prove a pass.")}</p>
+      <p class="muted">${T("Recover saved text changes to a new folder with the execution ID below.")} <code data-no-i18n>ccc-mcp --project ${esc(data.project_id)} goal recover-files EXEC-ID NEW-FOLDER</code></p>
+      <ol>${attempts.map(item => `<li><span data-no-i18n>${esc(item.phase)} #${esc(item.attempt)} · ${esc(item.failed.join(", "))}</span>
+      ${item.fewest ? `<strong>${T("Fewest reported failures for this check")}</strong>` : ""}
+      ${item.regressions.length ? `<strong>${T("Failed again")} · ${esc(item.regressions.join(", "))}</strong>` : ""}
+      <code data-no-i18n>${esc(item.execution || "")}</code></li>`).join("")}</ol></details>` : "";
+    const proof = usage + trend + evidenceHtml(data);
     return limits || total || proof ? `<h3>${T("Usage and limits")}</h3>${total}${proof}${limits}` : "";
   }
 
@@ -1738,6 +1755,24 @@ window.cccGoals = function (ctx) {
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
 
+    let notify = false;
+    let previous = "";
+    const health = () => {
+      const run = goal.goal_run, budget = run?.budget, policy = goal.run_policy;
+      if (!policy) return "";
+      const mode = {standard: "Standard mode", quick: "Quick mode", custom: "Autonomous mode"}[policy.mode];
+      const active = ["RUNNING", "VERIFYING", "STARTING"].includes(run?.status);
+      const status = run?.status === "VERIFYING" ? "Checking the result"
+        : active && (budget?.dispatches?.unlimited || budget?.minutes?.unlimited) ? "Running without a time or dispatch limit"
+        : active ? "Running within the approved limits" : run?.status === "WAITING_USER" ? "Waiting for your decision" : "";
+      return `<div class="muted" data-key="goal-safety">${T(mode)}
+        ${policy.token_limit ? ` · ${T("Token limit")} ${esc(policy.token_limit)}` : ""}
+        ${status ? " · " + T(status) : ""}
+        ${budget ? ` · ${T("Agent runs")} ${esc(budget.dispatches.used)} / ${esc(budget.dispatches.max || "∞")}
+          · ${T("Minutes")} ${esc(budget.minutes.used)} / ${esc(budget.minutes.max || "∞")}` : ""}
+        ${"Notification" in window ? `<button type="button" class="btn small quiet" id="goal-notify">${T(notify ? "Disable notifications" : "Notify while this page is open")}</button>` : ""}
+      </div>`;
+    };
     const pageHtml = () => `
         <div class="title-row"><div>
           <a class="muted" href="#/p/${encodeURIComponent(project)}/tasks">${T("All tasks")}</a>
@@ -1746,6 +1781,7 @@ window.cccGoals = function (ctx) {
           <p class="muted mono" data-no-i18n>${esc(goal.id)}${goal.plan ? ` · V${esc(goal.plan.version)}` : ""}</p>
           ${goal.state === "CANCELLED" ? `<div class="sub">${T(goal.next_action)}</div>` : ""}
           ${goal.restarted_from ? `<div class="sub"><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.restarted_from.goal_id)}">${T("Previous execution")} <span class="mono">${esc(goal.restarted_from.goal_id)}</span></a></div>` : ""}</div></div>
+        ${health()}
         ${journeyHtml(goal)}
         ${deliveryHtml(goal, busy)}
         ${reviewHtml(goal, busy)}
@@ -1982,6 +2018,19 @@ window.cccGoals = function (ctx) {
     }
 
     function bind() {
+      const state = goal.goal_run?.status || goal.state;
+      if (notify && previous && previous !== state && ["PASSED","FAILED","EXHAUSTED","WAITING_USER","AWAITING_APPROVAL","PAUSED"].includes(state)) {
+        try { new Notification("ccc-mcp", { body: UI.translate(state === "PASSED" ? "Goal completed" : "Please review your goal"), tag: goalId }); }
+        catch (_) { notify = false; }
+      }
+      previous = state;
+      const bell = document.getElementById("goal-notify");
+      if (bell) bell.onclick = async () => {
+        try { notify = !notify && await Notification.requestPermission() === "granted"; }
+        catch (_) { notify = false; }
+        if (!notify && Notification.permission !== "granted") toast("Browser notifications are unavailable.", true);
+        if (!stale(gen)) draw();
+      };
       bindIssues();
       bindSecurity();
       document.querySelectorAll("[data-skip-test]").forEach((button) => { button.onclick = () => showModal({
@@ -2167,13 +2216,13 @@ window.cccGoals = function (ctx) {
       // The plain version is asked for as soon as the stop is on screen, once for each text.
       const askPlain = (retry) => api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/plain`, { method: "POST", body: { retry } });
       const wording = goal.goal_run?.plain;
-      if (wording?.status === "none" && !askedPlain.has(wording.key)) {
+      if (!goal.run_policy?.token_limit && wording?.status === "none" && !askedPlain.has(wording.key)) {
         askedPlain.add(wording.key);
         askPlain(false).catch(() => askedPlain.delete(wording.key));
       }
       // Cards written in another language than the project's now are translated once, in the background.
       const translating = goal.goal_run?.translating;
-      if (translating?.status === "none" && !askedPlain.has(`translate:${translating.key}`)) {
+      if (!goal.run_policy?.token_limit && translating?.status === "none" && !askedPlain.has(`translate:${translating.key}`)) {
         askedPlain.add(`translate:${translating.key}`);
         api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(goal.goal_run.id)}/translate`, { method: "POST", body: {} })
           .catch(() => askedPlain.delete(`translate:${translating.key}`));

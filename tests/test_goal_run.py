@@ -1277,3 +1277,22 @@ def test_reworded_prior_cards_keep_their_identity_and_regressions_stay_separate(
     checked = only_what_is_rechecked(linked, ["First", "Second"])
     assert checked["findings"][0] == "[major] Still broken | evidence: module.py:31"
     assert checked["findings"][1] == "[major] New problem"
+
+
+def test_token_limit_blocks_another_call_and_restart_keeps_settings(env, tmp_path, monkeypatch):
+    from ccc_mcp.core.phase_runner import BudgetExhausted
+
+    command, plan = two_phases(tmp_path)
+    create = env.create_goal
+    monkeypatch.setattr(env, "create_goal", lambda *a, **kw: create(*a, **kw, mode="standard", token_limit=3000))
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED"
+    env.store.execute("UPDATE agent_executions SET result=json_set(result,'$.invocation.usage.canonical.fields',"
+                      "json(?))", ('{"input_uncached":2800,"cache_read":100,"output_visible":110}',))
+    usage = env.goal_run_usage("demo", done["id"])
+    assert usage["token_limit"]["left"] == 0
+    with pytest.raises(BudgetExhausted, match="token limit"):
+        env.check_token_limit("demo", goal["id"])
+    draft = env.prepare_goal_restart("demo", goal["id"])
+    assert env.get_goal("demo", draft["id"])["run_policy"] == goal["run_policy"]

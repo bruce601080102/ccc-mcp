@@ -54,6 +54,7 @@ from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import sign_in_tool, unusable_model
+from . import run_policy
 from .context import identifier
 from .design_review import checked_design_points
 from .flows import (
@@ -796,7 +797,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             phase = conn.execute("SELECT * FROM goal_phase_runs WHERE id=?", (phase_id,)).fetchone()
             review = self._preimplementation_review(phase) if phase else None
             self._event(conn, project_id, new_id, "goal_created", actor,
-                        {"title": source["display_title"] or source["title"], "requirement": source["requirement"]})
+                        {"title": source["display_title"] or source["title"], "requirement": source["requirement"],
+                         **run_policy.frozen(self.store, project_id, goal_id, conn)})
             self._event(conn, project_id, new_id, "goal_restarted_from", actor,
                         {"goal_id": source["id"], "run_id": run["id"], "plan_version": version, "review": review})
             self._event(conn, project_id, source["id"], "goal_restart_prepared", actor, {"goal_id": new_id})
@@ -2383,13 +2385,13 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         fields = "json_extract({},'$.invocation.usage.canonical.fields')"
         plain = "json_extract(invocation,'$.usage.canonical.fields')"
         found = self.store.all(
-            "SELECT e.agent AS agent,e.id,e.role,r.phase_id,json_extract(e.result,'$.invocation.resources') AS resources,"
+            "SELECT e.agent AS agent,e.id,e.role,COALESCE(r.phase_id,'SECURITY') AS phase_id,json_extract(e.result,'$.invocation.resources') AS resources,"
             "json_extract(e.result,'$.invocation.cli_starts') AS starts,"
             "json_extract(e.result,'$.invocation.prior_usage') AS prior,"
             f"{fields.format('e.result')} AS used FROM agent_executions e "
-            "JOIN goal_phase_runs r ON r.project_id=e.project_id AND r.task_id=e.task_id "
-            "WHERE r.project_id=? AND r.goal_id=? AND e.status NOT IN ('QUEUED','RUNNING') "
-            "ORDER BY e.created DESC", (project_id, goal_id))
+            "LEFT JOIN goal_phase_runs r ON r.project_id=e.project_id AND r.task_id=e.task_id "
+            "WHERE e.project_id=? AND (r.goal_id=? OR e.task_id=?) AND e.status NOT IN ('QUEUED','RUNNING') "
+            "ORDER BY e.created DESC", (project_id, goal_id, goal_id + "-SECURITY"))
         evidence = [{"id": e["id"], "role": e["role"], "phase": e["phase_id"], "agent": e["agent"],
                      "resources": _json(e["resources"], None)} for e in found]
         actions = {item["kind"]: item["n"] for item in self.store.all(
@@ -2427,7 +2429,31 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         pm = self.goal_pm_settings(project_id, goal_id, run_id, _json(row["pm_settings"], {}) or {})
         tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude")}
                        | ({pm.get("provider")} & {"codex", "claude"}))
-        return {"spent": spent, "tools": tools, "evidence": evidence, "automatic": actions, "cli_starts": launches,
+        history = []
+        fewest = {}
+        for attempt in self.store.all(
+                "SELECT r.phase_id,a.number,a.outcome,a.evidence FROM goal_phase_attempts a "
+                "JOIN goal_phase_runs r ON a.run_id=r.id WHERE r.project_id=? AND r.goal_id=? "
+                "AND a.finished IS NOT NULL ORDER BY a.finished", (project_id, goal_id)):
+            facts = _json(attempt["evidence"], {}) or {}
+            if facts.get("failed_checks") and facts.get("builder_execution"):
+                key = (attempt["phase_id"], canonical(facts.get("test", {}).get("command")))
+                previous = fewest.get(key)
+                if previous is None or len(facts["failed_checks"]) < len(previous["failed"]):
+                    if previous:
+                        previous["fewest"] = False
+                    fewest[key] = {"failed": facts["failed_checks"], "fewest": True}
+                    best = fewest[key]
+                else:
+                    best = {}
+            else:
+                best = {}
+            best.update({"phase": attempt["phase_id"], "attempt": attempt["number"],
+                            "failed": facts.get("failed_checks", []), "execution": facts.get("builder_execution"),
+                            "regressions": facts.get("regressions", [])})
+            history.append(best)
+        return {"project_id": project_id, "history": history, "token_limit": run_policy.token_status(self.store, project_id, goal_id),
+                "spent": spent, "tools": tools, "evidence": evidence, "automatic": actions, "cli_starts": launches,
                 "quota": {"codex": codex_quota(), "claude": self._claude_quota()}}
 
     @reads
@@ -2874,8 +2900,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 snapshots=snapshots or None, phase_snapshots=edited)
             self._event(conn, project_id, new_id, "goal_created", actor,
                         {"title": title, "requirement": requirement,
-                         "mode": self._run_mode(project_id, goal_id),
-                         "required": self._required_tools(project_id, goal_id)})
+                         **run_policy.frozen(self.store, project_id, goal_id, conn)})
             self._event(conn, project_id, new_id, "goal_restarted_from", actor,
                         {"goal_id": source["id"], "run_id": run["id"], "plan_version": run["plan_version"],
                          "continued": True, "kept": sorted(passed), "left": [p["id"] for p in left]})

@@ -56,6 +56,7 @@ from ..adapters.storage import decode, event, now
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
+from . import run_policy
 from .context import identifier
 from .design_review import can_handoff, implementation_only
 from .environment_doctor import EnvironmentDoctorMixin
@@ -83,6 +84,7 @@ REASONS = {
     "ATTEMPTS_EXHAUSTED": ("Every try was used and the phase still does not pass. Say what to do, or let it try again.",
                            True),
     "DISPATCH_BUDGET": ("The goal's agent-dispatch budget is used up.", False),
+    "TOKEN_BUDGET": ("The reported token limit has been reached.", False),
     "TIME_BUDGET": ("The goal's time budget is used up.", False),
     "NO_PROGRESS": ("The last repair changed nothing that matters: the same failure came back.", True),
     "PM_NEEDS_HUMAN": ("The Delivery PM could not establish a safe repair and asked for a person.", True),
@@ -525,10 +527,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "enforced": True,
         }
 
+    def check_token_limit(self, project_id, goal_id, conn=None):
+        usage = run_policy.token_status(self.store, project_id, goal_id, conn)
+        if usage and not usage["left"]:
+            raise BudgetExhausted("TOKEN_BUDGET", "The reported token limit has been reached.")
+
     def reserve_dispatch(self, conn, project_id, goal_id, limits, what):
         """Check the goal's budget and, in the same transaction, let the caller record the dispatch
         it is about to make. Because the transaction is `BEGIN IMMEDIATE`, two runners cannot both
         take the last unit: the second sees the first one's row and is refused."""
+        self.check_token_limit(project_id, goal_id, conn)
         budget = self.goal_budget(project_id, goal_id, limits, conn)
         if budget["dispatches"]["left"] < 1:
             raise BudgetExhausted(
@@ -617,6 +625,10 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             and not fallback_from
         )
         refusal = None
+        try:
+            self.check_token_limit(project_id, run["goal_id"])
+        except BudgetExhausted as exc:
+            refusal = exc
         if budget["dispatches"]["left"] < 1:
             refusal = BudgetExhausted(
                 "DISPATCH_BUDGET",

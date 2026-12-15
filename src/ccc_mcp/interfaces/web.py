@@ -1721,6 +1721,10 @@ async def work_get(request: Request):
     overview = await run(bridge.work_overview, request.path_params["project_id"])
     if request.query_params.get("rev") == overview["revision"]:
         return JSONResponse({"revision": overview["revision"], "unchanged": True})
+    if "rev" not in request.query_params:
+        from ..core.run_policy import history
+
+        overview["history"] = await run(history, bridge.store, request.path_params["project_id"])
     return JSONResponse(overview)
 
 
@@ -1729,10 +1733,10 @@ async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
     body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow",
-                 "security_review", "mode", "auto_plan", "required")
-    mode = body.get("mode", "custom")
+                 "security_review", "mode", "auto_plan", "required", "token_limit")
+    mode = body.get("mode")
     auto_plan = body.get("auto_plan", True)
-    if mode not in ("quick", "standard", "custom") or not isinstance(auto_plan, bool):
+    if mode not in (None, "auto", "quick", "standard", "custom") or not isinstance(auto_plan, bool):
         raise BridgeError("Choose a planning mode and whether to start planning.")
     workflow = body.get("workflow")
     if workflow is not None and not isinstance(workflow, str):
@@ -1743,7 +1747,7 @@ async def work_start(request: Request):
     started = await run(
         bridge.start_goal_work, request.path_params["project_id"], body.get("requirement", ""),
         body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, auto_plan,
-        workflow or None, mode=mode, required=body.get("required"),
+        workflow or None, mode=mode, required=body.get("required"), token_limit=body.get("token_limit"),
     )
     if security and started.get("id") and started.get("status") == "created":
         await run(bridge.set_goal_security_default, request.path_params["project_id"], started["id"], True)

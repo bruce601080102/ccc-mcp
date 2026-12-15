@@ -3801,3 +3801,23 @@ def test_import_copilot_model_and_edit_reasoning_level(env):
         assert next(m for m in env["bg"].builtin_models() if m["label"] == "mini")["default_effort"] == "high"
     finally:
         page.close()
+
+
+def test_save_goal_with_a_cap_and_no_planning_from_browser(env):
+    bg = env["bg"]
+    page = open_page(env, "#/p/demo/tasks")
+    try:
+        page.wait_for("document.querySelector('#work-mode')")
+        assert page.eval("return document.querySelector('#work-mode').value;") == "standard"
+        page.eval("document.querySelector('#work-mode').value = 'auto';"
+                  "document.querySelector('#work-limit').value = '4321';"
+                  "document.querySelector('#work-text').value = 'Correct a typo in the welcome guide';"
+                  "document.querySelector('#work-save').click();")
+        page.wait_for("location.hash.startsWith('#/p/demo/tasks/GOAL-')")
+        page.wait_for("document.querySelector('[data-key=goal-safety]')?.textContent.includes('4321')")
+        goal = bg.get_goal("demo", page.eval("return location.hash.split('/').pop();"))
+        assert goal["run_policy"]["mode"] == "quick"
+        assert goal["run_policy"]["token_limit"] == 4321
+        assert goal["state"] == "DRAFT" and not goal["runs"]
+    finally:
+        page.close()

@@ -516,6 +516,20 @@ class PhaseRepairMixin:
             self._stop_for_person(run_id, "PRE_IMPLEMENTATION_REVIEW", review)
             return {"status": "NEEDS_HUMAN", "acted": "pre_implementation_review"}
         failure, observation = self._gather_failure(run, escalation)
+        if observation["kind"] == "host_test_failed":
+            from .goal_orchestrator import failed_tests
+
+            checks = failed_tests(observation.get("failing_lines"))
+            if checks:
+                observation["failed_checks"] = checks
+                old = [a["evidence"] for a in self._attempt_rows(run) if a["status"] == "FAILED"]
+                earlier = [set(a["failed_checks"]) for a in old
+                           if a.get("failed_checks") and a.get("test", {}).get("command") ==
+                           observation["test"].get("command")]
+                if len(earlier) >= 2:
+                    returned = (set(checks) & set.union(*earlier[:-1])) - earlier[-1]
+                    observation["regressions"] = sorted(returned)
+                    observation["cycling"] = bool(returned and set(checks) in earlier[:-1])
         timed_out = self._timed_out_test(run, task, escalation)
         if timed_out:
             return timed_out
@@ -552,7 +566,7 @@ class PhaseRepairMixin:
                                   "lines": observation.get("failing_lines", [])})
             return {"status": "NEEDS_HUMAN", "acted": "baseline_match"}
         budget = self.phase_budget(run)
-        if (current and repeated_failure(attempts, self._guarded(run))
+        if (current and (observation.get("cycling") or repeated_failure(attempts, self._guarded(run)))
                 and not self._resumed_past(run, "NO_PROGRESS", current["finished"])):
             self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
             return {"status": "NEEDS_HUMAN", "acted": "no_progress"}

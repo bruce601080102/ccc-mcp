@@ -6,12 +6,12 @@ from ..infra.errors import BridgeError
 from ..infra.security import atomic_write, safe_path
 
 
-def git(root, *args, check=True):
+def git(root, *args, check=True, payload=None):
     # Ignore repository-provided Git hooks for commands initiated by the service.
     result = subprocess.run(
         ["git", "-c", "core.hooksPath=", "-C", str(root), *args],
         capture_output=True,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if payload is None else None, input=payload,
         timeout=30,
         shell=False,
         check=False,
@@ -69,18 +69,43 @@ def _own_link(root, path, target):
 
 
 def tracked_snapshot(root):
-    # Always compare to the original commit, including after a blocked revision.
-    git(root, "rev-parse", "--verify", "HEAD")          # a project with no commit has nothing to compare with
+    """Read committed blobs by object id, with one Git process per batch instead of per path."""
+    entries = git(root, "ls-tree", "-r", "-z", "-l", "HEAD").stdout.split(b"\0")
     result = {}
-    for path, mode in _committed(root).items():
-        if path.startswith((".ccc-mcp/", ".agentbridge/")):
+    batch = []
+    size = 0
+
+    def flush():
+        data = git(root, "cat-file", "--batch", payload=b"".join(oid + b"\n" for _, _, oid in batch)).stdout
+        offset = 0
+        for path, mode, oid in batch:
+            end = data.find(b"\n", offset)
+            header = data[offset:end].split()
+            if end < 0 or len(header) != 3 or header[:2] != [oid, b"blob"] or not header[2].isdigit():
+                raise BridgeError("Git could not read a committed file")
+            offset = end + 1 + int(header[2])
+            if data[offset:offset + 1] != b"\n":
+                raise BridgeError("Git returned an incomplete file")
+            content = data[end + 1:offset]
+            result[path] = _own_link(root, path, content) if mode == _LINK_MODE else content
+            offset += 1
+        batch.clear()
+
+    for entry in filter(None, entries):
+        meta, raw = entry.split(b"\t", 1)
+        mode, _, oid, length = meta.split()
+        mode, path = mode.decode(), raw.decode("utf-8")
+        if mode == _NESTED_REPOSITORY_MODE or path.startswith((".ccc-mcp/", ".agentbridge/")):
             continue
-        if mode == _NESTED_REPOSITORY_MODE:
-            continue            # `git show HEAD:<it>` is a "bad object": its files belong to the repository inside it
         if mode != _LINK_MODE:
             safe_path(Path(root), path)
-        content = git(root, "show", f"HEAD:{path}").stdout
-        result[path] = _own_link(root, path, content) if mode == _LINK_MODE else content
+        if batch and (len(batch) >= 1024 or size + int(length) > 8_000_000):
+            flush()
+            size = 0
+        batch.append((path, mode, oid))
+        size += int(length)
+    if batch:
+        flush()
     return result
 
 

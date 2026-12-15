@@ -94,7 +94,9 @@ class PlainHub:
 
     def request_translation(self, project_id, run_id, spawn=True):
         """Start translating the cards that need it, in a process of its own, unless that is under way or just failed."""
-        state = self.get_goal_run(project_id, run_id).get("translating")
+        view = self.get_goal_run(project_id, run_id)
+        self.check_token_limit(project_id, view["goal_id"])
+        state = view.get("translating")
         if not state:
             return {"status": "none"}
         if state["status"] == "none" and spawn:
@@ -203,6 +205,7 @@ class PlainHub:
     def request_plain(self, project_id, run_id, retry=False, spawn=True):
         """Start the rewrite in its own short process unless it is there or already being made."""
         view = self.get_goal_run(project_id, run_id)
+        self.check_token_limit(project_id, view["goal_id"])
         state = view.get("plain")
         if not state:
             return {"status": "none"}

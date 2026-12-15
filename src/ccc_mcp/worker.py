@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 import portalocker
 
 from .adapters.agents import ADAPTERS, FakeAgentAdapter
-from .adapters.git import git, tracked_snapshot, working_snapshot, worktree
+from .adapters.git import git, revision, tracked_snapshot, working_snapshot, worktree
 from .core import delivery
 from .core.evidence import warning_only
 from .core.goal_verify import tree_digest
@@ -311,6 +312,12 @@ def run_execution(bridge, execution_id):
                         conn, project_id, task_id, "CHANGES.diff", execution_id, diff
                     )
                 extras["diff_reference"] = path
+                if phase and bridge._guarded(phase):
+                    names = extras["changed_files"] + extras["untracked_files"]
+                    extras["recovery"] = {
+                        "head": revision(cwd),
+                        "hashes": {p: hashlib.sha256(after[p]).hexdigest() for p in names if p in after},
+                    }
                 extras["new_file_contents"] = {
                     p: redact(after[p].decode("utf-8", "replace"))
                     for p in extras["untracked_files"]

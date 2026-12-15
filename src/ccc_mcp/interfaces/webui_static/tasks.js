@@ -275,11 +275,18 @@ window.cccTasks = function (ctx) {
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
           <label for="work-mode">${T("How should the team work?")}</label>
           <select id="work-mode">
+            <option value="auto">${T("Choose Quick for small edits, otherwise Standard")}</option>
             <option value="standard">${T("Standard · 3 tries per stage")}</option>
             <option value="quick">${T("Quick · prefer one stage, 2 tries, optional Skills by path")}</option>
             <option value="custom">${T("Autonomous · 5 tries, no default time or run limit")}</option>
           </select>
           <p id="work-mode-hint" class="hint">${T("Quick and Standard pause for questions or timeouts. Each stage adds 12 AI runs and 30 minutes to the shared budget, up to 100 runs and 240 minutes.")}</p>
+          <p class="hint">${data.history ? `${T("Recent successful goals · median active minutes")} ${esc(data.history.minutes)} (${esc(data.history.runs)})
+            · ${data.history.tokens ? `${esc(data.history.tokens)} tokens (${esc(data.history.measured)})` : T("Insufficient token history")}`
+            : T("Fewer than three successful local runs. Cost estimates are unavailable.")}</p>
+          <label for="work-limit">${T("Stop new AI steps after this many reported tokens")}</label>
+          <input id="work-limit" type="number" min="1" max="1000000000" step="1" placeholder="${T("Use project default")}">
+          <p class="hint">${T("Planning counts. A running step can exceed the limit. Missing usage cannot be counted.")}</p>
           <details id="work-required" data-morph-skip>
             <summary>${T("Require MCP or Skill for local development")}</summary>
             <p class="hint">${T("In Quick or Standard, each local Codex or Claude developer step must include the selected Skill text and show a successful MCP call. Missing proof pauses the step. Files may already have changed.")}</p>
@@ -446,6 +453,10 @@ window.cccTasks = function (ctx) {
     const startButton = document.getElementById("work-start");
     const open = (goal) => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.id)}`);
     const saveButton = document.getElementById("work-save");
+    document.getElementById("work-mode").value = data.defaults?.mode || "standard";
+    const limitInput = document.getElementById("work-limit");
+    limitInput.value = data.defaults?.token_limit || "";
+    if (data.defaults?.token_limit) limitInput.max = data.defaults.token_limit;
     const requiredBox = document.getElementById("work-required");
     requiredBox.ontoggle = async () => {
       if (!requiredBox.open || requiredBox.dataset.loaded) return;
@@ -473,7 +484,10 @@ window.cccTasks = function (ctx) {
           const selected = requiredBox.querySelector("#work-" + key).value;
           if (selected) required[key] = selected;
         }
-        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, required, mode: document.getElementById("work-mode").value, auto_plan: autoPlan, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
+        const input = document.getElementById("work-limit");
+        if (!input.reportValidity()) return;
+        const token_limit = input.value ? input.valueAsNumber : null;
+        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, required, token_limit, mode: document.getElementById("work-mode").value, auto_plan: autoPlan, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
         if (result.status === "needs_choice") { showChoice(result); return; }
         requestKey = newKey();
         document.getElementById("work-text").value = "";
@@ -482,13 +496,21 @@ window.cccTasks = function (ctx) {
       } catch (err) { toast(err.message, true); }
       finally { startButton.disabled = saveButton.disabled = false; }
     };
+    const describePolicy = (policy) => [
+      {quick: T("Quick mode"), standard: T("Standard mode"), custom: T("Autonomous mode")}[policy.mode],
+      policy.required?.mcp && "MCP " + esc(policy.required.mcp),
+      policy.required?.skill && "Skill " + esc(policy.required.skill),
+      policy.token_limit && esc(policy.token_limit) + " tokens"
+    ].filter(Boolean).join(" · ");
     const showChoice = (result) => {
       choice.innerHTML = `<div class="work-choice">
         <p><strong>${esc(UI.translate(result.reason === "similar_goal" ? "This looks like work you already have. Continue one of these?" : result.question))}</strong></p>
+        ${result.reason === "different_settings" ? `<p>${T("Current settings")} · ${describePolicy(result.current)}<br>
+        ${T("Requested settings")} · ${describePolicy(result.requested)}</p>` : ""}
         ${result.choices.map((c) => c.goal_id
           ? `<button type="button" class="btn small" data-continue="${esc(c.goal_id)}" data-no-i18n>${esc(c.title)}</button>`
           : `<span class="pill neutral" data-no-i18n>${esc(c)}</span>`).join(" ")}
-        ${result.reason === "similar_goal" ? `<button type="button" class="btn small primary" data-new-anyway>${T("No, this is separate work")}</button>` : ""}
+        ${["different_settings", "similar_goal"].includes(result.reason) ? `<button type="button" class="btn small primary" data-new-anyway>${T("No, this is separate work")}</button>` : ""}
       </div>`;
       UI.localize(choice);
     };
@@ -497,7 +519,7 @@ window.cccTasks = function (ctx) {
     choice.onclick = (event) => {
       const cont = event.target.closest("[data-continue]");
       if (cont) { toast("Describe the change on the next page and ask for a plan revision."); open({ id: cont.dataset.continue }); return; }
-      if (event.target.closest("[data-new-anyway]")) start(true);
+      if (event.target.closest("[data-new-anyway]")) { requestKey = newKey(); start(true); }
     };
     return poll;
   }

@@ -342,3 +342,24 @@ def test_save_without_planning_and_required_tool_validation(client):
                                         "required": {"mcp": "missing"}})
     assert refused.status_code == 400
     assert len(bridge.list_goals("demo")) == 1
+
+
+def test_local_goal_policy_defaults_and_overrides(cli):
+    cli("goal", "defaults", "auto", "--global-default", "--token-limit", "6000")
+    goal = cli("goal", "create", "Fix a typo")
+    assert goal["run_policy"] == {"mode": "quick", "required": {}, "token_limit": 6000}
+    cli("goal", "defaults", "standard", "--token-limit", "3000")
+    assert cli("goal", "create", "Add a page", "--token-limit", "9000")["run_policy"]["token_limit"] == 3000
+    assert cli("goal", "show", goal["id"])["run_policy"]["mode"] == "quick"
+    cli("goal", "defaults", "inherit")
+    assert cli("goal", "create", "Implement a payment system")["run_policy"]["token_limit"] == 6000
+
+
+def test_different_settings_do_not_silently_reuse_a_goal(client):
+    body = {"requirement": REQUIREMENT, "auto_plan": False, "mode": "standard"}
+    first = client.post(CREATE, json=body).json()
+    body["mode"] = "quick"
+    other = client.post(CREATE, json=body).json()
+    assert other["reason"] == "different_settings" and other["current"]["mode"] == "standard"
+    assert client.post(CREATE, json={**body, "confirm_new": True}).json()["id"] != first["id"]
+    assert client.post(CREATE, json={"requirement": "totally unrelated", "token_limit": -1}).status_code == 400

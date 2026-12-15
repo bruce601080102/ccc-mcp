@@ -381,6 +381,7 @@ class GoalSecurityMixin:
     def _dispatch_security(self, run):
         """Start the read-only security reviewer on what the goal changed."""
         goal = self.store.one("SELECT * FROM goals WHERE project_id=? AND id=?", (run["project_id"], run["goal_id"]))
+        self.check_token_limit(run["project_id"], run["goal_id"])
         task_id = self._security_task(run)
         provider = self._security_provider(run)
         model = None

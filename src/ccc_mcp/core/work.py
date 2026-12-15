@@ -22,6 +22,7 @@ import re
 
 from ..adapters.storage import reads
 from ..infra.errors import BridgeError
+from . import run_policy
 from .context import identifier
 from .flows import choose_workflow, goal_blocker
 from .titles import short_title
@@ -338,6 +339,7 @@ class WorkHub:
             if t["id"] not in owner and not GOAL_TASK.fullmatch(t["id"])
         ]
         body = {"project_id": project_id, "groups": groups, "singles": singles,
+                "defaults": run_policy.defaults(self.store, project_id),
                 # skills ChatGPT has the AI on this computer run: working now, or ended in the last two hours
                 "skill_runs": self.skill_runs(project_id)}
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
@@ -379,7 +381,7 @@ class WorkHub:
 
     def start_goal_work(
         self, project_id, requirement, title=None, request_key=None, confirm_new=False, plan=None,
-        auto_plan=False, workflow=None, mode="custom", required=None,
+        auto_plan=False, workflow=None, mode=None, required=None, token_limit=None,
     ):
         """Begin a work group for a request that needs more than one step, once.
 
@@ -397,22 +399,33 @@ class WorkHub:
             return question
         if not isinstance(requirement, str) or not requirement.strip():
             raise BridgeError("requirement is required")
+        policy = run_policy.resolve(self.store, project_id, requirement, mode, token_limit, required)
+
+        def conflict(existing):
+            current = run_policy.frozen(self.store, project_id, existing["id"])
+            if current != policy:
+                return {"status": "needs_choice", "reason": "different_settings",
+                        "question": "This work already exists with different settings. Open it or start separately?",
+                        "current": current, "requested": policy,
+                        "choices": [{"goal_id": existing["id"], "title": existing["title"]}]}
+            return None
+
         title = (title or "").strip() or suggest_title(requirement)
         if request_key:
             known = self.store.one(
-                "SELECT id,requirement FROM goals WHERE project_id=? AND request_key=?",
+                "SELECT id,title,requirement FROM goals WHERE project_id=? AND request_key=?",
                 (project_id, request_key),
             )
             if known and normalized(known["requirement"]) == normalized(requirement):
-                return {**self._started(project_id, known["id"], plan), "created_now": False,
+                return conflict(known) or {**self._started(project_id, known["id"], plan), "created_now": False,
                         "status": "exists"}
         open_goals = [g for g in self.list_goals(project_id) if g["state"] in OPEN_GOAL_STATES]
         rows = {r["id"]: r for r in self.store.all(
             "SELECT id,requirement FROM goals WHERE project_id=?", (project_id,))}
         same = next((g for g in open_goals if normalized(rows[g["id"]]["requirement"]) ==
                      normalized(requirement)), None)
-        if same:
-            return {**self._started(project_id, same["id"], plan), "created_now": False,
+        if same and not (confirm_new and conflict(same)):
+            return conflict(same) or {**self._started(project_id, same["id"], plan), "created_now": False,
                     "status": "exists"}
         if not confirm_new:
             candidates = []
@@ -432,7 +445,7 @@ class WorkHub:
                     "choices": candidates,
                     "to_create_anyway": "call start_goal again with confirm_new=true",
                 }
-        created = self.create_goal(project_id, requirement, title, request_key, mode=mode, required=required)
+        created = self.create_goal(project_id, requirement, title, request_key, **policy)
         team_reason = None
         if workflow == "auto":
             # "Let ccc-mcp pick": only teams that can run phases, judged from the request's own words.
@@ -461,6 +474,7 @@ class WorkHub:
             if not current["plan"]:
                 self.import_goal_plan(project_id, goal_id, plan, 0, "Plan written in the chat")
         view = self.goal_view(project_id, goal_id)
+        view["run_policy"] = run_policy.frozen(self.store, project_id, goal_id)
         view["next"] = self._next_step(view)
         return view
 

@@ -95,3 +95,14 @@ def test_a_folder_that_is_another_git_repository_does_not_stop_a_step(project):
 
     assert "lib/tool.js" in snapshot and not any(path.startswith("java_project") for path in snapshot)
     assert "lib/tool.js" in working_snapshot(project)
+
+
+def test_batch_snapshot_preserves_binary_newlines_and_duplicate_blobs(project):
+    data = b"\x00\xff\r\n\n123 blob 99\n"
+    for path in ("empty", "first binary", "second binary"):
+        (project / path).write_bytes(data if path != "empty" else b"")
+    git(project, "add", ".")
+    git(project, "commit", "-m", "files")
+    snapshot = tracked_snapshot(project)
+    assert snapshot["empty"] == b""
+    assert snapshot["first binary"] == snapshot["second binary"] == data

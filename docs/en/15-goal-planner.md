@@ -6,11 +6,27 @@ You say what you want in ChatGPT. ccc-mcp arranges the AI team, runs the tests o
 
 In Tasks, **Save without AI** records a draft. **Start** requests a plan immediately. Initial planning uses quota outside the execution budget. Quick and Standard allow one automatic correction of an invalid plan.
 
-Standard is the console default with three tries per stage. Quick allows two, prefers one stage and sends optional Skills as descriptions and paths. AI plans in both modes share 12 dispatches and 30 active minutes per stage, capped at 100 dispatches and 240 minutes overall. A recognized question or AI timeout pauses work. An unfinished developer can continue automatically once per stage. Time is checked at dispatch and phase boundaries, so an ongoing operation can overrun. Autonomous retains five tries and the original automatic recovery behavior without default time or dispatch limits. Imported plans keep their declared limits. A new draft for the remaining stages keeps the same limits with fresh counters after approval.
+Standard is the console default with three tries per stage. Quick allows two, prefers one stage and sends optional Skills as descriptions and paths. AI plans in both modes share 12 dispatches and 30 active minutes per stage, capped at 100 dispatches and 240 minutes overall. A recognized question or AI timeout pauses work. An unfinished developer can continue automatically once per stage. Time is checked at dispatch and phase boundaries, so an ongoing operation can overrun. Autonomous retains five tries and the original automatic recovery behavior without default time or dispatch limits. Quick and Standard cap imported plans before review, preserving stricter limits. A new draft for the remaining stages keeps the same limits with fresh counters after approval.
 
 In Quick or Standard you can require one MCP server and one Skill for local developer steps. Each such Codex or Claude step must report a successful call to the selected server and receive the required Skill body. Missing proof stops the step. Review changes before retrying as files may already have changed. Planning, review and manual ChatGPT steps are outside this check.
 
 Expand **MCP and Skills by completed step** in the goal usage section. This list excludes tool arguments and results. Missing events leave use unknown. Providing text cannot prove compliance. Token totals only cover reported figures.
+
+## Defaults and recovery
+
+New goals from ChatGPT, the console and the CLI share a local default of Standard. A project override replaces the global default. Automatic selection chooses Quick for small edits using local rules. Existing goals retain their settings. A single goal can lower a configured token threshold. The threshold counts reported planning, repair, role and security usage. It blocks future dispatches once reached. Missing figures and calls in flight can result in overruns.
+
+```sh
+ccc-mcp goal defaults standard --global-default
+ccc-mcp --project demo goal defaults auto --token-limit 80000
+ccc-mcp --project demo goal create "Fix a typo" --mode quick --token-limit 30000
+ccc-mcp --project demo goal defaults inherit
+ccc-mcp --project demo goal recover-files EXEC-ID NEW-FOLDER
+```
+
+Replace the project and execution IDs. Choose a new folder outside the project. Recovery reconstructs changed text from the base commit, saved patch and available new files. It checks hashes before publishing the directory. It leaves the live workspace untouched. Missing content, sensitive data, links or binary changes can prevent recovery. Check the skipped list. The attempt with the fewest named failures still needs verification.
+
+Notifications require browser permission and an open goal page. History shows medians from up to eight successful local goals, with a minimum of three samples. Codebase Memory symbol hints are checked against project file hashes and never count as a live MCP call. An explicitly empty tool response or a reported edit before the required call fails the evidence check. Unreported actions cannot be ordered.
 
 ## What ChatGPT decides, and what ccc-mcp checks
 

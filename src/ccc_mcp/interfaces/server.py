@@ -65,7 +65,7 @@ def _take_screenshot(bridge, project_id, page, url, path, language, width, heigh
         raise ToolError(str(exc)) from None
 
 
-async def call(fn, *args):
+async def call(fn, *args, **kwargs):
     """Run bridge logic off the event loop; surface actionable BridgeError text to the model.
 
     Without this, BridgeError/PermissionDenied/VersionConflict are plain Exception
@@ -73,7 +73,7 @@ async def call(fn, *args):
     and drops their message instead of reporting it to the caller as a ToolError.
     """
     try:
-        return await asyncio.to_thread(fn, *args)
+        return await asyncio.to_thread(fn, *args, **kwargs)
     except BridgeError as exc:
         raise ToolError(str(exc)) from exc
 
@@ -928,6 +928,10 @@ def create_server(
                 dict[str, Any] | None,
                 Field(description="Optional plan you wrote, same shape as plan_goal's `plan`."),
             ] = None,
+            mode: Annotated[str | None, Field(description="quick, standard or auto. Omit for local defaults.")] = None,
+            token_limit: Annotated[int | None, Field(description="Reported token stop threshold.")] = None,
+            require_mcp: str | None = None,
+            require_skill: str | None = None,
         ) -> dict[str, Any]:
             """Start tracked work for a request that needs several steps, ongoing development or
             repeated review. Do NOT use it for plain questions (just answer) or for one small
@@ -936,9 +940,12 @@ def create_server(
             Goal (check `status`: created / exists / needs_choice). needs_choice carries a
             question and choices: ask the user, never pick for them. Creating a Goal changes no
             project files and needs no approval; running it does."""
+            if mode not in (None, "quick", "standard", "auto"):
+                raise ToolError("Choose quick, standard or auto")
+            required = {k: v for k, v in (("mcp", require_mcp), ("skill", require_skill)) if v}
             return await call(
                 bridge.start_goal_work, project_id, requirement, title, request_key,
-                confirm_new, plan,
+                confirm_new, plan, mode=mode, token_limit=token_limit, required=required,
             )
 
         @server.tool(annotations=mutation)

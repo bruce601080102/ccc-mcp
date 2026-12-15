@@ -1631,7 +1631,7 @@ class ContextHub:
 
     @reads
     def build_handoff(self, project_id, role="PM", task_id=None, token_budget=None, *,
-                      required_skill=None, compact_skills=False):
+                      required_skill=None, compact_skills=False, use_index=False):
         if role not in {"PM", *AGENT_ROLES}:
             raise BridgeError("Unsupported role")
         latest = self.latest(project_id)
@@ -1688,6 +1688,12 @@ class ContextHub:
             ]
         if task_id:
             content["task"] = self.task(project_id, task_id)
+            if use_index:
+                from ..adapters.code_index import hints
+
+                matches = hints(root, content["task"]["requirement"])
+                if matches:
+                    content["code_locations"] = matches
             content["pending_user_messages"] = self.store.all(
                 "SELECT seq,content,context_version,execution_id,created FROM task_interventions "
                 "WHERE project_id=? AND task_id=? AND action='user_message' "
@@ -1743,6 +1749,8 @@ class ContextHub:
                     skill["content_omitted"] = True
                     budget_omitted.append(f"Quick mode: {skill['id']} available by path")
         if token_budget and len(canonical(content)) // 3 > token_budget:
+            if content.pop("code_locations", None):
+                budget_omitted.append("Optional index locations omitted")
             budget_omitted += _trim_skills_to_budget(content, token_budget, required_skill)
             if len(canonical(content)) // 3 > token_budget:
                 budget_omitted += _trim_to_budget(content, token_budget)

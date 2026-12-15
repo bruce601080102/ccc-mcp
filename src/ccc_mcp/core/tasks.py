@@ -1826,12 +1826,15 @@ class TaskHub:
                     )
                 ):
                     raise BridgeError("Project-mode implementation is exclusive within a project")
+            mcp_servers = self.effective_mcp_servers(project_id)
             guidance = {}
             if phase:
                 mode = self._run_mode(project_id, phase["goal_id"])
                 if mode in ("quick", "standard"):
                     required = self._required_tools(project_id, phase["goal_id"])
-                    guidance = {"required_skill": required.get("skill"), "compact_skills": mode == "quick"}
+                    guidance = {"required_skill": required.get("skill"), "compact_skills": mode == "quick",
+                                "use_index": any(name in ("codebase-memory", "codebase-memory-mcp")
+                                                 for name in mcp_servers)}
             package = self.build_handoff(
                 project_id, role, task_id, project_settings.get("context_token_budget"), **guidance
             )
@@ -1849,7 +1852,6 @@ class TaskHub:
             package["agent_settings"] = settings
             package["workspace_mode"] = workspace_mode
             package["report_schema"] = report_schema
-            mcp_servers = self.effective_mcp_servers(project_id)
             if mcp_servers:
                 # Operator-installed local MCP servers (CLI or console; global + this project's);
                 # adapters that support them expose exactly these, nothing else.

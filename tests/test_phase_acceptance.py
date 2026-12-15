@@ -578,3 +578,25 @@ def test_phase_two_stays_unstarted_whatever_wakes_the_runner_and_all_evidence_is
         "SELECT path FROM artifacts WHERE path LIKE '%GOAL-0001-P1%'")}
     assert {"TEST-RESULT.md", "CHANGES.diff", "REVIEW.md"} <= artifacts
     assert len(bridge.store.all("SELECT id FROM host_test_runs WHERE status='FINISHED'")) == 2
+
+
+def test_recover_a_guarded_text_change_without_touching_the_project(slug, tmp_path, monkeypatch):
+    from ccc_mcp.core.recovery import recover
+
+    bridge, root = slug
+    install_fake_cli(tmp_path, monkeypatch, initial=[{"file": "app.py", "content": FIXED},
+                                                    {"file": "added.txt", "content": "new file"}])
+    create = bridge.create_goal
+    monkeypatch.setattr(bridge, "create_goal", lambda *a, **kw: create(*a, **kw, mode="standard"))
+    goal = make_ready_goal(bridge, PYTEST)
+    done = drive(bridge, bridge.start_phase_run("demo", goal["id"], "P1")["id"])
+    assert done["status"] == "PASSED", done
+    execution = bridge.store.one("SELECT id FROM agent_executions WHERE role IN ('RD','SD/RD')")["id"]
+    outside = tmp_path / "recovered"
+    before = (root / "app.py").read_bytes()
+    recover(bridge, "demo", execution, outside)
+    assert (outside / "added.txt").read_text() == "new file"
+    assert (outside / "app.py").read_text() == FIXED
+    assert (root / "app.py").read_bytes() == before
+    with pytest.raises(BridgeError, match="new directory"):
+        recover(bridge, "demo", execution, outside)

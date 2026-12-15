@@ -371,6 +371,7 @@ class _Session:
                     async with ClientSession(reader, writer) as session:
                         await session.initialize()
                         self.ready.set_result(True)
+                        catalog, expires = None, 0.0
                         while True:
                             try:
                                 item = await asyncio.wait_for(self.queue.get(), IDLE_SECONDS)
@@ -383,7 +384,11 @@ class _Session:
                                 if kind == "call":
                                     outcome = await session.call_tool(*payload)
                                 else:
-                                    outcome = (await session.list_tools()).tools
+                                    clock = asyncio.get_running_loop()
+                                    if catalog is None or clock.time() >= expires:
+                                        catalog = (await session.list_tools()).tools
+                                        expires = clock.time() + 15
+                                    outcome = catalog
                                 future.set_result(outcome)
                             except Exception as exc:  # reported to the waiting caller
                                 future.set_exception(exc)

@@ -1550,11 +1550,41 @@ def goal_create(
     file: Annotated[Path | None, typer.Option("--file", help="Read the requirement from a file")] = None,
     title: Annotated[str | None, typer.Option("--title")] = None,
     request_key: Annotated[str | None, typer.Option("--request-key")] = None,
+    mode: str | None = None, token_limit: int | None = None,
+    require_mcp: str | None = None, require_skill: str | None = None,
 ):
     text = file.read_text(encoding="utf-8") if file else requirement
     if not text:
         raise BridgeError("Give the requirement as text or with --file")
-    output(bridge(ctx).create_goal(project_id(ctx), text, title, request_key))
+    from ..core.run_policy import resolve
+
+    service = bridge(ctx)
+    project = project_id(ctx)
+    required = {k: v for k, v in (("mcp", require_mcp), ("skill", require_skill)) if v}
+    policy = resolve(service.store, project, text, mode, token_limit, required)
+    output(service.create_goal(project, text, title, request_key, **policy))
+
+
+@goal_app.command("recover-files")
+def recover_files(ctx: typer.Context, execution: str, destination: Path):
+    """Recover a developer step's changed text files to a new folder outside the project."""
+    from ..core.recovery import recover
+
+    output(recover(bridge(ctx), project_id(ctx), execution, destination))
+
+
+@goal_app.command("defaults")
+def goal_defaults(ctx: typer.Context, mode: str = typer.Argument(help="standard, quick, auto, custom or inherit"),
+                  token_limit: int | None = None, global_default: bool = False):
+    """Set the project default for new goals, or use --global-default for all projects."""
+    from ..core.run_policy import defaults, save_defaults
+
+    service = bridge(ctx)
+    project = None if global_default else project_id(ctx)
+    if project:
+        service.project(project)
+    save_defaults(service.store, project, mode, token_limit)
+    output(defaults(service.store, project or ""))
 
 
 @goal_app.command("show", help=t("顯示 Goal、目前計畫與歷史。", "Show a goal, its plan and history."))

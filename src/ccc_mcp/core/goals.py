@@ -51,6 +51,7 @@ from ..infra.errors import (
 )
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
+from . import run_policy
 from .configuration import EFFORTS
 from .context import identifier
 from .flows import goal_blocker, is_document_flow, validated_steps
@@ -601,6 +602,7 @@ class GoalHub:
         return {
             **summary,
             "requirement": goal["requirement"], "creator": goal["creator"],
+            "run_policy": run_policy.from_event(restarts.get("goal_created", {})),
             "required_tools": restarts.get("goal_created", {}).get("required", {}),
             "restarted_from": restarts.get("goal_restarted_from"),
             "restart_draft_id": restarts.get("goal_restart_prepared", {}).get("goal_id"),
@@ -637,26 +639,20 @@ class GoalHub:
         return f"GOAL-{number:04d}"
 
     def _required_tools(self, project_id, goal_id):
-        row = self.store.one(
-            "SELECT json_extract(detail,'$.required') AS required FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind='goal_created' ORDER BY seq LIMIT 1", (project_id, goal_id))
-        return json.loads(row["required"]) if row and row["required"] else {}
+        return run_policy.frozen(self.store, project_id, goal_id)["required"]
 
     def _run_mode(self, project_id, goal_id):
-        row = self.store.one(
-            "SELECT json_extract(detail,'$.mode') AS mode FROM goal_events WHERE project_id=? AND goal_id=? "
-            "AND kind='goal_created' ORDER BY seq LIMIT 1", (project_id, goal_id))
-        return (row and row["mode"]) or "custom"
+        return run_policy.frozen(self.store, project_id, goal_id)["mode"]
 
     def _guarded(self, run):
         return self._run_mode(run["project_id"], run["goal_id"]) in ("quick", "standard")
 
-    def create_goal(self, project_id, requirement, title=None, request_key=None, *, mode="custom", required=None):
+    def create_goal(self, project_id, requirement, title=None, request_key=None, *, mode="custom", required=None,
+                    token_limit=None):
         """Create a goal, once. Sending the same `request_key` and requirement again returns the
         goal that already exists instead of creating a second one."""
         self.project(project_id)
-        if required is not None and not isinstance(required, dict):
-            raise BridgeError("Choose installed tools in Quick or Standard mode.")
+        policy = run_policy.settings(mode, token_limit, required)
         if required:
             from ..adapters.skills import list_skills
 
@@ -687,6 +683,8 @@ class GoalHub:
                 if existing["requirement"] != requirement:
                     raise BridgeError("request_key was already used for a different requirement")
                 goal_id, created = existing["id"], False
+                if run_policy.frozen(self.store, project_id, goal_id, conn) != policy:
+                    raise BridgeError("This request already has different settings. Review the existing goal.")
             else:
                 goal_id = self._next_goal_id(conn, project_id)
                 stamp = now()
@@ -696,7 +694,7 @@ class GoalHub:
                     (project_id, goal_id, title, requirement, request_key, creator, stamp, stamp),
                 )
                 self._event(conn, project_id, goal_id, "goal_created", creator,
-                            {"title": title, "requirement": requirement, "mode": mode, "required": required or {}})
+                            {"title": title, "requirement": requirement, **policy})
         return {**self.get_goal(project_id, goal_id), "created_now": created}
 
     def rename_goal(self, project_id, goal_id, title):
@@ -990,6 +988,10 @@ class GoalHub:
         with self.lock(project_id):
             plan = self._with_project_workflow(project_id, plan)
             model = self._checked_plan(project_id, plan)
+            mode = self._run_mode(project_id, goal_id)
+            if mode in ("standard", "quick"):
+                for key, cap in run_policy.caps(mode, len(model.phases)).items():
+                    setattr(model.budget, key, min(getattr(model.budget, key) or cap, cap))
             with self.store.transaction() as conn:
                 version, digest = self._commit_plan_version(
                     conn, project_id, goal_id, model, source="manual",
@@ -1218,6 +1220,8 @@ class GoalHub:
                 "SELECT budget FROM goal_runs WHERE project_id=? AND goal_id=? AND status IN "
                 "('WAITING_USER','PAUSED')", (project_id, goal["id"]),
             ).fetchone()
+            if not owner:
+                self.check_token_limit(project_id, goal["id"], conn)
             if owner:
                 # A revised plan asked for while a goal run exists is one more provider run on the
                 # goal's budget, taken here in the same transaction that records the request.
@@ -1558,11 +1562,7 @@ class GoalHub:
             proposed, kept = self._keep_passed_phases(project_id, run["goal_id"], proposed)
             mode = self._run_mode(project_id, run["goal_id"])
             if mode in ("quick", "standard"):
-                size = len(proposed["phases"])
-                caps = {"max_agent_dispatches": min(100, 12 * size),
-                        "max_wall_clock_minutes": min(240, 30 * size),
-                        "max_attempts_per_phase": 2 if mode == "quick" else 3}
-                proposed["budget"] = caps
+                proposed["budget"] = run_policy.caps(mode, len(proposed["phases"]))
             if kept:
                 note = f" (ccc-mcp kept the stages that already passed exactly as approved: {', '.join(kept)}.)"
                 message = message[:LONG_TEXT - len(note)] + note
