@@ -186,6 +186,8 @@ def asks_the_person(next_action):
     """Whether a role's next step is a question for the person. Roles are told to number their questions."""
     text = str(next_action or "")
     numbered = r"\s*(?:1\s*[.、)）:：]|\(1\)|（1）|Q1\b)"
+    if re.search(r"請(?:您|你)?(?:先)?(?:回覆|回答|決定|選擇|確認是否)", text) and re.search(r"[?？]|[:：]\s*1[.、)]", text):
+        return True
     return bool(re.match(numbered, text) or (
         re.search(r"(?m)^" + numbered, text) and re.search(r"[?？]|請.*回覆|please answer", text, re.I)))
 
@@ -300,7 +302,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "first. What can only be run or checked on another operating system or environment is never a reason "
             "for needs_revision, a blocking finding or leaving code unwritten, even when the requirement targets "
             "that system. Write what can be written, say in risks that it is unverified there, and never claim it "
-            "works there."
+            "works there. Do not retry the same unavailable platform command. Use relevant portable checks once, "
+            "state the remaining native check as [env], and separate it from any concrete defect."
 )
         if gate_step and self.store.one(
                 "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_step_taken_as_is' "
@@ -473,7 +476,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         * `seconds`: time a phase run was STARTING/RUNNING plus time the goal run was verifying.
           Waiting for a person, a pause and a stopped run do not count. A machine that sleeps while
           a run is active does count: it is wall-clock time.
-        Token and money use are unknown: the provider CLIs do not report them."""
+        Provider-reported token counts are separately aggregated in goal_run_usage."""
         def one(query, args):
             row = (conn.execute(query, args).fetchone() if conn is not None
                    else self.store.one(query, args))
@@ -518,7 +521,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                            "plans": usage["plans"]},
             "minutes": {"used": round(minutes, 1), "max": minutes_max, "unlimited": minutes_max == 0,
                         "left": UNLIMITED if minutes_max == 0 else round(max(0.0, minutes_max - minutes), 1)},
-            "tokens": {"available": False, "reason": "The provider CLIs do not report token or cost use"},
+            "tokens": {"available": False, "reason": "See goal_run_usage for reported counts. Some steps have no usage data."},
             "enforced": True,
         }
 
@@ -1417,6 +1420,23 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "SELECT 1 FROM goal_events WHERE project_id=? AND kind='phase_step_taken_as_is' AND detail LIKE ?",
             (execution["project_id"], f'%"{execution["id"]}"%')))
 
+    def _saved_handoff(self, project_id, task_id):
+        """Return the last saved step and its successor, never a guessed retry index."""
+        row = self.store.one(
+            "SELECT id,role,status,finished,json_extract(options,'$.flow_step') AS idx,"
+            "json_extract(result,'$.report.needs_revision') AS revision,"
+            "json_extract(result,'$.report.simulated') AS simulated FROM agent_executions "
+            "WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1", (project_id, task_id))
+        if not row or row["status"] != "SUCCEEDED" or row["revision"] or row["role"] == "SA":
+            return None
+        steps = (self._task_flow(project_id, task_id) or {}).get("steps", [])
+        index = row["idx"]
+        if not isinstance(index, int) or not 0 <= index < len(steps) or steps[index]["role"] != row["role"]:
+            return None
+        return {"execution_id": row["id"], "role": row["role"], "finished": row["finished"],
+                "simulated": bool(row["simulated"]),
+                "next_role": steps[index + 1]["role"] if index + 1 < len(steps) else None}
+
     def _answer_flagged_step(self, project_id, run, note, spawn, by_person=True):
         """A role finished but flagged something it could not settle. Pressing resume changes nothing
         by itself, so resuming answers it: that role redoes its step with the person's words (or, with
@@ -1429,6 +1449,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         index = json.loads(latest["options"]).get("flow_step") if latest else None
         if index is None:
             return None
+        if not note and self.task(project_id, task_id)["state"] == "AWAITING_PM_REVIEW":
+            if self._saved_handoff(project_id, task_id):
+                if not self._set_status(
+                    run_id, "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed", actor=self._goal_actor(),
+                    detail={"was": "TASK_NEEDS_DECISION", "continued_with": latest["role"]}, resume_to="HANDOVER",
+                ):
+                    raise BridgeError("This phase was already resumed")
+                if spawn:
+                    self.wake_phase_run(run_id)
+                return self.get_phase_run(project_id, run_id)
         self._grant_attempts(run, "TASK_NEEDS_DECISION", by_person)
         message = note or ASSUMPTIONS_MESSAGE
         if not note and latest["role"] in {"SD", "SW"}:
@@ -1694,7 +1724,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
     def _resume_for_the_person(self, run):
         """A stage stopped for a reason that only asks "try again?": answer yes ourselves, twice per stage at most.
         Returns True when it was resumed. Anything refused (no tries left, a note required) stays a stop."""
-        if ask_before_deciding() or run["goal_run_id"] is None:
+        if ask_before_deciding() or self._guarded(run) or run["goal_run_id"] is None:
             return False
         reason = self._phase_stop_reason(run)
         if reason not in AUTO_RESUME:
@@ -1761,7 +1791,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
             "AND status IN ('QUEUED','RUNNING')", (project_id, task_id)):
             return {"status": run["status"], "acted": None, "waiting_for": "agent"}
-        if control.get("host_test_running") and not recovering:
+        if control.get("host_test_running") and not recovering and self._host_test_in_progress(project_id, task_id):
             return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
         refused = self._unheeded_refusal(run)
         if refused and task["state"] != "COMPLETED":
@@ -1774,7 +1804,17 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             return {"status": "EXHAUSTED", "acted": code.lower()}
         handover = run["resume_to"] == "HANDOVER"
         progressed = False
-        if recovering or handover or run["adapter"] == "fake":
+        # A worker can disappear after saving a report but before dispatching the
+        # next role. Wait for its lock and never race the original handoff.
+        saved = (self._saved_handoff(project_id, task_id)
+                 if task["state"] == "AWAITING_PM_REVIEW" and run["adapter"] == "real" else None)
+        if saved and self._worker_still_settling(saved["execution_id"]):
+            return {"status": run["status"], "acted": None, "waiting_for": "handoff"}
+        if saved and self.store.one(
+            "SELECT 1 FROM flow_escalations WHERE project_id=? AND task_id=? AND status='OPEN'",
+            (project_id, task_id)):
+            saved = None
+        if recovering or handover or saved or run["adapter"] == "fake":
             progressed = self._advance_stalled(run)
             if handover:
                 self.store.execute(
@@ -1820,6 +1860,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         lost = self._lost_restart(run, task)
         if lost:
             return self._redo_lost_restart(run, lost)
+        if self._finished_step_left_open(project_id, task) and self._only_foreign_check(run):
+            self._take_flagged_step(run, "", by_system=True)
+            self.store.execute("UPDATE goal_phase_runs SET resume_to='HANDOVER' WHERE id=? AND status='RUNNING'",
+                               (run_id,))
+            return {"status": "RUNNING", "acted": "foreign_check_pending"}
+        if (run["phase_id"].startswith("SEC-") and self._finished_step_left_open(project_id, task)
+                and self.security_progress_cards(run)):
+            # Do not turn a risk acceptance question into another paid developer call.
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
+            return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         if self._finished_step_left_open(project_id, task) and self._delivery_stalled(run):
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"],
                                                                   "failure": "delivery_stalled"})
@@ -1834,9 +1884,10 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             if decided:
                 return {"status": "RUNNING", "acted": decided}
         if self._finished_step_left_open(project_id, task) or (
-                recovering and not progressed and task["state"] in {"AWAITING_PM_REVIEW", "NEEDS_REVISION"}
+                (recovering or saved) and not progressed and task["state"] in {"AWAITING_PM_REVIEW", "NEEDS_REVISION"}
                 and not self._pending_dispatch_row(project_id, task_id)):
-            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
+            self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {
+                "task_state": task["state"], **({"handoff": saved} if saved else {})})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
         return {"status": run["status"], "acted": None, "waiting_for": "engine"}
 
@@ -1953,20 +2004,19 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         if index is None or not report.get("needs_revision") or asks_the_person(report.get("next_action")):
             return False
         earlier = self._auto_continues(run)
-        if len(earlier) >= AUTO_CONTINUE_MAX:
+        limit = 1 if self._guarded(run) else AUTO_CONTINUE_MAX
+        if len(earlier) >= limit:
             return False
+        local = (decode(latest, "result").get("result") or {}).get("delivery")
         try:
-            digest = tree_digest(self.execution_workspace(latest))["digest"]
+            digest = local["progress"] if local else tree_digest(self.execution_workspace(latest))["digest"]
         except (BridgeError, PermissionDenied, OSError):
             digest = None
-        local = (decode(latest, "result").get("result") or {}).get("delivery")
-        if local:
-            digest = local["progress"]
-        if digest and earlier and earlier[-1].get("digest") == digest:
+        if digest and any(item.get("digest") == digest for item in earlier):
             return False
         number = len(earlier) + 1
         message = (
-            f"{CONTINUE_PREFIX} {number} of {AUTO_CONTINUE_MAX}): your last turn ended with the work unfinished "
+            f"{CONTINUE_PREFIX} {number} of {limit}): your last turn ended with the work unfinished "
             "and asked the person nothing. Do not start over: keep what is already in the files and write "
             "everything that is still missing in this turn. What you said remains: "
             + str(report.get("next_action") or "")[:1500])
@@ -1992,7 +2042,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         instruction to choose for itself (and to fix the problems reviewers have listed, in the same turn), twice at
         most. If a developer still ends unfinished, its work goes on to the host test and the review, which decide.
         Returns what was done, or None when the person has to be asked (a ChatGPT step, or nothing could be sent)."""
-        if ask_before_deciding():
+        if ask_before_deciding() or self._guarded(run):
             return None
         project_id, task_id = run["project_id"], run["task_id"]
         latest = self.store.one(
@@ -2035,6 +2085,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         except (BridgeError, PermissionDenied):
             return None
         return "decided_by_itself"
+
+    def _only_foreign_check(self, run):
+        from .platform_checks import foreign_check
+
+        latest, kind = self._step_to_take(run["project_id"], run["task_id"])
+        if kind != "developer":
+            return False
+        report = (json.loads(latest["result"] or "{}").get("report") or {})
+        checks = [report.get("next_action"), *(report.get("risks") or [])]
+        return all(foreign_check(text) for text in checks) and not report.get("findings")
 
     def _finished_step_left_open(self, project_id, task):
         """Whether the Task's last step finished, flagged that something has to be decided, and nothing is
@@ -2101,8 +2161,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                     # if the process that dispatched the handoff never got to clear it.
                     self._clear_pending_dispatch(project_id, task_id, pending["source_execution_id"])
                 else:
-                    self.resume_pending_dispatch(project_id, task_id)
-                    return True
+                    return bool(self.resume_pending_dispatch(project_id, task_id).get("resumed"))
             if latest and latest["status"] == "SUCCEEDED" and latest["role"] != "SA":
                 outcome = self.auto_advance_low_risk(latest["id"], allow_fake=run["adapter"] == "fake")
                 return bool(outcome.get("advanced"))

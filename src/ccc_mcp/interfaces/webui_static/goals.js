@@ -190,7 +190,8 @@ window.cccGoals = function (ctx) {
       <label class="goal-tool-field"><span>${T("Time per CLI step (from the next launch)")}</span>
       <select id="goal-minutes"${disabled}>${[30, 60, 120].map(m =>
         `<option value="${m}"${m === (settings.step_minutes || 30) ? " selected" : ""}>${m} ${T("min")}</option>`).join("")}</select></label>
-      <p class="muted">${T("30 min allows one extra 60 min run. Longer limits stop on timeout. Existing work keeps its limit.")}</p>
+      <p class="muted">${T("30 min allows one extra 60 min run. Longer limits stop on timeout. Existing work keeps its limit.")}
+      ${T("When resuming in the same workspace, reported fixes stay done and the interrupted item comes first.")}</p>
       <label class="checkbox-row"><input type="checkbox" id="goal-local-tools"${settings.local_tools ? " checked" : ""}${disabled}>
       ${T("Let the AI prepare dependencies, build files and run checks for this goal")}</label>
       <p class="muted">${T("Only enable on trusted projects. Developers can use the network and run commands. Claude commands can access files outside the project with your account permissions.")}</p>
@@ -368,6 +369,29 @@ window.cccGoals = function (ctx) {
   const spending = new Map();     // goal run id -> { at, data }
   const SPENDING_EVERY = 30000;
 
+  function evidenceHtml(data) {
+    const rows = data.evidence || [];
+    if (!rows.length) return "";
+    const a = data.automatic || {};
+    const states = { ok: T("Call succeeded"), failed: T("Call failed"), unknown: T("Outcome unknown") };
+    const list = (label, names) => names?.length ? `<div>${T(label)} · <span data-no-i18n>${esc(names.join(", "))}</span></div>` : "";
+    const steps = rows.map((step) => {
+      const info = step.resources;
+      const calls = (info?.calls || []).map((c) => `<div data-no-i18n>${esc(c.server)}.${esc(c.tool)} × ${esc(c.count)} · ${states[c.state]}</div>`).join("");
+      return `<li data-key="proof-${esc(step.id)}"><strong data-no-i18n>${esc(step.phase)} · ${esc(step.role)} · ${esc(step.agent)}</strong>
+        ${info?.required ? list("Required for this step", Object.values(info.required)) : ""}
+        ${info ? list("MCP in request", info.servers) + list("MCP unavailable", info.excluded)
+          + list("Skill text in request", info.included) + list("Skill text missing", info.omitted) : ""}
+        ${calls || `<div class="muted">${T("No confirmed MCP calls")}</div>`}</li>`;
+    }).join("");
+    return `${data.cli_starts ? `<p>${T("Recorded local AI launches")} · ${esc(data.cli_starts)}</p>` : ""}
+      <p>${T("Automatic continuations")} ${esc(a.phase_step_continued || 0)} · ${T("Timeout extensions")} ${esc(a.phase_step_given_more_time || 0)} ·
+      ${T("Automatic decisions")} ${esc(a.phase_step_decided || 0)} · ${T("Automatic resumes")} ${esc(a.phase_auto_resumed || 0)}</p>
+      <details data-key="goal-proof"><summary>${T("MCP and Skills by completed step")} (${rows.length})</summary>
+      <p class="muted">${T("Calls come from CLI events. Missing events leave usage unknown. Including Skill text does not prove the AI followed it.")}</p>
+      <ol>${steps}</ol></details>`;
+  }
+
   function spendingHtml(data) {
     if (!data) return "";
     const { short, fill, quotaHtml } = window.cccUsage(esc, UI);
@@ -378,7 +402,8 @@ window.cccGoals = function (ctx) {
     const total = spent?.steps ? `<p data-no-i18n>${esc(fill("This goal so far: {input} read ({cached} from cache), {output} written, in {steps} AI steps.", {
       input: short(spent.input), cached: short(spent.cached), output: short(spent.output), steps: spent.steps }))}${spent.without ? ` <span class="muted">${esc(fill("{n} steps reported no figure (ChatGPT steps never do).", { n: spent.without }))}</span>` : ""}</p>`
       : spent?.without ? `<p class="muted" data-no-i18n>${esc(fill("The {n} AI steps so far reported no token figures (ChatGPT steps never do).", { n: spent.without }))}</p>` : "";
-    return limits || total ? `<h3>${T("Usage and limits")}</h3>${total}${limits}` : "";
+    const proof = evidenceHtml(data);
+    return limits || total || proof ? `<h3>${T("Usage and limits")}</h3>${total}${proof}${limits}` : "";
   }
 
   async function showSpending(sheet, goal, project) {
@@ -389,7 +414,9 @@ window.cccGoals = function (ctx) {
     spending.set(run.id, kept);
     const paint = () => { if (box() && kept.data) window.cccMorph.morph(box(), spendingHtml(kept.data)); };
     paint();
-    if (Date.now() - kept.at < SPENDING_EVERY) return;
+    const revision = run.status + "/" + run.budget?.dispatches?.used;
+    if (kept.revision === revision && Date.now() - kept.at < SPENDING_EVERY) return;
+    kept.revision = revision;
     kept.at = Date.now();
     try { kept.data = await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/usage`); } catch (_) { return; }
     paint();
@@ -466,11 +493,29 @@ window.cccGoals = function (ctx) {
     : item.kind === "heads_up" ? "Worth a look before you accept: it does not hold the stage"
     : item.environment ? "Does not hold the stage: this computer's problem"
     : item.rated ? "Holds the stage until it is fixed" : "Not sorted yet";
-  const issueHead = (item) => `<p class="goal-issue-head">${lampOf(item)}
+  const progressWords = {
+    active: "Working on this now", done: "AI reports fixed · awaiting review",
+    pending: "In this batch · waiting for an update", waiting: "Blocked", unconfirmed: "No individual result"
+  };
+  function batchProgress(items) {
+    const batch = items.filter(i => i.progress);
+    if (!batch.length) return "";
+    const done = batch.filter(i => i.progress === "done").length;
+    const active = batch.filter(i => i.progress === "active");
+    const label = UI.translate("AI reports {n} of {total} fixed").replace("{n}", done).replace("{total}", batch.length);
+    return `<section class="issue-batch" role="status"><strong>${esc(label)}</strong>
+      <progress max="${batch.length}" value="${done}" aria-label="${esc(label)}"></progress>
+      ${active.map(i => `<p><b>${T(progressWords.active)}</b> <span data-no-i18n>${esc(i.translation || i.text || i.title)}</span></p>`).join("")}
+      ${!active.length && batch.some(i => i.progress === "pending") ? T("Waiting for the AI to identify the current item.") : ""}
+      <small class="muted">${T("Green means the AI reported a fix. Review confirms resolution.")}</small></section>`;
+  }
+  const issueHead = (item) => item.progress
+    ? `<p class="goal-issue-head"><strong>${item.progress === "done" ? "✓" : "●"} ${T(progressWords[item.progress])}</strong></p>`
+    : `<p class="goal-issue-head">${lampOf(item)}
     <span class="goal-issue-kind">${T(issueKind(item))}</span>
     ${item.kind === "heads_up" ? "" : `<span class="${item.state === "send_failed" ? "goal-send-failed" : "muted"}">${T(item.role === "test_change" && item.state === "passed"
       ? "The stage went on; nobody has checked this yet" : ISSUE_STATE[item.state])}</span>`}</p>`;
-  const issueClass = (item) => `goal-issue ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}${item.rated ? ` lamp-${Math.min(4, Math.max(1, Number(item.urgency) || 1))}` : ""}`;
+  const issueClass = (item) => `goal-issue ${item.progress ? "progress-" + item.progress : ""} ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}${item.rated ? ` lamp-${Math.min(4, Math.max(1, Number(item.urgency) || 1))}` : ""}`;
   // A card written in another language than the project's now comes with its translation; the original is kept under it.
   const issueBody = (goal, item) => `<details><summary><span class="goal-issue-text" data-no-i18n>${esc(item.translation || item.text)}</span></summary>
     ${item.translation ? `<p class="goal-issue-original muted"><strong>${T("The AI's own words")}</strong> <span data-no-i18n>${esc(item.text)}</span></p>` : ""}
@@ -577,8 +622,9 @@ window.cccGoals = function (ctx) {
   function inflightHtml(goal, items) {
     if (!items.length) return "";
     return `<section class="goal-inflight" data-key="goal-inflight"><h4><span class="status-dot pending" aria-hidden="true"></span> ${esc(UI.translate("Being worked on now ({n})").replace("{n}", items.length))}</h4>
+      ${batchProgress(items)}
       <ul class="goal-issue-list">${items.map((item) => `<li class="${issueClass(item)} is-inflight" data-key="inflight-${esc(item.id)}">
-        <p class="goal-inflight-mark">${item.state === "planned" ? "✓" : `<span class="goal-spinner" aria-hidden="true"></span>`} ${T(ISSUE_STATE[item.state])}</p>
+        ${item.progress ? "" : `<p class="goal-inflight-mark">${item.state === "planned" ? "✓" : `<span class="goal-spinner" aria-hidden="true"></span>`} ${T(ISSUE_STATE[item.state])}</p>`}
         ${issueHead(item)}${issueBody(goal, item)}</li>`).join("")}</ul></section>`;
   }
   // Worked on once and waiting for the check: it may be sent again, or deleted when it is the person's own.
@@ -724,10 +770,11 @@ window.cccGoals = function (ctx) {
       seen[step.name] = (seen[step.name] || 0) + 1;
       return { ...step, label: UI.translate(step.name) + (total[step.name] > 1 ? ` (${seen[step.name]}/${total[step.name]})` : "") };
     });
-    const at = Math.max(0, named.findIndex((step) => step.state === "now"));
+    const at = named.findIndex((step) => step.state === "now");
+    if (at < 0) return `<p class="muted">${T("Waiting for the final checks.")}</p>`;
     const now = named[at];
-    const again = now.rounds > 0 ? ` · ${UI.translate("Run {n}").replace("{n}", now.rounds + 1)}` : "";
-    const say = UI.translate("Step {i} of {n}: {name}").replace("{i}", at + 1).replace("{n}", named.length).replace("{name}", now.label);
+    const again = run.current?.working && now.rounds > 0 ? ` · ${UI.translate("Run {n}").replace("{n}", now.rounds + 1)}` : "";
+    const say = UI.translate(run.current?.handoff ? "Next step {i} of {n}: {name}" : "Step {i} of {n}: {name}").replace("{i}", at + 1).replace("{n}", named.length).replace("{name}", now.label);
     return `<div class="goal-steps" data-key="goal-steps">
       <p class="goal-steps-text"><strong data-no-i18n>${esc(say)}</strong><span class="muted" data-no-i18n>${esc(again)}</span></p>
       <ol class="goal-steps-bar" aria-label="${T("Steps of this stage")}">${named.map((step) =>
@@ -874,11 +921,11 @@ window.cccGoals = function (ctx) {
       if (run.stalled) {
         // It is not working, whatever its status says: no process is on it. Say that, and offer the way on.
         tone = "stuck"; title = "Nothing is running right now"; since = null;
-        text = "The work should be going, but no process is on it. Pick it up again: it checks what is unfinished and carries on. Nothing is lost.";
-        lead = "";
+        lead = `<p role="status">${goalRunUi.headline(run, runs || [])}</p><p class="muted">${T("Checking status uses no tokens. Continuing may start the next AI step.")}</p>`;
       }
       buttons = run.stalled
-        ? [button("Pick this up again", via('[data-grun-act="recover"]'), true)]
+        ? [button("Check status only", via('[data-grun-act="check-status"]'), true),
+           button("Continue from saved progress", via('[data-grun-act="recover"]'), false)]
         : has("pause") ? [button("Pause", via('[data-grun-act="pause"]'), false)] : [];
     } else if (run.status === "WAITING_USER") {
       tone = "attention";
@@ -966,6 +1013,11 @@ window.cccGoals = function (ctx) {
           ${d.next?.length ? `<p class="muted">${T("Next stage")}: <span class="mono">${esc(d.next.join(", "))}</span></p>` : ""}`;
         buttons = [button("Looks good, continue", via('[data-grun-act="resume"]'), true),
           button("Stop here", via('[data-grun-act="cancel"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.handoff) {
+        title = "The report is saved. Handoff stopped.";
+        text = "Continue with the saved report. This does not ask the previous role to redo its work.";
+        if (run.detail.next_action) extra = `<p data-no-i18n>${esc(run.detail.next_action)}</p>`;
+        buttons = has("resume") ? [button("Continue from saved progress", via('[data-grun-act="resume"]'), true)] : [];
       } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "TASK_NEEDS_DECISION" && run.detail.unfinished) {
         // It asked nothing, it just has not finished: say that, not "something it cannot decide".
         const role = roleLabel(goal, run.detail.asked_role);
@@ -1034,6 +1086,21 @@ window.cccGoals = function (ctx) {
           button("Write this step again (uses more AI time)", `${via('[data-grun-act="resume"]')} data-redo`, false),
           button("Stop here", via('[data-grun-act="cancel"]'), false)];
         shown = 1;
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.platform_unavailable) {
+        title = "This check needs another operating system";
+        text = "The check did not pass. Your work is saved. Retry only when the target environment is available.";
+        buttons = [button("Retry verification", via('[data-grun-act="resume"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.tool_blocked) {
+        title = "Required tool check failed";
+        text = run.detail.tool_blocked === "missing" ? "Required developer tools are unavailable. Check the provider and Skill text."
+          : "Required MCP call not confirmed. Check the tool before retrying.";
+        buttons = [button("Retry the developer step", via('[data-grun-act="resume"]'), false)];
+      } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "NO_PROGRESS") {
+        title = "Automatic repairs stopped";
+        if (run.detail.failing_lines?.length) extra = `<pre class="goal-next-said mono" data-no-i18n>${esc(run.detail.failing_lines.join("\n"))}</pre>`;
+        text = "The same problem remains. Your changes are saved. No more AI calls will run automatically.";
+        buttons = [button("Let the team fix it", 'data-next-assume', true),
+          button("Add my own instruction", via('[data-grun-act="resume"]'), false)];
       } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "ATTEMPTS_EXHAUSTED") {
         const d = run.detail;
         title = UI.translate("This stage tried {n} times and has not passed").replace("{n}", d.tries || "?");
@@ -1151,6 +1218,13 @@ window.cccGoals = function (ctx) {
         text = run.reason === "PRE_IMPLEMENTATION_REVIEW"
           ? "A reviewer sent the plan back before any code was written. Nothing was changed in your files."
           : "The run cannot finish with the approved plan as it is.";
+        if (run.reason === "PLAN_REVISION_NEEDED") {
+          const reason = [run.detail?.why, run.detail?.plan_change_summary].filter(Boolean);
+          extra = reason.map(note => `<p data-no-i18n>${esc(note)}</p>`).join("");
+          if (/^SEC-/.test(run.detail?.phase_id || "")) {
+            extra += `<p>${T("The draft will focus on remaining security issues. Review it before work continues.")}</p>`;
+          }
+        }
         buttons = [button("Ask the Delivery PM for a revised plan", via('[data-grun-act="revise"]'), true)];
         steps = 0;
       } else {
@@ -1290,7 +1364,9 @@ window.cccGoals = function (ctx) {
     }[tone];
     const issues = issuesHtml(goal, run, sendsBox);
     const going = (run.issues || []).filter((item) => item.state === "sent").length;
-    if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong>${run.current?.working ? ` <span class="muted" data-no-i18n>${esc(UI.translate("All of them are handled together in this step: {role}").replace("{role}", UI.translate((run.current.steps || []).find((step) => step.state === "now")?.name || run.current.working.role)))}</span>` : ""}</p>${extra}`;
+    const progress = batchProgress(run.issues || []);
+    if (progress) extra = progress + extra;
+    else if (going) extra = `<p class="goal-next-sent"><span class="goal-spinner" aria-hidden="true"></span> <strong>${esc(UI.translate("The cards you sent ({n}) are being worked on.").replace("{n}", going))}</strong>${run.current?.working ? ` <span class="muted" data-no-i18n>${esc(UI.translate("All of them are handled together in this step: {role}").replace("{role}", UI.translate((run.current.steps || []).find((step) => step.state === "now")?.name || run.current.working.role)))}</span>` : ""}</p>${extra}`;
     extra += securityPanelHtml(run);
     if (run.skipped_tests?.length) extra += `<details class="goal-skipped" data-key="goal-skipped"><summary>${esc(UI.translate("Tests you skipped ({n}): not verified").replace("{n}", run.skipped_tests.length))}</summary>${run.skipped_tests.map((lines) => `<pre data-no-i18n>${esc(lines.join("\n"))}</pre>`).join("")}</details>`;
     return `<div class="goal-next-wrap${issues ? " has-issues" : ""}"><section class="goal-next is-${tone}${steps === null ? "" : " goal-revision-card"}" aria-labelledby="goal-next-title">
@@ -1356,21 +1432,47 @@ window.cccGoals = function (ctx) {
       || (run.status === "PASSED" && sec.late));
     const items = [...(sec.items || [])].sort((a, b) => b.gain - a.gain);
     for (const id of [...securityPicked]) if (!items.some((item) => item.id === id)) securityPicked.delete(id);
-    const earlier = (sec.history || []).length > 1 ? sec.history[sec.history.length - 2].score : null;
-    const score = `<div class="goal-sec-score is-${esc(sec.band || "green")}" role="img" aria-label="${esc(UI.translate("Security score {n} out of 100").replace("{n}", sec.score))}">
+    const history = (sec.history || []).filter(review => review.files !== 0);
+    const earlier = history.at(-2)?.score ?? null;
+    const deductions = history.slice(-2).map((review, index, list) => {
+      const parts = Object.entries(review.deductions || {}).filter(([, n]) => n > 0)
+        .map(([level, n]) => T(SEVERITY_WORD[level]) + " −" + Number(n));
+      return parts.length ? `<p class="muted">${T(index === list.length - 1 ? "Latest deductions" : "Previous deductions")} · ${parts.join(" · ")}</p>` : "";
+    }).join("");
+    const checks = sec.pending_checks || [];
+    const pending = checks.length ? `<p>${T("Pending platform checks do not deduct points.")}</p>
+      <ul>${checks.map(check => `<li data-no-i18n>${esc(check)}</li>`).join("")}</ul>` : "";
+    if (checks.length && sec.score == null) {
+      return `<section class="goal-sec" data-key="goal-sec">${head}<p>${T("Verification incomplete. No score yet.")}</p>${pending}${later}</section>`;
+    }
+    const stale = sec.state === "fixing" && !sec.late;
+    const estimate = Number.isFinite(sec.estimated_score)
+      ? `<div class="goal-sec-score"><strong>${esc(sec.estimated_score)}</strong><span>/ 100</span>
+          <em>${esc(UI.translate("Estimated gain +{n}").replace("{n}", sec.estimated_score - sec.score))}</em></div>
+         <p>${T("Estimate based on reported fixes. Security review is pending.")}</p>`
+      : `<strong>${T("Awaiting security recheck. No current score.")}</strong>`;
+    const score = stale ? `${estimate}
+      <details data-key="security-history"><summary>${T("Score before fixes")} · ${esc(sec.score)} / 100</summary>${deductions}</details>${pending}`
+      : `<div class="goal-sec-score is-${esc(sec.band || "green")}" role="img" aria-label="${esc(UI.translate("Security score {n} out of 100").replace("{n}", sec.score))}">
         <strong>${esc(sec.score)}</strong><span>/ 100</span><em>${T(BAND_WORD[sec.band] || "")}</em></div>
-      ${earlier !== null ? `<p class="muted">${esc(UI.translate("Last time {a}, now {b}.").replace("{a}", earlier).replace("{b}", sec.score))}</p>` : ""}`;
+      ${earlier !== null ? `<p class="muted">${esc(UI.translate("Last time {a}, now {b}.").replace("{a}", earlier).replace("{b}", sec.score))}</p>` : ""}
+      ${deductions}
+      ${pending}`;
     if (!items.length && sec.files === 0) {
       return `<section class="goal-sec" data-key="goal-sec">${head}<p>${T("No changed files were listed for this review. The score cannot confirm the safety of the deliverables.")}</p>${later}</section>`;
     }
     if (!items.length) {
       return `<section class="goal-sec" data-key="goal-sec">${head}${score}<p>${T("No security problem was found in what this goal changed.")}</p>${later}</section>`;
     }
-    const rows = items.map((item) => `<li class="goal-sec-item">
+    const rows = items.map((item) => `<li class="goal-sec-item${item.progress ? " progress-" + item.progress : ""}">
+        ${item.progress ? `<strong class="sec-progress">${item.progress === "done" ? "✓" : "●"} ${T(progressWords[item.progress])}</strong>` : ""}
         <label>${ready ? `<input type="checkbox" data-sec-pick="${esc(item.id)}"${securityPicked.has(item.id) ? " checked" : ""}>` : ""}
           <span class="goal-sec-sev is-${esc(item.severity)}">${T(SEVERITY_WORD[item.severity] || item.severity)}</span>
           <span class="goal-sec-text" data-no-i18n>${esc(item.title)}</span>
-          <span class="goal-sec-gain">${esc(UI.translate("+{n} points").replace("{n}", item.gain))}</span></label>
+          <span class="goal-sec-gain">${esc(UI.translate(stale && item.progress === "done" ? "Included in estimate" : "+{n} points").replace("{n}", item.gain))}</span></label>
+        ${item.previous_severity && item.previous_severity !== item.severity
+          ? `<p>${T("Risk level changed")} · ${T(SEVERITY_WORD[item.previous_severity])} → ${T(SEVERITY_WORD[item.severity])}
+            <span data-no-i18n>${item.reason ? esc(item.reason) : T("The reviewer did not explain the change.")}</span></p>` : ""}
         ${item.file ? `<p class="goal-sec-file" data-no-i18n>${esc(item.file)}</p>` : ""}
         ${item.fix ? `<p class="goal-sec-fix"><span>${T("How to fix:")}</span> <span data-no-i18n>${esc(item.fix)}</span></p>` : ""}</li>`).join("");
     const picked = items.filter((item) => securityPicked.has(item.id));
@@ -1383,11 +1485,12 @@ window.cccGoals = function (ctx) {
         : "Fixing: a developer fixes them, the code reviewer checks the change, the project tests run, then the security review scores it again. Finishing: what was not fixed goes to the list to solve later.")}</p>` :
       sec.state === "fixing" ? (sec.late
         ? `<p>${esc(UI.translate("The goal {id} was made to fix the chosen problems. Its own security review scores it.").replace("{id}", sec.fixing || ""))}</p>`
+        : run.status !== "RUNNING" ? ""
         : `<p><span class="goal-spinner" aria-hidden="true"></span> ${esc(UI.translate("Stage {id} is fixing the chosen problems; the review runs again after it.").replace("{id}", sec.fixing || ""))}</p>`)
       : sec.state === "done" ? later : "";
     return `<section class="goal-sec" data-key="goal-sec">${head}${score}
       ${ready ? `<p>${T("Tick the problems you want fixed. Each shows how many points fixing it gives back.")}</p>` : ""}
-      <ul class="goal-sec-list">${rows}</ul>${actions}</section>`;
+      ${batchProgress(items)}<ul class="goal-sec-list">${rows}</ul>${actions}</section>`;
   }
 
   // Asking to confirm each stage is on unless the person turns it off.
@@ -1471,6 +1574,7 @@ window.cccGoals = function (ctx) {
     const body = plan.plan;
     return `
       <section class="goal-plan">
+        ${Object.keys(goal.required_tools || {}).length ? `<p>${T("Required for local development")} · <strong data-no-i18n>${esc(Object.entries(goal.required_tools).map(([k,v]) => k + " / " + v).join(" · "))}</strong></p>` : ""}
         <h2 id="goal-plan-heading" tabindex="-1">${T("The plan")} <small>${T("Version")} ${esc(plan.version)} · ${esc(body.phases.length)} ${T("phases")}</small></h2>
         ${goalRunUi.canRestart(goal.goal_run) ? `<div class="goal-buttons">
           <button id="goal-restart-to-edit" class="btn" type="button">${T("Restart to edit roles")}</button>

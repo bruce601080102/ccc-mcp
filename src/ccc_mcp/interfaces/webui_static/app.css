@@ -2434,3 +2434,17 @@ details[open] > summary > .assistant-chevron { transform: rotate(180deg); }
   .guide-choice, .assistant-stepbtn, .assistant-chevron, .choice-opt span, .settings-nav-item { transition: none; }
   .guide-choice:hover, .assistant-stepbtn:hover { transform: none; }
 }
+
+.issue-batch { margin: 12px 0; padding: 14px; border: 1px solid var(--control); border-radius: 12px; overflow-wrap: anywhere; }
+.issue-batch progress { display: block; width: 100%; height: 10px; margin: 8px 0; accent-color: var(--positive); }
+.issue-batch small { display: block; margin-top: 6px; }
+.goal-sec-item.progress-active { border-left: 5px solid #2475c1; }
+.goal-sec-item.progress-active .sec-progress { color: #2475c1; }
+.goal-sec-item.progress-done { border-left: 5px solid var(--positive); }
+.goal-sec-item.progress-done .sec-progress { color: var(--positive); }
+.goal-sec-item.progress-waiting .sec-progress { color: var(--negative); }
+.goal-issue.progress-done { --issue: var(--positive); border-color: var(--positive); }
+.goal-issue.progress-active { --issue: #2475c1; border-color: var(--issue); background: color-mix(in srgb, var(--issue) 9%, transparent); }
+.goal-issue.progress-pending, .goal-issue.progress-unconfirmed { --issue: var(--control); }
+.goal-issue.progress-done .goal-issue-head { color: var(--positive); }
+.goal-issue.progress-active .goal-issue-head { color: var(--issue); }

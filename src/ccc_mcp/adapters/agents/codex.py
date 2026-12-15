@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
 from ...infra.errors import AgentProcessError, BridgeError
-from ...infra.telemetry import record_output
+from ...infra.telemetry import ACTIVE_AUDIT, record_output
 from .base import REPORT_MODELS, BaseAgentAdapter, parse_report, probe, run_process, schema_file
 
 
@@ -159,7 +159,15 @@ class CodexAdapter(BaseAgentAdapter):
                 stdout, stderr = attempt(mcp)
             except AgentProcessError as exc:
                 left_out = unstarted_servers(f"{exc.stdout}\n{exc.stderr}\n{exc}", mcp)
-                if not left_out:
+                audit = ACTIVE_AUDIT.get()
+                if audit and audit.get("resources"):
+                    audit["resources"]["excluded"] = sorted(left_out)
+                required = ((audit or {}).get("resources") or {}).get("required", {})
+                if required.get("mcp") in left_out:
+                    audit["resources"]["blocked"] = "missing"
+                if not left_out or required.get("mcp") in left_out:
+                    if not audit or "stdout_sha256" not in audit:
+                        record_output("codex", exc.stdout or "", exc.stderr or "")
                     raise
                 # Once, without them: a helper that cannot start is no reason for the whole step not to happen. The
                 # same text goes out again (it already says to carry on when a graph tool is unavailable).

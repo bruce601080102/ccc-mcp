@@ -759,7 +759,8 @@ def test_a_run_nobody_is_working_on_says_so_and_a_chatgpt_handoff_shows_where_it
         # nobody is working on it: the top card says so instead of "working", and offers the way on
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('沒有任何東西在執行')")
         assert page.eval("return document.querySelector('.goal-next-state').textContent.includes('停住');")
-        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('重新接手');")
+        assert page.eval("return document.querySelector('.goal-next .btn.primary').textContent.includes('只查看狀態');")
+        assert page.eval("return document.querySelector('.goal-next [data-next-click*=recover]').textContent.includes('從上次進度繼續');")
         assert not page.eval("return document.querySelector('.goal-next time[data-since]');")
         # the developer's turn is ChatGPT's: the card names the step and shows the team with where it is
         phase = bg.get_goal_run(project, run["id"])["phases"][0]
@@ -3713,3 +3714,90 @@ def test_builtin_model_can_be_saved_from_the_console(env):
     page.wait_for("document.querySelector('#runtime-settings [data-op=edit]')")
     assert env["bg"].builtin_models()[0]["label"] == "Test endpoint"
     page.close()
+
+
+def test_saved_report_can_be_checked_without_dispatching_or_restarting(env, tmp_path, monkeypatch):
+    from ccc_mcp.worker import run_execution
+
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command("demo", command)
+    gid = bg.create_goal("demo", "Saved handoff")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    for name in ("spawn_goal_worker", "spawn_phase_worker", "spawn_worker"):
+        monkeypatch.setattr(CCCMCP, name, lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "goal_stall_seconds", -1)
+    run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
+    bg.step_goal_run(run["id"])
+    phase = bg.store.one("SELECT * FROM goal_phase_runs WHERE goal_run_id=?", (run["id"],))
+    task = phase["task_id"]
+    for _ in range(15):
+        row = bg.store.one("SELECT id,role FROM agent_executions WHERE task_id=? AND status='QUEUED'", (task,))
+        if row:
+            run_execution(bg, row["id"])
+            if row["role"] == "RD":
+                break
+        bg.step_phase_run(phase["id"])
+    assert bg.get_goal_run("demo", run["id"])["current"]["handoff"]["next_role"] == "REVIEW"
+    wakes = []
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda self, key: wakes.append(key))
+    page = open_page(env, f"#/p/demo/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next-actions .btn.primary')?.innerText.includes('只查看狀態')")
+        assert "程式碼審查員尚未開始" in page.eval("return document.querySelector('.goal-next').innerText")
+        page.eval("document.querySelector('.goal-next-actions .btn.primary').click()")
+        page.wait_for("document.body.innerText.includes('這次查詢沒有啟動')")
+        assert not wakes
+        page.eval("document.querySelector('.goal-next-actions [data-next-click*=recover]').click()")
+        page.wait_for("document.body.innerText.includes('已檢查') || document.body.innerText.includes('檢查完')")
+        assert wakes == [phase["id"]]
+        assert bg.store.one("SELECT count(*) n FROM agent_executions WHERE task_id=? AND role='RD'", (task,))["n"] == 1
+    finally:
+        page.close()
+
+    bg.store.execute(
+        "INSERT INTO pending_dispatch(project_id,task_id,source_execution_id,role,context_version,adapter,"
+        "fake_scenario,committed_json,created) VALUES('demo',?,?,'RD',1,'fake','success','{}',?)",
+        (task, row["id"], now()))
+    bg.store.execute("INSERT INTO task_controls(project_id,task_id,host_test_running) VALUES('demo',?,1) "
+                     "ON CONFLICT(project_id,task_id) DO UPDATE SET host_test_running=1", (task,))
+    page = open_page(env, f"#/p/demo/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('[data-key=host-test-active]')")
+        assert not page.eval("return !!document.querySelector('#task-resume-dispatch')")
+        assert "交給下一步的動作被中斷" not in page.eval("return document.body.innerText")
+        assert "測試通過後會自動啟動程式碼審查員" in page.eval("return document.body.innerText")
+        assert bg.task_handoff("demo", task)["waiting_on"] == "HOST_TEST_RUNNING"
+        with pytest.raises(BridgeError, match="Host tests are running"):
+            bg.resume_pending_dispatch("demo", task)
+    finally:
+        bg.store.execute("DELETE FROM pending_dispatch WHERE task_id=?", (task,))
+        bg.store.execute("UPDATE task_controls SET host_test_running=0 WHERE task_id=?", (task,))
+        page.close()
+
+
+def test_import_copilot_model_and_edit_reasoning_level(env):
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.querySelector('#import-models')")
+        page.eval("""const f = document.querySelector('#import-models').form;
+            f.elements.models.value=JSON.stringify({vendor:'customendpoint',models:[
+              {id:'mini',url:'http://example.invalid/v1/chat/completions',supportsReasoningEffort:['low','high']}],
+              settings:{mini:{reasoningEffort:'low'}}});
+            f.elements.settings.value='{"http.proxy":"http://proxy.invalid:80",}';
+            f.requestSubmit();""")
+        item = "[...document.querySelectorAll('#agent-step-model .assistant-item')].find(e=>e.querySelector('strong')?.textContent==='mini')"
+        page.wait_for(item)
+        page.eval(f"""{item}.querySelector('[data-op=edit]').click();""")
+        assert page.eval("return document.querySelector('#ae-effort').value;") == "low"
+        assert page.eval("return document.querySelector('#ae-url').value;") == "http://example.invalid/v1"
+        assert page.eval("return !!document.querySelector('#ae-network').value;")
+        page.eval("""const f=document.querySelector('#agent-edit form');
+            f.elements.effort.value='high'; f.requestSubmit();""")
+        page.wait_for("!document.querySelector('#agent-edit form')")
+        assert next(m for m in env["bg"].builtin_models() if m["label"] == "mini")["default_effort"] == "high"
+    finally:
+        page.close()

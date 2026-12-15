@@ -1221,3 +1221,76 @@ def test_nested_python_goal_does_not_run_the_parent_go_suite(env, tmp_path, monk
     assert result["status"] == "PASSED", result["detail"]
     assert calls == [command]
     assert Path(result["host_test"]["command"][3]).parts == ("dependency", "tests")
+
+
+def saved_developer(env, tmp_path):
+    from ccc_mcp.worker import run_execution
+
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    run = start(env, goal)
+    for _ in range(15):
+        for row in rows(env, "SELECT id,role FROM agent_executions WHERE status='QUEUED'"):
+            run_execution(env, row["id"])
+            if row["role"] == "RD":
+                return run, row["id"]
+        env.step_phase_run(run["id"])
+    pytest.fail("Developer never started")
+
+
+def test_resume_saved_developer_only_starts_review(env, tmp_path):
+    run, execution = saved_developer(env, tmp_path)
+    saved = env.get_task_status("demo", run["task_id"])["saved_handoff"]
+    assert saved["execution_id"] == execution and saved["next_role"] == "REVIEW"
+    wakes = []
+    env.spawn_phase_worker = wakes.append
+    env.phase_stall_seconds = 3600
+    env._nudge_phase(env._phase_run(run["id"]), recovering=False)
+    assert wakes == [run["id"]]
+    env._stop_for_person(run["id"], "TASK_NEEDS_DECISION", {"task_state": "AWAITING_PM_REVIEW"})
+    env.resume_phase_run("demo", run["id"], spawn=False)
+    env.run_phase_worker(run["id"], recovering=True)
+    env.run_phase_worker(run["id"], recovering=True)
+    assert executions(env, run["task_id"])[-1] == ("REVIEW", "QUEUED")
+    assert len(builders(env, run["task_id"])) == 1
+    assert len(rows(env, "SELECT id FROM agent_executions WHERE role='REVIEW'")) == 1
+
+
+def test_simulated_flag_on_real_changes_preserves_review_and_host_checks(env, tmp_path):
+    run, execution = saved_developer(env, tmp_path)
+    env.store.execute("UPDATE agent_executions SET adapter='real', result=json_set(result,"
+                      "'$.report.simulated',json('true'),'$.changed_files',json('[\"work.py\"]')) WHERE id=?",
+                      (execution,))
+    assert env.auto_advance_low_risk(execution)["advanced"]
+    assert len(builders(env, run["task_id"])) == 1
+    assert executions(env, run["task_id"])[-1] == ("REVIEW", "QUEUED")
+    assert rows(env, "SELECT status FROM host_test_runs WHERE status='FINISHED'")
+    assert env.get_phase_run("demo", run["id"])["status"] != "PASSED"
+
+
+def test_foreign_only_check_goes_to_review_without_repeating_developer(env, tmp_path, monkeypatch):
+    run, execution = saved_developer(env, tmp_path)
+    monkeypatch.setattr("platform.system", lambda: "Darwin")
+    env.store.execute("UPDATE agent_executions SET result=json_set(result,"
+                      "'$.report.needs_revision',json('true'),'$.report.next_action','尚未在 Windows 實機驗證',"
+                      "'$.report.risks',json('[]'),'$.report.findings',json('[]')) WHERE id=?", (execution,))
+    env.store.execute("UPDATE tasks SET state='NEEDS_REVISION' WHERE id=?", (run["task_id"],))
+    assert env.step_phase_run(run["id"])["acted"] == "foreign_check_pending"
+    env.step_phase_run(run["id"])
+    assert len(builders(env, run["task_id"])) == 1
+    assert executions(env, run["task_id"])[-1] == ("REVIEW", "QUEUED")
+
+
+def test_standard_mode_pauses_on_first_timeout(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+    from ccc_mcp.infra.errors import AgentTimeout
+
+    def timeout(*args, **kwargs):
+        raise AgentTimeout("Agent execution timed out")
+
+    create = env.create_goal
+    monkeypatch.setattr(env, "create_goal", lambda *a, **kw: create(*a, **kw, mode="standard"))
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    monkeypatch.setattr(FakeAgentAdapter, "run", timeout)
+    done = drive(env, start(env, goal)["id"])
+    assert done["reason"] == "PROVIDER_TIMEOUT"
+    assert len(executions(env, done["task_id"])) == 1

@@ -181,17 +181,17 @@ window.cccChat = function (ctx) {
     const controls = () => {
       const info = picked.tool === "copilot" ? {models:options.builtin_models} : models?.[picked.tool] || {};
       const list = info.models || [];
-      const standard = info.defaults || {};
+      const standard = picked.tool === "copilot" ? {effort: list.find(m => m.id === picked.model)?.default_effort} : info.defaults || {};
       const fallback = (value) => `${UI.translate("Default")}${value ? ` · ${value}` : ""}`;
       const known = list.some((m) => m.id === picked.model);
       // a model that lists no levels of its own (the Claude CLI does not) offers the tool's levels, not none
       const own = list.find((m) => m.id === picked.model)?.efforts;
-      const efforts = own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
+      const efforts = picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running || saving ? " disabled" : "";
       return `<div class="chat-controls">
         <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
         <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
-        <label>${T("Thinking level")}<select id="chat-effort"${picked.tool === "copilot" || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
+        <label>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
         <label>${T("Record to work")}<select id="chat-goal"${locked}><option value="">${T("None")}</option>${options.goals.map((g) => option(g.id, `${g.id} ${g.title}`.slice(0, 60), picked.goal_id)).join("")}</select></label>
       </div>
       ${picked.tool === "copilot" ? `<button class="btn small" type="button" id="chat-test"${locked}>${T("Test chat")}</button>
@@ -349,7 +349,7 @@ window.cccChat = function (ctx) {
       };
       el("chat-project").onchange = (event) => navTo(`/p/${encodeURIComponent(event.target.value)}/chat`);
       el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = picked.tool === "copilot" ? (options.builtin_models.find(m=>m.default) || options.builtin_models[0]).id : ""; picked.effort = ""; saveSettings(); };
-      el("chat-model").onchange = (event) => { picked.model = event.target.value; saveSettings(); };
+      el("chat-model").onchange = (event) => { picked.model = event.target.value; if (picked.tool === "copilot") picked.effort = ""; saveSettings(); };
       el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
       el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(); };
       const box = el("chat-text");

@@ -7,6 +7,7 @@ from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
 from ...infra.errors import AgentProcessError, BridgeError
 from ...infra.security import redact
 from ...infra.telemetry import ACTIVE_AUDIT, record_output
+from ...infra.tool_evidence import observe
 from ..mcp_servers import claude_tool_patterns
 from ..usage import ClaudeUsage
 from .base import REPORT_MODELS, BaseAgentAdapter, parse_report, probe, run_process
@@ -15,6 +16,8 @@ from .base import REPORT_MODELS, BaseAgentAdapter, parse_report, probe, run_proc
 def result_output(stdout):
     """Keep only the final report and quota metadata, never the verbose tool transcript."""
     usage = ClaudeUsage()
+    pending = {}
+    resources = (ACTIVE_AUDIT.get() or {}).get("resources")
     result = None
     for line in stdout.splitlines():
         try:
@@ -23,6 +26,7 @@ def result_output(stdout):
             continue
         if not isinstance(event, dict):
             continue
+        observe(resources, event, pending)
         if event.get("type") == "rate_limit_event":
             usage.feed(line)
         elif event.get("type") == "result":

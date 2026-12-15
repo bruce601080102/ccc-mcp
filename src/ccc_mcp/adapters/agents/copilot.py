@@ -23,6 +23,8 @@ def provider_config(model, secret):
         provider[model.auth] = secret
     if model.context:
         provider["max_context_window_tokens"] = model.context
+    if model.max_input:
+        provider["max_prompt_tokens"] = model.max_input
     if model.output:
         provider["max_output_tokens"] = model.output
     if model.provider in ("openai", "compatible"):
@@ -48,7 +50,9 @@ class CopilotRuntime:
     def __init__(self, home, key, readonly=False, servers=None, probe=False):
         self.profiles = Profiles(home)
         self.model, self.network, self.env, self.secret, self.prefs = self.profiles.resolve(key)
-        self.sensitive = {self.secret} if self.secret else set()
+        self.headers = self.profiles.headers(key or self.prefs.get("default_model")) if self.model.has_headers else {}
+        self.effort = self.model.effort
+        self.sensitive = {s for s in (self.secret, *self.headers.values()) if s}
         for key, value in self.env.items():
             if key.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
                 password = urlsplit(value).password
@@ -251,8 +255,13 @@ class CopilotRuntime:
                 pass
             return {"permissionDecision": "deny"}
 
+        provider = provider_config(self.model, self.secret)
+        if self.headers:
+            provider["headers"] = self.headers
+        if self.effort and self.effort not in self.model.efforts:
+            raise BridgeError("Effort not supported by this provider")
         session = await client.create_session(
-            model=self.model.model, provider=provider_config(self.model, self.secret),
+            model=self.model.model, provider=provider, reasoning_effort=self.effort or None,
             working_directory=str(self.root), config_directory=folder, streaming=True,
             enable_config_discovery=False, enable_session_store=False, enable_skills=False,
             skip_custom_instructions=True, on_permission_request=self.permission,
@@ -278,6 +287,8 @@ class CopilotRuntime:
                     pending = pending[len(pending)-hold:]
             elif kind == "assistant.message" and data.content:
                 messages.append(data.content)
+                if getattr(self, "on_message", None):
+                    self.on_message(data.content)
             elif kind == "assistant.usage":
                 usage = {k: v for k, field in (("input", "input_tokens"), ("output", "output_tokens"),
                                                 ("cached", "cache_read_tokens"))
@@ -337,6 +348,8 @@ class CopilotAdapter(BaseAgentAdapter):
         readonly = package["role"] in READ_ONLY_ROLES or package.get("read_only") or model != REPORT_MODELS["agent_report"]
         runtime = CopilotRuntime(self.home, package["agent_settings"].get("model"), readonly,
                                  package.get("mcp_servers"))
+        runtime.effort = package["agent_settings"].get("effort") or runtime.effort
+        runtime.on_message = getattr(self, "on_message", None)
         prompt = self.sent(self.prompt(package, instruction) + "\nReturn only JSON matching this schema:\n"
                            + json.dumps(model.model_json_schema()))
         answer = asyncio.run(runtime.execute(prompt, cwd, self.emit, cancelled, timeout))

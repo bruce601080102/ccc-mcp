@@ -16,6 +16,7 @@ import re
 
 from ..infra.errors import BridgeError
 from ..infra.security import redact
+from .platform_checks import foreign_check
 from .roles import AGENT_ROLES, GENERAL_PRODUCERS, GENERAL_ROLES
 
 PRODUCER_ROLES = frozenset({"SA", "SD", "RD", "SD/RD", "SW", *GENERAL_PRODUCERS})
@@ -430,6 +431,8 @@ def finding_kind(text):
     word = tag.group(2).lower() if tag else None
     if word in ("host", "note", "later"):
         return word
+    if foreign_check(text):
+        return "env"
     bare = _ENV_TAG.sub(r"\1", text)
     # even a finding tagged [env] is not one of this computer's when it says ccc-mcp does the thing itself
     if any(pattern.search(bare) for pattern in _HANDLED_BY_HOST):

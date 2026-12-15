@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..adapters.agents.copilot import CopilotRuntime
-from ..adapters.runtime_profiles import POLICIES, Profiles, check_host, child_env
+from ..adapters.runtime_profiles import POLICIES, Profiles, bypassed, check_host, child_env
 from ..infra.errors import BridgeError
 
 _devices = {}
@@ -23,9 +23,9 @@ def connection(profile, env, address):
         tls.load_verify_locations(profile.ca)
     url = urlsplit(address)
     proxy = env.get(url.scheme.upper() + "_PROXY") if profile.mode == "proxy" else None
-    if url.hostname in profile.bypass.lower().replace(",", " ").split():
+    if bypassed(profile, address):
         proxy = None
-    return httpx.AsyncClient(timeout=profile.timeout, trust_env=profile.mode == "system",
+    return httpx.AsyncClient(timeout=profile.timeout, trust_env=profile.mode == "system" and not bypassed(profile, address),
                              proxy=proxy, verify=tls, headers={"Accept": "application/json"})
 
 
@@ -107,7 +107,7 @@ async def catalog(runtime):
         else:
             headers = {"Authorization": "Bearer " + runtime.secret}
     async with connection(runtime.network, runtime.env, model.url) as http:
-        response = await http.get(model.url.rstrip("/") + "/models", headers=headers)
+        response = await http.get(model.url.rstrip("/") + "/models", headers={**runtime.headers, **headers})
         response.raise_for_status()
         return [{"id": item["id"]} for item in response.json()["data"][:500]]
 
@@ -124,8 +124,14 @@ async def manage(home, body):
         return profiles.state()
     if action == "install":
         return {"version": await asyncio.to_thread(profiles.install, body.get("wheels"))}
+    if action == "import":
+        from ..adapters.vscode_import import import_settings
+
+        return await asyncio.to_thread(import_settings, profiles, body.get("models", ""), body.get("settings", ""),
+                                       body.get("network", ""))
     if action == "save":
-        return {"id": profiles.save(body["kind"], key, body["data"], body.get("secret"), body.get("default"))}
+        return {"id": profiles.save(body["kind"], key, body["data"], body.get("secret"), body.get("default"),
+                                    headers=body.get("headers"))}
     if action == "remove":
         profiles.remove(key)
         return {}

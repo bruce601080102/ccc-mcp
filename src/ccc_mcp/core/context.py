@@ -61,6 +61,8 @@ CONTINUATION_WAITING = {
     "PM_REFINEMENT": ("PM 需先整理 Context patch", "PM must refine the Context patch first"),
     "PM_DECISION": ("等待 PM 決策", "Waiting for a PM decision"),
     "USER_APPROVAL": ("等待使用者核准計畫", "Waiting for user approval of the plan"),
+    "HOST_TEST_RUNNING": ("主機測試執行中，等待測試結果", "Host tests are running"),
+    "HANDING_OVER": ("正在交接已儲存的結果", "Handing over the saved result"),
     "DISPATCH_RETRY_NEEDED": ("下一個角色的派工未確認，需重新派工", "Next role dispatch was never confirmed; re-dispatch needed"),
     "PM_FLOW_DECISION": ("等待 PM 決定流程閘門結果", "Waiting for PM to decide the workflow gate outcome"),
 }
@@ -101,7 +103,7 @@ _COMPRESSIBLE_HISTORY_KEYS = (
 )
 
 
-def _trim_skills_to_budget(content, token_budget):
+def _trim_skills_to_budget(content, token_budget, protected=None):
     """Drop full Skill bodies before touching any compressible history.
 
     available_skills entries are operator-installed *optional* guidance (see
@@ -117,7 +119,7 @@ def _trim_skills_to_budget(content, token_budget):
     if not isinstance(skills, list) or not skills:
         return omitted
     for skill in sorted(
-        (s for s in skills if s.get("content")), key=lambda s: len(s["content"]), reverse=True
+        (s for s in skills if s.get("content") and (not protected or s.get("id") != protected)), key=lambda s: len(s["content"]), reverse=True
     ):
         if len(canonical(content)) // 3 <= token_budget:
             break
@@ -1628,7 +1630,8 @@ class ContextHub:
         }
 
     @reads
-    def build_handoff(self, project_id, role="PM", task_id=None, token_budget=None):
+    def build_handoff(self, project_id, role="PM", task_id=None, token_budget=None, *,
+                      required_skill=None, compact_skills=False):
         if role not in {"PM", *AGENT_ROLES}:
             raise BridgeError("Unsupported role")
         latest = self.latest(project_id)
@@ -1733,8 +1736,14 @@ class ContextHub:
                     refs.append(self.source_ref(project_id, path))
             content["reports"] = reports
         budget_omitted = []
+        if compact_skills:
+            for skill in content["available_skills"]:
+                if skill["id"] != required_skill and skill.get("content"):
+                    skill["content"] = ""
+                    skill["content_omitted"] = True
+                    budget_omitted.append(f"Quick mode: {skill['id']} available by path")
         if token_budget and len(canonical(content)) // 3 > token_budget:
-            budget_omitted = _trim_skills_to_budget(content, token_budget)
+            budget_omitted += _trim_skills_to_budget(content, token_budget, required_skill)
             if len(canonical(content)) // 3 > token_budget:
                 budget_omitted += _trim_to_budget(content, token_budget)
         serialized = canonical(content)
@@ -2027,6 +2036,8 @@ class ContextHub:
         # ---- Next concrete action ----
         if state == "COMPLETED":
             next_text = h("無；任務已標示完成，請只做 git diff 確認", "none; task is marked complete, only confirm the git diff")
+        elif waiting in {"HOST_TEST_RUNNING", "HANDING_OVER"}:
+            next_text = h("請等待本輪交接完成，不要重新派工", "Wait for this handoff. Do not dispatch again.")
         elif waiting == "AGENT_RUNNING":
             next_text = h(
                 f"等待執行 {latest_execution} 回報，請勿重複派工",

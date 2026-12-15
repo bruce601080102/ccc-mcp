@@ -69,6 +69,22 @@ window.cccRuntime = (() => {
         <span class="assistant-num${done ? " is-done" : ""}" aria-hidden="true">${done ? ICON.check : number}</span>
         <div><h2>${t(title)}</h2><p>${t(description)}</p></div>${actions ? `<div class="settings-card-actions">${actions}</div>` : ""}</header>
         <div class="settings-card-body">${body}</div>${foot ? `<footer class="settings-card-foot">${foot}</footer>` : ""}</section>`;
+    const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    const importField = (key, title) => field("import-" + key, title,
+      `<input type="file" accept=".json,.jsonc" data-file="${key}">
+       <textarea id="import-${key}" name="${key}" rows="4" autocomplete="off" spellcheck="false"></textarea>`);
+    el.addEventListener("change", async event => {
+      const input = event.target;
+      if (!input.dataset.file || !input.files.length) return;
+      const target = input.form.elements.namedItem(input.dataset.file);
+      target.value = "";
+      try {
+        if (input.files[0].size > 1000000) throw new Error();
+        target.value = await input.files[0].text();
+      } catch {
+        say(UI.translate("Choose a readable JSON file under 1 MB."), "error");
+      }
+    });
     let state;
 
     function editor(kind, id) {
@@ -91,7 +107,11 @@ window.cccRuntime = (() => {
           </div>
           ${field("ae-model", "Model ID", text("model", value("model")), "The exact model name. After you save, \"Test connection and list models\" shows the names the service offers.")}
           ${field("ae-network", "Network profile", choose("network", {"": "Global default", ...networks}, value("network", "")), "Leave this on the default unless this model must go through a proxy.")}
+          ${field("ae-effort", "Thinking level", choose("effort", {"": "Provider default", ...Object.fromEntries((p.efforts?.length ? p.efforts : levels).map(k => [k, k]))}, value("effort")))}
           ${fold("model-advanced", "Advanced limits", `<div class="settings-grid">
+            ${field("ae-efforts", "Supported thinking levels", text("efforts", (p.efforts || []).join(", ")), "Separate levels with commas. Only use levels the model accepts.")}
+            ${field("ae-max_input", "Max input tokens", numeric("max_input", value("max_input", 0)))}
+            ${field("ae-headers", "Request headers (JSON)", text("headers", "", 'spellcheck="false"'), p.has_headers ? "Saved securely. Leave blank to keep, or enter {} to clear." : "Optional JSON object. Values go to the credential vault.")}
             ${field("ae-context", "Context window", numeric("context", value("context", 0)), "0 means the model's own limit.")}
             ${field("ae-output", "Max output tokens", numeric("output", value("output", 0)), "0 means the model's own limit.")}
             ${field("ae-timeout", "Request timeout (seconds)", numeric("timeout", value("timeout", 180)))}</div>`)}
@@ -129,6 +149,13 @@ window.cccRuntime = (() => {
           const gh = form.elements.provider.value === "github";
           form.querySelector("[data-when=direct]").hidden = gh;
           form.querySelector("#ae-provider-note").textContent = UI.translate(providerNote[form.elements.provider.value] || "");
+        };
+        form.elements.efforts.onchange = () => {
+          const allowed = form.elements.efforts.value.split(/[,\s]+/).filter(Boolean);
+          const selected = form.elements.effort.value;
+          form.elements.effort.replaceChildren(new Option(UI.translate("Provider default"), ""),
+            ...levels.filter(k => !allowed.length || allowed.includes(k))
+              .map(k => new Option(UI.translate(k), k, false, selected === k)));
         };
         form.elements.provider.onchange = () => {
           const gh = form.elements.provider.value === "github";
@@ -209,6 +236,12 @@ window.cccRuntime = (() => {
         <div id="agent-device" aria-live="polite"></div>${note("account")}`;
       const modelBody = `${models.length ? `<div class="assistant-list">${models.map(x => modelRow(x, p)).join("")}</div>` : `<div class="assistant-empty">
           <strong>${t("No model yet")}</strong><p>${t("A model is the AI that does the thinking. Add one to get started. GitHub Copilot is the quickest if you have a subscription.")}</p>${btn("model", "Add model", "", "primary")}</div>`}
+        ${fold("import", "Import VS Code Copilot JSON", `<form class="assistant-form" data-kind="import">
+          <p>${t("Choose a file or paste JSON with comments. This adds profiles without replacing defaults. Remove unrelated secrets first.")}</p>
+          ${importField("models", "Model group or array (customendpoint)")}
+          ${importField("settings", "Optional settings.json or network settings only")}
+          ${field("ae-networkImport", "Network profile", choose("networkImport", {"": "Global default", ...Object.fromEntries(state.profiles.filter(x => x.kind === "network").map(x => [x.id, x.name]))}, ""), "Imported proxy settings take priority. TLS verification stays on.")}
+          <button class="btn primary small">${t("Import profiles")}</button></form>`)}
         <div id="agent-edit"></div>${note("model")}
         ${fold("account", "GitHub account · only for Copilot models", accountBody, needsGithub)}`;
       const networkBody = `<p class="hint">${t("TLS verification stays on. Host rules check endpoints only. Proxy bypass is not authorization or a firewall.")}</p>
@@ -260,15 +293,38 @@ window.cccRuntime = (() => {
       const slot = kind === "settings" ? "settings" : kind === "network" ? "network" : "model";
       const values = data(form);
       try {
+        if (kind === "import") {
+          const submit = form.querySelector("button");
+          if (submit.disabled) return;
+          submit.disabled = true;
+          try {
+            const result = await call({action:"import", models:values.models, settings:values.settings, network:values.networkImport});
+            await draw();
+            return say(UI.translate("Models added: {n}").replace("{n}", result.models)
+              + (result.network ? " · " + UI.translate("Network profile added") : "")
+              + (result.skipped.length ? " · " + UI.translate("Not applied: {keys}").replace("{keys}", result.skipped.join(", ")) : ""), "ok");
+          } finally { submit.disabled = false; }
+        }
         if (kind === "settings") await call({action: "settings", data: values});
         else {
-          const {secret, default: primary, ...fields} = values;
-          if (kind === "model") fields.enabled = Boolean(fields.enabled);
+          const {secret, headers, default: primary, ...fields} = values;
+          let parsed;
+          if (kind === "model") {
+            fields.enabled = Boolean(fields.enabled);
+            fields.efforts = [...new Set(fields.efforts.split(/[,\s]+/).filter(Boolean))];
+            if (fields.effort && !fields.efforts.length) fields.efforts.push(fields.effort);
+            if (headers.trim() === "null") return say(UI.translate("Check the request headers"), "error");
+            if (fields.provider === "compatible") fields.url = fields.url.trim().replace(/\/chat\/completions\/?$/, "");
+            if (headers.trim()) {
+              try { parsed = JSON.parse(headers); }
+              catch { return say(UI.translate("Check the request headers"), "error"); }
+            }
+          }
           if (kind === "network") {
             if (fields.tls === "custom" && !fields.ca.trim()) return say(UI.translate("Select a CA certificate"), "error", slot);
             delete fields.tls;
           }
-          await call({action: "save", kind, id: form.dataset.id, secret, default: Boolean(primary), data: fields});
+          await call({action: "save", headers: parsed, kind, id: form.dataset.id, secret, default: Boolean(primary), data: fields});
         }
         await draw(); say(UI.translate("Saved."), "ok", slot);
       } catch (err) { say(failure(err), "error", slot); }

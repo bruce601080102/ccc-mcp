@@ -123,13 +123,25 @@ window.cccGoalRun = function (ctx) {
             : UI.translate("{s} s").replace("{s}", last))) : "";
         const limit = phase.host_test_limit_seconds;
         const cap = Number.isInteger(limit) ? " " + esc(UI.translate("It is stopped after {n} minutes.").replace("{n}", Math.round(limit / 60))) : "";
-        return T("The project test is running.") + took + cap + " " + T("The next role starts once the tests pass.");
+        const stage = phase.host_test_stage === "installing"
+          ? "Installing the packages the project needs. The first run takes longer, often a few minutes."
+          : phase.host_test_stage === "starting" ? "Preparing the host test." : "The project test is running.";
+        return T(stage) + took + cap + " " + T("The next role starts once the tests pass.");
       }
       if (current && current.working) {
         const state = current.working.status === "QUEUED" ? "is queued for phase" : "is working on phase";
         return `${esc(agentName(current.working.agent))} · <span class="mono">${esc(current.working.role)}</span> ${T(state)} <span class="mono">${esc(current.phase_id)}</span>.`;
       }
-      if (run.stalled || phase?.stalled) return T("No worker is currently active. Pick this up again to check for unfinished work.");
+      if (current?.handoff) {
+        const done = current.handoff;
+        const name = role => UI.translate(current.steps.find(s => s.role === role)?.name || role);
+        const next = done.next_role ? UI.translate("{role} has not started yet.").replace("{role}", name(done.next_role))
+          : UI.translate("Waiting for the final checks.");
+        return esc(UI.translate("{role} submitted a report at {time}.").replace("{role}", name(done.role))
+          .replace("{time}", new Date(done.finished).toLocaleString())) + " " + esc(next)
+          + (done.simulated ? " " + T("The report mentions simulation. Unverified checks are still open.") : "");
+      }
+      if (run.stalled || phase?.stalled) return T("No active worker was detected. The last saved step is kept.");
       if (run.events.at(-1)?.kind === "goal_run_resumed") return T("Resume requested. Checking where work can continue.");
       if (current) return `${T("Phase")} <span class="mono">${esc(current.phase_id)}</span> ${T("is between two steps.")}`;
       return T("Choosing the next phase.");
@@ -265,7 +277,8 @@ window.cccGoalRun = function (ctx) {
     if (has("accept") && !planning) buttons.push(`<button class="btn primary" data-grun-act="accept" type="button">${T("Review and accept the result")}</button>`);
     // With a new draft on the table the same request is a reply to it: ask, or say what to change.
     if (has("revise") && !planning) buttons.push(`<button class="btn ${run.reason === "PRE_IMPLEMENTATION_REVIEW" && !revised ? "primary" : ""}" data-grun-act="revise" type="button">${T(revised && !brokenRevision ? "Keep discussing the plan" : "Ask the Delivery PM for a revised plan")}</button>`);
-    if (run.stalled) buttons.push(`<button class="btn" data-grun-act="recover" type="button">${T("Pick this up again")}</button>`);
+    if (run.stalled) buttons.push(`<button class="btn" data-grun-act="check-status" type="button">${T("Check status only")}</button>`);
+    if (run.stalled) buttons.push(`<button class="btn" data-grun-act="recover" type="button">${T("Continue from saved progress")}</button>`);
     buttons.push(`<button class="btn danger small" data-grun-act="cancel" type="button">${T("Stop the whole goal")}</button>`);
     return `<div class="goal-buttons">${buttons.join("")}</div>`;
   }
@@ -332,7 +345,8 @@ window.cccGoalRun = function (ctx) {
   function signature(goal) {
     const run = goal.goal_run;
     if (!run) return "";
-    return JSON.stringify([run.status, run.reason, run.plan_version, run.events.length, run.stalled, run.chatgpt_handoff?.execution_id,
+    return JSON.stringify([run.status, run.reason, run.plan_version, run.events.length, run.stalled, (run.issues || []).map(i => [i.id, i.progress]),
+      run.security?.state, run.security?.items?.map(i => [i.id, i.progress]), run.current?.handoff, run.current?.working?.status, run.chatgpt_handoff?.execution_id,
       run.phases.map((p) => [p.id, p.state, p.attempts && p.attempts.used, p.working && p.working.role]),
       run.budget.dispatches.used, run.budget.minutes.used, run.verifications.map((v) => v.status)]);
   }
@@ -521,7 +535,7 @@ window.cccGoalRun = function (ctx) {
           const kept = (run.phases || []).filter((phase) => phase.state === "PASSED").map((phase) => phase.id).join(", ");
           showModal({
             title: run.newer_stages?.length ? "Make a new goal for these stages" : "Continue with the stages that are left",
-            body: UI.translate("This makes a new draft with only the stages that did not pass. Stages {kept} are kept and not run again; their files stay in the project. You approve the new draft once on the next page. Its limits are sized for the stages that are left.").replace("{kept}", kept),
+            body: UI.translate("This makes a new draft with only the stages that did not pass. Stages {kept} are kept and not run again; their files stay in the project. You approve the new draft once on the next page. The same limits start over for this draft, including any unlimited settings.").replace("{kept}", kept),
             confirmLabel: "Prepare the draft", pendingLabel: "Preparing the draft…",
             onSubmit: () => api(`${base}/goals/${encodeURIComponent(goal.id)}/restart`, { method: "POST", body: { continue_rest: true } }),
             onSuccess: ({ id }) => open(id),
@@ -555,7 +569,13 @@ window.cccGoalRun = function (ctx) {
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
         } else if (act === "pause") send(url("pause"));
-        else if (act === "recover") {
+        else if (act === "check-status") {
+          button.disabled = true;
+          reload().then(loaded => { if (loaded) toast("Status refreshed. No AI was started."); })
+            .catch(err => toast(err.message, true)).finally(() => { button.disabled = false; });
+        } else if (act === "resume" && run.detail?.handoff) {
+          send(url("resume"));
+        } else if (act === "recover") {
           // Say at once that something is happening: this can take a while and may change nothing visible at first.
           const pressed = [button, document.querySelector(".goal-next-actions .btn.primary")].filter(Boolean);
           const labels = pressed.map((item) => item.textContent);
@@ -563,7 +583,7 @@ window.cccGoalRun = function (ctx) {
           toast("Checking what is unfinished…");
           (async () => {
             try {
-              await api(`${base}/goal-runs/recover`, { method: "POST", body: {} });
+              await api(`${base}/goal-runs/recover`, { method: "POST", body: {run_id:run.id} });
               toast("Checked. The card at the top shows what happens now.");
             } catch (err) { toast(err.message, true); }
             await reload();

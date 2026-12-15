@@ -1115,6 +1115,7 @@ def test_a_goal_that_ran_out_of_budget_continues_with_only_the_stages_that_did_n
     assert [p["id"] for p in new["plan"]["plan"]["phases"]] == ["P2"]
     assert new["plan"]["plan"]["phases"][0]["depends_on"] == []                  # P1 is behind us, not a wait
     assert "already passed" in new["requirement"] and "P1" in new["requirement"]
+    assert new["plan"]["plan"]["budget"]["max_agent_dispatches"] == 7
     assert new["state"] != "READY"                                                # it still needs the person's approval
     assert "continue_rest" not in env.get_goal_run("demo", done["id"])["actions"]  # only offered once
 

@@ -37,8 +37,8 @@ from ..infra.telemetry import (
 from .approval import local_identity
 from .changes import nested_changes, nested_repositories, split_changes, touched
 from .context import identifier
-from .flows import GATE_ROLES
-from .host_test_live import LiveTestLog
+from .flows import BUILDER_ROLES, GATE_ROLES
+from .host_test_live import LiveTestLog, read_live
 from .host_test_run import (
     INTERRUPTED_REASON,
     LEGACY_RESIDUE_NOTE,
@@ -928,6 +928,8 @@ class TaskHub:
         place for the next resume attempt, never a silently lost or duplicated step."""
         task_id = pointer["task_id"]
         self._require_task_runnable(project_id, task_id)
+        if self._host_test_in_progress(project_id, task_id):
+            raise BridgeError("Host tests are running. Wait for the result before retrying dispatch.")
         adapter, fake_scenario = pointer["adapter"], pointer["fake_scenario"]
         result = {}
         if self._task_flow(project_id, task_id):
@@ -1111,7 +1113,18 @@ class TaskHub:
         saved = (decode(row, "result").get("result") or {})
         report = saved.get("report") or {}
         if report.get("simulated") and not allow_fake:
-            return {"advanced": False, "reason": "Simulated Agent result requires PM review"}
+            # A real builder may mark a platform check as simulated. Preserve that
+            # warning, and only forward observed work to an independent gate.
+            flow = self._task_flow(row["project_id"], row["task_id"]) or {}
+            steps = flow.get("steps", [])
+            index = json.loads(row["options"]).get("flow_step")
+            if not (row["adapter"] == "real" and row["role"] in BUILDER_ROLES
+                    and isinstance(index, int) and 0 <= index < len(steps) - 1
+                    and steps[index]["role"] == row["role"] and steps[index + 1]["role"] in GATE_ROLES
+                    and self._phase_run_of_task(row["project_id"], row["task_id"])
+                    and (saved.get("changed_files") or saved.get("untracked_files")
+                         or (saved.get("delivery") or {}).get("moved"))):
+                return {"advanced": False, "reason": "Simulated Agent result requires PM review"}
         if (report.get("needs_revision") and not engine_gate and not design_producer
                 and not self._person_took_step(row)):
             return {"advanced": False, "reason": "Agent requested revision or a decision"}
@@ -1240,6 +1253,8 @@ class TaskHub:
                 "task_id": task_id,
                 "reason": "No pending dispatch is recorded for this task; nothing to resume.",
             }
+        if self._worker_still_settling(pointer["source_execution_id"]):
+            return {"resumed": False, "task_id": task_id, "reason": "The worker is still handing over the result."}
         result = {
             "context": json.loads(pointer["committed_json"]),
             "source_execution_id": pointer["source_execution_id"],
@@ -1757,6 +1772,10 @@ class TaskHub:
                 minutes = json.loads(goal["role_settings"] or "{}").get("step_minutes")
                 if minutes in (60, 120):
                     timeout = max(timeout, minutes * 60)
+            if phase and agent != "chatgpt" and self._guarded(phase):
+                remaining = self.goal_budget(project_id, phase["goal_id"], json.loads(phase["budget"]))["minutes"]
+                if not remaining["unlimited"] and remaining["left"] > 0:
+                    timeout = min(timeout, max(1, int(remaining["left"] * 60)))
             if adapter == "real" and agent == "chatgpt":
                 if phase and not (phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]):
                     raise BridgeError("This phase was started without ChatGPT handoffs")
@@ -1807,8 +1826,14 @@ class TaskHub:
                     )
                 ):
                     raise BridgeError("Project-mode implementation is exclusive within a project")
+            guidance = {}
+            if phase:
+                mode = self._run_mode(project_id, phase["goal_id"])
+                if mode in ("quick", "standard"):
+                    required = self._required_tools(project_id, phase["goal_id"])
+                    guidance = {"required_skill": required.get("skill"), "compact_skills": mode == "quick"}
             package = self.build_handoff(
-                project_id, role, task_id, project_settings.get("context_token_budget")
+                project_id, role, task_id, project_settings.get("context_token_budget"), **guidance
             )
             if package["budget_exceeded"]:
                 raise BridgeError(
@@ -2013,6 +2038,8 @@ class TaskHub:
         with self._status_read_scope(project_id):
             task = self.task(project_id, task_id)
             task["title"] = self.task_title(project_id, task)
+            if task["state"] == "AWAITING_PM_REVIEW" and self._phase_run_of_task(project_id, task_id):
+                task["saved_handoff"] = self._saved_handoff(project_id, task_id)
             task["executions"] = self.store.all(
                 "SELECT id,status,agent,adapter,role,role_ref,role_snapshot,step_id,error,worktree,"
                 "json_extract(options,'$.credential_findings') AS credential_findings "
@@ -2203,6 +2230,9 @@ class TaskHub:
                 },
             }
             control = self.task_control(project_id, task_id)
+            if (control.get("host_test_running") and not control["stop_requested"] and not control["paused"]
+                    and not self._host_test_in_progress(project_id, task_id)):
+                control = {**control, "host_test_running": False}
             active = bool(control.get("host_test_running")) or any(
                 e["status"] == "RUNNING" for e in task["executions"]
             )
@@ -2223,6 +2253,12 @@ class TaskHub:
             }
             if control_status != "ACTIVE":
                 task["brief"]["waiting_on"] = control_status
+            elif control.get("host_test_running"):
+                task["brief"]["waiting_on"] = "HOST_TEST_RUNNING"
+            elif pointer and self._worker_still_settling(pointer["source_execution_id"]):
+                task["brief"]["waiting_on"] = "HANDING_OVER"
+            if task["brief"]["waiting_on"] in {"HOST_TEST_RUNNING", "HANDING_OVER"}:
+                task["brief"]["pending_dispatch"] = None
             return task
 
     def _host_test_progress(self, project_id, task_id, control):
@@ -2231,7 +2267,7 @@ class TaskHub:
         if not control.get("host_test_running"):
             return {}
         run = self.store.one(
-            "SELECT started, child FROM host_test_runs WHERE project_id=? AND task_id=? "
+            "SELECT id, started, child FROM host_test_runs WHERE project_id=? AND task_id=? "
             "AND status='RUNNING' ORDER BY started DESC LIMIT 1",
             (project_id, task_id),
         )
@@ -2243,11 +2279,17 @@ class TaskHub:
             if child and child.get("pid"):
                 import psutil
 
-                command = " ".join(psutil.Process(child["pid"]).cmdline())
+                process = psutil.Process(child["pid"])
+                if abs(process.create_time() - child["create_time"]) > .001:
+                    raise ValueError("Test process has ended")
+                command = " ".join(process.cmdline())
                 stage = "installing" if " pip " in f" {command} " and " install" in command else "testing"
         except Exception:  # a finished or unreadable process just means "no stage to report"
             stage = "starting"
-        return {"host_test_started": run["started"], "host_test_stage": stage}
+        live = read_live(self.home, run["id"]) or {}
+        counts = {k: live.get(k, 0) for k in ("passed", "failed", "skipped")}
+        return {"host_test_started": run["started"], "host_test_stage": stage,
+                "host_test_counts": counts, "host_test_output_at": live.get("updated")}
 
     @reads
     def task_handoff(self, project_id, task_id=None):
@@ -2320,6 +2362,12 @@ class TaskHub:
                 else "Paste chatgpt_prompt into any ChatGPT conversation with the "
                 "ccc-mcp connection selected."
             )
+        elif waiting_on == "HOST_TEST_RUNNING":
+            result["next_action"] = ("主機測試正在執行，請等待結果，不要重新派工。" if zh else
+                                     "Host tests are running. Wait for the result without restarting dispatch.")
+        elif waiting_on == "HANDING_OVER":
+            result["next_action"] = ("正在交接已儲存的結果，無須重新啟動。" if zh else
+                                     "The worker is still handing over the result.")
         elif waiting_on == "DISPATCH_RETRY_NEEDED":
             result["next_action"] = brief["pending_dispatch"]["next_action"]
         elif waiting_on == "PM_FLOW_DECISION":
@@ -2436,7 +2484,7 @@ class TaskHub:
                 except portalocker.exceptions.LockException:
                     worker_settling = True
                     break
-            still_running = handoff["waiting_on"] == "AGENT_RUNNING" or worker_settling
+            still_running = handoff["waiting_on"] in {"AGENT_RUNNING", "HOST_TEST_RUNNING", "HANDING_OVER"} or worker_settling
             if not still_running:
                 # The state was read before the leases were looked at, and a worker may have finished the
                 # chain in between. Only a state that is still the same afterwards is a settled one.
@@ -2455,7 +2503,7 @@ class TaskHub:
 
         waiting_on = handoff["waiting_on"]
         must_continue = timed_out or waiting_on in {
-            "AGENT_RUNNING",
+            "AGENT_RUNNING", "HOST_TEST_RUNNING", "HANDING_OVER",
             "CHATGPT_HANDOFF_PENDING",
             "PM_REFINEMENT",
             "PM_DECISION",
@@ -2468,7 +2516,7 @@ class TaskHub:
             # The same fact as must_continue_in_this_turn, restated as a top-level,
             # directly executable instruction: a model skips a nested boolean but
             # follows "call this tool now" (observed: a chat ended on RUNNING).
-            keep_waiting = timed_out or waiting_on == "AGENT_RUNNING"
+            keep_waiting = timed_out or waiting_on in {"AGENT_RUNNING", "HOST_TEST_RUNNING", "HANDING_OVER"}
             action_required = {
                 "do_not_end_turn": True,
                 "call_tool": "wait_for_task" if keep_waiting else None,
@@ -3165,6 +3213,21 @@ class TaskHub:
         except portalocker.exceptions.LockException:
             return None
         return lease
+
+    def _host_test_in_progress(self, project_id, task_id):
+        """A dead owner leaves a flag. Let the normal lease recovery inspect that case."""
+        if not self.store.one("SELECT 1 FROM task_controls WHERE project_id=? AND task_id=? AND host_test_running=1",
+                              (project_id, task_id)):
+            return False
+        runs = self._running_host_test_rows(project_id, task_id)
+        for row in runs:
+            try:
+                owner = json.loads(row["owner"])
+            except (ValueError, TypeError):
+                return True
+            if not isinstance(owner, dict) or not {"pid", "create_time"} <= owner.keys() or owner_alive(owner):
+                return True
+        return not runs
 
     def _running_host_test_rows(self, project_id, task_id):
         return self.store.all(

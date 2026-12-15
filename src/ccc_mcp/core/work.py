@@ -379,7 +379,7 @@ class WorkHub:
 
     def start_goal_work(
         self, project_id, requirement, title=None, request_key=None, confirm_new=False, plan=None,
-        auto_plan=False, workflow=None,
+        auto_plan=False, workflow=None, mode="custom", required=None,
     ):
         """Begin a work group for a request that needs more than one step, once.
 
@@ -432,7 +432,7 @@ class WorkHub:
                     "choices": candidates,
                     "to_create_anyway": "call start_goal again with confirm_new=true",
                 }
-        created = self.create_goal(project_id, requirement, title, request_key)
+        created = self.create_goal(project_id, requirement, title, request_key, mode=mode, required=required)
         team_reason = None
         if workflow == "auto":
             # "Let ccc-mcp pick": only teams that can run phases, judged from the request's own words.

@@ -82,15 +82,29 @@ def test_problems_found_wait_for_the_person_and_chosen_ones_are_fixed_then_score
     with pytest.raises(BridgeError):
         env.fix_security_items("demo", run["id"], ["not-a-problem"])
 
-    env.fix_security_items("demo", run["id"], [high["id"]])
+    selected = env.fix_security_items("demo", run["id"], [high["id"]])
+    assert [i["id"] for i in selected["security"]["items"] if i.get("progress")] == [high["id"]]
     again = drive_goal(env, run["id"])
     fix = env.store.one("SELECT task_id,status FROM goal_phase_runs WHERE phase_id='SEC-1'")
     assert fix["status"] == "PASSED"
+    check = env.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='REVIEW'",
+                          (fix["task_id"],))
+    assert "This is a re-check" in check["instruction"] and "Debug mode" not in check["instruction"]
     roles = roles_of(env, fix["task_id"])
     assert roles[0] == "RD" and "REVIEW" in roles and not {"SA", "SD"} & set(roles)   # developer, then reviewer
     instruction = env.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='RD'",
                                 (fix["task_id"],))["instruction"]
     assert "Password written in the settings" in instruction and "Debug mode" not in instruction
+    from ccc_mcp.core.issue_progress import IssueProgress
+
+    phase = env.store.one("SELECT * FROM goal_phase_runs WHERE phase_id='SEC-1'")
+    updates = []
+    tracker = IssueProgress(env.security_progress_cards(phase), instruction, updates.append)
+    tracker.message("CCC START 1")
+    tracker.message("CCC DONE 1")
+    assert updates == [{"sec-" + high["id"]: "active"}, {"sec-" + high["id"]: "done"}]
+    assert all("progress" not in item for item in again["security"]["items"])
+    assert high["id"] in seen[1] and "reason:" in seen[1]
     assert len(seen) == 2                                                      # scored again after the fix
     assert again["reason"] == "SECURITY_REVIEW_READY" and again["security"]["score"] == 97
     assert again["security"]["band"] == "green"
@@ -270,3 +284,63 @@ def test_security_includes_delivered_files_ignored_by_outer_git(env, monkeypatch
     monkeypatch.setattr(delivery, "records", lambda *_: ["dependency/installer.py", "../outside", "deleted"])
     files, _ = env._goal_changed_files({"project_id": "demo", "goal_id": "GOAL-0001", "base": "{}"})
     assert files == ["dependency/installer.py"]
+
+
+def test_security_rescore_links_previous_severity_and_keeps_pipes():
+    old = parse_security_findings(["[medium] Original | file: a:1"])
+    findings = parse_security_findings([
+        "[low] Changed | detail | file: a:3",
+        f"[critical] Changed | detail | file: a:3 | fix: use x | y | prior: {old[0]['id']} | reason: evidence",
+        "[medium] Different | file: a:3 | prior: unknown",
+    ], old)
+    assert len(findings) == 2 and security_score(findings)[0] == 40
+    assert findings[0]["previous_severity"] == "medium" and findings[0]["reason"] == "evidence"
+    assert findings[0]["fix"] == "use x | y"
+    assert "prior" not in findings[1]
+
+
+def test_security_repair_uses_one_focused_followup_then_stops(env, tmp_path, monkeypatch):
+    reviewer_says(monkeypatch, ["[high] First | file: a.py:1", "[low] Second | file: b.py:1"])
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, security_review=True)
+    ready = drive_goal(env, run["id"])
+    items = ready["security"]["items"]
+    env.fix_security_items("demo", run["id"], [i["id"] for i in items])
+    original = FakeAgentAdapter.run
+
+    def review(self, package, instruction, *args, **kwargs):
+        report = original(self, package, instruction, *args, **kwargs)
+        if package["role"] == "REVIEW":
+            report.update(needs_revision=True, findings=[
+                "[major] [prior] [#1] First remains | evidence: a.py:1",
+                "[major] [prior] [#1] Same issue again | evidence: a.py:1",
+                "[minor] Something unrelated | evidence: c.py:1"])
+        return report
+
+    monkeypatch.setattr(FakeAgentAdapter, "run", review)
+    stopped = drive_goal(env, run["id"])
+    assert stopped["status"] == "WAITING_USER"
+    task = env.store.one("SELECT task_id FROM goal_phase_runs WHERE phase_id='SEC-1'")["task_id"]
+    assert roles_of(env, task).count("RD") == 2
+    assert len([i for i in stopped["issues"] if not i["environment"] and i["phase_id"] == "SEC-1"]) == 1
+
+
+def test_inline_numbered_question_is_not_unfinished_work():
+    from ccc_mcp.core.phase_runner import asks_the_person
+
+    assert asks_the_person("請你回覆以下問題，我才能完成第 1 項：1. 要怎麼處理？")
+
+
+def test_estimated_security_credit_counts_only_reported_fixes_and_respects_floor():
+    from ccc_mcp.core.goal_security import estimated_score
+
+    items = [{"points": n} for n in [50, 10, 10, 10, 3, 3, 3, 3, 3, 3]]
+    assert estimated_score(items) is None
+    items[0]["progress"] = "waiting"
+    items[1]["progress"] = "done"
+    assert estimated_score(items) == 12
+    items[2]["progress"] = "done"
+    assert estimated_score(items) == 22
+    assert security_score(items)[0] == 2
+    assert estimated_score(items + [{"points": 50}]) == 0

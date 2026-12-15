@@ -1,0 +1,24 @@
+{
+  "name": "Inkling",
+  "vendor": "customendpoint",
+  "apiKey": "ollama",
+  "models": [
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling-2-Mini",
+      "url": "http://127.0.0.1:11434/v1/chat/completions",
+      "apiType": "chat-completions",
+      "requestHeaders": {},
+      "contextWindow": 300000,
+      "maxInputTokens": 240000,
+      "maxOutputTokens": 32768,
+      "supportsReasoningEffort": ["none", "minimal", "low", "medium", "high", "max"],
+      "reasoningEffortFormat": "chat-completions"
+    }
+  ],
+  "settings": {
+    "inkling-2-mini": {
+      "reasoningEffort": "medium"
+    }
+  }
+}

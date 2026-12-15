@@ -141,7 +141,8 @@ class ChatHub:
         if not profiles.path.exists():
             return []
         state = profiles.state()
-        return [{"id": p["id"], "label": p["name"], "default": state["prefs"].get("default_model") == p["id"]}
+        return [{"id": p["id"], "label": p["name"], "efforts": p.get("efforts", []),
+                 "default_effort": p.get("effort", ""), "default": state["prefs"].get("default_model") == p["id"]}
                 for p in state["profiles"] if p["kind"] == "model" and p["enabled"]]
 
     @reads
@@ -270,7 +271,8 @@ class ChatHub:
             model = model or next((m["id"] for m in models if m["default"]), None)
             if not model or not any(m["id"] == model for m in models):
                 raise BridgeError("Select an enabled model")
-            effort = None
+            if effort and effort not in next(m["efforts"] for m in models if m["id"] == model):
+                raise BridgeError("Effort not supported by this provider")
         elif tool not in CHAT_TOOLS:
             raise BridgeError("Choose Codex or Claude Code")
         checked = self._validated_role("SA", tool, model or None, effort or None)
@@ -633,6 +635,8 @@ class ChatHub:
             from ..infra.errors import AgentCancelled
 
             runtime = builtin_runtime(self.home, chat["model"], servers=self.effective_mcp_servers(project_id))
+            if chat["effort"]:
+                runtime.effort = chat["effort"]
             if json.loads(turn.get("attachments") or "[]"):
                 raise BridgeError("This model has no verified attachment capability")
             context = self.get_context(project_id, "SA")["content"]

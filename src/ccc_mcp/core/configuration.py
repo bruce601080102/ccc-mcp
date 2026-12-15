@@ -45,6 +45,7 @@ ROLES = AGENT_ROLES
 EFFORTS = {
     "codex": {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"},
     "claude": {"low", "medium", "high", "xhigh", "max", "ultracode"},
+    "copilot": {"none", "minimal", "low", "medium", "high", "xhigh", "max"},
     "chatgpt": set(),
 }
 

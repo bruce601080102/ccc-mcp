@@ -272,7 +272,12 @@ class FlowHub:
         """What the reviewer of this step sent back last time, or [] when this is its first look (or it passed)."""
         gates = [g for g in self.flow_gate_history(project_id, task_id)
                  if g["step_index"] == index and g["source_execution_id"] != before]
-        if not gates or gates[-1]["verdict"] == "PASS":
+        if not gates:
+            phase = self._phase_run_of_task(project_id, task_id)
+            if phase and phase["phase_id"].startswith("SEC-"):
+                return [{"claim": c["text"], "security_id": c["id"]} for c in self.security_progress_cards(phase)]
+            return []
+        if gates[-1]["verdict"] == "PASS":
             return []
         return [item for item in gates[-1]["detail"].get("blocking") or [] if item.get("claim")]
 
@@ -313,6 +318,9 @@ class FlowHub:
         role = steps[index]["role"]
         result = {}
         notes = []
+        if role in BUILDER_ROLES and (json.loads(source["result"] or "{}").get("report") or {}).get("simulated"):
+            notes.append("The builder flagged simulated work. Verify actual files independently. "
+                         "Keep any untested platform checks open. Do not count simulations as evidence.")
         if role == "SA":
             result["plan"] = self.propose_plan(
                 project_id, task_id, "PLAN-A", pointer["plan_content"], pointer["context_version"]
@@ -472,6 +480,10 @@ class FlowHub:
         if earlier:
             report, origins = link_recheck(report, earlier)
             report = only_what_is_rechecked(report, [item["claim"] for item in earlier])
+        if earlier and earlier[0].get("security_id"):
+            # Do not silently pass an untagged blocker on the first scoped check.
+            report["findings"] = [s.removeprefix("[later] ") if s.lower().startswith("[later] [blocker]")
+                                  else s for s in report["findings"]]
         settings = self._task_gate(project_id, task_id)
         strictness = settings["ar_strictness"] if role == "AR" else None
         gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id))
@@ -479,6 +491,17 @@ class FlowHub:
             claim = parse_findings([item["claim"]])[0][1]
             if claim in origins:
                 item["original_claim"] = origins[claim]
+        if earlier and earlier[0].get("security_id"):
+            gate["security_recheck"] = [entry["security_id"] for entry in earlier
+                                        if entry["claim"] in origins.values()]
+        if earlier:
+            # One repair per explicit prior ID, even if repeated in several findings.
+            unique = {}
+            for item in gate["blocking"]:
+                key = item.get("original_claim") or item["claim"]
+                if key not in unique or item["severity"] == "blocker":
+                    unique[key] = item
+            gate["blocking"] = list(unique.values())
         if (role == "AR" and implementation_only(gate) and self._phase_run_of_task(project_id, task_id)
                 and can_handoff(self._task_flow(project_id, task_id)["steps"], index)):
             gate["for_implementation"] = True

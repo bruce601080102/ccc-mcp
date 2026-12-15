@@ -1544,7 +1544,7 @@ async def provider_model_catalog(request: Request):
     providers = dict(await run(provider_models, refresh))
     models = await run(bridge_of(request).builtin_models)
     if models:
-        providers["copilot"] = {"models": [{**m, "efforts": []} for m in models], "efforts": [],
+        providers["copilot"] = {"models": models, "efforts": [],
                                 "defaults": {"model": next((m["label"] for m in models if m["default"]), "")}}
     return JSONResponse({"providers": providers})
 
@@ -1729,7 +1729,11 @@ async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
     body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow",
-                 "security_review")
+                 "security_review", "mode", "auto_plan", "required")
+    mode = body.get("mode", "custom")
+    auto_plan = body.get("auto_plan", True)
+    if mode not in ("quick", "standard", "custom") or not isinstance(auto_plan, bool):
+        raise BridgeError("Choose a planning mode and whether to start planning.")
     workflow = body.get("workflow")
     if workflow is not None and not isinstance(workflow, str):
         raise BridgeError("workflow must be a team id")
@@ -1738,8 +1742,8 @@ async def work_start(request: Request):
         raise BridgeError("security_review must be a boolean")
     started = await run(
         bridge.start_goal_work, request.path_params["project_id"], body.get("requirement", ""),
-        body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, True,
-        workflow or None,
+        body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, auto_plan,
+        workflow or None, mode=mode, required=body.get("required"),
     )
     if security and started.get("id") and started.get("status") == "created":
         await run(bridge.set_goal_security_default, request.path_params["project_id"], started["id"], True)
@@ -2268,6 +2272,9 @@ async def chat_delete(request: Request):
 @endpoint
 async def goal_runs_recover(request: Request):
     bridge = bridge_of(request)
+    body = _only(await _body(request), "run_id")
+    if "run_id" in body:
+        return JSONResponse(await run(bridge.wake_idle_goal, request.path_params["project_id"], body["run_id"]))
     return JSONResponse(await run(bridge.recover_goal_runs, request.path_params["project_id"]))
 
 

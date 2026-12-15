@@ -13,6 +13,8 @@ from .core import delivery
 from .core.evidence import warning_only
 from .core.goal_verify import tree_digest
 from .core.host_test_run import child_identity
+from .core.issue_progress import IssueProgress
+from .core.issue_resume import prior_step, resume_batch
 from .core.role_prompt import describe_sent
 from .core.roles import REVIEWER_ROLES, writes_files
 from .infra.errors import AgentCancelled, AgentTimeout, BridgeError
@@ -25,7 +27,8 @@ from .infra.security import (
     same_text_content,
     without_accepted,
 )
-from .infra.telemetry import PROCESS_OBSERVER, audit_scope, is_quota_error
+from .infra.telemetry import LIVE_OUTPUT, PROCESS_OBSERVER, audit_scope, is_quota_error
+from .infra.tool_evidence import confirmed, inventory
 from .service import CCCMCP
 
 
@@ -146,6 +149,7 @@ def run_execution(bridge, execution_id):
                     if Path(prior["worktree"]) != expected:
                         raise BridgeError("Invalid stored worktree path")
                     cwd = expected
+            progress = None
             if row["adapter"] == "fake":
                 adapter = FakeAgentAdapter(options["scenario"], options["delay"])
             elif row["agent"] == "copilot":
@@ -193,20 +197,71 @@ def run_execution(bridge, execution_id):
             local = implementation and granted
             observer = PROCESS_OBSERVER.set(remember_child)
             try:
+                previous_step = prior_step(bridge.store, row, cwd) if implementation and phase else None
                 if local:
-                    baseline, previous = delivery.prepare(bridge, phase, cwd, cancelled)
+                    checkpoint = json.loads(previous_step["options"]).get("delivery_start") if previous_step else None
                     scope = bridge.task(project_id, task_id)["requirement"]
-                    start_files = delivery.products(cwd, scope)
+                    if checkpoint:
+                        baseline, start_files = checkpoint["baseline"], checkpoint["files"]
+                        current = delivery.products(cwd, scope)
+                        changed = [p for p in current if current[p] != start_files.get(p)]
+                        previous = list(dict.fromkeys(changed + checkpoint["previous"]))[:20]
+                    else:
+                        baseline, previous = delivery.prepare(bridge, phase, cwd, cancelled)
+                        start_files = delivery.products(cwd, scope)
+                        checkpoint = {"baseline": baseline, "files": start_files, "previous": previous}
+                    bridge.store.execute(
+                        "UPDATE agent_executions SET options=json_set(options,'$.delivery_start',json(?)) "
+                        "WHERE id=? AND status='RUNNING'", (canonical(checkpoint), execution_id))
                     package.update(local_tools=True, tools_on_path=delivery.environment(),
                                    previous_outputs=previous, baseline_failures=baseline.get("lines", []))
+                instruction = row["instruction"]
+                if implementation and phase:
+                    def save_progress(states):
+                        bridge.store.execute(
+                            "UPDATE agent_executions SET options=json_set(options,'$.issue_progress',json(?)) "
+                            "WHERE id=? AND status='RUNNING'", (canonical(states), execution_id))
+
+                    try:
+                        cards = bridge.security_progress_cards(phase) + bridge._issues([phase])
+                        cards.extend({**c, "state": "sent"} for c in
+                                     bridge.own_issues(project_id, phase["goal_id"]).values() if c["sent"])
+                        done, active = {}, []
+                        if previous_step:
+                            instruction, done, active = resume_batch(cards, previous_step, instruction, package)
+                        progress = IssueProgress(cards, instruction, save_progress, done, active)
+                        if progress.states:
+                            instruction = progress.instruction
+                            save_progress(progress.states)
+                            if row["agent"] == "copilot":
+                                adapter.on_message = progress.message
+                    except Exception:
+                        note(execution_id, "Issue updates unavailable")
+                        progress = None
+                resources = audit["resources"] = inventory(package)
+                required = bridge._required_tools(project_id, phase["goal_id"]) if phase and implementation else {}
+                if required:
+                    resources["required"] = required
+                    if (row["agent"] not in ("codex", "claude")
+                            or ("skill" in required and required["skill"] not in resources["included"])
+                            or ("mcp" in required and required["mcp"] not in resources["servers"])):
+                        resources["blocked"] = "missing"
+                        raise BridgeError("Required developer tools are unavailable. Check the provider and Skill text.")
+                    instruction += ("\nFor this step, follow the named Skill and use the named MCP server "
+                                    "for a relevant successful query before editing, as specified: " + canonical(required))
                 with audit_scope(audit):
                     note(execution_id, f"calling {row['agent']}")
-                    report = adapter.run(
-                        package, row["instruction"], cwd, options["timeout"], cancelled
-                    )
+                    token = LIVE_OUTPUT.set(progress if progress and progress.states else None)
+                    try:
+                        report = adapter.run(package, instruction, cwd, options["timeout"], cancelled)
+                    finally:
+                        LIVE_OUTPUT.reset(token)
             finally:
                 PROCESS_OBSERVER.reset(observer)
             reject_credentials(report, bridge.allowed_credentials(project_id))
+            if "mcp" in required and not confirmed(resources, required["mcp"]):
+                resources["blocked"] = "unconfirmed"
+                raise BridgeError("Required MCP call not confirmed. Check the tool before retrying.")
             extras = {
                 "invocation": audit,
                 "log": {
@@ -337,10 +392,7 @@ def run_execution(bridge, execution_id):
                             role_ref=row["role_ref"],
                             role_snapshot=row["role_snapshot"],
                             step_id=row["step_id"],
-                            flow_step=(
-                                json.loads(row["options"]).get("flow_step")
-                                if row["role_ref"] else None
-                            ),
+                            flow_step=options.get("flow_step"),
                         )
                         fallback_info = {
                             "attempted": True,

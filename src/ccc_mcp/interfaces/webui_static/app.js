@@ -1791,10 +1791,28 @@
     return `<section class="task-result-card provider-switch-section"><h2>${esc(UI.translate("Provider switching"))}</h2>${cards}</section>`;
   }
 
+  function hostTestUpdate(control) {
+    const parts = [];
+    const started = Date.parse(control.host_test_started);
+    if (Number.isFinite(started)) {
+      const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
+      parts.push(UI.translate("{m} min {s} s").replace("{m}", Math.floor(seconds / 60)).replace("{s}", seconds % 60));
+    }
+    const {passed=0, failed=0, skipped=0} = control.host_test_counts || {};
+    if (passed + failed + skipped) {
+      parts.push(UI.translate("Reported so far: {ok} passed, {bad} failed, {skip} skipped.")
+        .replace("{ok}", passed).replace("{bad}", failed).replace("{skip}", skipped));
+    } else if (control.host_test_stage === "testing") parts.push(UI.translate("Waiting for the first test result."));
+    if (control.host_test_output_at) parts.push(UI.translate("Last output at {time}").replace("{time}",
+      new Date(control.host_test_output_at).toLocaleTimeString(UI.getLocale())));
+    return parts.join(" · ");
+  }
+
   function taskSignature(status, timeline) {
     return JSON.stringify({
       state: status.state,
-      control: status.brief?.control || null,
+      control: status.brief?.control ? {...status.brief.control, host_test_counts:undefined, host_test_output_at:undefined} : null,
+      waiting: status.brief?.waiting_on,
       executions: (status.executions || []).map((e) => [e.id, e.status]),
       events: (timeline.events || []).map((e) => e.event_id),
     });
@@ -1956,7 +1974,8 @@
       : flowSteps ? flowSteps.findIndex((_, index) => !flowDone(index)) : -1;
     const upcomingRole = upcomingIndex >= 0 ? roleTitle(flowSteps[upcomingIndex]) : "";
     const finishedRole = upcomingIndex > 0 ? roleTitle(flowSteps[upcomingIndex - 1]) : "";
-    const waitingKind = terminal || control.paused ? "" : ({
+    const waitingKind = terminal || control.paused || control.host_test_running ? "" : ({
+      HANDING_OVER: "transferring",
       PM_DECISION: "pm", PM_REFINEMENT: "pm",
       CHATGPT_HANDOFF_PENDING: "handoff", DISPATCH_RETRY_NEEDED: "retry", AGENT_RUNNING: "running",
     })[waitingOn] || "";
@@ -1970,14 +1989,21 @@
     const runningNote = !toolName ? "It runs in the background. This page updates by itself."
       : [fill("{tool} is doing it in the background on this computer. It goes on whether or not your ChatGPT reply has ended. This page updates by itself.", { tool: toolName }),
         nextByChatGPT ? fill("The step after it ({next}) is ChatGPT's: then go back to your ChatGPT conversation and ask it to continue.", { next: roleTitle(nextStep) }) : ""].filter(Boolean).join(" ");
-    const waitingNote = !waitingKind ? null : {
+    const saved = !live.length && !control.paused && !control.host_test_running && waitingKind !== "retry" && status.saved_handoff;
+    const transfer = saved ? [
+      fill("{role} submitted a report at {time}.", {role:roleTitle(saved.role),time:new Date(saved.finished).toLocaleString()}),
+      [saved.next_role ? fill("{role} has not started yet.", {role:roleTitle(saved.next_role)}) : UI.translate("Waiting for the final checks."),
+        saved.simulated ? UI.translate("The report mentions simulation. Unverified checks are still open.") : ""].join(" ")
+    ] : null;
+    const waitingNote = transfer || (!waitingKind ? null : {
+      transferring: ["Handing over the saved report", "The worker is still handing over the result."],
       pm: [finishedRole && upcomingRole ? fill("Waiting for ChatGPT (the PM) to start {next}", { next: upcomingRole }) : "Waiting for ChatGPT (the PM)",
         `${finishedRole ? `${fill("{done} has finished.", { done: finishedRole })} ` : ""}${UI.translate("Nothing is running right now. ccc-mcp does not start the next step by itself: ChatGPT reviews the result and tells it to go on. Open your ChatGPT conversation and ask it to continue.")}`],
       question: ["ChatGPT needs to answer a question first", "A role asked something only the PM can answer. Ask ChatGPT to answer it so the work can go on."],
       handoff: [upcomingRole ? fill("ChatGPT has to do {role} itself", { role: upcomingRole }) : "ChatGPT has to do the next step itself", "This step only moves while ChatGPT is answering. If its reply has already ended, nothing is running: go back to that conversation and type “continue”."],
       retry: [upcomingRole ? fill("{role} did not start", { role: upcomingRole }) : "The next step did not start", "The hand-over to the next step was interrupted, so nothing is running. You can start it again here."],
       running: [upcomingRole ? fill("{role} is working now", { role: upcomingRole }) : "A role is working now", runningNote],
-    }[waitingKind];
+    }[waitingKind]);
     const driftSteps = (data.contract?.steps || []).filter((step) => step.status === "incompatible" && !step.accepted);
     const removedFiles = commentReview?.violations || [];
     const unverifiedFiles = commentReview?.needs_human_review || [];
@@ -1997,6 +2023,10 @@
     const testStage = control.host_test_stage ? { installing: "Installing the packages the project needs. The first run takes longer, often a few minutes.", testing: "Running the tests now.", starting: "Getting ready." }[control.host_test_stage] : "";
     const testStarted = control.host_test_started ? new Date(control.host_test_started).toLocaleTimeString(UI.getLocale()) : "";
     const canRunTests = !control.stop_requested && !control.paused;
+    const afterTest = status.saved_handoff?.next_role
+      ? fill("After the tests pass, {role} will start automatically.", {role:roleTitle(status.saved_handoff.next_role)})
+      : UI.translate("The next role starts once the tests pass.");
+    const testProgress = `<span data-host-progress data-no-i18n>${esc(hostTestUpdate(control))}</span>`;
     // What still stands between this task and "done", in plain words. "PM" is ChatGPT, not the person
     // reading this, so their own OK, or a test they ran by hand, is not something ccc-mcp can count.
     const completions = events.filter((e) => e.event_type === "agent_completed");
@@ -2012,14 +2042,14 @@
     const checkItems = [
       [testsPassed || documentsOnly, documentsOnly ? "Only documents changed: no code test is needed" : testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
       [reviewPassed, reviewPassed ? "The reviewer passed the latest changes" : reviewWantsFix ? "The reviewer asked for more changes" : "The reviewer has not looked at the latest changes yet"],
-      [false, "ChatGPT (the PM) records the result in the project"],
+      [false, status.saved_handoff ? "Record the review result in the project" : "ChatGPT (the PM) records the result in the project"],
     ];
     // The last step did not run because its tool's sign-in is gone: say that and what to press, not "see the record".
     const lastExecution = (status.executions || []).at(-1);
     const signInTool = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.sign_in : null;
     // The tool could not use the model it was given: say which, and offer another model.
     const badModel = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.bad_model : null;
-    const testCard = testCardState && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p></div>` : "";
+    const testCard = testCardState && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}${testsRunning ? `<p class="note-muted" role="status">${testProgress} ${esc(afterTest)}</p>` : `<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p>`}</div>` : "";
     const driftCard = driftSteps.length && !terminal ? `<div class="task-next drift-card" role="alert"><strong>${esc(UI.translate("A fixed rule changed for this task"))}</strong>
       <p>${esc(UI.translate("Work stopped before the next step because ccc-mcp's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
       <ul class="drift-steps">${driftSteps.map((step) => `<li><span class="pill warning" data-no-i18n>${esc(step.name)}</span> <small class="mono">${esc(step.step_id)}</small> <button class="btn small primary" type="button" data-drift-review="${esc(step.step_id)}">${esc(UI.translate("Review the change"))}</button></li>`).join("")}</ul></div>` : "";
@@ -2128,10 +2158,12 @@
         /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
       current: waitingKind && upcomingIndex >= 0 ? upcomingIndex : -1, currentKind: waitingKind === "running" ? "running" : "waiting",
       progress: steps.map(([name, done], index) => `<span class="conversation-step ${done ? "done" : ""}${waitingKind && index === upcomingIndex ? (waitingKind === "running" ? " current running" : " current waiting") : ""}"${waitingKind && index === upcomingIndex && waitingNote ? ` title="${esc(UI.translate(waitingNote[0]))}"` : ""}><i aria-hidden="true"></i>${esc(UI.translate(name))}</span>`).join(""),
-      feed: taskConversation(events, typingIds),
+      feed: taskConversation(events, typingIds) + (testsRunning && !live.length
+        ? `<div class="chat-round-divider" role="status" data-key="host-test-active">${esc(UI.translate(testStage || "The host tests are running"))} ${esc(testStarted)} · ${testProgress} ${esc(afterTest)}</div>` : transfer
+        ? `<div class="chat-round-divider" role="status" data-key="saved-handoff">${esc(transfer.join(" "))}</div>` : ""),
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
-      next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
+      next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (testsRunning && testCard ? "" : gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
       results: `${deliverableCard}${touchesCode ? `<section class="task-results">
       <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${changesUi.html(`${id}/${taskId}`, changes)}</div>
       <div class="task-result-card"><h2>${esc(UI.translate("Host test evidence"))}</h2><p class="muted">${esc(UI.translate("Run by the host on this machine — never taken from the agent's own word."))}</p>${verificationLine(brief.tests)}${latestTest ? `<details><summary>${esc(UI.translate("View saved test result"))}</summary><pre class="mono">${esc(latestTest.content)}</pre></details>` : `<p class="muted">${esc(UI.translate("No host test evidence yet."))}</p>`}</div>
@@ -2540,6 +2572,10 @@
     // Failed polls keep the page as it is and retry; a changed task is patched in place by refresh().
     livePoll(gen, async () => {
       const [freshStatus, freshTimeline] = await Promise.all([api(taskBase), api(`${taskBase}/timeline`)]);
+      if (!stale(gen) && freshStatus.brief?.control?.host_test_running) {
+        const update = hostTestUpdate(freshStatus.brief.control);
+        document.querySelectorAll("[data-host-progress]").forEach(el => { el.textContent = update; });
+      }
       const serialized = taskSignature(freshStatus, freshTimeline);
       if (!stale(gen) && serialized !== baseline) { baseline = serialized; await refresh(); }
     });

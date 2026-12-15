@@ -60,6 +60,22 @@ def _pass_on_new_output(live, files, read_to):
         pass
 
 
+def _drain_output(files, read_to):
+    """After exit, seek is safe even on platforms without pread. Bound reads like run_process."""
+    live = LIVE_OUTPUT.get()
+    if not live:
+        return
+    for index, handle in enumerate(files):
+        try:
+            handle.seek(read_to[index])
+            data = handle.read(max(0, 8_000_000 - read_to[index]))
+            read_to[index] += len(data)
+            if data:
+                live(index, data)
+        except Exception:
+            pass  # progress must not hide the actual exit status
+
+
 def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
     """Bound output, redact diagnostics, and stop the complete subprocess tree.
 
@@ -107,12 +123,12 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
                     looked = time.monotonic()
                     _pass_on_new_output(live, (out, err), read_to)
                 time.sleep(0.05)
-            if live:
-                _pass_on_new_output(live, (out, err), read_to)
+            _drain_output((out, err), read_to)
             if cancelled():
                 raise AgentCancelled("Agent execution cancelled")
         except BaseException as exc:
             terminate_tree(process)
+            _drain_output((out, err), read_to)
             if isinstance(exc, AgentTimeout):
                 # what it printed before it was stopped: a test run tells from it how far it got
                 try:

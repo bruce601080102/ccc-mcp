@@ -91,3 +91,14 @@ def test_dispatch_agent_without_a_budget_still_sends_full_skill_content(bridge, 
     sent_skill = next(s for s in package["content"]["available_skills"] if s["id"] == skill["id"])
     assert len(sent_skill["content"]) > 15000
     assert package["budget_exceeded"] is False
+
+
+def test_quick_skills_shrink_the_package_but_preserve_explicit_guidance(bridge, tmp_path):
+    skill = install_big_skill(bridge, tmp_path)
+    small = bridge.build_handoff("demo", "RD", compact_skills=True)
+    pinned = bridge.build_handoff("demo", "RD", compact_skills=True, required_skill=skill["id"])
+    assert pinned["estimated_tokens"] > small["estimated_tokens"] + 6000
+    assert small["content"]["available_skills"][0]["content_omitted"]
+    assert pinned["content"]["available_skills"][0]["content"]
+    limited = bridge.build_handoff("demo", "RD", token_budget=1, required_skill=skill["id"])
+    assert limited["budget_exceeded"] and limited["content"]["available_skills"][0]["content"]

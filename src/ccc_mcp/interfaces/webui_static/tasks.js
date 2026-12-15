@@ -273,12 +273,26 @@ window.cccTasks = function (ctx) {
           <label for="work-team">${T("Which team should do it?")}</label>
           <select id="work-team"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
+          <label for="work-mode">${T("How should the team work?")}</label>
+          <select id="work-mode">
+            <option value="standard">${T("Standard · 3 tries per stage")}</option>
+            <option value="quick">${T("Quick · prefer one stage, 2 tries, optional Skills by path")}</option>
+            <option value="custom">${T("Autonomous · 5 tries, no default time or run limit")}</option>
+          </select>
+          <p id="work-mode-hint" class="hint">${T("Quick and Standard pause for questions or timeouts. Each stage adds 12 AI runs and 30 minutes to the shared budget, up to 100 runs and 240 minutes.")}</p>
+          <details id="work-required" data-morph-skip>
+            <summary>${T("Require MCP or Skill for local development")}</summary>
+            <p class="hint">${T("In Quick or Standard, each local Codex or Claude developer step must include the selected Skill text and show a successful MCP call. Missing proof pauses the step. Files may already have changed.")}</p>
+            <label for="work-mcp">MCP</label><select id="work-mcp"><option value="">${T("Optional")}</option></select>
+            <label for="work-skill">Skill</label><select id="work-skill"><option value="">${T("Optional")}</option></select>
+          </details>
           <label class="work-security"><input type="checkbox" id="work-security"> <span>${T("Add a security review when everything is done")}</span></label>
           <p class="hint">${T("After the last stage, a security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix.")}</p>
         </div>
         <div class="work-new-actions">
           <button class="btn primary" id="work-start" type="button">${T("Start")}</button>
-          <span class="hint">${T("Starting only writes the request down. You approve the plan before anything changes your files.")}</span>
+          <button class="btn" id="work-save" type="button">${T("Save without AI")}</button>
+          <span class="hint">${T("Starting a plan uses AI quota. Review the limits before approving file changes.")}</span>
         </div>
         <div id="work-choice" data-morph-skip></div>
       </section>
@@ -431,21 +445,42 @@ window.cccTasks = function (ctx) {
     const choice = document.getElementById("work-choice");
     const startButton = document.getElementById("work-start");
     const open = (goal) => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.id)}`);
-    const start = async (confirmNew) => {
+    const saveButton = document.getElementById("work-save");
+    const requiredBox = document.getElementById("work-required");
+    requiredBox.ontoggle = async () => {
+      if (!requiredBox.open || requiredBox.dataset.loaded) return;
+      requiredBox.dataset.loaded = "yes";
+      try {
+        const [servers, skills] = await Promise.all([api(`${base}/mcp`), api("/skills")]);
+        for (const name of Object.keys(servers.installed || {})) requiredBox.querySelector("#work-mcp").add(new Option(name, name));
+        for (const skill of skills) requiredBox.querySelector("#work-skill").add(new Option(skill.id, skill.id));
+      } catch (err) {
+        delete requiredBox.dataset.loaded;
+        toast("Could not load installed tools. Reopen the list to retry.", true);
+      }
+    };
+    let planNow = true;
+    const start = async (confirmNew, autoPlan = planNow) => {
+      planNow = autoPlan;
       const text = document.getElementById("work-text").value.trim();
       if (!text) { toast("Describe what you want first.", true); return; }
-      startButton.disabled = true;
+      startButton.disabled = saveButton.disabled = true;
       try {
         const team = document.getElementById("work-team")?.value || "auto";
         const security = Boolean(document.getElementById("work-security")?.checked);
-        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
+        const required = {};
+        for (const key of ["mcp", "skill"]) {
+          const selected = requiredBox.querySelector("#work-" + key).value;
+          if (selected) required[key] = selected;
+        }
+        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, required, mode: document.getElementById("work-mode").value, auto_plan: autoPlan, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
         if (result.status === "needs_choice") { showChoice(result); return; }
         requestKey = newKey();
         document.getElementById("work-text").value = "";
         choice.innerHTML = "";
         open(result);
       } catch (err) { toast(err.message, true); }
-      finally { startButton.disabled = false; }
+      finally { startButton.disabled = saveButton.disabled = false; }
     };
     const showChoice = (result) => {
       choice.innerHTML = `<div class="work-choice">
@@ -457,7 +492,8 @@ window.cccTasks = function (ctx) {
       </div>`;
       UI.localize(choice);
     };
-    startButton.onclick = () => start(false);
+    startButton.onclick = () => start(false, true);
+    saveButton.onclick = () => start(false, false);
     choice.onclick = (event) => {
       const cont = event.target.closest("[data-continue]");
       if (cont) { toast("Describe the change on the next page and ask for a plan revision."); open({ id: cont.dataset.continue }); return; }

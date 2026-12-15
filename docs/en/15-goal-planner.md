@@ -2,6 +2,16 @@
 
 You say what you want in ChatGPT. ccc-mcp arranges the AI team, runs the tests on your computer, reviews, repairs, and stops only when it is finished or needs a decision from you. The console shows the **same** rows ChatGPT reads and writes, under **Tasks**.
 
+## Choosing when to spend AI quota
+
+In Tasks, **Save without AI** records a draft. **Start** requests a plan immediately. Initial planning uses quota outside the execution budget. Quick and Standard allow one automatic correction of an invalid plan.
+
+Standard is the console default with three tries per stage. Quick allows two, prefers one stage and sends optional Skills as descriptions and paths. AI plans in both modes share 12 dispatches and 30 active minutes per stage, capped at 100 dispatches and 240 minutes overall. A recognized question or AI timeout pauses work. An unfinished developer can continue automatically once per stage. Time is checked at dispatch and phase boundaries, so an ongoing operation can overrun. Autonomous retains five tries and the original automatic recovery behavior without default time or dispatch limits. Imported plans keep their declared limits. A new draft for the remaining stages keeps the same limits with fresh counters after approval.
+
+In Quick or Standard you can require one MCP server and one Skill for local developer steps. Each such Codex or Claude step must report a successful call to the selected server and receive the required Skill body. Missing proof stops the step. Review changes before retrying as files may already have changed. Planning, review and manual ChatGPT steps are outside this check.
+
+Expand **MCP and Skills by completed step** in the goal usage section. This list excludes tool arguments and results. Missing events leave use unknown. Providing text cannot prove compliance. Token totals only cover reported figures.
+
 ## What ChatGPT decides, and what ccc-mcp checks
 
 ChatGPT sorts each message; the server enforces the parts that must not depend on a model's judgement.

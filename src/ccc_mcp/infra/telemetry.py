@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from ..adapters.storage import now
 from .errors import BridgeError
 from .security import reject_secrets
+from .tool_evidence import observe
 
 ACTIVE_AUDIT = ContextVar("ccc_mcp_audit", default=None)
 # Called with the pid of every process run_process spawns, right after it starts. A Host Test run
@@ -90,7 +91,7 @@ def _collect_models(node, found, depth=0):
             _collect_models(value, found, depth + 1)
 
 
-def usage_from_output(provider, stdout):
+def usage_from_output(provider, stdout, resources=None):
     """Only parse native CLI metadata, never model-authored AgentReport claims.
 
     `tokens` keeps the legacy shape: the raw CLI field names, summed over Codex turns.
@@ -106,6 +107,8 @@ def usage_from_output(provider, stdout):
                 continue
             if not isinstance(item, dict):
                 continue
+            if resources and item.get("type") == "item.completed":
+                observe(resources, item, {})
             found = []
             _collect_models(item, found)
             for model in found:
@@ -542,7 +545,12 @@ def verify_usage_event(event, raw_stdout):
 def record_output(provider, stdout, stderr=""):
     audit = ACTIVE_AUDIT.get()
     if audit is not None:
-        usage = usage_from_output(provider, stdout)
+        fingerprint = hashlib.sha256(stdout.encode()).hexdigest()
+        # The process runner and adapter may both submit the same stream.
+        if audit.get("stdout_sha256") == fingerprint:
+            audit["stderr_sha256"] = hashlib.sha256(stderr.encode()).hexdigest()
+            return
+        usage = usage_from_output(provider, stdout, audit.get("resources"))
         requested = (audit.get("requested") or {}).get("model")
         usage["canonical"] = canonical_usage(
             provider,
@@ -563,7 +571,7 @@ def record_output(provider, stdout, stderr=""):
             usage["identity"],
             audit["run_id"],
         )
-        audit["stdout_sha256"] = hashlib.sha256(stdout.encode()).hexdigest()
+        audit["stdout_sha256"] = fingerprint
         audit["stderr_sha256"] = hashlib.sha256(stderr.encode()).hexdigest()
 
 
@@ -578,7 +586,13 @@ def process_started(argv, cwd, pid):
     for flag in ("--json-schema", "--output-schema"):
         if flag in args and args.index(flag) + 1 < len(args):
             args[args.index(flag) + 1] = "<schema>"
+    if audit.get("cli_starts"):
+        audit.setdefault("prior_usage", []).append((audit.get("usage") or {}).get("canonical", {}).get("fields"))
+        audit.pop("stdout_sha256", None)
+        audit.pop("usage_evidence", None)
+        audit["usage"] = {"available": False}
     audit.update(
+        cli_starts=audit.get("cli_starts", 0) + 1,
         cli_invoked=True,
         executable=str(argv[0]),
         arguments=args[1:],

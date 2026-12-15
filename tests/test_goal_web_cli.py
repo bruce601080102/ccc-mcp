@@ -331,3 +331,14 @@ def test_the_consoles_start_button_also_asks_the_planner_so_nobody_hunts_for_a_p
     assert body["planning"] == "started" and body["created_now"] is True
     shown = client.get(goal_path(body["id"])).json()
     assert shown["state"] == "AWAITING_APPROVAL" and shown["approval"] is None   # planned, never approved
+
+
+def test_save_without_planning_and_required_tool_validation(client):
+    bridge = client.app.state.bridge
+    saved = client.post(CREATE, json={"requirement": REQUIREMENT, "mode": "quick", "auto_plan": False})
+    assert saved.status_code == 200 and saved.json()["state"] == "DRAFT"
+    assert bridge.store.all("SELECT * FROM goal_plan_runs") == []
+    refused = client.post(CREATE, json={"requirement": "A different project feature", "mode": "standard",
+                                        "required": {"mcp": "missing"}})
+    assert refused.status_code == 400
+    assert len(bridge.list_goals("demo")) == 1

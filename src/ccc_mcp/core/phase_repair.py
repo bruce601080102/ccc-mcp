@@ -46,6 +46,7 @@ ROLE_TIME_LONGER = 3600
 
 ACTIONABLE = {"host_test_failed", "no_tests_collected", "review_not_passed"}
 NOT_A_CODE_PROBLEM = {
+    "platform_unavailable": "ENVIRONMENT_BLOCKED",
     "environment_blocked": "ENVIRONMENT_BLOCKED",
     "host_test_interrupted": "HOST_TEST_INTERRUPTED",
     "host_test_not_run": "ENVIRONMENT_BLOCKED",
@@ -65,6 +66,22 @@ _BUILDER_SQL = (
     "AND json_extract(options,'$.fallback_from') IS NULL "
     "AND NOT (status='CANCELLED' AND COALESCE(error,'') LIKE 'Switched to %') ORDER BY created, id"
 )
+
+
+def repeated_failure(attempts, guarded):
+    """A-B-A with the same failure, or three matching host failures despite edits."""
+    tail = attempts[-3:]
+    if len(tail) < 3 or any(a["status"] != "FAILED" for a in tail):
+        return False
+    first, middle, last = [a["evidence"] for a in tail]
+    if not last.get("signature") or any(first.get(k) != last.get(k) for k in ("kind", "signature")):
+        return False
+    if last.get("tree") and last["tree"] == first.get("tree") and middle.get("tree") not in (None, last["tree"]):
+        return True
+    return (guarded and last.get("kind") == "host_test_failed" and middle.get("kind") == last["kind"]
+            and middle.get("signature") == last["signature"] and bool(last.get("failing_lines"))
+            and all(a.get("failing_lines") == last["failing_lines"] and a.get("test") == last.get("test")
+                    for a in (first, middle)))
 
 
 def _reason_text(code):
@@ -169,7 +186,10 @@ class PhaseRepairMixin:
             # whatever stopped it is the reviewer's verdict.
             return "review_not_passed"
         from ..adapters.test_runner import missing_pytest
+        from .platform_checks import unavailable_target
 
+        if unavailable_target(test):
+            return "platform_unavailable"
         if test and (test.get("runtime_blocked") or missing_pytest(test)):
             return "environment_blocked"
         if test and test.get("interrupted"):
@@ -257,9 +277,7 @@ class PhaseRepairMixin:
         a slow test from one that stopped moving."""
         if not control.get("host_test_running"):
             return {}
-        started = self.store.one(
-            "SELECT started FROM host_test_runs WHERE project_id=? AND task_id=? AND status='RUNNING' "
-            "ORDER BY started DESC LIMIT 1", (project_id, task_id))
+        progress = self._host_test_progress(project_id, task_id, control)
         last = self.store.one(
             "SELECT id, started, finished, detail FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
             "AND finished IS NOT NULL ORDER BY finished DESC LIMIT 1", (project_id,))
@@ -275,7 +293,8 @@ class PhaseRepairMixin:
             live["last_counted"] = (_json(last["detail"], {}) or {}).get("counted") if last else None
         from ..adapters.test_runner import test_time_limit
 
-        return {"host_test_started": started["started"] if started else None, "host_test_last_seconds": seconds,
+        return {"host_test_started": progress.get("host_test_started"), "host_test_last_seconds": seconds,
+                "host_test_stage": progress.get("host_test_stage"),
                 "host_test_live": live, "host_test_limit_seconds": test_time_limit(self, project_id)}
 
     def _attempt_rows(self, run):
@@ -533,6 +552,10 @@ class PhaseRepairMixin:
                                   "lines": observation.get("failing_lines", [])})
             return {"status": "NEEDS_HUMAN", "acted": "baseline_match"}
         budget = self.phase_budget(run)
+        if (current and repeated_failure(attempts, self._guarded(run))
+                and not self._resumed_past(run, "NO_PROGRESS", current["finished"])):
+            self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
+            return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
         if budget["attempts"]["left"] < 1:
             self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget, "last_failure": kind})
             return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
@@ -541,6 +564,12 @@ class PhaseRepairMixin:
             return {"status": "EXHAUSTED", "acted": "dispatch_budget"}
         previous = next(
             (a for a in reversed(attempts[:-1]) if a["status"] == "FAILED"), None)
+        if (previous and current and kind == "review_not_passed" and previous["outcome"] == kind
+                and observation.get("signature") == previous["evidence"].get("signature")
+                and any(item.get("original_claim") for item in failure["review"]["blocking"])
+                and not self._resumed_past(run, "NO_PROGRESS", current["finished"])):
+            self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
+            return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
         if previous and current and observation.get("signature") and (
             previous["evidence"].get("signature") == observation["signature"]
             and (not observation.get("changed_files")
@@ -842,7 +871,9 @@ class PhaseRepairMixin:
             "budget, and you must not touch .git, .ccc-mcp, CI files or test configuration. About the tests "
             "follow context_package.content.test_rule: when a test is what is wrong, say which one and why, "
             "and tell the developer how to correct it. Do not answer needs_human only because a test has to "
-            "change. "
+            "change. Choose a safe implementation yourself if it preserves required behavior and permissions. "
+            "A missing target OS alone is not a plan change. Use portable checks and list pending native checks. "
+            "Do not accept risk, remove required features or claim an unrun test passed. "
             "budget_remaining.attempts_left_after_this_one counts what is left after the repair you are "
             "deciding on: 0 still means this repair runs, and is not a reason for needs_human. "
             "Set needs_reanalysis=true only if the analysis or design itself was "
@@ -1079,7 +1110,8 @@ class PhaseRepairMixin:
             code = "PROVIDER_UNAVAILABLE"
         else:
             code = "EXECUTION_ERROR"
-        if code == "PROVIDER_TIMEOUT" and _json(latest["options"], {}).get("timeout", 0) < ROLE_TIME_LONGER:
+        if (code == "PROVIDER_TIMEOUT" and not self._guarded(run)
+                and _json(latest["options"], {}).get("timeout", 0) < ROLE_TIME_LONGER):
             return self._give_more_time(run, task, latest)
         if latest and latest["role"] in BUILDER_ROLES and self._builder_is_attempt(run, latest):
             self._close_open_attempt(
@@ -1306,6 +1338,8 @@ class PhaseRepairMixin:
         idle_since = max(
             [row["updated"], *[e["finished"] or e["created"] for e in executions]])
         control = self.task_control(project_id, task_id) if task else {}
+        if control.get("host_test_running") and not self._host_test_in_progress(project_id, task_id):
+            control = {**control, "host_test_running": False}
         stalled = bool(
             row["status"] in ("RUNNING", "STARTING") and not active and not control.get("host_test_running")
             and not self._stepper_alive(run_id)

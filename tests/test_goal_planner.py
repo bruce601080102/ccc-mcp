@@ -972,3 +972,15 @@ def test_a_plan_refused_for_its_form_goes_back_to_the_planner_by_itself(goals, m
     other = goals.create_goal("demo", REQUIREMENT + " again")
     assert plan(goals, other["id"])["last_run"]["failure_kind"] == "INVALID_OUTPUT"
     assert goals.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs WHERE goal_id=?", (other["id"],))["n"] == 3
+
+
+@pytest.mark.parametrize("mode,tries", [("quick", 2), ("standard", 3)])
+def test_guarded_plans_are_bounded_before_approval(goals, mode, tries):
+    goal = goals.start_goal_work("demo", REQUIREMENT, mode=mode, auto_plan=False)
+    assert not goals.store.one("SELECT id FROM goal_plan_runs")
+    result = plan(goals, goal["id"], "phases:2")
+    budget = result["plan"]["plan"]["budget"]
+    assert budget["max_attempts_per_phase"] == tries
+    assert budget["max_agent_dispatches"] == 24
+    assert budget["max_wall_clock_minutes"] == 60
+    assert goals._guarded({"project_id": "demo", "goal_id": goal["id"]})

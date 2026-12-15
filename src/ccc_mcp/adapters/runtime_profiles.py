@@ -2,13 +2,14 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,20 @@ SDK = "1.0.35"
 POLICIES = ("read", "write", "terminal", "network", "browser", "desktop", "install", "git", "mcp")
 
 
+LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def checked_headers(headers):
+    if not isinstance(headers, dict) or len(headers) > 64:
+        raise BridgeError("Check the request headers")
+    for key, value in headers.items():
+        if (not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key.lower() in
+                {"host", "transfer-encoding", "connection", "content-length", "proxy-authorization"}
+                or not isinstance(value, str) or not re.fullmatch(r"[ -~]{0,8192}", value)):
+            raise BridgeError("Check the request headers")
+    return headers
+
+
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=100)
@@ -30,6 +45,10 @@ class Model(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     auth: Literal["none", "api_key", "bearer_token", "github"] = "none"
     context: int = Field(default=0, ge=0)
+    max_input: int = Field(default=0, ge=0)
+    efforts: list[str] = Field(default_factory=list)
+    effort: str = ""
+    has_headers: bool = False
     output: int = Field(default=0, ge=0)
     network: str = ""
     timeout: int = Field(default=180, ge=5, le=7200)
@@ -70,6 +89,16 @@ def check_host(profile, url):
         raise BridgeError("Endpoint blocked by network profile")
 
 
+def bypassed(profile, address):
+    host = urlsplit(address).hostname or ""
+    for pattern in profile.bypass.lower().replace(",", " ").split():
+        if pattern.startswith("*") and host.endswith(pattern[1:]):
+            return True
+        if host == pattern.strip("[]") or (pattern.startswith(".") and host.endswith(pattern)):
+            return True
+    return False
+
+
 def child_env(profile, password=""):
     keys = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATHEXT"}
     if profile.mode == "system":
@@ -86,7 +115,9 @@ def child_env(profile, password=""):
                     credentials = quote(profile.username, safe="") + ":" + quote(password, safe="")
                     address = address.replace("://", f"://{credentials}@", 1)
                 env[scheme + "_PROXY"] = address
-        env["NO_PROXY"] = profile.bypass
+        env["NO_PROXY"] = ",".join(profile.bypass.replace(",", " ").split())
+    if profile.mode == "system" and profile.bypass:
+        env["NO_PROXY"] = ",".join(profile.bypass.replace(",", " ").split())
     if profile.ca:
         if not Path(profile.ca).is_absolute() or not Path(profile.ca).is_file():
             raise BridgeError("CA file not found")
@@ -181,7 +212,7 @@ class Profiles:
             pending = [dict(r) for r in db.execute("SELECT id,details FROM approvals WHERE answer IS NULL")]
         return dict(profiles=rows, prefs=prefs, pending=pending, sdk=sdk_version(), supported=SDK)
 
-    def save(self, kind, key, data, secret=None, default=None):
+    def save(self, kind, key, data, secret=None, default=None, headers=None, transaction=None, new_id=None):
         if kind not in ("model", "network"):
             raise BridgeError("Invalid profile")
         try:
@@ -197,7 +228,13 @@ class Profiles:
                 endpoint(obj.url)
             elif obj.url or secret:
                 raise BridgeError("GitHub authentication uses the account panel")
-            if obj.context and obj.output > obj.context:
+            if set(obj.efforts) - set(LEVELS) or (obj.effort and obj.effort not in obj.efforts):
+                raise BridgeError("Effort not supported by this provider")
+            if obj.provider == "github" and headers:
+                raise BridgeError("Check the request headers")
+            if headers is not None:
+                checked_headers(headers)
+            if obj.context and max(obj.output, obj.max_input) > obj.context:
                 raise BridgeError("Output exceeds context window")
         else:
             for url in (obj.proxy, obj.http, obj.https):
@@ -206,11 +243,11 @@ class Profiles:
             if obj.mode == "proxy" and not (obj.proxy or obj.http or obj.https):
                 raise BridgeError("Enter a proxy URL")
             child_env(obj)
-        with self.db() as db:
+        with (nullcontext(transaction) if transaction is not None else self.db()) as db:
             old = db.execute("SELECT data FROM profiles WHERE id=? AND kind=?", (key, kind)).fetchone()
             if key and not old:
                 raise BridgeError("Unknown profile")
-            key = key or uuid.uuid4().hex
+            key = key or new_id or uuid.uuid4().hex
             if kind == "model" and obj.network and not db.execute(
                     "SELECT 1 FROM profiles WHERE id=? AND kind='network'", (obj.network,)).fetchone():
                 raise BridgeError("Unknown network profile")
@@ -220,6 +257,13 @@ class Profiles:
                           if k in ("url", "provider", "auth", "proxy", "http", "https", "username"))
             if needs and (changed or not old) and not secret:
                 raise BridgeError("Re-enter credentials for a new endpoint")
+            if kind == "model":
+                obj.has_headers = bool(previous.get("has_headers"))
+                if changed and obj.has_headers and headers is None:
+                    raise BridgeError("Re-enter headers or clear them with {} for a new endpoint")
+                if headers is not None and (headers or obj.has_headers):
+                    self.secret(key + ":headers", json.dumps(headers) if headers else "")
+                    obj.has_headers = bool(headers)
             if needs and secret:
                 self.secret(key, secret)
             elif not needs and (previous.get("username") or previous.get("auth") in ("api_key", "bearer_token")):
@@ -239,6 +283,8 @@ class Profiles:
             if db.execute("SELECT 1 FROM profiles WHERE json_extract(data,'$.network')=?", (key,)).fetchone():
                 raise BridgeError("Change the dependent models first")
             data = json.loads(row["data"])
+            if data.get("has_headers"):
+                self.secret(key + ":headers", "")
             if data.get("username") or data.get("auth") in ("api_key", "bearer_token"):
                 self.secret(key, "")
             db.execute("DELETE FROM profiles WHERE id=?", (key,))
@@ -261,6 +307,12 @@ class Profiles:
         check_host(profile, "https://files.pythonhosted.org")
         return install_sdk(profile, password)
 
+    def headers(self, key):
+        raw = self.secret(key + ":headers")
+        if not raw:
+            raise BridgeError("Check the request headers")
+        return checked_headers(json.loads(raw))
+
     def resolve(self, key):
         state = self.state()
         prefs = state["prefs"]
@@ -275,6 +327,8 @@ class Profiles:
         profile = Network(**items[net]) if net else Network(name="Default")
         check_host(profile, model.url or "https://api.github.com")
         env = child_env(profile, self.secret(net) if profile.username else "")
+        if profile.mode == "proxy" and bypassed(profile, model.url or "https://api.github.com"):
+            env = child_env(profile.model_copy(update={"mode": "direct"}))
         secret = self.secret("github" if model.provider == "github" else key) if model.auth != "none" else ""
         if model.auth != "none" and not secret:
             raise BridgeError("Sign in or enter the API key again")

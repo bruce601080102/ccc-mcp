@@ -103,7 +103,7 @@ window.cccTeam = function (ctx) {
     const accepted = overview.available_providers[provider] || [];
     const info = providerInfo(provider);
     if (!info) return accepted;
-    const found = (info.models || []).find((m) => m.id === model);
+    const found = (info.models || []).find((m) => m.id === model || (!model && provider === "copilot" && m.default));
     if (found && found.local) return [];          // a model on this computer is given no thinking level
     const listed = found && found.efforts.length ? found.efforts : info.efforts;
     return listed.filter((e) => accepted.includes(e));
@@ -122,7 +122,7 @@ window.cccTeam = function (ctx) {
     const info = providerInfo(provider);
     if (!info) return "";
     if (info.defaults && info.defaults.effort) return info.defaults.effort;
-    const found = (info.models || []).find((m) => m.id === (model || defaultModel(provider)));
+    const found = (info.models || []).find((m) => m.id === (model || defaultModel(provider)) || (!model && provider === "copilot" && m.default));
     return (found && found.default_effort) || "";
   }
 
@@ -452,7 +452,8 @@ window.cccTeam = function (ctx) {
         // The levels a model accepts can differ from another model's.
         const provider = row.querySelector("[data-field=provider]").value;
         const effort = row.querySelector("[data-field=effort]");
-        effort.innerHTML = effortOptions(overview, provider, modelValue(row), effort.value);
+        const selected = provider === "copilot" && !effortsFor(overview, provider, modelValue(row)).includes(effort.value) ? "" : effort.value;
+        effort.innerHTML = effortOptions(overview, provider, modelValue(row), selected);
         UI.localize(effort);
         readFields();
         paintState();

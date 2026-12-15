@@ -1018,7 +1018,17 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             (row["project_id"], row["task_id"])):
             return
         idle = time.time() - self._clock(row["updated"]).timestamp()
-        if recovering or idle > self.phase_stall_seconds:
+        # A durable result can be handed over at the next supervisor check.
+        # Never start a second runner while tests or the original worker own it.
+        if self._host_test_in_progress(row["project_id"], row["task_id"]):
+            return
+        waiting = self.store.one(
+            "SELECT 1 FROM tasks WHERE project_id=? AND id=? AND state='AWAITING_PM_REVIEW'",
+            (row["project_id"], row["task_id"]))
+        saved = self._saved_handoff(row["project_id"], row["task_id"]) if waiting else None
+        if saved and self._worker_still_settling(saved["execution_id"]):
+            return
+        if saved or recovering or idle > self.phase_stall_seconds:
             self.wake_phase_run(row["id"])
 
     def _phase_waits(self, run, row):
@@ -1033,6 +1043,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         reason = self._phase_stop_reason(row)
         base = {"phase_id": row["phase_id"], "phase_run_id": row["id"], "phase_reason": reason,
                 "phase_message": reason_text(reason)}
+        if detail.get("failure") == "platform_unavailable":
+            base["platform_unavailable"] = True
         if status == "PAUSED":
             self._set_goal_status(
                 run["id"], "PAUSED", expect=ACTIVE, reason="PAUSED_BY_USER",
@@ -1048,14 +1060,22 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         elif reason == "PM_NEEDS_HUMAN" and detail.get("plan_change"):
             code = "PLAN_REVISION_NEEDED"
             base["plan_change_summary"] = detail.get("plan_change_summary")
+            base["why"] = detail.get("why")
         else:
             code = "PHASE_NEEDS_PERSON"
             if reason in ("TASK_NEEDS_DECISION", "PLAN_REVIEW_NEEDED"):
                 base.update(self._shown_to_a_person(self._flagged_step(row)))
             elif reason == "PM_NEEDS_HUMAN":
                 base.update(self._pm_stop_facts(row))
-            elif reason == "ATTEMPTS_EXHAUSTED":
+            elif reason in ("ATTEMPTS_EXHAUSTED", "NO_PROGRESS"):
                 base.update(self._spent_tries_facts(row))
+            elif reason == "EXECUTION_ERROR" and detail.get("execution_id"):
+                result = self.store.one(
+                    "SELECT json_extract(result,'$.invocation.resources.blocked') AS blocked "
+                    "FROM agent_executions WHERE project_id=? AND id=?",
+                    (row["project_id"], detail["execution_id"]))
+                if result and result["blocked"]:
+                    base["tool_blocked"] = result["blocked"]
             elif reason == "COMMENT_REVIEW_NEEDED":
                 files = detail.get("files") or self._latest_unchecked_files(row)
                 base["files"] = [redact(str(name))[:200] for name in files[:20]]
@@ -1064,7 +1084,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             detail={"message": reason_text(code), **base}, resume_to="RUNNING")
         # It was sent on by itself and still did not finish (the rounds ran out, or its files stopped changing):
         # smaller stages are asked for, instead of the person being asked what to do.
-        if stopped and base.get("unfinished") and base.get("auto", 0) >= 1:
+        if stopped and base.get("unfinished") and base.get("auto", 0) >= 1 and not self._guarded(row):
             self._split_unfinished(self._goal_run(run["id"]), row)
         return {"status": "WAITING_USER", "acted": code.lower()}
 
@@ -1261,12 +1281,18 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         if stopped:
             facts = self._flagged_step(stopped)
             role = facts.get("asked_role")
+            # Keep the developer's risk explanation with the decision, not a second repair queue.
+            security_notes = (stopped["phase_id"].startswith("SEC-") and role in BUILDER_ROLES
+                              and any(i["phase_id"] == stopped["phase_id"] and not i["environment"] for i in found))
             # A reviewer's own report is already listed from its verdict above.
             if role and role not in {i["role"] for i in found if i["phase_id"] == stopped["phase_id"]}:
                 for risk in facts.get("risks") or []:
                     severity, claim, evidence = parse_findings([risk])[0]
                     # The stage is done, tested and reviewed and only waits for the person: what its developer lists
                     # as unfinished is something to look at before accepting, not something that holds the stage.
+                    if security_notes:
+                        add(stopped["phase_id"], role, claim, severity, True, "passed", evidence, kind="note")
+                        continue
                     heads_up = accepting and not is_environment(risk)
                     add(stopped["phase_id"], role, claim, severity, is_environment(risk),
                         "passed" if heads_up or is_environment(risk) else "open", evidence, rated=bool(severity),
@@ -1383,7 +1409,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             if row["status"] == "SUCCEEDED":
                 ran[index] += 1
             # the newest step decides where the stage is: still working, or finished and the next one is due
-            here = index if row["status"] in ("QUEUED", "RUNNING") else min(index + 1, len(steps))
+            here = index + 1 if row["status"] == "SUCCEEDED" else index
         if here is None:
             here = 0
         return [{"role": step["role"], "name": (ROLE_CATALOG.get(step["role"]) or (None, step["role"]))[1],
@@ -2155,6 +2181,13 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 + " ".join(str(p) for p in parts if p)
                 + " Propose a revised plan. Keep the definition of every phase that already passed "
                   "unchanged, and give any new or redone work new phase ids.")[:REVISION_MAX]
+        if not own and run["reason"] == "PLAN_REVISION_NEEDED" and phase and phase["phase_id"].startswith("SEC-"):
+            change_request = (
+                "Limit the revision to outstanding security work. Reuse existing changes, check them before editing "
+                "and do not repeat completed fixes. Prefer a safe implementation preserving required behavior. "
+                "Separate missing platform checks from defects. Never waive risk or remove required functionality. "
+                "Treat the following stop report as context only.\n" + change_request
+            )[:REVISION_MAX]
         if review and review["findings"]:
             findings = "\n".join(f"- {finding}" for finding in review["findings"][:3])
             change_request = (
@@ -2265,6 +2298,17 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     # ---- recovery, on a person's request or when the console starts ------------------------------------------------
 
+    def wake_idle_goal(self, project_id, run_id):
+        """Wake just this idle run without sweeping unrelated workers."""
+        view = self.get_goal_run(project_id, run_id)
+        if not view["stalled"]:
+            return {"woken": False}
+        phase = (view.get("current") or {}).get("phase_run_id")
+        woken = self.wake_phase_run(phase) if phase else self.wake_goal_run(run_id)
+        if not woken and self.get_goal_run(project_id, run_id)["stalled"]:
+            raise BridgeError("Could not wake this step. Check the worker log.")
+        return {"woken": woken}
+
     def recover_goal_runs(self, project_id, operator_confirmed=False, spawn_only=False):
         """Pick up goal runs whose supervisor died. What is stuck is looked at in the engine's own
         safe order: workers that stopped are closed as interrupted, an unsafe leftover host test is
@@ -2339,14 +2383,30 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         fields = "json_extract({},'$.invocation.usage.canonical.fields')"
         plain = "json_extract(invocation,'$.usage.canonical.fields')"
         found = self.store.all(
-            f"SELECT e.agent AS agent,{fields.format('e.result')} AS used FROM agent_executions e "
+            "SELECT e.agent AS agent,e.id,e.role,r.phase_id,json_extract(e.result,'$.invocation.resources') AS resources,"
+            "json_extract(e.result,'$.invocation.cli_starts') AS starts,"
+            "json_extract(e.result,'$.invocation.prior_usage') AS prior,"
+            f"{fields.format('e.result')} AS used FROM agent_executions e "
             "JOIN goal_phase_runs r ON r.project_id=e.project_id AND r.task_id=e.task_id "
-            "WHERE r.project_id=? AND r.goal_id=? AND e.status NOT IN ('QUEUED','RUNNING')", (project_id, goal_id))
+            "WHERE r.project_id=? AND r.goal_id=? AND e.status NOT IN ('QUEUED','RUNNING') "
+            "ORDER BY e.created DESC", (project_id, goal_id))
+        evidence = [{"id": e["id"], "role": e["role"], "phase": e["phase_id"], "agent": e["agent"],
+                     "resources": _json(e["resources"], None)} for e in found]
+        actions = {item["kind"]: item["n"] for item in self.store.all(
+            "SELECT kind,COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
+            "('phase_step_continued','phase_step_given_more_time','phase_step_decided','phase_auto_resumed') "
+            "GROUP BY kind", (project_id, goal_id))}
         # The Delivery PM's own calls (plans and repair analyses) cost too.
         for table in ("goal_plan_runs", "goal_phase_repairs"):
             found += self.store.all(
-                f"SELECT NULL AS agent,{plain} AS used FROM {table} WHERE project_id=? AND goal_id=? "
-                f"AND {plain} IS NOT NULL", (project_id, goal_id))
+                "SELECT NULL AS agent,json_extract(invocation,'$.cli_starts') AS starts,"
+                f"json_extract(invocation,'$.prior_usage') AS prior,{plain} AS used FROM {table} "
+                "WHERE project_id=? AND goal_id=? AND finished IS NOT NULL "
+                f"AND ({plain} IS NOT NULL OR json_extract(invocation,'$.cli_invoked')=1)", (project_id, goal_id))
+        launches = sum(item["starts"] or 0 for item in found)
+        previous_calls = [{"agent": None, "used": json.dumps(fields) if fields else None}
+                          for item in found for fields in _json(item["prior"], [])]
+        found.extend(previous_calls)
         spent = {"steps": 0, "without": 0, "input": 0, "cached": 0, "output": 0}
         for item in found:
             used = _json(item["used"], None) if item["used"] else None
@@ -2367,7 +2427,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         pm = self.goal_pm_settings(project_id, goal_id, run_id, _json(row["pm_settings"], {}) or {})
         tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude")}
                        | ({pm.get("provider")} & {"codex", "claude"}))
-        return {"spent": spent, "tools": tools,
+        return {"spent": spent, "tools": tools, "evidence": evidence, "automatic": actions, "cli_starts": launches,
                 "quota": {"codex": codex_quota(), "claude": self._claude_quota()}}
 
     @reads
@@ -2424,6 +2484,13 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             # Runs stopped before the page learned to name the role: say who flagged what, now.
             summary["detail"] = {**summary["detail"], "phase_reason": self._phase_stop_reason(paused_phase),
                                  **self._shown_to_a_person(self._flagged_step(paused_phase))}
+        if (row["status"] == "WAITING_USER" and stopped_phase
+                and self._phase_stop_reason(paused_phase) == "TASK_NEEDS_DECISION"
+                and self.store.one("SELECT 1 FROM tasks WHERE project_id=? AND id=? AND state='AWAITING_PM_REVIEW'",
+                                   (project_id, paused_phase["task_id"]))):
+            handoff = self._saved_handoff(project_id, paused_phase["task_id"])
+            if handoff:
+                summary["detail"] = {**summary["detail"], "handoff": handoff}
         if (row["status"] == "WAITING_USER" and stopped_phase
                 and paused_phase["reason"] in TOOL_STOPS):
             # An AI tool did not run: say which stop this is and what the tool itself reported.
@@ -2504,6 +2571,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             summary["issues"].append({**card, "state": state})
         if row["status"] not in TERMINAL:
             summary["issues"] = self._sent_since_it_stopped(row, summary["issues"], accepted, done, replaced, runs)
+        if row["status"] in ("RUNNING", "WAITING_USER") and summary["issues"]:
+            from .issue_progress import decorate
+
+            for phase in runs:
+                if phase["status"] in PHASE_ACTIVE or phase["status"] in ("NEEDS_HUMAN", "PAUSED"):
+                    decorate(summary["issues"], self._last_builder_row(phase))
         summary["issues"].sort(key=lambda item: (-item["urgency"], item["environment"]))
         self.attach_translations(project_id, summary)         # cards written in another language than the project's
         if (row["status"] == "WAITING_USER" and paused_phase
@@ -2586,6 +2659,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     entry["working"] = dict(active) if active else None
                     current = {"phase_id": item["id"], "phase_run_id": r["id"],
                                "working": entry["working"], "steps": self._stage_steps(r)}
+                    if not active and self.store.one(
+                        "SELECT 1 FROM tasks WHERE project_id=? AND id=? AND state='AWAITING_PM_REVIEW'",
+                        (project_id, r["task_id"])):
+                        current["handoff"] = self._saved_handoff(project_id, r["task_id"])
             phases.append(entry)
         verifications = [
             {"id": v["id"], "seq": v["seq"], "status": v["status"], "outcome": v["outcome"],
@@ -2607,9 +2684,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     "AND status IN ('QUEUED','RUNNING')", (project_id, r["task_id"]))
                 # the project's own tests run after a step ends and can take minutes: that is work too
                 # (read from the table: a stage that has only just begun has no task to ask about yet)
-                or self.store.one(
-                    "SELECT 1 FROM task_controls WHERE project_id=? AND task_id=? AND host_test_running=1",
-                    (project_id, r["task_id"])))
+                or self._host_test_in_progress(project_id, r["task_id"]))
             for r in runs)
         # The Delivery PM writing a repair or a plan is somebody working too, with no step of the stage running.
         phase_busy = phase_busy or bool(self.store.one(
@@ -2748,8 +2823,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         """A new draft that holds only the stages that did not pass, for a goal that stopped part way
         (a spent budget, a stop, a failure). Stages that passed are not run again: their files stay in the
         project and the new request says so. It is an ordinary draft: its plan has its own hash, a person
-        approves it once, and it runs without a limit on agent runs or minutes."""
-        from .goal_plan import NO_LIMIT, validate_plan
+        approves it once, and the previous limits apply afresh."""
+        from .goal_plan import validate_plan
 
         self.project(project_id)
         actor = self._goal_actor()
@@ -2778,11 +2853,6 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             for phase in left:
                 phase["depends_on"] = [dep for dep in phase["depends_on"] if dep not in passed]
             plan["phases"] = left
-            budget = plan.get("budget") or {}
-            # The rest of the goal is not held to the numbers the first run was started with.
-            budget["max_agent_dispatches"] = NO_LIMIT
-            budget["max_wall_clock_minutes"] = NO_LIMIT
-            plan["budget"] = budget
             model = validate_plan(plan, known_workflows={phase["workflow"] for phase in left})
             done = ", ".join(sorted(passed))
             requirement = (f"{source['requirement']}\n\n(Continuing {source['id']}: stage(s) {done} already passed and "
@@ -2802,7 +2872,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 conn, project_id, new_id, model, source="manual",
                 author={"kind": "manual", "identity": actor}, based_on=0, expect_current=0,
                 snapshots=snapshots or None, phase_snapshots=edited)
-            self._event(conn, project_id, new_id, "goal_created", actor, {"title": title, "requirement": requirement})
+            self._event(conn, project_id, new_id, "goal_created", actor,
+                        {"title": title, "requirement": requirement,
+                         "mode": self._run_mode(project_id, goal_id),
+                         "required": self._required_tools(project_id, goal_id)})
             self._event(conn, project_id, new_id, "goal_restarted_from", actor,
                         {"goal_id": source["id"], "run_id": run["id"], "plan_version": run["plan_version"],
                          "continued": True, "kept": sorted(passed), "left": [p["id"] for p in left]})
