@@ -370,7 +370,7 @@ window.cccChat = function (ctx) {
       };
       box.onkeydown = (event) => {
         const found = matches();
-        if (found.length && !event.isComposing) {
+        if (found.length && !event.isComposing && event.keyCode !== 229) {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             menu.index = (menu.index + (event.key === "ArrowDown" ? 1 : found.length - 1)) % found.length;

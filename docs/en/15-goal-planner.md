@@ -2,6 +2,34 @@
 
 You say what you want in ChatGPT. ccc-mcp arranges the AI team, runs the tests on your computer, reviews, repairs, and stops only when it is finished or needs a decision from you. The console shows the **same** rows ChatGPT reads and writes, under **Tasks**.
 
+## Work in a nested Git repository
+
+If the registered project `demo` contains an independent Git repository at `tools/sdk`, mention `demo/tools/sdk` in the request for automatic selection or choose `tools/sdk` under **Tasks → New task → Working directory**. This works even when the parent ignores that folder. Planning, development, repairs, Git diffs, host tests and final verification use the selected repository. Write test commands relative to it, such as `python -m pytest tests/test_api.py`. Authorization and shared Context remain with the parent project.
+
+```bash
+ccc-mcp --project demo goal create "Fix the API" --working-directory tools/sdk
+```
+
+- The same option works with `task create`. Inside a nested checkout, the CLI uses the nearest Git root when you omit both the project and the directory. ChatGPT can pass `working_directory` to `start_goal` or `start_project_request`. Use `.` to explicitly select the parent.
+- Automatic detection looks for paths such as `demo/tools/sdk` or `tools/sdk/src` in the request. A test path such as `tests/test_api.py` also selects its unique child checkout when absent from the parent. Multiple matches require a choice. No match uses the parent project. Discovery searches up to six levels and 3,000 entries. Supply deeper paths explicitly.
+- Each goal or standalone task uses one repository. Check the working directory on the goal page before approving. Explicit directory choices stay in place. At startup the console checks legacy first-stage goals awaiting a plan revision because pytest could not find a file. When the original request names the parent and child, the file exists there, authorization still matches and work is not paused, the console retries once there with the same goal, plan and command. If the selected repository disappears, execution stops without falling back to the parent.
+
+## Manual acceptance and time limits
+
+Include “Manual acceptance” in the stage title, mark all its checks as `manual`, and specify the platform and evidence required. The console shows this computer, the target platform and the instructions. It waits without dispatching agents or charging active time. Record the actual results only when the checks pass. Keep implementation, host tests and reviews in separate stages.
+
+A goal pauses at the time limit. Work already dispatched may finish later. Confirm “Add 30 minutes and continue” in the console to grant another 30 minutes from the current usage. Attempt, agent and token limits stay unchanged. Standalone phase runs still stop at their time limit.
+
+Once all stages pass, final verification and the selected read-only security review run even after the development deadline. Repairs still use the budget. Missing manual evidence still needs confirmation.
+
+Use “Accept risk as exception” beside a finding to match its exact description or the entire repository-relative file path, including future findings in that file. Exceptions stay local to that project and repository across goals. Matches are still shown but do not lower the score or trigger repairs. Remove a rule under “Project exceptions”. Security exceptions do not waive test failures.
+
+## When design review stalls
+
+After two unsuccessful design revisions before development, the PM automatically compares the design with the original request and drafts a different approach. Console startup checks existing stops too. One draft counts against the existing budget. The replacement stage cannot trigger another automatic draft. Set `CCC_MCP_ASK_BEFORE_DECIDING=1` to decide manually.
+
+Only the stage title, approach and deliverables can change. Other stages and acceptance checks stay in place. A failed draft leaves the original stage available. Choose an answer or type your own when prompted. Approving the new version in the console continues the run without repeating completed stages.
+
 ## Choosing when to spend AI quota
 
 In Tasks, **Save without AI** records a draft. **Start** requests a plan immediately. Initial planning uses quota outside the execution budget. Quick and Standard allow one automatic correction of an invalid plan.
@@ -118,3 +146,21 @@ Goals live only in SQLite (`goals`, `goal_plan_versions`, `goal_plan_phases`, `g
 Limits inherited from the host-test work (they apply to phase runs): there is no resident executor; a test process left by a killed run can need manual care; Windows is not verified; network file systems and two machines sharing one home are not covered; an older ccc-mcp sharing the same home is not covered by the host-test lease.
 
 **Task names.** A single task is listed under one line, like a commit subject. ChatGPT writes it when it starts the change (the `title` of `start_project_request`); a task without one takes the first sentence of its request. **Rename** on the Tasks page changes it, and each new work round gets a new one. The request itself is never changed.
+
+## Reading costs before approval
+
+The goal page shows planning attempts and reported tokens before execution. A restart or continuation gets a fresh allowance. The cumulative figure follows explicit links back to the first goal and identifies steps with missing usage. With a cap, the page warns when the balance is below the median of 3–12 recent calls matching the last step’s provider, role and model among the project's last 120 completed local planning and phase calls. This estimate does not pause work.
+
+After a real goal passes with usage figures available, enter the tokens and seconds of a passing direct run with the same revision, task, model and checks. Negative changes mean ccc-mcp used less. Elapsed time includes planning, waiting and restarts from the first goal’s creation. The calculation stays in the tab and starts no AI calls.
+
+With Codebase Memory enabled, Quick and Standard preview the index date and matching symbols before execution. No matches do not establish freshness. Use the refresh instructions to reindex manually. New records distinguish missing or blank content and project listings or index management from substantive calls. A nonempty response alone cannot prove relevance.
+
+The activity breakdown includes plain-language explanations and card translations, including measured failed calls. Cache hits are free. With a token cap, use the explanation button to request a rewrite. Each translation batch checks the cap again. Codex input and output totals take precedence over partial component counts. Estimates are labeled. Incomplete records disable direct comparison. Figures never recorded by older versions cannot be recovered.
+
+Developer tokens cover only the linked execution. The change in pytest failure count compares adjacent attempts of the same phase with matching commands and test totals, complete summaries and matching failure lists. Negative values mean fewer failures. Equal counts can hide changes in which tests failed.
+
+## Reading a goal without additional calls
+
+Opening a goal uses built-in guidance, original text and saved explanations by default. Under **AI reading settings**, each project can opt into automatic explanations, translation of foreign cards and use of another available local AI for reading aids. All three options start off. Capped goals always require a manual request for explanations or translation. Existing work continues independently.
+
+Automatic mode keeps mixed feature and documentation requests, bulk deletes and cross-module edits in Standard. A standalone docs edit or login button typo can use Quick without waiving security review. Each CLI retry checks reported usage from earlier launches against the remaining allowance. Earlier MCP calls remain visible but cannot satisfy the current launch’s required check.

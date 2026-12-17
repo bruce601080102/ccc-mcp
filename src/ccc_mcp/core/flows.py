@@ -286,10 +286,40 @@ _BIG = re.compile(
     r"重構|遷移|架構|重新設計|重寫|資料庫|從零",
     re.IGNORECASE,
 )
+# Require the edit itself to be small. Mentioning a README as a source is not a docs edit.
 _SMALL = re.compile(
-    r"typo|rename|comment|readme|docs?|wording|copy change|格式|錯字|註解|文案|文件|改名|重新命名",
+    r"(?:please\s+)?(?:"
+    r"(?:fix|correct|edit|update|change|improve|add|write|clarify)\s+(?:(?:a|the|an|this|minor|small)\s+)*"
+    r"(?:typos?|comments?|wording|copy|readme(?:\.md)?|docs?|documentation)\b(?:\s+(?:in|of|for|to|on|about)\s+.+)?"
+    r"|rename\s+.+|(?:typos?|wording|copy|docs?|readme)\s+(?:fix|change|update))"
+    r"|(?:請|麻煩|幫我|把|將|只|一下)*(?:"
+    r"(?:更新|修改|修正|更正|補上|補充|新增|編輯|調整|改善|整理|改寫|撰寫|寫)(?:一下)?"
+    r"(?:.{0,28}的)?(?:文件|(?:安裝|使用|操作)?說明文件|文案|註解|格式|錯字|readme(?:\.md)?)"
+    r"|(?:修正|修改|更正|調整)?[^。，,]{0,28}(?:錯字|註解|文案)(?:改掉|修正)?"
+    r"|(?:重新命名|改名).+|.{1,24}(?:改名|重新命名)為.{1,24})",
     re.IGNORECASE,
 )
+_WIDER_CHANGE = re.compile(
+    r"\b(?:delete|drop|purge|remove|truncate|overwrite|deploy|release|export|import|install|"
+    r"implement|build|create|enable|disable|feature|endpoint|api|modules?|across|bulk|batch|crash|bug)\b|"
+    r"\badd\b(?!\s+(?:a\s+)?(?:comments?|docs?|documentation)\b)|"
+    r"刪除|清空|移除|覆寫|部署|上線|發布|匯[入出]|批次|跨模組|多個模組|功能|實作|開發|串接|"
+    r"新增(?!註解|文件)|建立|支援|同時|順便|另外|根據|依照|依文件|完成|處理|修好|(?:以及|並且|並|然後)|\b(?:and|then|also|plus)\b|[+;&；，,\n]",
+    re.IGNORECASE,
+)
+_LOGIN_COPY = re.compile(
+    r"(?:請|幫我|把|將|修正|修改|更正)*登入按鈕(?:上)?的?(?:錯字|文案)(?:改掉|修正)?[。！!]?|"
+    r"(?:fix|correct) (?:a |the )?typo (?:in|on) (?:the )?login button(?: (?:text|label))?\.?",
+    re.IGNORECASE,
+)
+
+
+def small_change(text):
+    """Only single, low-risk edits qualify. A UI typo never waives workflow security checks."""
+    text = text.strip()
+    if len(text) >= 160 or _WIDER_CHANGE.search(text) or _BIG.search(text) or not _SMALL.fullmatch(text.rstrip("。.!！")):
+        return False
+    return not _SECURITY.search(text) or bool(_LOGIN_COPY.fullmatch(text))
 
 
 # Asking for a written specification (not for code that follows one).
@@ -368,7 +398,7 @@ def choose_workflow(requirement, catalog, default_id):
             return pick, f"The task mentions {'/'.join(sorted(needs))}-level work"
         best = max(ids, key=lambda i: (len(needs & roles(i)), -len(catalog[i]["steps"])))
         return best, "No workflow covers everything the task needs; used the closest one"
-    if _SMALL.search(text) and len(text) < 160:
+    if small_change(text):
         pick = min(ids, key=lambda i: len(catalog[i]["steps"]))
         return pick, "A small change needs only the shortest workflow"
     return default_id, "No special requirement detected; used the project's workflow"

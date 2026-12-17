@@ -4,7 +4,6 @@ import json
 import os
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 
 import portalocker
 
@@ -98,7 +97,7 @@ def run_execution(bridge, execution_id):
             project_id, task_id = row["project_id"], row["task_id"]
             package = json.loads(row["package"])
             options = json.loads(row["options"])
-            root = Path(bridge.project(project_id)["root"])
+            root = bridge.task_root(project_id, task_id)
             if bridge.latest(project_id)["version"] != row["context_version"]:
                 raise BridgeError(
                     "Context changed before worker start; dispatch again after review"
@@ -141,15 +140,12 @@ def run_execution(bridge, execution_id):
                 package["repository_reference"] = str(cwd)
             elif row["role"] in REVIEWER_ROLES:
                 prior = bridge.store.one(
-                    "SELECT project_id,task_id,options,worktree FROM agent_executions WHERE project_id=? AND task_id=? "
+                    "SELECT id,project_id,task_id,options,worktree FROM agent_executions WHERE project_id=? AND task_id=? "
                     "AND worktree IS NOT NULL ORDER BY created DESC LIMIT 1",
                     (project_id, task_id),
                 )
                 if prior:
-                    expected = bridge.execution_workspace(prior)
-                    if Path(prior["worktree"]) != expected:
-                        raise BridgeError("Invalid stored worktree path")
-                    cwd = expected
+                    cwd = bridge.verified_workspace(prior)
             progress = None
             if row["adapter"] == "fake":
                 adapter = FakeAgentAdapter(options["scenario"], options["delay"])
@@ -249,8 +245,15 @@ def run_execution(bridge, execution_id):
                         resources["blocked"] = "missing"
                         raise BridgeError("Required developer tools are unavailable. Check the provider and Skill text.")
                     instruction += ("\nFor this step, follow the named Skill and use the named MCP server "
-                                    "for a relevant successful query before editing, as specified: " + canonical(required))
-                with audit_scope(audit):
+                                    "for a relevant successful query before editing (a project list or status alone is insufficient): " + canonical(required))
+                def check_retry(pending):
+                    owner = phase or bridge._phase_run_of_task(project_id, task_id)
+                    if owner:
+                        bridge.check_token_limit(project_id, owner["goal_id"], pending=pending)
+                    elif task_id.endswith("-SECURITY"):
+                        bridge.check_token_limit(project_id, task_id.removesuffix("-SECURITY"), pending=pending)
+
+                with audit_scope(audit, retry_check=check_retry):
                     note(execution_id, f"calling {row['agent']}")
                     token = LIVE_OUTPUT.set(progress if progress and progress.states else None)
                     try:

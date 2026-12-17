@@ -241,3 +241,86 @@ def test_project_bundle_cli_and_web_roundtrip(tmp_path):
         .status_code
         == 401
     )
+
+
+def test_project_history_migrates_nested_goals_reviews_and_chat(tmp_path, bridge, human, monkeypatch,
+                                                               _template_repository):
+    import shutil
+    from pathlib import Path
+
+    from ccc_mcp.core.security_exceptions import rules
+
+    source = Path(bridge.project("demo")["root"])
+    shutil.copytree(_template_repository, source / "child")
+    goal = bridge.create_goal("demo", "Keep my history", working_directory="child")["id"]
+    bridge.store.execute("INSERT INTO security_exceptions VALUES(?,?,?,?,?,?,?)",
+                         ("demo", "child", "id", "file", "build.sh", "local only", "2026"))
+    with bridge.store.transaction() as conn:
+        bridge._event(conn, "demo", goal, "goal_security_reviewed", "test", {"info": "x" * 12000})
+        seq = conn.execute("SELECT max(seq) FROM goal_events").fetchone()[0]
+        bridge._event(conn, "demo", goal, "goal_security_finished", "test", {"review_seq": seq})
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(bridge, "_tool_installed", lambda tool: True)
+    chat = bridge.create_chat("demo", "codex", goal_id=goal)["id"]
+    upload = tmp_path / "report.txt"
+    upload.write_bytes(b"project notes")
+    attachment = bridge.add_chat_attachment("demo", upload.name, upload)
+    turn = bridge.send_chat_message("demo", chat, "Remember this", spawn=False,
+                                    attachments=[attachment["id"]])["turns"][0]["id"]
+    with pytest.raises(BridgeError, match="Pause active work"):
+        bridge.export_project_bundle("demo")
+    bridge._finish_chat_turn("demo", chat, turn, "DONE")
+    bridge.store.execute("UPDATE chats SET session_id='local-session'")
+    bundle = bridge.export_project_bundle("demo")
+    assert 'local-session' not in bundle
+    assert json.loads(bundle)["payload"]["version"] == 3
+    assert '"zlib"' in bundle
+    second = CCCMCP(tmp_path / "second-home")
+    other = tmp_path / "other"
+    other.mkdir()
+    second.register_project(other, "other")
+    second.create_goal("other", "Already here")
+    target = tmp_path / "target"
+    shutil.copytree(_template_repository, target / "child")
+    broken = json.loads(bundle)
+    broken["payload"]["tables"]["goal_events"][-1]["detail"] = '{"review_seq":-1}'
+    broken["sha256"] = digest(canonical(broken["payload"]).encode())
+    with pytest.raises(BridgeError, match="missing security review"):
+        second.import_project_bundle(canonical(broken), target)
+    assert not (second._attach_root() / chat).exists()
+    result = second.import_project_bundle(bundle, target)
+    assert result["goals"] == result["chats"] == 1
+    assert second.goal_root("demo", goal) == (target / "child").resolve()
+    assert rules(second, "demo", goal)[0]["target"] == "build.sh"
+    events = second.store.all("SELECT * FROM goal_events WHERE project_id='demo' ORDER BY seq")
+    assert events[-2]["seq"] != seq
+    assert json.loads(events[-1]["detail"])["review_seq"] == events[-2]["seq"]
+    assert json.loads(events[-2]["detail"])["info"] == "x" * 12000
+    restored = second.get_chat("demo", chat)
+    assert restored["session_id"] is None
+    assert "Remember this" in second.chat_preamble(restored, "next-turn")
+    assert next((second._attach_root() / chat).iterdir()).read_bytes() == b"project notes"
+
+
+def test_invalid_history_is_refused_before_registration(tmp_path, bridge, monkeypatch):
+    from ccc_mcp.core import bundle_history
+
+    bridge.create_goal("demo", "Keep my history")
+    bundle = json.loads(bridge.export_project_bundle("demo"))
+    second = CCCMCP(tmp_path / "second")
+    target = tmp_path / "target"
+    target.mkdir()
+    tables = bundle["payload"]["tables"]
+
+    def refused(message):
+        bundle["sha256"] = digest(canonical(bundle["payload"]).encode())
+        with pytest.raises(BridgeError, match=message):
+            second.import_project_bundle(canonical(bundle), target)
+        assert not second.list_projects()
+
+    tables["work_repositories"] = [{"project_id": "demo", "path": "../outside"}]
+    refused("Unsafe relative path")
+    tables.pop("work_repositories")
+    monkeypatch.setattr(bundle_history, "MAX_EXPANSION", 10)
+    tables["goals"][0]["title"] = {"zlib": "invalid"}
+    refused("compressed project history")

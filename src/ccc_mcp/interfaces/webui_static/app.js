@@ -102,7 +102,7 @@
         }
       };
       overlay.querySelector("#secret-send").onclick = () => done(true);
-      overlay.querySelector("#secret-send").focus();
+      overlay.querySelector("#secret-edit").focus();
     });
   }
 
@@ -150,6 +150,8 @@
       el.id = "toast";
       document.body.appendChild(el);
     }
+    el.setAttribute("role", isError ? "alert" : "status");
+    el.setAttribute("aria-atomic", "true");
     el.className = "toast" + (isError ? " error" : "");
     el.textContent = isError ? UI.error(message) : UI.translate(message);
     el.style.display = "block";
@@ -161,10 +163,18 @@
   const hostTestKickoff = {}; // task -> when the person started its tests here, until a result shows up
   let focusRuntime = false; // set by the failed-install help link: scroll to the runtime card after navigating
   function mountModal(overlay) {
-    modalReturnFocus = document.activeElement;
-    document.body.appendChild(overlay);
+    // A tool preview replaces the loading dialog inside the same overlay.
+    if (!overlay.isConnected) {
+      modalReturnFocus = document.activeElement;
+      document.body.appendChild(overlay);
+    }
     const dialog = overlay.querySelector('[role="dialog"]');
     if (dialog) {
+      const title = dialog.querySelector("h2");
+      if (title && !dialog.hasAttribute("aria-labelledby") && !dialog.hasAttribute("aria-label")) {
+        if (!title.id) title.id = "modal-title";
+        dialog.setAttribute("aria-labelledby", title.id);
+      }
       dialog.tabIndex = -1;
       dialog.focus();
     }
@@ -178,9 +188,14 @@
     if (returnTo && returnTo.isConnected) returnTo.focus();
   }
   document.addEventListener("keydown", (event) => {
-    const overlay = document.getElementById("modal-overlay");
-    if (!overlay) return;
-    if (event.key === "Escape") { if (!overlay.querySelector("#modal-confirm:disabled")) closeModal(); return; }
+    const secret = document.getElementById("secret-overlay");
+    const overlay = secret || document.getElementById("modal-overlay");
+    if (!overlay || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      if (secret) secret.querySelector("#secret-edit").click();
+      else if (!overlay.querySelector("#modal-cancel:disabled")) closeModal();
+      return;
+    }
     if (event.key !== "Tab") return;
     const focusable = [...overlay.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
       .filter((element) => element.getClientRects().length);
@@ -283,15 +298,23 @@
         <h2>${esc(title)}</h2>
         <div class="body">${esc(body)}</div>
         <div class="fields">${fieldsHtml}</div>
-        ${pendingLabel ? '<div class="modal-error" role="alert" hidden></div>' : ""}
+        <div class="modal-error" role="alert" tabindex="-1" hidden></div>
         <div class="actions">
           <button class="btn" id="modal-cancel" type="button">${esc(cancelLabel || "Cancel")}</button>
           <button class="btn ${danger ? "danger" : "primary"}" id="modal-confirm" type="button">${esc(confirmLabel || "Confirm")}</button>
         </div>
       </div>
     `;
-    mountModal(overlay);
     UI.localize(overlay);
+    if (body) {
+      overlay.querySelector(".body").id = "modal-description";
+      overlay.querySelector(".modal").setAttribute("aria-describedby", "modal-description");
+    }
+    overlay.querySelectorAll(".field .hint").forEach((hint, index) => {
+      hint.id = "modal-hint-" + index;
+      hint.closest(".field").querySelector("input, textarea, select").setAttribute("aria-describedby", hint.id);
+    });
+    mountModal(overlay);
     const cancel = overlay.querySelector("#modal-cancel");
     overlay.addEventListener("click", (e) => { if (e.target === overlay && !cancel.disabled) closeModal(); });
     cancel.addEventListener("click", closeModal);
@@ -302,23 +325,26 @@
       confirm.disabled = true;
       confirm.setAttribute("aria-busy", "true");
       const error = overlay.querySelector(".modal-error");
-      if (error) error.hidden = true;
+      error.hidden = true;
       if (pendingLabel) {
         cancel.disabled = true;
         confirm.textContent = UI.translate(pendingLabel);
       }
       try {
         const result = await onSubmit(values);
-        closeModal();
+        if (overlay.isConnected) closeModal();
         onSuccess?.(result);
       } catch (err) {
-        if (error) { error.hidden = false; error.textContent = err.message; }
-        else toast(err.message, true);
+        if (!overlay.isConnected) { toast(err.message, true); return; }
+        error.hidden = false;
+        error.textContent = UI.error(err.message);
+        if (!overlay.contains(document.activeElement)) error.focus();
+        if (!pendingLabel) toast(err.message, true);
       } finally {
         confirm.disabled = false;
         confirm.removeAttribute("aria-busy");
+        cancel.disabled = false;
         if (pendingLabel) {
-          cancel.disabled = false;
           confirm.textContent = UI.translate(confirmLabel || "Confirm");
         }
       }
@@ -435,10 +461,14 @@
     document.body.appendChild(note);
   }
 
-  function setOffline(offline) {
+  // A local elapsed-time update cannot confirm that a failed request recovered.
+  const offlinePolls = new Set();
+  function setOffline(source, offline) {
+    if (offline) offlinePolls.add(source);
+    else offlinePolls.delete(source);
     let note = document.getElementById("live-offline");
     if (document.getElementById("session-expired")) return;
-    if (!offline) { if (note) note.remove(); return; }
+    if (!offlinePolls.size) { if (note) note.remove(); return; }
     if (note) return;
     note = document.createElement("div");
     note.id = "live-offline";
@@ -457,14 +487,23 @@
     };
     const run = async () => {
       if (stopped || stale(gen) || running) return;
+      clearTimeout(timer);
       running = true;
-      try { await tick(); failures = 0; delay = interval; setOffline(false); }
-      catch (err) { failures += 1; delay = Math.min(30000, interval * 2 ** failures); if (failures >= 2) setOffline(true); }
+      try {
+        await tick();
+        if (failures >= 2) setOffline(run, false);
+        failures = 0;
+        delay = interval;
+      } catch (err) {
+        failures += 1;
+        delay = Math.min(30000, interval * 2 ** failures);
+        if (!stopped && !stale(gen) && failures === 2) setOffline(run, true);
+      }
       finally { running = false; schedule(); }
     };
     const onVisible = () => { if (!document.hidden && !running) { clearTimeout(timer); run(); } };
     document.addEventListener("visibilitychange", onVisible);
-    trackTimer({ stop: () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); setOffline(false); } });
+    trackTimer({ stop: () => { stopped = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); setOffline(run, false); } });
     schedule();
     return { now: run };
   }
@@ -529,7 +568,12 @@
       UI.localize(root);
     }
     const active = r.view === "chat" || r.view === "chat-home" ? "chat" : r.view === "settings" ? "settings" : r.view === "skills" ? "skills" : ["projects", "overview", "memory"].includes(r.view) ? "projects" : "tasks";
-    root.querySelectorAll(".sidebar .nav-item[data-nav]").forEach((item) => item.classList.toggle("active", item.dataset.nav === active));
+    root.querySelectorAll(".sidebar .nav-item[data-nav]").forEach((item) => {
+      const current = item.dataset.nav === active;
+      item.classList.toggle("active", current);
+      if (current) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
     const activeNav = root.querySelector(".sidebar .nav-item.active");
     if (activeNav && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
   }
@@ -712,7 +756,7 @@
     };
     input.oninput = () => { request++; submit.disabled = true; list.removeAttribute("aria-busy"); };
     input.onchange = () => browse(input.value.trim());
-    input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); browse(input.value.trim()); } };
+    input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); browse(input.value.trim()); } };
     browse("", true);
   }
 
@@ -841,38 +885,49 @@
     overlay.innerHTML = `
       <div class="modal" role="dialog" aria-modal="true">
         <h2>Import project backup</h2>
-        <div class="body">Restore settings and saved task records into an existing, unregistered project folder. Source files are not included. The imported project starts read-only.</div>
+        <div class="body">Choose your own backup and the matching project folder, including nested repositories. History, chats and security exceptions will be restored. Source code is separate. Write access starts off.</div>
         <div class="field"><label for="import-file">Backup file</label><input id="import-file" type="file" accept=".json,application/json" /></div>
-        <div class="field"><label for="import-path">Project folder on this computer</label><input id="import-path" type="text" placeholder="/path/to/existing/project" autocomplete="off" /></div>
+        <div class="field"><label for="folder-path">Project folder on this computer</label><input id="folder-path" type="text" placeholder="/path/to/existing/project" autocomplete="off" /><div class="folder-list" id="folder-list"></div></div>
         <div class="actions"><button class="btn" id="modal-cancel" type="button">Cancel</button><button class="btn primary" id="modal-confirm" type="button">Import project</button></div>
       </div>`;
     mountModal(overlay);
     UI.localize(overlay);
+    folderBrowser(overlay, (data, recent) => {
+      if (recent) overlay.querySelector("#folder-path").value = "";
+    });
     overlay.addEventListener("click", (event) => { if (event.target === overlay) closeModal(); });
     document.getElementById("modal-cancel").addEventListener("click", closeModal);
     document.getElementById("modal-confirm").addEventListener("click", async () => {
       const button = document.getElementById("modal-confirm");
       const file = document.getElementById("import-file").files[0];
-      const path = document.getElementById("import-path").value.trim();
+      const path = document.getElementById("folder-path").value.trim();
       if (!file || !path) { toast("Choose a backup file and project folder.", true); return; }
       button.disabled = true;
+      button.textContent = UI.translate("Restoring project history…");
+      overlay.querySelector("#folder-path").disabled = true;
+      overlay.querySelector("#folder-list").inert = true;
       try {
         const response = await fetch(`/api/projects/import?path=${encodeURIComponent(path)}`, {
           method: "POST", headers: { "X-CCC-UI-Token": TOKEN, "Content-Type": "application/json" },
           body: file,
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Import failed");
+        if (!response.ok) throw new Error(UI.error(result.error || "Import failed"));
         closeModal();
         if (result.custom_roles_pending) {
           toast("Project backup imported. Write access is off. Imported roles wait for your review in Role Studio.");
-          navTo(`/p/${encodeURIComponent(result.project_id)}/roles`);
+          navTo(`/p/${encodeURIComponent(result.project_id)}/overview`);
         } else {
           toast("Project backup imported. Write access is off.");
           navTo(`/p/${encodeURIComponent(result.project_id)}/overview`);
         }
       } catch (error) { toast(error.message, true); }
-      finally { button.disabled = false; }
+      finally {
+        button.disabled = false;
+        button.textContent = UI.translate("Import project");
+        overlay.querySelector("#folder-path").disabled = false;
+        overlay.querySelector("#folder-list").inert = false;
+      }
     });
   }
 
@@ -1295,6 +1350,8 @@
         ${pageCard("shield", "Project security checks", "Check existing files locally, including subfolders. No AI tokens. Checks file metadata, not code behavior. Dependencies, build folders and symbolic links are excluded.",
           '<div id="project-score" aria-live="polite"></div>',
           '<button type="button" class="btn" id="check-project-security">Check project security score</button>')}
+        ${pageCard("clock", "Project storage", "File sizes and estimated history data, excluding source code, database indexes and old backups.",
+          '<div id="project-storage" aria-live="polite"></div>')}
         ${latest ? pageCard("clock", "Latest task", "The most recent work request in this project.",
           `<a class="latest-task" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(latest.id)}">
             <span class="latest-task-id mono">${esc(latest.id)}</span>
@@ -1324,6 +1381,7 @@
           </div>`, "", { tone: "danger" })}
       </div>
     `, { narrow: true, contentClass: "settings-wide" });
+    window.cccStorage(document.getElementById("project-storage"), id, api, UI, esc, toast, showModal, confirmTextModal, renderProjectOverview);
     document.getElementById("check-project-security").onclick = async ({ currentTarget: button }) => {
       const box = document.getElementById("project-score");
       const labels = { tracked_private: "Potential private files tracked by Git", writable: "Files writable by everyone",
@@ -1343,9 +1401,15 @@
       try { await navigator.clipboard.writeText(project.root); toast("Path copied."); }
       catch (_) { toast("Could not copy. Select the path and copy it manually.", true); }
     });
-    document.getElementById("btn-export-project").addEventListener("click", async () => {
-      try { await downloadProjectBackup(id); }
-      catch (error) { toast(error.message, true); }
+    document.getElementById("btn-export-project").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      button.textContent = UI.translate("Packing project history…");
+      try {
+        await downloadProjectBackup(id);
+        toast("Download started. Keep the backup private. On the new computer, choose Projects → Import backup.");
+      } catch (error) { toast(error.message, true); }
+      finally { button.disabled = false; button.textContent = UI.translate("Export backup"); }
     });
     const enableBtn = document.getElementById("btn-enable-write");
     if (enableBtn) enableBtn.addEventListener("click", () => promptAuthorize(id, renderProjectOverview));
@@ -2359,12 +2423,13 @@
       const { control } = parts;
       bindChatDetailButtons(parts.events);
       const pauseResumeClick = async (event) => {
-        event.currentTarget.disabled = true;
+        const submitButton = event.currentTarget;
+        submitButton.disabled = true;
         try { const result = await api(`${taskBase}/${control.paused ? "resume" : "pause"}`, { method: "POST" });
           if (control.paused && result.next_action) toast("Work can continue from the saved handoff.");
           else toast(control.paused ? "Work resumed." : "Pause requested.");
           refresh();
-        } catch (err) { toast(err.message, true); event.currentTarget.disabled = false; }
+        } catch (err) { toast(err.message, true); submitButton.disabled = false; }
       };
       ["task-pause-resume", "task-resume-inline"].forEach((buttonId) => {
         const button = document.getElementById(buttonId);
@@ -2769,7 +2834,7 @@
     };
     el.querySelector('[data-provider-action="send"]')?.addEventListener("click", sendInput);
     el.querySelector("[data-provider-input]")?.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); sendInput(); }
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); sendInput(); }
     });
   }
 

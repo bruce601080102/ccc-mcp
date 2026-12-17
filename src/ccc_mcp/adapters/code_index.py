@@ -17,6 +17,8 @@ def _symbols(db, generation, project, root, names):
         row = con.execute("SELECT indexed_at FROM projects WHERE name=? AND root_path=?", (project, root)).fetchone()
         if not row:
             return None, ()
+        if not names:
+            return row[0], ()
         placeholders = ",".join("?" for _ in names)
         hits = con.execute(
             "SELECT n.name,n.file_path,n.start_line,f.sha256 FROM nodes n JOIN file_hashes f "
@@ -26,7 +28,7 @@ def _symbols(db, generation, project, root, names):
         return row[0], tuple(hits)
 
 
-def hints(root, requirement):
+def hints(root, requirement, *, preview=False):
     """Cache locations by index generation. Recheck contents for every handoff."""
     try:
         root = Path(root).resolve()
@@ -35,12 +37,12 @@ def hints(root, requirement):
         if not db.is_file() or db.is_symlink():
             return None
         names = tuple(dict.fromkeys(re.findall(r"(?<!\w)[A-Za-z_][A-Za-z_0-9]{3,80}(?!\w)", requirement)))[:48]
-        if not names:
+        if not names and not preview:
             return None
         wal = db.with_name(db.name + "-wal")
         generation = (db.stat().st_mtime_ns, wal.stat().st_mtime_ns if wal.exists() else None)
         stamp, rows = _symbols(db, generation, project, str(root), names)
-        if not rows:
+        if not rows and (not preview or not stamp):
             return None
         verified, stale, hashes = [], set(), {}
         for symbol, name, line, expected in rows:

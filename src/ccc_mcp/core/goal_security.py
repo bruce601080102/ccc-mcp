@@ -19,6 +19,7 @@ from ..adapters.git import git, revision
 from ..adapters.storage import now
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import redact, safe_path
+from . import security_exceptions
 from .context import identifier
 from .platform_checks import foreign_check
 
@@ -193,10 +194,15 @@ class GoalSecurityMixin:
     # ---- what was recorded -------------------------------------------------------------------------------------
 
     def _security_events(self, run, kind):
-        return [{**_json(row["detail"], {}), "seq": row["seq"], "created": row["created"]} for row in self.store.all(
+        events = [{**_json(row["detail"], {}), "seq": row["seq"], "created": row["created"]} for row in self.store.all(
             "SELECT seq,detail,created FROM goal_events WHERE project_id=? AND goal_id=? AND kind=? "
             "AND json_extract(detail,'$.goal_run_id')=? ORDER BY seq",
             (run["project_id"], run["goal_id"], kind, run["id"]))]
+
+        if kind == "goal_security_reviewed" and events:
+            entries = security_exceptions.rules(self, run["project_id"], run["goal_id"])
+            events[-1] = security_exceptions.apply(events[-1], entries)
+        return events
 
     def _security_task(self, run):
         """The Task the reviewer runs under. It has no workflow of its own, so its report never starts a next step."""
@@ -207,7 +213,8 @@ class GoalSecurityMixin:
                     run["project_id"],
                     f"Final security review of goal {run['goal_id']}: what the goal changed, scored out of 100.",
                     ["Every security problem in what the goal changed is listed with how serious it is"],
-                    task_id=task_id, workflow="classic", phase_workflow=True, frozen_workflow=dict(_LEGACY_FLOW))
+                    task_id=task_id, goal_id=run["goal_id"], workflow="classic", phase_workflow=True,
+                    frozen_workflow=dict(_LEGACY_FLOW))
             except BridgeError as exc:
                 if "already exists" not in str(exc):
                     raise
@@ -224,7 +231,7 @@ class GoalSecurityMixin:
         started, against the commit it started on."""
         from .delivery import records
 
-        root = self.project(run["project_id"])["root"]
+        root = self.goal_root(run["project_id"], run["goal_id"])
         delivered = set()
         for name in records(self, run["project_id"], run["goal_id"]):
             try:
@@ -232,7 +239,7 @@ class GoalSecurityMixin:
                     delivered.add(name)
             except (BridgeError, OSError):
                 continue
-        base = _json(run["base"], {}) or {}
+        base = self._verification_base(run)
         head = base.get("head")
         if not head or head == "UNBORN" or revision(root) == "UNBORN":
             return sorted(delivered), []
@@ -300,7 +307,7 @@ class GoalSecurityMixin:
         if not reviews:
             return self._security_review_now(run, tree)
         review = reviews[-1]
-        if review.get("error") or not review.get("items"):
+        if last.get("status") == "FAILED" or review.get("error") or not review.get("items"):
             return None
         if any(item.get("review_seq") == review["seq"]
                for item in self._security_events(run, "goal_security_finished")):
@@ -653,6 +660,12 @@ class GoalSecurityMixin:
         finished = {item.get("review_seq") for item in self._security_events(run, "goal_security_finished")}
         fixes = self._security_events(run, "goal_security_fix_requested")
         last = reviews[-1] if reviews else None
+        exception = (_json(run["detail"], {}) or {}).get("exception")
+        if last and exception and exception["review_seq"] == last["seq"] and not last.get("excluded"):
+            remaining = [item for item in last["items"] if item["id"] not in exception["findings"]]
+            score, items = security_score(remaining)
+            last = {**last, "items": items, "score": score, "band": security_band(score)}
+            reviews[-1] = last
         manual = False
         state = "off" if not run["security_review"] and not reviews else "waiting"
         if started and (not last or started[-1]["seq"] > last["seq"]):
@@ -677,6 +690,9 @@ class GoalSecurityMixin:
                 if key in progress:
                     item["progress"] = progress[key]
         return {
+            "exceptions": security_exceptions.rules(self, run["project_id"], run["goal_id"]),
+            "excluded": (last or {}).get("excluded", []), "review_seq": (last or {}).get("seq"),
+            "original_score": (last or {}).get("original_score"),
             "enabled": bool(run["security_review"]), "state": state, "manual": manual,
             "estimated_score": estimated_score(last["items"]) if state == "fixing" and not last.get("late") else None,
             "pending_checks": (last or {}).get("pending_checks", []),

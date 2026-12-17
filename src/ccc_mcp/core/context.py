@@ -528,6 +528,7 @@ class ContextHub:
                         *task_history_triggers,
                     ):
                         conn.execute(f"DROP TRIGGER {trigger}")
+                    conn.execute("DELETE FROM operator_settings WHERE key=?", ("copies:" + project_id,))
                     for table in (
                         "pending_dispatch",
                         "meeting_clarifications",
@@ -920,6 +921,13 @@ class ContextHub:
     def source_ref(self, project_id, path):
         root = Path(self.project(project_id)["root"])
         target = safe_path(root, path)
+        if not target.exists():
+            from .project_storage import hidden
+            if sha := hidden(self.store, project_id).get(path):
+                row = self.store.one("SELECT content FROM artifacts WHERE project_id=? AND path=?",
+                                     (project_id, path))
+                if row and len(row["content"].encode()) <= 2_000_000 and digest(row["content"].encode()) == sha:
+                    return {"path": path, "sha256": sha}
         if not target.is_file() or target.stat().st_size > 2_000_000:
             raise BridgeError("Evidence must be an existing file of at most 2 MB")
         return {"path": path, "sha256": digest(target.read_bytes())}
@@ -1378,11 +1386,18 @@ class ContextHub:
 
         for relative, content in self.projection(project_id).items():
             sync_file(f"{metadata}/{relative}", content)
+        from .project_storage import hidden
+        omitted = hidden(self.store, project_id)
         for record in self.store.all("SELECT * FROM artifacts WHERE project_id=?", (project_id,)):
+            if omitted.get(record["path"]) == record["sha256"]:
+                continue
             sync_file(record["path"], record["content"])
         for task in self.store.all("SELECT id FROM tasks WHERE project_id=?", (project_id,)):
             for doc in TASK_DOCUMENTS:
-                target = safe_path(root, f"{metadata}/tasks/{task['id']}/{doc}")
+                relative = f"{metadata}/tasks/{task['id']}/{doc}"
+                if relative in omitted:
+                    continue
+                target = safe_path(root, relative)
                 if not target.exists():
                     pending = (
                         "尚未產生；不得視為已完成。"
@@ -1532,10 +1547,14 @@ class ContextHub:
                 self.verify_refs(project_id, [ref])
             except BridgeError as exc:
                 issues.append({"path": ref["path"], "reason": str(exc)})
+        from .project_storage import hidden
+        omitted = hidden(self.store, project_id)
         for row in self.store.all(
             "SELECT path,sha256 FROM artifacts WHERE project_id=?", (project_id,)
         ):
             path = safe_path(root, row["path"])
+            if not path.exists() and omitted.get(row["path"]) == row["sha256"]:
+                continue
             if not path.exists() or digest(path.read_bytes()) != row["sha256"]:
                 issues.append({"path": row["path"], "reason": "persistent evidence drift"})
         return {
@@ -1637,7 +1656,8 @@ class ContextHub:
         latest = self.latest(project_id)
         snapshot = latest["snapshot"]
         root = Path(self.project(project_id)["root"])
-        settings = self.get_project_settings(project_id)
+        workspace = self.task_root(project_id, task_id) if task_id else root
+        settings = self.work_settings(project_id, task_id=task_id)
         language = settings["language"]
         content = {
             "shared_context": snapshot,
@@ -1691,7 +1711,7 @@ class ContextHub:
             if use_index:
                 from ..adapters.code_index import hints
 
-                matches = hints(root, content["task"]["requirement"])
+                matches = hints(workspace, content["task"]["requirement"])
                 if matches:
                     content["code_locations"] = matches
             content["pending_user_messages"] = self.store.all(
@@ -1741,6 +1761,9 @@ class ContextHub:
                     reports[name] = report["content"]
                     refs.append(self.source_ref(project_id, path))
             content["reports"] = reports
+        if workspace != root:
+            content["working_directory"] = workspace.relative_to(root).as_posix()
+            content["path_policy"] = "Already in the selected repository. All file and test paths are relative to it."
         budget_omitted = []
         if compact_skills:
             for skill in content["available_skills"]:
@@ -1765,7 +1788,7 @@ class ContextHub:
             else self.get_project_settings(project_id)["roles"][role]["provider"],
             "role": role,
             "source_document_refs": refs,
-            "git_revision": self.git_revision(root),
+            "git_revision": self.git_revision(workspace),
             "token_budget": token_budget,
             "estimated_tokens": estimated_tokens,
             "budget_exceeded": bool(token_budget and estimated_tokens > token_budget),
@@ -2363,7 +2386,7 @@ class ContextHub:
             "new_context_version": version,
             "changed_sections": ["agent_results"],
             "timestamp": now(),
-            "git_revision": self.git_revision(Path(self.project(execution["project_id"])["root"])),
+            "git_revision": self.git_revision(self.task_root(execution["project_id"], execution["task_id"])),
             "recorded_execution_ids": [execution["id"]],
             "source_task_ids": [execution["task_id"]],
             "source_document_refs": [source_ref],

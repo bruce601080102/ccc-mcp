@@ -146,14 +146,35 @@ def compose_handoff(records):
 class GoalVerifyMixin:
     # ---- what a passed phase leaves behind ------------------------------------------------------------
 
+    def _verification_base(self, run):
+        base = _json(run["base"], {}) or {}
+        if self.repository_path(run["project_id"], "goal", run["goal_id"]) != base.get("working_directory", "."):
+            row = self.store.one("SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                                 "AND kind='repository_located'", (run["project_id"], run["goal_id"]))
+            if row:
+                return {"head": json.loads(row["detail"])["head"], "dirty": []}
+        return base
+
     def _passport(self, goal_run, phase_run):
         """The record of a passed phase run: the Task, who did the work (role, role identity,
         provider), which prompt each run was given, the host test, the files, the git state."""
         project_id, task_id = phase_run["project_id"], phase_run["task_id"]
         _, _, phase, _ = self._bound_phase(phase_run)
-        root = Path(self.project(project_id)["root"])
+        root = self.task_root(project_id, task_id)
         builders = self._builder_rows(phase_run)
         saved = (decode(builders[-1], "result").get("result") or {}) if builders else {}
+        recovered = []
+        if builders and builders[-1]["worktree"] != str(root):
+            event = self.store.one("SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                                   "AND kind='repository_located' AND json_extract(detail,'$.execution_id')=?",
+                                   (project_id, phase_run["goal_id"], builders[-1]["id"]))
+            if event:
+                from .tasks import _content_marks
+
+                saved = {}  # The original diff belongs to the parent repository.
+                marks = json.loads(event["detail"])["reported"]
+                current = _content_marks(root, marks)
+                recovered = [name for name in marks if marks[name] == current[name]]
         test = self._latest_test_result(project_id, task_id) or {}
         executions = []
         for row in self.store.all(
@@ -190,6 +211,7 @@ class GoalVerifyMixin:
             "AND json_extract(detail,'$.run_id')=? ORDER BY seq DESC LIMIT 1",
             (project_id, phase_run["goal_id"], phase_run["id"]))
         return {
+            "working_directory": self.repository_path(project_id, "task", task_id),
             "phase_id": phase_run["phase_id"], "title": phase["title"], "outputs": phase["outputs"],
             "kind": phase_run["kind"] or "PLAN", "phase_run_id": phase_run["id"], "task_id": task_id,
             "plan_version": phase_run["plan_version"], "plan_sha256": phase_run["plan_sha256"],
@@ -201,7 +223,8 @@ class GoalVerifyMixin:
                      "returncode": test.get("returncode"),
                      "executed_by_host": test.get("executed_by_host"),
                      "git_revision": test.get("git_revision")},
-            "files": {"changed": list(saved.get("changed_files") or [])[:80],
+            "files": {**({"reported_in_child": recovered} if recovered else {}),
+                      "changed": list(saved.get("changed_files") or [])[:80],
                       **({"products": saved["delivery"]["files"]} if saved.get("delivery") else {}),
                       "untracked": list(saved.get("untracked_files") or [])[:80]},
             "git": {"head": tree["head"], "tree_digest": tree["digest"]},
@@ -214,7 +237,13 @@ class GoalVerifyMixin:
         """Write the passed phase down, once (a second call changes nothing). This is the step a
         crash can interrupt: nothing downstream depends on it having happened, because the next
         decision does it again."""
+        if self.store.one("SELECT 1 FROM goal_run_phases WHERE goal_run_id=? AND phase_id=?",
+                          (goal_run["id"], phase_run["phase_id"])):
+            return False
         evidence = self._passport(goal_run, phase_run)
+        manual = (_json(phase_run["detail"], {}) or {}).get("manual_evidence")
+        if manual:
+            evidence["manual_evidence"] = manual
         text = canonical(evidence)
         record = {"evidence": evidence}
         handoff = compose_handoff([record])
@@ -283,7 +312,7 @@ class GoalVerifyMixin:
                     f"Final verification of goal {run['goal_id']}. This Task only holds the host "
                     "test result of the whole project; it is never run.",
                     ["The configured test command passes on the whole project"],
-                    task_id=anchor, workflow=flow, phase_workflow=True,
+                    task_id=anchor, workflow=flow, phase_workflow=True, goal_id=run["goal_id"],
                     frozen_workflow=self.goal_plan_workflow(
                         dict(self._plan_version_row(run)), flow, phase_id))
             except BridgeError as exc:
@@ -308,9 +337,11 @@ class GoalVerifyMixin:
         ):
             files = delivery.records(self, run["project_id"], run["goal_id"])
             problems.extend(delivery.archive_problems(root, goal_run_plan, files))
-        base = _json(run["base"], {})
+        base = self._verification_base(run)
         now_tree = tree_digest(root)
-        before = ledger[-1]["evidence"]["git"]["tree_digest"] if ledger else base.get("tree_digest")
+        # A manual report does not attest to unrelated edits made while the operator was away.
+        before = next((record["evidence"]["git"]["tree_digest"] for record in reversed(ledger)
+                       if not record["evidence"].get("manual_evidence")), base.get("tree_digest"))
         drift = bool(now_tree["digest"] and before and now_tree["digest"] != before)
         if drift:
             problems.append({
@@ -318,6 +349,7 @@ class GoalVerifyMixin:
                 "detail": "The files changed after the last phase passed, outside any recorded run."})
         recorded = set()
         for record in ledger:
+            recorded.update(record["evidence"]["files"].get("reported_in_child", []))
             recorded.update(record["evidence"]["files"]["changed"])
             recorded.update(record["evidence"]["files"]["untracked"])
         current = changed_paths(root)
@@ -399,12 +431,8 @@ class GoalVerifyMixin:
             "SELECT 1 FROM agent_executions WHERE project_id=? AND status IN ('QUEUED','RUNNING')",
             (project_id,)):
             return {"status": run["status"], "acted": None, "waiting_for": "agent"}
-        budget = self.goal_budget(project_id, goal_id, _json(run["budget"], {}))
-        if budget["minutes"]["left"] <= 0:
-            self._set_goal_status(run["id"], "EXHAUSTED", expect=("RUNNING", "VERIFYING"),
-                                  reason="TIME_BUDGET", detail={"budget": budget},
-                                  kind="goal_run_exhausted")
-            return {"status": "EXHAUSTED", "acted": "time_budget"}
+        # Every approved stage passed. The final host check and read-only review may
+        # finish after the development deadline. Repairs still use the phase budget.
         self._set_goal_status(run["id"], "VERIFYING", expect=("RUNNING",), kind="goal_run_verifying")
         anchor = self._verification_anchor(run, plan)
         ledger = self._ledger(run["id"])
@@ -418,7 +446,7 @@ class GoalVerifyMixin:
             self._event(conn, project_id, goal_id, "goal_verification_started", "system",
                         {"goal_run_id": run["id"], "verification_id": verification_id, "seq": seq})
         command = final_check(plan, _json(run["test_command"], []))
-        root = Path(self.project(project_id)["root"])
+        root = self.goal_root(project_id, run["goal_id"])
         access = self.get_project_access(project_id)
         document_only = not command
         if access["mode"] != "read-write":
@@ -461,7 +489,8 @@ class GoalVerifyMixin:
             "stdout": stdout, "stderr": stderr, "truncated": bool(cut), "signature": signature,
             "failing_lines": lines[:10],
         }
-        evidence = {"host_test": host, "ledger_count": len(ledger), "plan_sha256": run["plan_sha256"],
+        evidence = {"working_directory": self.repository_path(project_id, "goal", goal_id),
+                    "host_test": host, "ledger_count": len(ledger), "plan_sha256": run["plan_sha256"],
                     "anchor_task_id": anchor, **checks}
         green = document_only or bool(
             host["executed_by_host"] and host["passed"] is True and not host["no_tests_collected"]
@@ -501,6 +530,28 @@ class GoalVerifyMixin:
                                    "seq": row["seq"], "status": status, "outcome": outcome})
         return True
 
+    def resume_final_checks(self, run_id):
+        """Resume only legacy stops immediately before verification, without granting time."""
+        with self.store.transaction() as conn:
+            run = conn.execute(
+                "SELECT * FROM goal_runs WHERE id=? AND status='WAITING_USER' "
+                "AND reason='TIME_BUDGET' AND detail='{}'", (run_id,)).fetchone()
+            if not run:
+                return False
+            goal = self._goal(conn, run["project_id"], run["goal_id"])
+            if goal["cancelled"] or self._plan_problem(run, goal):
+                return False
+            plan = json.loads(self._plan_version_row(run)["content"])
+            phases = self._relevant_phase_runs(run, plan)
+            expected = {item["id"] for item in plan["phases"]}
+            if (not expected or any(p["status"] != "PASSED" for p in phases)
+                    or not expected <= {p["phase_id"] for p in phases}
+                    or not expected <= {item["phase_id"] for item in self._ledger(run_id)}):
+                return False
+            return self._set_goal_status(
+                run_id, "VERIFYING", expect=("WAITING_USER",), kind="goal_run_resumed",
+                detail={"was": "TIME_BUDGET", "by": "final verification"}, transaction=conn)
+
     def _verify(self, run, goal, plan):
         """The whole-goal step once every plan phase has passed. Reads the newest verification and
         either runs a new one, acts on the current one, or asks for the integration fix."""
@@ -519,7 +570,7 @@ class GoalVerifyMixin:
             and last["evidence"].get("ledger_count") == len(ledger)
             and last["evidence"].get("plan_sha256") == run["plan_sha256"])
         if current and last["status"] in ("PASSED", "NEEDS_PERSON"):
-            root = Path(self.project(run["project_id"])["root"])
+            root = self.goal_root(run["project_id"], run["goal_id"])
             current = tree_digest(root)["digest"] == last["evidence"]["tree"]["digest"]
         if not current:
             return self._run_verification(run, plan)
@@ -564,7 +615,9 @@ class GoalVerifyMixin:
         host = (last or {}).get("evidence", {}).get("host_test") or {}
         rows = []
         for item in (last or {}).get("evidence", {}).get("criteria", []):
-            if item["coverage"] == "host_test":
+            if item["id"] in last.get("exception", {}).get("criteria", []):
+                decided = {"by": "exception", "verification": last["id"]}
+            elif item["coverage"] == "host_test":
                 decided = {"by": "host_test", "verification": last["id"],
                            "command": host.get("command"), "returncode": host.get("returncode"),
                            "git_revision": host.get("git_revision"),
@@ -607,6 +660,11 @@ class GoalVerifyMixin:
             "'INTEGRATION' AND plan_version=? AND phase_id NOT LIKE 'SEC-%'", (run["project_id"], run["goal_id"], run["plan_version"]))["n"]
         budget = self.goal_budget(run["project_id"], run["goal_id"], _json(run["budget"], {}))
         if used >= MAX_INTEGRATION_RUNS or budget["dispatches"]["left"] < 1:
+            # No further automatic repair. Finish the requested read-only review on this
+            # snapshot, but never let a review turn failed tests into a passing result.
+            reviewed = self._security_step(run, last)
+            if reviewed:
+                return reviewed
             code = "FINAL_VERIFICATION_FAILED"
             self._set_goal_status(
                 run["id"], "WAITING_USER", expect=("RUNNING", "VERIFYING"), reason=code,

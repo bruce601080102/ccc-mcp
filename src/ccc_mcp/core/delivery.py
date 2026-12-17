@@ -21,7 +21,7 @@ def enabled(bridge, project, goal):
         return False
     grant = bridge.store.one("SELECT value FROM operator_settings WHERE key=?",
                              (grant_key(project, goal, row["created"]),))
-    return bool(grant and grant["value"] == str(bridge.project(project)["root"]))
+    return bool(grant and grant["value"] == str(bridge.goal_root(project, goal)))
 
 
 def roster(mode, phase, flow):
@@ -84,7 +84,7 @@ def configure(bridge, conn, project, goal, changes, settings):
         conn.execute("DELETE FROM operator_settings WHERE key=?", (key,))
         if value:
             conn.execute("INSERT INTO operator_settings(key,value) VALUES (?,?)",
-                         (key, str(bridge.project(project)["root"])))
+                         (key, str(bridge.goal_root(project, goal["id"]))))
 
 
 def environment():
@@ -164,11 +164,12 @@ def prepare(bridge, phase, cwd, cancelled):
     if scoped_root(cwd, command):
         # The test runner prepares the nested project. Never baseline the outer project.
         return {}, []
-    settings = bridge.get_project_settings(project)
+    settings = bridge.work_settings(project, task_id=task)
     scripts = None
     if any((Path(cwd) / manifest).is_file() for manifest in ("requirements.txt", "pyproject.toml", "package.json")):
         try:
-            deps = install_dependencies(cwd, home=bridge.home, project_id=project,
+            environment_id = bridge.task_environment_id(project, task)
+            deps = install_dependencies(cwd, home=bridge.home, project_id=environment_id,
                                         runtime=settings.get("runtime"), timeout=120)
             scripts = deps.get("venv_scripts_dir")
             if deps.get("installed") is False:

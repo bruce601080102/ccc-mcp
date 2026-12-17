@@ -256,12 +256,13 @@ class ProjectAccessHub:
                         "task_events", "task_interventions", "task_controls",
                         "agent_executions", "artifacts", "decisions",
                         "context_patches", "context_versions", "tasks", "task_titles", "workspace_batches",
-                        "credential_allowances",
-                        "file_acceptances",
+                        "work_repositories", "repository_defaults", "credential_allowances",
+                        "file_acceptances", "security_exceptions",
                         "workspace_edits", "project_access_events", "project_settings",
                         *ROLE_PROJECT_TABLES, *HOST_TEST_TABLES, *GOAL_TABLES, *CHAT_TABLES,
                     ):
                         conn.execute(f"DELETE FROM {table} WHERE project_id=?", (project_id,))
+                    conn.execute("DELETE FROM operator_settings WHERE key=?", ("copies:" + project_id,))
                     conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
                     # Restore every immutable-history trigger before committing.
                     for sql in trigger_sql:

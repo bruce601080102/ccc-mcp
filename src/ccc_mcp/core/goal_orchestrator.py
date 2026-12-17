@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -89,6 +90,8 @@ REVISION_MAX = LONG_TEXT      # what the planner is told when a plan is revised;
 
 # reason code -> (what a person reads, can `resume` move it on)
 GOAL_REASONS = {
+    "MANUAL_CHECK": PHASE_REASONS["MANUAL_CHECK"],
+    "TIME_BUDGET": PHASE_REASONS["TIME_BUDGET"],
     "CHATGPT_HANDOFF": PHASE_REASONS["CHATGPT_HANDOFF"],
     "PRE_IMPLEMENTATION_REVIEW": PHASE_REASONS["PRE_IMPLEMENTATION_REVIEW"],
     "PAUSED_BY_USER": ("Paused by a person.", True),
@@ -109,12 +112,12 @@ GOAL_REASONS = {
     "FINAL_ACCEPTANCE_NEEDED": (
         "Every check the computer can do passed. Some final criteria can only be judged by a person.",
         False),
+    "EXCEPTIONS_RECORDED": ("Exceptions recorded. The remaining acceptance checks still apply.", False),
     "VERIFICATION_NEEDS_PERSON": (
         "The tests pass, but something around them needs a person's decision before the goal can be "
         "accepted.", False),
     "FINAL_VERIFICATION_FAILED": (
-        "The final verification still fails after the integration fix the plan allows. Ask the "
-        "Delivery PM for a revised plan, or stop the goal.", False),
+        "The project tests failed. Progress is saved and automatic repairs have stopped.", False),
     "ENVIRONMENT_BLOCKED": ("The test environment is blocked; a code change cannot fix it.", True),
     "HOST_TEST_UNSAFE": ("A host test may still be running; it was not run again.", True),
     "HOST_TEST_INTERRUPTED": ("The final host test was interrupted, so nothing is verified.", True),
@@ -130,7 +133,7 @@ GOAL_REASONS = {
 }
 # A goal run stopped for these is waiting on the phase run named in its detail, and moves on by itself
 # when that phase run does (a person may act on the phase directly, not only through the goal).
-PHASE_DERIVED = {"PHASE_NEEDS_PERSON", "PHASE_AWAITING_ACCEPTANCE", "PAUSED_BY_USER", "CHATGPT_HANDOFF"}
+PHASE_DERIVED = {"MANUAL_CHECK", "PHASE_NEEDS_PERSON", "PHASE_AWAITING_ACCEPTANCE", "PAUSED_BY_USER", "CHATGPT_HANDOFF"}
 
 
 _FAILED_TEST = re.compile(r"^(?:--- FAIL: (\S+)|FAILED (\S+)|not ok \d+ (?:- )?(.+))")
@@ -260,17 +263,19 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     def _set_goal_status(
         self, run_id, new, *, expect=None, reason=None, detail=None, resume_to=None, kind=None,
-        actor="system",
+        actor="system", transaction=None,
     ):
         """Move a goal run to `new` if it is still in one of the `expect` statuses; the one place a
         goal run's status changes. Verification time is accounted for here. Returns True when it
         moved."""
         stamp = now()
-        with self.store.transaction() as conn:
+        with (nullcontext(transaction) if transaction is not None else self.store.transaction()) as conn:
             row = conn.execute("SELECT * FROM goal_runs WHERE id=?", (run_id,)).fetchone()
             if not row:
                 raise BridgeError("Goal run not found")
-            if row["status"] == new or (expect and row["status"] not in expect):
+            reclassify = (new == "WAITING_USER" and row["reason"] == "FINAL_VERIFICATION_FAILED"
+                          and reason == "EXCEPTIONS_RECORDED" and kind == "goal_exception_recorded")
+            if (row["status"] == new and not reclassify) or (expect and row["status"] not in expect):
                 return False
             if row["status"] in TERMINAL:
                 return False
@@ -342,12 +347,14 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         # What the request or the specification says about the language decides the project's runtime
         # before anything is checked against it. Document-only goals run no code, so they leave it be.
         runtime_auto = test_auto = None
+        from .manual_acceptance import manual_only
         from .task_checks import final_check, pytest_path, select_check
 
-        checks = [select_check(p["acceptance"], []) for p in plan["phases"] if not skips_code_test(p)]
+        checks = [select_check(p["acceptance"], []) for p in plan["phases"]
+                  if not skips_code_test(p) and not manual_only(p)]
         if checks and not all(pytest_path(command) for command in checks):
-            runtime_auto = self.auto_configure_runtime(project_id, goal["requirement"], plan)
-            test_auto = self.auto_configure_test_command(project_id, goal["requirement"], plan)
+            runtime_auto = self.auto_configure_runtime(project_id, goal["requirement"], plan, goal_id)
+            test_auto = self.auto_configure_test_command(project_id, goal["requirement"], plan, goal_id)
         access, test_command = None, None
         for phase in plan["phases"]:
             try:
@@ -356,13 +363,16 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     version=version, role_overrides=overrides, allow_chatgpt=allow_chatgpt)
             except (BridgeError, PermissionDenied) as exc:
                 raise type(exc)(f"Phase {phase['id']} cannot run: {exc}") from None
-        test_command = final_check(plan, self.get_project_settings(project_id).get("test_command"))
+        test_command = final_check(plan, self.work_settings(project_id, goal_id=goal_id).get("test_command"))
         pm = self._planning_settings(project_id, pm_provider, adapter, override=saved.get("planner"), allow_chatgpt=True)
         if adapter == "fake":
             pm = {**pm, "scenario": pm_scenario}
-        root = Path(self.project(project_id)["root"])
+        root = self.goal_root(project_id, goal_id)
         tree = tree_digest(root)
         base = {"head": tree["head"], "tree_digest": tree["digest"], "dirty": changed_paths(root)}
+        goal_path = self.repository_path(project_id, "goal", goal_id)
+        if goal_path != ".":
+            base["working_directory"] = goal_path
         run_id = "GORUN-" + uuid.uuid4().hex[:16]
         actor = self._goal_actor()
         stamp = now()
@@ -770,6 +780,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 return {"id": _json(existing["detail"], {})["goal_id"], "created_now": False}
 
             new_id = self._next_goal_id(conn, project_id)
+            self.pin_repository(conn, project_id, "goal", new_id,
+                                self.repository_path(project_id, "goal", source["id"]))
             version = source["current_version"]
             stamp = now()
             conn.execute(
@@ -885,6 +897,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 return {"status": run["status"], "acted": None}
             return self._decide_goal(run, recovering)
         except BudgetExhausted as exc:
+            if exc.code == "TIME_BUDGET":
+                return self._wait_for_time(run)
             self._set_goal_status(
                 run_id, "EXHAUSTED", expect=LIVE, reason=exc.code, detail={"error": str(exc)},
                 kind="goal_run_exhausted")
@@ -1053,7 +1067,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 detail={"message": reason_text("PAUSED_BY_USER"), "source": "phase", **base},
                 resume_to="RUNNING")
             return {"status": "PAUSED", "acted": "paused"}
-        if status == "AWAITING_ACCEPTANCE":
+        if reason == "TIME_BUDGET":
+            return self._wait_for_time(run, base)
+        if status == "AWAITING_ACCEPTANCE" and reason == "MANUAL_CHECK":
+            code = "MANUAL_CHECK"
+            base["manual"] = detail["manual"]
+        elif status == "AWAITING_ACCEPTANCE":
             code = "PHASE_AWAITING_ACCEPTANCE"
         elif reason in ("CHATGPT_HANDOFF", "PRE_IMPLEMENTATION_REVIEW"):
             code = reason
@@ -1084,6 +1103,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         stopped = self._set_goal_status(
             run["id"], "WAITING_USER", expect=ACTIVE, reason=code,
             detail={"message": reason_text(code), **base}, resume_to="RUNNING")
+        if stopped and code == "PRE_IMPLEMENTATION_REVIEW":
+            from .review_revision import retry_waiting
+
+            retry_waiting(self, run["id"])
         # It was sent on by itself and still did not finish (the rounds ran out, or its files stopped changing):
         # smaller stages are asked for, instead of the person being asked what to do.
         if stopped and base.get("unfinished") and base.get("auto", 0) >= 1 and not self._guarded(row):
@@ -1894,13 +1917,55 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             _json(phase["detail"], {}).get("note") != "Superseded by a revised plan"
         )
 
+    def _wait_for_time(self, run, detail=None):
+        self._set_goal_status(run["id"], "WAITING_USER", expect=ACTIVE, reason="TIME_BUDGET",
+                              detail=detail or {}, resume_to=run["status"])
+        return {"status": "WAITING_USER", "acted": "time_budget"}
+
+    def extend_goal_time_web(self, project_id, run_id, stopped_at, confirm, *, spawn=True):
+        """One explicit grant per stop. Keep the approved budget and all prior usage immutable."""
+        from .approval import confirm_web
+
+        run = self._owned(project_id, run_id)
+        goal = run["goal_id"]
+        actor = confirm_web(f"EXTEND {goal} 30", confirm)
+        detail = _json(run["detail"], {}) or {}
+        phase = detail.get("phase_run_id")
+        with self.store.transaction() as conn:
+            if (run["status"] != "WAITING_USER" or run["reason"] != "TIME_BUDGET"
+                    or stopped_at != run["updated"] or not conn.execute(
+                        "SELECT 1 FROM goal_runs g JOIN goals d ON d.id=g.goal_id AND d.project_id=g.project_id "
+                        "WHERE g.id=? AND g.updated=? AND g.status='WAITING_USER' AND g.reason='TIME_BUDGET' "
+                        "AND d.cancelled IS NULL AND d.current_version=g.plan_version", (run_id, stopped_at)).fetchone()):
+                raise BridgeError("This run is no longer waiting for more time.")
+            used = self.goal_usage(project_id, goal, conn)["seconds"] / 60
+            self._event(conn, project_id, goal, "goal_time_granted", actor, {
+                "goal_run_id": run_id, "run_id": phase, "minutes": 30, "until_minutes": round(used + 30, 3)})
+            if phase and not conn.execute("SELECT 1 FROM goal_phase_runs WHERE id=? AND goal_run_id=? "
+                                          "AND reason='TIME_BUDGET'", (phase, run_id)).fetchone():
+                raise BridgeError("The stage changed before time was added.")
+            if phase and not self._set_status(
+                    phase, "RUNNING", expect=("NEEDS_HUMAN",), kind="phase_run_resumed", actor=actor,
+                    detail={"was": "TIME_BUDGET"}, resume_to="HANDOVER", transaction=conn):
+                raise BridgeError("The stage changed before time was added.")
+            self._set_goal_status(run_id, "RUNNING", expect=("WAITING_USER",), kind="goal_run_resumed",
+                                  detail={"was": "TIME_BUDGET"}, actor=actor, transaction=conn)
+        if spawn:
+            if phase:
+                self.wake_phase_run(phase)
+            self.wake_goal_run(run_id)
+        return self.get_goal_run(project_id, run_id)
+
     def _start_next_phase(self, run, plan, phase):
+        from .manual_acceptance import manual_only
+
         run_id = run["id"]
-        budget = self.goal_budget(run["project_id"], run["goal_id"], json.loads(run["budget"]))
-        if budget["dispatches"]["left"] < 1:
-            raise BudgetExhausted("DISPATCH_BUDGET", "Goal budget exhausted before the next phase")
-        if budget["minutes"]["left"] <= 0:
-            raise BudgetExhausted("TIME_BUDGET", "Goal time budget exhausted before the next phase")
+        if not manual_only(phase):
+            budget = self.goal_budget(run["project_id"], run["goal_id"], json.loads(run["budget"]))
+            if budget["dispatches"]["left"] < 1:
+                raise BudgetExhausted("DISPATCH_BUDGET", "Goal budget exhausted before the next phase")
+            if budget["minutes"]["left"] <= 0:
+                return self._wait_for_time(run, {"phase_id": phase["id"]})
         handoff = self._handoff_for(run_id, plan, phase)
         pm = json.loads(run["pm_settings"])
         try:
@@ -2081,8 +2146,11 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         """What a person reads before accepting the result themselves."""
         run = self._owned(project_id, run_id)
         last = self._latest_acceptable(run)
-        pending = [c for c in last["evidence"]["criteria"] if c["coverage"] != "host_test"]
+        excepted = (_json(run["detail"], {}).get("exception") or {}).get("criteria", [])
+        pending = [c for c in last["evidence"]["criteria"] if c["coverage"] != "host_test" and c["id"] not in excepted]
         lines = [f"Accept goal {run['goal_id']}", "",
+                 "The listed test failures were accepted as exceptions. Confirm the remaining checks."
+                 if run["reason"] == "EXCEPTIONS_RECORDED" else
                  "The host tests passed on the whole project. You are accepting the following yourself:"]
         lines += [f"- {c['id']}: {c['statement']} ({c['kind']})" for c in pending]
         lines += [f"- {p['code']}: {p['detail']}" for p in last["evidence"]["problems"]]
@@ -2095,12 +2163,20 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     def _latest_acceptable(self, run):
         if run["status"] != "WAITING_USER" or run["reason"] not in (
-            "FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON"
+            "FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON", "EXCEPTIONS_RECORDED"
         ):
             raise BridgeError("This goal run is not waiting for a person's acceptance")
         rows = self._verification_rows(run["id"])
         last = rows[-1] if rows else None
-        if not last or last["status"] not in ("PASSED", "NEEDS_PERSON"):
+        if last and run["reason"] == "EXCEPTIONS_RECORDED":
+            decisions = self._security_events(run, "goal_exception_recorded")
+            decision = decisions[-1]["detail"]["exception"] if decisions else {}
+            if (last["status"] != "FAILED" or decision.get("verification") != last["id"]
+                    or not decision.get("tree") or decision["tree"] != tree_digest(
+                        self.goal_root(run["project_id"], run["goal_id"]))["digest"]):
+                raise BridgeError("The exception no longer matches this verification.")
+            last["exception"] = decision
+        elif not last or last["status"] not in ("PASSED", "NEEDS_PERSON"):
             raise BridgeError("There is no passing verification to accept")
         if (last["evidence"].get("ledger_count") != len(self._ledger(run["id"]))
                 or last["evidence"].get("plan_sha256") != run["plan_sha256"]):
@@ -2110,7 +2186,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
     def _changed_since_verification(self, run, last):
         """None when the files are as verified, else some names of those written since (possibly none to name, as for
         a deleted file). Editing afterwards is the person's right: it is said before they accept, never a wall."""
-        root = Path(self.project(run["project_id"])["root"])
+        root = self.goal_root(run["project_id"], run["goal_id"])
         if tree_digest(root)["digest"] == last["evidence"]["tree"]["digest"]:
             return None
         return _changed_after(root, last["finished"])
@@ -2148,6 +2224,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             run_id, "PASSED", expect=("WAITING_USER",), reason="PASSED_WITH_ACCEPTANCE", actor=identity,
             kind="goal_run_passed",
             detail={"accepted_by": identity, "verification": last["id"],
+                    **({"exception": json.loads(run["detail"])["exception"]}
+                       if run["reason"] == "EXCEPTIONS_RECORDED" else {}),
                     # honest history: the person accepted although these were edited after the tests ran
                     **({"changed_after_verification": changed} if changed is not None else {}),
                     "acceptance": self.acceptance_matrix(last, identity),
@@ -2199,9 +2277,23 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         # A reply to a draft that is already on the table: the planner is only shown that draft, so it is told
         # what it said about it too. The reply comes first, where a cut-off cannot reach it.
         latest = self.store.one(
-            "SELECT v.version, v.message FROM goals g JOIN goal_plan_versions v ON v.project_id=g.project_id "
-            "AND v.goal_id=g.id AND v.version=g.current_version WHERE g.project_id=? AND g.id=?",
+            "SELECT v.version, v.message, json_extract(p.settings,'$.review_revision') AS design "
+            "FROM goals g JOIN goal_plan_versions v ON v.project_id=g.project_id AND v.goal_id=g.id "
+            "AND v.version=g.current_version LEFT JOIN goal_plan_runs p ON p.id=v.run_id "
+            "WHERE g.project_id=? AND g.id=?",
             (project_id, run["goal_id"]))
+        design = _json(latest["design"], {}) if latest else {}
+        if (design and phase and design["phase_run_id"] == phase["id"] and phase["status"] == "CANCELLED"
+                and latest["version"] != run["plan_version"]):
+            prompt = (f"Revise only {design['replacement']} in the current draft, keeping its ID. "
+                      "Preserve all required functionality and checks. Never propose disabling a required feature. "
+                      "Do not repeat answered questions. Return decisions_needed=[] unless a new choice is essential. "
+                      "Only title, scope and outputs can change. Never claim changes to assumptions or acceptance. "
+                      "Explain the resulting approach and its tradeoffs briefly in message. Feedback:\n" + own)
+            return self.request_goal_plan(
+                project_id, run["goal_id"], prompt[:REVISION_MAX], base_version=latest["version"],
+                provider=provider or self._revision_pm(run).get("provider"), adapter=run["adapter"],
+                fake_scenario=fake_scenario, timeout=timeout, spawn=spawn, _review={**design, "reply": True})
         if latest and latest["version"] != run["plan_version"] and latest["message"]:
             change_request = (
                 f"This replies to your draft plan, version {latest['version']}. Answer it in message; if it only "
@@ -2381,14 +2473,27 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         """What the AI steps of this goal have used, from each step's own record, and what is left of the
         limits of the tools it runs on."""
         row = self._owned(project_id, run_id)
-        goal_id = row["goal_id"]
-        fields = "json_extract({},'$.invocation.usage.canonical.fields')"
-        plain = "json_extract(invocation,'$.usage.canonical.fields')"
+        return self._usage_report(project_id, row["goal_id"], row)
+
+    @reads
+    def goal_planning_usage(self, project_id, goal_id):
+        """Read planning costs and local index hints even before a goal run exists."""
+        with self.store.connect() as conn:
+            goal = self._goal(conn, project_id, goal_id)
+        report = self._usage_report(project_id, goal_id, None)
+        if (self._run_mode(project_id, goal_id) in ("quick", "standard")
+                and {"codebase-memory", "codebase-memory-mcp"}.intersection(self.effective_mcp_servers(project_id))):
+            from ..adapters.code_index import hints
+
+            index = hints(self.goal_root(project_id, goal_id), goal["requirement"], preview=True)
+            report["index"] = index or {"indexed_at": None}
+        return report
+
+    def _usage_report(self, project_id, goal_id, row):
+        ledger = run_policy.accounting(self.store, project_id, goal_id)
         found = self.store.all(
-            "SELECT e.agent AS agent,e.id,e.role,COALESCE(r.phase_id,'SECURITY') AS phase_id,json_extract(e.result,'$.invocation.resources') AS resources,"
-            "json_extract(e.result,'$.invocation.cli_starts') AS starts,"
-            "json_extract(e.result,'$.invocation.prior_usage') AS prior,"
-            f"{fields.format('e.result')} AS used FROM agent_executions e "
+            "SELECT e.agent,e.id,e.role,COALESCE(r.phase_id,'SECURITY') AS phase_id,"
+            "json_extract(e.result,'$.invocation.resources') AS resources FROM agent_executions e "
             "LEFT JOIN goal_phase_runs r ON r.project_id=e.project_id AND r.task_id=e.task_id "
             "WHERE e.project_id=? AND (r.goal_id=? OR e.task_id=?) AND e.status NOT IN ('QUEUED','RUNNING') "
             "ORDER BY e.created DESC", (project_id, goal_id, goal_id + "-SECURITY"))
@@ -2398,39 +2503,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "SELECT kind,COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN "
             "('phase_step_continued','phase_step_given_more_time','phase_step_decided','phase_auto_resumed') "
             "GROUP BY kind", (project_id, goal_id))}
-        # The Delivery PM's own calls (plans and repair analyses) cost too.
-        for table in ("goal_plan_runs", "goal_phase_repairs"):
-            found += self.store.all(
-                "SELECT NULL AS agent,json_extract(invocation,'$.cli_starts') AS starts,"
-                f"json_extract(invocation,'$.prior_usage') AS prior,{plain} AS used FROM {table} "
-                "WHERE project_id=? AND goal_id=? AND finished IS NOT NULL "
-                f"AND ({plain} IS NOT NULL OR json_extract(invocation,'$.cli_invoked')=1)", (project_id, goal_id))
-        launches = sum(item["starts"] or 0 for item in found)
-        previous_calls = [{"agent": None, "used": json.dumps(fields) if fields else None}
-                          for item in found for fields in _json(item["prior"], [])]
-        found.extend(previous_calls)
-        spent = {"steps": 0, "without": 0, "input": 0, "cached": 0, "output": 0}
-        for item in found:
-            used = _json(item["used"], None) if item["used"] else None
-            # A record whose figures are all empty (the tool reported nothing) is no figure, not zero.
-            if not isinstance(used, dict) or not any(
-                    isinstance(value, int) and not isinstance(value, bool) for value in used.values()):
-                spent["without"] += 1
-                continue
-
-            def count(key, used=used):
-                value = used.get(key)
-                return value if isinstance(value, int) else 0
-
-            spent["steps"] += 1
-            spent["input"] += count("input_uncached") + count("cache_read") + count("cache_write")
-            spent["cached"] += count("cache_read")
-            spent["output"] += count("output_visible") + count("reasoning")
-        pm = self.goal_pm_settings(project_id, goal_id, run_id, _json(row["pm_settings"], {}) or {})
+        pm = self.goal_pm_settings(project_id, goal_id, row["id"], _json(row["pm_settings"], {}) or {}) if row else {}
         tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude")}
                        | ({pm.get("provider")} & {"codex", "claude"}))
         history = []
         fewest = {}
+        previous_checks = {}
         for attempt in self.store.all(
                 "SELECT r.phase_id,a.number,a.outcome,a.evidence FROM goal_phase_attempts a "
                 "JOIN goal_phase_runs r ON a.run_id=r.id WHERE r.project_id=? AND r.goal_id=? "
@@ -2451,10 +2529,21 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             best.update({"phase": attempt["phase_id"], "attempt": attempt["number"],
                             "failed": facts.get("failed_checks", []), "execution": facts.get("builder_execution"),
                             "regressions": facts.get("regressions", [])})
+            best["builder_tokens"] = ledger["executions"].get(best["execution"])
+            counts = facts.get("pytest_counts")
+            phase = attempt["phase_id"]
+            prior = previous_checks.pop(phase, None)
+            if counts and facts.get("failed_checks"):
+                group = (canonical(facts["test"]["command"]), counts["total"])
+                if prior and prior[0] == group and attempt["number"] == prior[1] + 1:
+                    best["failure_delta"] = counts["failed"] - prior[2]
+                previous_checks[phase] = (group, attempt["number"], counts["failed"])
             history.append(best)
-        return {"project_id": project_id, "history": history, "token_limit": run_policy.token_status(self.store, project_id, goal_id),
-                "spent": spent, "tools": tools, "evidence": evidence, "automatic": actions, "cli_starts": launches,
-                "quota": {"codex": codex_quota(), "claude": self._claude_quota()}}
+        return {"finished": row["finished"] if row and row["adapter"] == "real" and row["status"] == "PASSED" else None,
+                "project_id": project_id, "history": history, **run_policy.insights(self.store, project_id, goal_id, ledger),
+                "spent": ledger["spent"], "costs": ledger["costs"], "cli_starts": ledger["cli_starts"],
+                "tools": tools, "evidence": evidence, "automatic": actions,
+                "quota": {"codex": codex_quota(), "claude": self._claude_quota()} if row else {}}
 
     @reads
     def get_goal_run(self, project_id, run_id):
@@ -2690,10 +2779,16 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                         (project_id, r["task_id"])):
                         current["handoff"] = self._saved_handoff(project_id, r["task_id"])
             phases.append(entry)
+        verification_rows = self._verification_rows(run_id)
+        final_test = None
+        if row["status"] == "VERIFYING" and verification_rows and verification_rows[-1]["status"] == "RUNNING":
+            anchor = verification_rows[-1]["anchor_task_id"]
+            if anchor and self._host_test_in_progress(project_id, anchor):
+                final_test = self._host_test_timing(project_id, anchor, {"host_test_running": True})
         verifications = [
             {"id": v["id"], "seq": v["seq"], "status": v["status"], "outcome": v["outcome"],
              "started": v["started"], "finished": v["finished"], "evidence": v["evidence"]}
-            for v in self._verification_rows(run_id)]
+            for v in verification_rows]
         events = [
             {"seq": e["seq"], "kind": e["kind"], "actor": e["actor"], "created": e["created"],
              "detail": _json(e["detail"], {})}
@@ -2718,7 +2813,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "SELECT 1 FROM goal_plan_runs WHERE project_id=? AND goal_id=? AND status IN ('QUEUED','RUNNING')",
             (project_id, row["goal_id"], project_id, row["goal_id"])))
         reviewing = summary["security"]["state"] == "running"
-        stalled = bool(row["status"] in ACTIVE and not alive and not phase_busy and not reviewing
+        stalled = bool(row["status"] in ACTIVE and not alive and not phase_busy and not reviewing and not final_test
                        and idle > self.goal_stall_seconds)
         return {
             **summary,
@@ -2729,7 +2824,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                  "evidence_sha256": r["evidence_sha256"], "handoff_sha256": r["handoff_sha256"],
                  "created": r["created"], "evidence": r["evidence"], "handoff": r["handoff"]}
                 for r in self._ledger(run_id)],
-            "verifications": verifications, "events": events, "budget": budget,
+            "verifications": verifications, "final_test": final_test, "events": events, "budget": budget,
             "acceptance": self._acceptance_view(row, ledger, verifications),
             "limits": limits, "supervisor_alive": alive, "stalled": stalled,
             "idle_since": row["updated"],
@@ -2758,8 +2853,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         """The criteria of the goal and of each passed phase, and what decided each (see
         GoalVerifyMixin.acceptance_matrix). Phase criteria were decided when the phase passed: by the
         host test, or by the person named in the phase's record."""
-        usable = [v for v in verifications if v["status"] in ("PASSED", "NEEDS_PERSON")]
-        last = usable[-1] if usable else None
+        last = verifications[-1] if verifications else None
+        exception = (_json(row["detail"], {}) or {}).get("exception")
+        if exception and last and last["id"] == exception["verification"]:
+            last = {**last, "exception": exception}
+        elif last and last["status"] not in ("PASSED", "NEEDS_PERSON"):
+            last = None
         accepted_by = None
         if row["status"] == "PASSED" and row["reason"] == "PASSED_WITH_ACCEPTANCE":
             accepted_by = (_json(row["detail"], {}) or {}).get("accepted_by")
@@ -2777,12 +2876,14 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
     def _actions(self, row, verifications):
         status, reason = row["status"], row["reason"]
         actions = []
+        if status == "WAITING_USER" and reason in ("TIME_BUDGET", "MANUAL_CHECK"):
+            return ["extend_time", "cancel"] if reason == "TIME_BUDGET" else ["cancel"]
         if status in ACTIVE:
             actions.append("pause")
         if status in ("PAUSED", "WAITING_USER") and reason in GOAL_REASONS and GOAL_REASONS[reason][1]:
             actions.append("resume")
         if status == "WAITING_USER" and reason != "CHATGPT_HANDOFF":
-            if reason in ("FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON"):
+            if reason in ("FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON", "EXCEPTIONS_RECORDED"):
                 actions.append("accept")
             if reason != "SECURITY_REVIEW_READY":       # answered in the security review itself
                 actions.append("revise")
@@ -2884,6 +2985,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             requirement = (f"{source['requirement']}\n\n(Continuing {source['id']}: stage(s) {done} already passed and "
                            "their files are in the project folder. Do not redo them; build on them.)")
             new_id = self._next_goal_id(conn, project_id)
+            self.pin_repository(conn, project_id, "goal", new_id,
+                                self.repository_path(project_id, "goal", source["id"]))
             stamp = now()
             title = source["display_title"] or source["title"]
             conn.execute(

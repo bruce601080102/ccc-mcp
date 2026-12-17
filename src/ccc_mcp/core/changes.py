@@ -96,7 +96,7 @@ _SECRET_NAME = re.compile(r"(^\.env)|(\.(pem|key|p12|pfx)$)|(^id_(rsa|ed25519))"
 _NESTED_MAX = 200
 
 
-def nested_repositories(root, depth=3, look=3000):
+def nested_repositories(root, depth=3, look=3000, *, descend=False):
     """Folders below `root`, at most `depth` deep, that are Git repositories of their own, as relative paths."""
     found, level, seen = [], [Path(root)], 0
     for _ in range(depth):
@@ -110,12 +110,16 @@ def nested_repositories(root, depth=3, look=3000):
                 seen += 1
                 if seen > look:
                     return found
-                if entry.name in _SKIP or not entry.is_dir(follow_symlinks=False):
+                if (entry.name in _SKIP or not entry.is_dir(follow_symlinks=False)
+                        or (hasattr(os.path, "isjunction") and os.path.isjunction(entry.path))):
+                    continue
+                if descend and (entry.name.startswith(".") or entry.name in {"__pypackages__", "site-packages"}):
                     continue
                 if os.path.exists(os.path.join(entry.path, ".git")):
                     found.append(Path(entry.path).relative_to(root).as_posix())
-                else:
-                    deeper.append(Path(entry.path))
+                    if not descend:
+                        continue
+                deeper.append(Path(entry.path))
         level = deeper
     return sorted(found)
 

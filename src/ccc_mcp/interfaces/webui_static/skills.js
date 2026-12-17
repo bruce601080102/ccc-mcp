@@ -548,6 +548,7 @@ window.cccSkills = function (ctx) {
       },
       onSuccess: (preview) => preview && pickTools(preview, async (tools) => {
         await api(`${base}/install`, { method: "POST", body: { ...chosen, tools } });
+        if (!overlay.isConnected) return;
         closeModal();
         toast("MCP server installed. Opening its tools now…");
         await render();
@@ -715,12 +716,14 @@ window.cccSkills = function (ctx) {
       </div>`;
     overlay.addEventListener("click", (event) => { if (event.target === overlay) closeModal(); });
     document.getElementById("mcp-cancel").addEventListener("click", closeModal);
+    mountModal(overlay);
     const firstTool = overlay.querySelector("[data-tool]");
     if (firstTool) firstTool.focus();
     document.getElementById("mcp-confirm").addEventListener("click", async (event) => {
       const allowed = [...overlay.querySelectorAll("[data-tool]:checked")].map((input) => tools[Number(input.dataset.tool)].name);
       if (!allowed.length) { toast("No tools are selected. Choose at least one.", true); return; }
-      event.currentTarget.disabled = true;
+      const submitButton = event.currentTarget;
+      submitButton.disabled = true;
       try {
         await api(`/projects/${encodeURIComponent(projectId)}/mcp/install`, { method: "POST", body: { ...selected, tools: allowed } });
         closeModal();
@@ -730,7 +733,7 @@ window.cccSkills = function (ctx) {
         // dialog immediately so "install, then separately find Tools" is one
         // continuous action instead of two — this is what was confusing before.
         openMcpTools(projectId, selected.name);
-      } catch (err) { toast(err.message, true); event.currentTarget.disabled = false; }
+      } catch (err) { toast(err.message, true); submitButton.disabled = false; }
     });
   }
 
@@ -759,6 +762,7 @@ window.cccSkills = function (ctx) {
       const command = document.getElementById("mcp-command-input").value.trim();
       if (!name) { toast(UI.translate("Enter an MCP server name"), true); return; }
       const button = document.getElementById("mcp-name-check");
+      if (button.disabled) return;
       button.disabled = true;
       let preview;
       try {
@@ -779,23 +783,25 @@ window.cccSkills = function (ctx) {
           <div class="tool-list">${tools.length ? tools.map((tool, index) => `<label class="tool-choice"><input type="checkbox" data-tool="${index}" /><span><strong>${esc(tool.name)} <em class="tool-risk ${tool.read_only ? "read" : "write"}">${esc(UI.translate(tool.read_only ? "Read only" : "Can change data"))}</em></strong><small>${esc(tool.description || "")}</small></span></label>`).join("") : `<div class="empty">${esc(UI.translate("No tools were exposed by this server."))}</div>`}</div>
           <div class="actions"><button class="btn" id="mcp-name-cancel2">${esc(UI.translate("Cancel"))}</button><button class="btn primary" id="mcp-name-confirm" ${tools.length ? "" : "disabled"}>${esc(UI.translate("Install to project"))}</button></div>
         </div>`;
-      overlay.querySelector('[role="dialog"]').focus();
+      mountModal(overlay);
       document.getElementById("mcp-name-cancel2").addEventListener("click", closeModal);
       document.getElementById("mcp-name-confirm").addEventListener("click", async (event) => {
         const allowed = [...overlay.querySelectorAll("[data-tool]:checked")].map((input) => tools[Number(input.dataset.tool)].name);
         if (!allowed.length) { toast("No tools are selected. Choose at least one.", true); return; }
-        event.currentTarget.disabled = true;
+        const submitButton = event.currentTarget;
+        submitButton.disabled = true;
         try {
           await api(`/projects/${encodeURIComponent(projectId)}/mcp/install-by-name`, { method: "POST", body: { name: preview.name, command, tools: allowed } });
+          if (!overlay.isConnected) return;
           closeModal();
           toast("MCP server installed. Opening its tools now…");
           await render();
           openMcpTools(projectId, preview.name);
-        } catch (err) { toast(err.message, true); event.currentTarget.disabled = false; }
+        } catch (err) { toast(err.message, true); submitButton.disabled = false; }
       });
     };
     document.getElementById("mcp-name-check").addEventListener("click", check);
-    nameInput.addEventListener("keydown", (event) => { if (event.key === "Enter") check(); });
+    nameInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) check(); });
   }
 
   async function openMcpTools(projectId, serverName) {
@@ -834,6 +840,7 @@ window.cccSkills = function (ctx) {
         <div class="actions"><button class="btn" id="mcp-tool-close">${esc(UI.translate("Close"))}</button>${tools.length ? `<button class="btn primary" id="mcp-tool-run">${esc(UI.translate("Run tool"))}</button>` : ""}</div>
       </div>`;
     overlay.addEventListener("click", (event) => { if (event.target === overlay) closeModal(); });
+    mountModal(overlay);
     document.getElementById("mcp-tool-close").addEventListener("click", closeModal);
     if (!tools.length) return;
     const select = document.getElementById("mcp-tool-select");

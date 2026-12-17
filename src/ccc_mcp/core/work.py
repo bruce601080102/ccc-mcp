@@ -236,6 +236,7 @@ class WorkHub:
         elif state == "WAITING_USER":
             needs = (run or {}).get("reason") or "decision"
         return {
+            "working_directory": goal["working_directory"],
             "kind": "goal", "id": goal["id"], "project_id": project_id, "title": goal["title"],
             "state": state,
             "headline": headline, "needs_user": needs, "working": working,
@@ -369,7 +370,7 @@ class WorkHub:
             ],
         }
         if run and goal["state"] == "WAITING_USER" and run.get("reason") in (
-            "FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON"
+            "FINAL_ACCEPTANCE_NEEDED", "VERIFICATION_NEEDS_PERSON", "EXCEPTIONS_RECORDED"
         ):
             try:
                 view["acceptance_request"] = self.accept_goal_description(project_id, run["id"])
@@ -381,7 +382,7 @@ class WorkHub:
 
     def start_goal_work(
         self, project_id, requirement, title=None, request_key=None, confirm_new=False, plan=None,
-        auto_plan=False, workflow=None, mode=None, required=None, token_limit=None,
+        auto_plan=False, workflow=None, mode=None, required=None, token_limit=None, working_directory=None,
     ):
         """Begin a work group for a request that needs more than one step, once.
 
@@ -401,6 +402,8 @@ class WorkHub:
             raise BridgeError("requirement is required")
         policy = run_policy.resolve(self.store, project_id, requirement, mode, token_limit, required)
 
+        repository = self.choose_repository(project_id, requirement, working_directory)
+
         def conflict(existing):
             current = run_policy.frozen(self.store, project_id, existing["id"])
             if current != policy:
@@ -416,10 +419,15 @@ class WorkHub:
                 "SELECT id,title,requirement FROM goals WHERE project_id=? AND request_key=?",
                 (project_id, request_key),
             )
+            if known and self.repository_path(project_id, "goal", known["id"]) != repository:
+                raise BridgeError("This request key belongs to another working directory.")
             if known and normalized(known["requirement"]) == normalized(requirement):
                 return conflict(known) or {**self._started(project_id, known["id"], plan), "created_now": False,
                         "status": "exists"}
-        open_goals = [g for g in self.list_goals(project_id) if g["state"] in OPEN_GOAL_STATES]
+        scopes = {row["work_id"]: row["path"] for row in self.store.all(
+            "SELECT work_id,path FROM work_repositories WHERE project_id=? AND kind='goal'", (project_id,))}
+        open_goals = [g for g in self.list_goals(project_id) if g["state"] in OPEN_GOAL_STATES
+                      and scopes.get(g["id"], ".") == repository]
         rows = {r["id"]: r for r in self.store.all(
             "SELECT id,requirement FROM goals WHERE project_id=?", (project_id,))}
         same = next((g for g in open_goals if normalized(rows[g["id"]]["requirement"]) ==
@@ -445,7 +453,8 @@ class WorkHub:
                     "choices": candidates,
                     "to_create_anyway": "call start_goal again with confirm_new=true",
                 }
-        created = self.create_goal(project_id, requirement, title, request_key, **policy)
+        created = self.create_goal(project_id, requirement, title, request_key,
+                                   working_directory=repository, **policy)
         team_reason = None
         if workflow == "auto":
             # "Let ccc-mcp pick": only teams that can run phases, judged from the request's own words.

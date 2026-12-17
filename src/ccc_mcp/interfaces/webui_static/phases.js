@@ -95,8 +95,8 @@ window.cccPhases = function (ctx) {
       parts.push(notice(run.gates.map((g) => `${esc(roleName(g.role))} ${pill(GATE[g.verdict] || "neutral", g.verdict === "PASS" ? "Passed" : "Sent back")}`).join(" · "), null));
     }
     const closing = {
-      PASSED: "The phase passed: the host test passed, the review passed and nothing protected was touched.",
-      AWAITING_ACCEPTANCE: "The tests passed. The remaining criteria can only be judged by you.",
+      PASSED: run.detail?.manual_evidence ? "Manual results confirmed by a person." : "The phase passed: the host test passed, the review passed and nothing protected was touched.",
+      AWAITING_ACCEPTANCE: run.detail?.manual ? "Waiting for your test results" : "The tests passed. The remaining criteria can only be judged by you.",
     }[run.status];
     if (closing) parts.push(notice(T(closing), run.finished || run.updated));
     else if (run.status === "EXHAUSTED") parts.push(notice(`${T("Stopped.")} ${T(run.reason_text || "A limit was reached.")}`, run.finished, true));
@@ -159,10 +159,10 @@ window.cccPhases = function (ctx) {
     const review = run.review_blocker;
     const lastResume = [...run.events].reverse().find((event) => event.kind === "phase_run_resumed");
     const resumedWork = lastResume && run.executions.some((execution) => execution.created >= lastResume.created);
-    let current = run.reason_text;
+    let current = run.detail?.manual_evidence ? "Manual results confirmed by a person." : run.reason_text;
     if (run.status === "CANCELLED" && !current) current = "This phase has ended. No further steps will run.";
-    if (run.status === "PASSED") current = "The phase passed: the host test passed, the review passed and nothing protected was touched.";
-    if (run.status === "AWAITING_ACCEPTANCE") current = "The tests passed. The remaining criteria can only be judged by you.";
+    if (run.status === "PASSED" && !run.detail?.manual_evidence) current = "The phase passed: the host test passed, the review passed and nothing protected was touched.";
+    if (run.status === "AWAITING_ACCEPTANCE" && !run.detail?.manual) current = "The tests passed. The remaining criteria can only be judged by you.";
     if (ACTIVE.includes(run.status)) {
       current = run.stalled ? "No worker is currently active. Pick this up again to check for unfinished work."
         : run.host_test_running ? "The project test is running."
@@ -286,12 +286,15 @@ window.cccPhases = function (ctx) {
               const challenge = info.challenge;
               showModal({
                 title: "Accept the remaining criteria",
-                body: "The tests and the review passed. By accepting you say that you checked the criteria below yourself: " + (info.criteria || []).map((c) => c.id + " " + c.statement).join("; "),
-                fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],
+                body: info.manual ? UI.translate("Only confirm after all listed checks pass. Include the computer, results and a log reference. Leave out passwords and keys.") + "\n" + info.criteria.map(c => c.statement).join("\n")
+                  : "The tests and the review passed. By accepting you say that you checked the criteria below yourself: " + (info.criteria || []).map((c) => c.id + " " + c.statement).join("; "),
+                fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge },
+                  ...(info.manual ? [{ type: "textarea", label: UI.translate("Manual check results or log reference") }] : [])],
                 confirmLabel: "Accept",
-                onSubmit: async ([typed]) => {
+                onSubmit: async ([typed, evidence]) => {
+                  if (info.manual && !evidence?.trim()) throw new Error(UI.translate("Enter the actual checks and results before confirming."));
                   if (typed !== challenge) throw new Error(UI.translate("Confirmation text did not match."));
-                  await api(url("accept"), { method: "POST", body: { confirm: typed } });
+                  await api(url("accept"), { method: "POST", body: { confirm: typed, evidence } });
                   toast("Phase accepted.");
                   await reload();
                 },

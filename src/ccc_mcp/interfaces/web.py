@@ -50,6 +50,7 @@ from ..adapters.tunnel_client import (
     save_tunnel_key,
     tunnel_client_path,
 )
+from ..core import project_storage
 from ..core.flows import BUILTIN_FLOWS, goal_blocker
 from ..core.goal_orchestrator import StaleVerification
 from ..infra.config import LONG_TEXT
@@ -72,7 +73,8 @@ def endpoint(fn=None, *, conflict_status=400):
     async def handler(request: Request):
         # A person who was warned that their text looks like a secret and chose to send it anyway: not asked again
         confirmed = None
-        if request.method == "POST" and "json" in request.headers.get("content-type", ""):
+        if (request.method == "POST" and request.url.path != "/api/projects/import"
+                and "json" in request.headers.get("content-type", "")):
             try:
                 body = await request.json()
             except ValueError:
@@ -418,9 +420,13 @@ async def import_project(request: Request):
     if not path:
         raise BridgeError("Choose an existing project folder")
     if int(request.headers.get("content-length", "0")) > MAX_BYTES:
-        raise BridgeError("Project bundle exceeds 100 MB")
-    data = await request.body()
-    result = await run(bridge_of(request).import_project_bundle, data, path)
+        raise BridgeError("Project bundle exceeds 256 MB")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_BYTES:
+            raise BridgeError("Project bundle exceeds 256 MB")
+        data.extend(chunk)
+    result = await run(bridge_of(request).import_project_bundle, bytes(data), path)
     return JSONResponse(result)
 
 
@@ -444,6 +450,17 @@ async def remove_preview(request: Request):
     delete_files = request.query_params.get("delete_files") == "true"
     result = await run(bridge.remove_preview, request.path_params["project_id"], delete_files)
     return JSONResponse(result)
+
+
+@endpoint
+async def project_files(request: Request):
+    service, project = bridge_of(request), request.path_params["project_id"]
+    try:
+        if request.method == "POST":
+            return JSONResponse(await run(project_storage.clean, service, project, await _body(request)))
+        return JSONResponse(await run(project_storage.inventory, service, project))
+    except OSError as exc:
+        raise BridgeError("Check folder permissions and refresh the storage list.") from exc
 
 
 @endpoint
@@ -1724,6 +1741,7 @@ async def work_get(request: Request):
     if "rev" not in request.query_params:
         from ..core.run_policy import history
 
+        overview["repositories"] = await run(bridge.repository_choices, request.path_params["project_id"])
         overview["history"] = await run(history, bridge.store, request.path_params["project_id"])
     return JSONResponse(overview)
 
@@ -1733,7 +1751,7 @@ async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
     body = _only(await _body(request), "requirement", "title", "request_key", "confirm_new", "workflow",
-                 "security_review", "mode", "auto_plan", "required", "token_limit")
+                 "security_review", "mode", "auto_plan", "required", "token_limit", "working_directory")
     mode = body.get("mode")
     auto_plan = body.get("auto_plan", True)
     if mode not in (None, "auto", "quick", "standard", "custom") or not isinstance(auto_plan, bool):
@@ -1747,7 +1765,8 @@ async def work_start(request: Request):
     started = await run(
         bridge.start_goal_work, request.path_params["project_id"], body.get("requirement", ""),
         body.get("title"), body.get("request_key"), bool(body.get("confirm_new")), None, auto_plan,
-        workflow or None, mode=mode, required=body.get("required"), token_limit=body.get("token_limit"),
+        workflow or None, mode=mode, working_directory=body.get("working_directory"),
+        required=body.get("required"), token_limit=body.get("token_limit"),
     )
     if security and started.get("id") and started.get("status") == "created":
         await run(bridge.set_goal_security_default, request.path_params["project_id"], started["id"], True)
@@ -1780,7 +1799,15 @@ async def goal_get(request: Request):
     project_id = request.path_params["project_id"]
     goal = await run(bridge.get_goal, project_id, request.path_params["goal_id"])
     goal["role_settings"] = await run(bridge.goal_role_settings, project_id, goal)
+    goal["reading_settings"] = await run(bridge.reading_settings, project_id)
     return JSONResponse(goal)
+
+
+@endpoint
+async def save_reading_settings(request: Request):
+    body = _only(await _body(request), "explain", "translate", "fallback")
+    return JSONResponse(await run(
+        bridge_of(request).save_reading_settings, request.path_params["project_id"], body))
 
 
 @endpoint
@@ -1796,8 +1823,11 @@ async def goal_save_role_settings(request: Request):
 @endpoint
 async def goal_git_baseline(request: Request):
     """Make the project's first Git commit, for the goal's start checklist. Console only."""
-    _only(await _body(request))
-    return JSONResponse(await run(bridge_of(request).create_goal_git_baseline, request.path_params["project_id"]))
+    body = _only(await _body(request), "goal_id")
+    if "goal_id" in body and not isinstance(body["goal_id"], str):
+        raise BridgeError("Goal not found")
+    return JSONResponse(await run(bridge_of(request).create_goal_git_baseline, request.path_params["project_id"],
+                                  body.get("goal_id")))
 
 
 @endpoint
@@ -1919,10 +1949,10 @@ async def phase_run_cancel(request: Request):
 @endpoint
 async def phase_run_accept(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "confirm")
+    body = _only(await _body(request), "confirm", "evidence")
     return JSONResponse(await run(
         bridge.accept_phase_web, request.path_params["project_id"], request.path_params["run_id"],
-        body.get("confirm", ""),
+        body.get("confirm", ""), body.get("evidence", ""),
     ))
 
 
@@ -1943,7 +1973,8 @@ async def phase_runs_recover(request: Request):
 
 # Goal runs (Stage C): the whole approved goal, phase by phase. Same rules as the phase routes: every
 # change goes through the session token, accepting what no command can judge needs the typed phrase, and
-# nothing here can raise a budget, choose a command, approve a plan or override the host-test safety
+# only the dedicated time grant can extend a timed-out run after separate confirmation.
+# Nothing here can choose a command, approve a plan or override the host-test safety
 # refusal (a CLI-only operator flag). A revised plan is drafted here but approved only by a person at
 # the plan's own approval step.
 @endpoint
@@ -1984,6 +2015,14 @@ async def goal_run_pause(request: Request):
         bridge.pause_goal_run, request.path_params["project_id"], request.path_params["run_id"],
         body.get("reason", ""),
     ))
+
+
+@endpoint
+async def goal_run_extend_time(request: Request):
+    body = _only(await _body(request), "stopped_at", "confirm")
+    return JSONResponse(await run(
+        bridge_of(request).extend_goal_time_web, request.path_params["project_id"], request.path_params["run_id"],
+        body.get("stopped_at"), body.get("confirm", "")))
 
 
 @endpoint
@@ -2113,8 +2152,14 @@ async def goal_run_security(request: Request):
     """The final security review: turn it on or off, have the chosen problems fixed, or finish. Console only."""
     bridge = bridge_of(request)
     project_id, run_id = request.path_params["project_id"], request.path_params["run_id"]
-    body = _only(await _body(request), "action", "on", "items")
+    body = _only(await _body(request), "action", "on", "items", "scope", "key", "note", "review_seq")
     action = body.get("action")
+    if action == "exception":
+        from ..core.security_exceptions import change
+
+        return JSONResponse(await run(change, bridge, project_id, run_id, scope=body.get("scope"),
+                                      key=body.get("key"), note=body.get("note", ""),
+                                      review_seq=body.get("review_seq")))
     if action == "switch":
         return JSONResponse(await run(bridge.set_goal_security_review, project_id, run_id, body.get("on")))
     if action == "fix":
@@ -2127,6 +2172,12 @@ async def goal_run_security(request: Request):
 
 
 @endpoint
+async def goal_planning_usage(request: Request):
+    return JSONResponse(await run(
+        bridge_of(request).goal_planning_usage, request.path_params["project_id"], request.path_params["goal_id"]))
+
+
+@endpoint
 async def goal_run_usage(request: Request):
     return JSONResponse(await run(
         bridge_of(request).goal_run_usage, request.path_params["project_id"], request.path_params["run_id"]))
@@ -2134,20 +2185,22 @@ async def goal_run_usage(request: Request):
 
 @endpoint
 async def goal_run_plain(request: Request):
-    """Have the stopped stage said again in plain words. The page asks for this by itself; it starts one
+    """Have the stopped stage said again in plain words. On request this starts one
     read-only call of the person's AI tool and answers at once."""
     bridge = bridge_of(request)
     body = await _body(request)
     return JSONResponse(await run(
         bridge.request_plain, request.path_params["project_id"], request.path_params["run_id"],
-        bool(body.get("retry"))))
+        bool(body.get("retry")), automatic=body.get("automatic") is True))
 
 
 @endpoint
 async def goal_run_translate(request: Request):
-    """Have the cards written in another language said in the project's. Started by the page by itself."""
+    """Rewrite cards on request, or translate foreign cards when explicitly enabled."""
+    body = await _body(request)
     return JSONResponse(await run(
-        bridge_of(request).request_translation, request.path_params["project_id"], request.path_params["run_id"]))
+        bridge_of(request).request_translation, request.path_params["project_id"], request.path_params["run_id"],
+        automatic=body.get("automatic") is True))
 
 
 @endpoint
@@ -2359,6 +2412,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/delete-preview", deregister_preview, methods=["GET"]),
     Route("/api/projects/{project_id}/remove", remove_project, methods=["POST"]),
     Route("/api/projects/{project_id}/remove-preview", remove_preview, methods=["GET"]),
+    Route("/api/projects/{project_id}/storage", project_files, methods=["GET", "POST"]),
     Route("/api/projects/{project_id}/clear-history", clear_history, methods=["POST"]),
     Route(
         "/api/projects/{project_id}/clear-history-preview",
@@ -2418,6 +2472,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goals/{goal_id}/rename", goal_rename, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/delete", goal_delete, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
+    Route("/api/projects/{project_id}/reading-settings", save_reading_settings, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
           methods=["POST"]),
     Route("/api/projects/{project_id}/git-baseline", goal_git_baseline, methods=["POST"]),
@@ -2433,6 +2488,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/recover", goal_runs_recover, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}", goal_run_get, methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/pause", goal_run_pause, methods=["POST"]),
+    Route("/api/projects/{project_id}/goal-runs/{run_id}/extend-time", goal_run_extend_time, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/resume", goal_run_resume, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/automate", goal_run_automate, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/tools", goal_run_tools, methods=["POST"]),
@@ -2441,6 +2497,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goal-runs/{run_id}/accept-preview", goal_run_accept_preview,
           methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/revise", goal_run_revise, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/usage", goal_planning_usage, methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/usage", goal_run_usage, methods=["GET"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/solve", goal_run_solve, methods=["POST"]),
     Route("/api/projects/{project_id}/goal-runs/{run_id}/defer", goal_run_defer, methods=["POST"]),
@@ -2511,6 +2568,18 @@ def _goal_watchdog(bridge, stop):
     anything (or close it as interrupted so the person is asked), and wake any live goal run whose
     supervisor died and that has been quiet for a while. It never answers anything a person must. A
     console that is not running does nothing, which is why `goal run-recover` exists."""
+    from ..core.repository_recovery import recover_waiting
+    from ..core.review_revision import retry_waiting
+
+    try:
+        recover_waiting(bridge)
+        retry_waiting(bridge)
+        for row in bridge.store.all(
+                "SELECT id FROM goal_runs WHERE status='WAITING_USER' AND reason='TIME_BUDGET' AND detail='{}'"):
+            if bridge.resume_final_checks(row["id"]):
+                bridge.wake_goal_run(row["id"])
+    except Exception:
+        pass  # Never disable normal worker recovery if a legacy record is unreadable.
     while not stop.wait(GOAL_WATCHDOG_SECONDS):
         try:
             bridge.retry_dead_workers()

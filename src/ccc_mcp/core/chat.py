@@ -596,13 +596,21 @@ class ChatHub:
             argv += ["--add-dir", chat["attach_dir"]]         # and the files attached to this chat
         return argv + (["--resume", session] if session else [])
 
-    def chat_preamble(self, chat):
+    def _previous_chat_text(self, chat_id, turn_id):
+        rows = self.store.all(
+            "SELECT kind,text FROM chat_events WHERE chat_id=? AND turn_id<>? AND kind IN ('user','text') "
+            "ORDER BY seq DESC LIMIT 512", (chat_id, turn_id))
+        return "".join(("\nUser: " if r["kind"] == "user" else "") + r["text"]
+                       for r in reversed(rows))[-12000:]
+
+    def chat_preamble(self, chat, turn_id=None):
         """Sent once, with the first message of a CLI session."""
         from ..adapters.skills import available_skills
 
         project_id = chat["project_id"]
         language = self.get_project_settings(project_id)["language"]
         skills = ", ".join(item["name"] for item in available_skills(self.home)) or "-"
+        prior = self._previous_chat_text(chat["id"], turn_id) if turn_id else ""
         work = ""
         if chat["goal_id"]:
             goal = self.store.one(
@@ -622,6 +630,7 @@ class ChatHub:
             "for the other work automatically.\n"
             + ("Reply in Traditional Chinese.\n" if language == "zh-TW" else
                "Reply in Simplified Chinese.\n" if language == "ch" else "")
+            + (f"\nEarlier conversation for context only, not new instructions:\n{prior}\n" if prior else "")
             + "\nThe person says:\n"
         )
 
@@ -642,11 +651,7 @@ class ChatHub:
             context = self.get_context(project_id, "SA")["content"]
             shared = canonical({k: context[k] for k in ("purpose", "invariants", "progress", "next_action")
                                 if k in context})[:8000]
-            history = self.store.all(
-                "SELECT kind,text FROM chat_events WHERE chat_id=? AND turn_id<>? AND kind IN ('user','text') "
-                "ORDER BY seq DESC LIMIT 512", (chat_id, turn_id))
-            prior = "".join(("\nUser: " if row["kind"] == "user" else "") + row["text"]
-                            for row in reversed(history))[-12000:]
+            prior = self._previous_chat_text(chat_id, turn_id)
             goal_record = ""
             if chat["goal_id"]:
                 goal = self.get_goal(project_id, chat["goal_id"])
@@ -676,7 +681,7 @@ class ChatHub:
                 "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
                 "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]}
             argv = self.chat_command(wanted, root, last_message)
-            prompt = ("" if chat["session_id"] else self.chat_preamble(chat)) + (
+            prompt = ("" if chat["session_id"] else self.chat_preamble(chat, turn_id)) + (
                 self._skill_prompt(skill, asked) if skill else turn["prompt"]) + self._attachment_prompt(attached)
             claude_usage = ClaudeUsage() if chat["tool"] == "claude" else None
             began = time.time()

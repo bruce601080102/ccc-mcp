@@ -68,8 +68,8 @@ class EnvironmentDoctorMixin:
         host = failure.get("host_test") or {}
         text = redact("\n".join(str(host.get(key) or "") for key in ("stderr", "stdout", "reason")))
         project_id = run["project_id"]
-        root = Path(self.project(project_id)["root"])
-        settings = self.get_project_settings(project_id)
+        root = self.goal_root(project_id, run["goal_id"])
+        settings = self.work_settings(project_id, goal_id=run["goal_id"])
         done = self.store.all(
             "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind IN (?,?) "
             "AND json_extract(detail,'$.run_id')=?", (project_id, run["goal_id"], *EVENTS, run["id"]))
@@ -105,7 +105,7 @@ class EnvironmentDoctorMixin:
             try:
                 self.configure_runtime(project_id, {
                     "language": plan["language"], "version": pick["short_version"],
-                    "executable": pick["executable"], **keep})
+                    "executable": pick["executable"], **keep}, goal_id=run["goal_id"])
             except BridgeError:
                 return None             # an agent is working in the project: not now
         with self.store.transaction() as conn:
@@ -144,13 +144,13 @@ class EnvironmentDoctorMixin:
         formula = _FORMULA.get(language)
         return [brew, "install", formula] if brew and formula else None
 
-    def _safe_install(self, project_id, argv):
+    def _safe_install(self, project_id, argv, goal_id=None):
         """(argv, cwd) for an install this program understands, else None. Never a shell, never a URL or a flag."""
         if not isinstance(argv, list) or not 2 <= len(argv) <= 9 or any(
                 not isinstance(item, str) or not item or re.search(r"[\s\x00-\x1f]", item) for item in argv):
             return None
         program, rest = Path(argv[0]).name.lower(), argv[1:]
-        root = Path(self.project(project_id)["root"])
+        root = self.goal_root(project_id, goal_id)
         if program == "brew" and platform.system() == "Darwin" and rest[0] == "install" and 3 <= len(argv) <= 5 \
                 and all(_FORMULA_NAME.fullmatch(name) for name in rest[1:]):
             brew = shutil.which("brew")
@@ -159,7 +159,7 @@ class EnvironmentDoctorMixin:
             from ..adapters.test_runner import ensure_project_venv
 
             try:
-                python = ensure_project_venv(self.home, project_id)
+                python = ensure_project_venv(self.home, self.task_environment_id(project_id, goal_id=goal_id))
             except BridgeError:
                 return None
             return [str(python), "-m", "pip", "install", "-q", *rest[1:]], root
@@ -168,7 +168,7 @@ class EnvironmentDoctorMixin:
     def _install_for_the_tests(self, run, plan, by, key):
         """Run the install. True when it finished well; either way it is written to the goal's history."""
         project_id = run["project_id"]
-        safe = self._safe_install(project_id, plan["install"])
+        safe = self._safe_install(project_id, plan["install"], run["goal_id"])
         ok, tail = False, "this kind of install is not one this program does by itself"
         if safe:
             argv, cwd = safe
@@ -222,7 +222,7 @@ class EnvironmentDoctorMixin:
                         "can_install": can_install, "platform": platform.system(),
                         "homebrew": bool(shutil.which("brew"))}}
         try:
-            adapter, tool = self._plain_tool({"id": run["goal_run_id"]})
+            adapter, tool = self._plain_tool({"id": run["goal_run_id"], "environment_fix": True})
             package.update(target_agent=tool["provider"], agent_settings=tool)
             instruction = (
                 "A project's tests were run on this computer and failed. Decide from context_package.content only "
@@ -245,7 +245,7 @@ class EnvironmentDoctorMixin:
             return None
         why = redact(str(report.get("explanation") or ""))[:300]
         if report.get("fix") == "install" and can_install:
-            safe = self._safe_install(run["project_id"], report.get("install_command"))
+            safe = self._safe_install(run["project_id"], report.get("install_command"), run["goal_id"])
             return {"language": language, "install": safe[0], "executable": None, "pick": None, "why": why} if safe else None
         if report.get("fix") != "set_runtime":
             return None

@@ -9,7 +9,6 @@ import hashlib
 import json
 import time
 import uuid
-from pathlib import Path
 
 from ..adapters.agents import FakeAgentAdapter, create_adapter
 from ..adapters.storage import decode, now, reads
@@ -29,6 +28,7 @@ from .goal_repair import (
     RepairInvalid,
     build_bundle,
     clip,
+    comparable_pytest_run,
     developer_instruction,
     direct_instruction,
     evidence_text,
@@ -522,6 +522,9 @@ class PhaseRepairMixin:
             checks = failed_tests(observation.get("failing_lines"))
             if checks:
                 observation["failed_checks"] = checks
+                summary = comparable_pytest_run(failure.get("host_test"))
+                if summary and summary["failed"] == len(checks):
+                    observation["pytest_counts"] = summary
                 old = [a["evidence"] for a in self._attempt_rows(run) if a["status"] == "FAILED"]
                 earlier = [set(a["failed_checks"]) for a in old
                            if a.get("failed_checks") and a.get("test", {}).get("command") ==
@@ -668,7 +671,7 @@ class PhaseRepairMixin:
                 self._record_analysis(conn, run, repair_id, seq, number, sha, summary, failure)
         except BudgetExhausted as exc:
             self._exhaust(run_id, exc.code, {"error": str(exc)})
-            return {"status": "EXHAUSTED", "acted": exc.code.lower()}
+            return {"status": self._phase_run(run_id)["status"], "acted": exc.code.lower()}
         return self._analyse_finish(
             run, task, escalation, criteria, configured, repair_id, bundle, budget, number)
 
@@ -737,9 +740,14 @@ class PhaseRepairMixin:
 
     def _analyse_finish(self, run, task, escalation, criteria, configured, repair_id, bundle,
                         budget, number):
+        from .phase_runner import BudgetExhausted
+
         run_id, project_id = run["id"], run["project_id"]
         try:
             report, audit = self._run_delivery_pm(run, repair_id, bundle)
+        except BudgetExhausted as exc:
+            self._exhaust(run_id, exc.code, {"error": str(exc)})
+            return {"status": self._phase_run(run_id)["status"], "acted": exc.code.lower()}
         except AgentCancelled:
             self._finish_repair(repair_id, "FAILED", "CANCELLED", "Stopped")
             return {"status": self._phase_run(run_id)["status"], "acted": "analysis_cancelled"}
@@ -898,6 +906,8 @@ class PhaseRepairMixin:
     def _run_delivery_pm(self, run, repair_id, bundle):
         """One read-only Delivery PM call through the same provider adapters as planning. Returns
         (answer, audit). The answer is only data until validate_repair accepts it."""
+        from .phase_runner import BudgetExhausted
+
         project_id = run["project_id"]
         settings = self._phase_pm_settings(run)
         provider = settings.get("provider")
@@ -912,7 +922,8 @@ class PhaseRepairMixin:
             "report_schema": "goal_repair", "read_only": True, "target_agent": provider,
             "agent_settings": {k: v for k, v in settings.items() if k != "scenario"},
             "workspace_mode": "project", "language": language,
-            "context_version": self.latest(project_id)["version"], "content": bundle,
+            "context_version": self.latest(project_id)["version"],
+            "content": {**bundle, "working_directory": self.repository_path(project_id, "task", run["task_id"])},
         }
         adapter = (
             FakeAgentAdapter(settings.get("scenario", "success"), 0.01)
@@ -937,7 +948,7 @@ class PhaseRepairMixin:
             row = self.store.one("SELECT status FROM goal_phase_runs WHERE id=?", (run["id"],))
             return bool(row and row["status"] in ("CANCELLED", "EXHAUSTED"))
 
-        cwd = Path(self.project(project_id)["root"])
+        cwd = self.task_root(project_id, run["task_id"])
         workspace = self.store.one(
             "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND worktree IS NOT NULL "
             "ORDER BY created DESC LIMIT 1", (project_id, run["task_id"]))
@@ -948,10 +959,13 @@ class PhaseRepairMixin:
                 pass
         observer = PROCESS_OBSERVER.set(remember_child)
         try:
-            with audit_scope(audit):
+            with audit_scope(audit, retry_check=self.retry_check(project_id, run["goal_id"])):
                 report = adapter.run(
                     package, self._repair_instruction_text(language), cwd, run["pm_timeout"],
                     cancelled)
+        except BudgetExhausted as exc:
+            self._finish_repair(repair_id, "FAILED", exc.code, str(exc), invocation=audit)
+            raise
         finally:
             PROCESS_OBSERVER.reset(observer)
         return report, audit
@@ -995,7 +1009,7 @@ class PhaseRepairMixin:
 
             if isinstance(exc, BudgetExhausted):
                 self._exhaust(run_id, exc.code, {"error": str(exc)})
-                return {"status": "EXHAUSTED", "acted": exc.code.lower()}
+                return {"status": self._phase_run(run_id)["status"], "acted": exc.code.lower()}
             if isinstance(exc, (BridgeError, PermissionDenied)):
                 self._stop_for_person(run_id, "PROVIDER_UNAVAILABLE", {"error": redact(str(exc))[:500]})
                 return {"status": "NEEDS_HUMAN", "acted": "dispatch_refused"}
@@ -1087,7 +1101,7 @@ class PhaseRepairMixin:
 
             if isinstance(exc, BudgetExhausted):
                 self._exhaust(run_id, exc.code, {"error": str(exc)})
-                return {"status": "EXHAUSTED", "acted": exc.code.lower()}
+                return {"status": self._phase_run(run_id)["status"], "acted": exc.code.lower()}
             if isinstance(exc, (BridgeError, PermissionDenied)):
                 self._stop_for_person(run_id, "PLAN_REVIEW_NEEDED", {"error": redact(str(exc))[:500]})
                 return {"status": "NEEDS_HUMAN", "acted": "plan_refused"}

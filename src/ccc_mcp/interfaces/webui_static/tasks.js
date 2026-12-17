@@ -268,13 +268,20 @@ window.cccTasks = function (ctx) {
       </details>
       <section class="work-new">
         <label for="work-text">${T("What do you want done?")}</label>
-        <textarea id="work-text" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
+        <textarea id="work-text" required aria-describedby="work-text-error" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
+        <div role="alert" id="work-text-error"></div>
         <div class="work-team">
+          ${data.repositories?.length ? `<label for="work-repository">${T("Working directory")}</label>
+          <select id="work-repository">
+            <option value="">${T("Detect from the request, otherwise use the project folder")}</option>
+            <option value=".">${T("Use the project folder")}</option>
+            ${data.repositories.map(path => `<option value="${esc(path)}" data-no-i18n>${esc(path)}</option>`).join("")}
+          </select>` : ""}
           <label for="work-team">${T("Which team should do it?")}</label>
-          <select id="work-team"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
+          <select id="work-team" aria-describedby="work-team-help"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
           <label for="work-mode">${T("How should the team work?")}</label>
-          <select id="work-mode">
+          <select id="work-mode" aria-describedby="work-mode-hint work-conflict">
             <option value="auto">${T("Choose Quick for small edits, otherwise Standard")}</option>
             <option value="standard">${T("Standard · 3 tries per stage")}</option>
             <option value="quick">${T("Quick · prefer one stage, 2 tries, optional Skills by path")}</option>
@@ -285,11 +292,13 @@ window.cccTasks = function (ctx) {
             · ${data.history.tokens ? `${esc(data.history.tokens)} tokens (${esc(data.history.measured)})` : T("Insufficient token history")}`
             : T("Fewer than three successful local runs. Cost estimates are unavailable.")}</p>
           <label for="work-limit">${T("Stop new AI steps after this many reported tokens")}</label>
-          <input id="work-limit" type="number" min="1" max="1000000000" step="1" placeholder="${T("Use project default")}">
-          <p class="hint">${T("Planning counts. A running step can exceed the limit. Missing usage cannot be counted.")}</p>
+          <input id="work-limit" aria-describedby="work-limit-help" type="number" min="1" max="1000000000" step="1" placeholder="${T("Use project default")}">
+          <p class="hint" id="work-limit-help">${T("Planning counts. A running step can exceed the limit. Missing usage cannot be counted.")}</p>
+          <div role="alert" id="work-conflict"></div>
           <details id="work-required" data-morph-skip>
             <summary>${T("Require MCP or Skill for local development")}</summary>
             <p class="hint">${T("In Quick or Standard, each local Codex or Claude developer step must include the selected Skill text and show a successful MCP call. Missing proof pauses the step. Files may already have changed.")}</p>
+            <div id="work-tools-status" role="status" class="hint"></div>
             <label for="work-mcp">MCP</label><select id="work-mcp"><option value="">${T("Optional")}</option></select>
             <label for="work-skill">Skill</label><select id="work-skill"><option value="">${T("Optional")}</option></select>
           </details>
@@ -301,7 +310,9 @@ window.cccTasks = function (ctx) {
           <button class="btn" id="work-save" type="button">${T("Save without AI")}</button>
           <span class="hint">${T("Starting a plan uses AI quota. Review the limits before approving file changes.")}</span>
         </div>
-        <div id="work-choice" data-morph-skip></div>
+        <div id="work-progress" role="status"></div>
+        <div id="work-error" role="alert" tabindex="-1"></div>
+        <div id="work-choice" tabindex="-1" data-morph-skip></div>
       </section>
       </div>
       <input type="search" id="work-search" class="work-search" value="${esc(shown.search)}" placeholder="${esc(UI.translate("Search tasks by name"))}" aria-label="${esc(UI.translate("Search tasks by name"))}"${data.groups.length + data.singles.length > 5 || shown.search ? "" : " hidden"} />
@@ -453,48 +464,94 @@ window.cccTasks = function (ctx) {
     const startButton = document.getElementById("work-start");
     const open = (goal) => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.id)}`);
     const saveButton = document.getElementById("work-save");
-    document.getElementById("work-mode").value = data.defaults?.mode || "standard";
+    const mode = document.getElementById("work-mode");
+    mode.value = data.defaults?.mode || "standard";
+    const request = document.getElementById("work-text");
+    const missing = document.getElementById("work-text-error");
+    const progress = document.getElementById("work-progress");
+    const failure = document.getElementById("work-error");
+    const conflict = document.getElementById("work-conflict");
+    const toolsStatus = document.getElementById("work-tools-status");
+    request.oninput = () => {
+      missing.textContent = "";
+      request.removeAttribute("aria-invalid");
+    };
     const limitInput = document.getElementById("work-limit");
     limitInput.value = data.defaults?.token_limit || "";
     if (data.defaults?.token_limit) limitInput.max = data.defaults.token_limit;
     const requiredBox = document.getElementById("work-required");
+    const mcp = document.getElementById("work-mcp");
+    const skill = document.getElementById("work-skill");
+    const checkMode = () => {
+      document.getElementById("work-mode-hint").hidden = mode.value === "custom";
+      const incompatible = mode.value === "custom" && Boolean(mcp.value || skill.value);
+      conflict.textContent = incompatible ? UI.translate("Autonomous mode cannot require tools. Switch to Quick or Standard, or clear the MCP and Skill selections.") : "";
+      mode.setAttribute("aria-invalid", String(incompatible));
+      return !incompatible;
+    };
+    mode.onchange = mcp.onchange = skill.onchange = checkMode;
+    checkMode();
     requiredBox.ontoggle = async () => {
       if (!requiredBox.open || requiredBox.dataset.loaded) return;
       requiredBox.dataset.loaded = "yes";
+      toolsStatus.textContent = UI.translate("Loading installed MCP servers and Skills…");
+      mcp.disabled = skill.disabled = true;
       try {
         const [servers, skills] = await Promise.all([api(`${base}/mcp`), api("/skills")]);
-        for (const name of Object.keys(servers.installed || {})) requiredBox.querySelector("#work-mcp").add(new Option(name, name));
-        for (const skill of skills) requiredBox.querySelector("#work-skill").add(new Option(skill.id, skill.id));
+        for (const name of Object.keys(servers.installed || {})) mcp.add(new Option(name, name));
+        for (const item of skills) skill.add(new Option(item.id, item.id));
+        mcp.disabled = mcp.length === 1;
+        skill.disabled = skill.length === 1;
+        toolsStatus.textContent = [
+          mcp.disabled && UI.translate("No MCP servers installed for this project."),
+          skill.disabled && UI.translate("No Skills installed.")
+        ].filter(Boolean).join(" ");
       } catch (err) {
         delete requiredBox.dataset.loaded;
-        toast("Could not load installed tools. Reopen the list to retry.", true);
+        toolsStatus.textContent = UI.translate("Could not load installed tools. Reopen the list to retry.");
       }
     };
     let planNow = true;
     const start = async (confirmNew, autoPlan = planNow) => {
+      if (startButton.disabled) return;
       planNow = autoPlan;
-      const text = document.getElementById("work-text").value.trim();
-      if (!text) { toast("Describe what you want first.", true); return; }
+      failure.textContent = "";
+      const text = request.value.trim();
+      if (!text) {
+        missing.textContent = UI.translate("Describe what you want first.");
+        request.setAttribute("aria-invalid", "true");
+        request.focus();
+        return;
+      }
+      if (!checkMode()) { mode.focus(); return; }
+      if (!limitInput.reportValidity()) return;
+      choice.innerHTML = "";
       startButton.disabled = saveButton.disabled = true;
+      progress.textContent = UI.translate(autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
       try {
         const team = document.getElementById("work-team")?.value || "auto";
         const security = Boolean(document.getElementById("work-security")?.checked);
         const required = {};
-        for (const key of ["mcp", "skill"]) {
-          const selected = requiredBox.querySelector("#work-" + key).value;
-          if (selected) required[key] = selected;
-        }
-        const input = document.getElementById("work-limit");
-        if (!input.reportValidity()) return;
-        const token_limit = input.value ? input.valueAsNumber : null;
-        const result = await api(`${base}/work/goals`, { method: "POST", body: { requirement: text, required, token_limit, mode: document.getElementById("work-mode").value, auto_plan: autoPlan, request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security } });
-        if (result.status === "needs_choice") { showChoice(result); return; }
+        if (mcp.value) required.mcp = mcp.value;
+        if (skill.value) required.skill = skill.value;
+        const token_limit = limitInput.value ? limitInput.valueAsNumber : null;
+        const working_directory = document.getElementById("work-repository")?.value || undefined;
+        const result = await api(`${base}/work/goals`, { method: "POST", body: {
+          requirement: text, working_directory, required, token_limit, mode: mode.value, auto_plan: autoPlan,
+          request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security
+        } });
+        if (stale(gen)) return;
+        if (result.status === "needs_choice") { showChoice(result); choice.focus(); return; }
         requestKey = newKey();
-        document.getElementById("work-text").value = "";
-        choice.innerHTML = "";
         open(result);
-      } catch (err) { toast(err.message, true); }
-      finally { startButton.disabled = saveButton.disabled = false; }
+      } catch (err) {
+        if (stale(gen)) return;
+        failure.textContent = UI.error(err.message);
+        failure.focus();
+      } finally {
+        progress.textContent = "";
+        startButton.disabled = saveButton.disabled = false;
+      }
     };
     const describePolicy = (policy) => [
       {quick: T("Quick mode"), standard: T("Standard mode"), custom: T("Autonomous mode")}[policy.mode],

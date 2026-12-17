@@ -42,8 +42,8 @@ ExecutionId = Annotated[
 OptionalExecutionId = Annotated[
     str | None,
     Field(
-        description="Execution id whose recorded worktree to read. Required when "
-        "root_id is 'worktree'; ignored for other roots."
+        description="Required for worktree reads. With the project root, selects the execution's "
+        "Git repository inside the project. Named read roots ignore it."
     ),
 ]
 
@@ -428,7 +428,7 @@ def create_server(
         root_id: Annotated[
             str,
             Field(
-                description="Which root to list: 'project' (the registered repository), "
+                description="Which root to list: 'project' (the execution's repository or the registered project), "
                 "'worktree' (a task's recorded worktree, needs execution_id) or the id of a "
                 "read root the operator granted."
             ),
@@ -454,7 +454,7 @@ def create_server(
         root_id: Annotated[
             str,
             Field(
-                description="Which root to read: 'project' (the registered repository), "
+                description="Which root to read: 'project' (the execution's repository or the registered project), "
                 "'worktree' (a task's recorded worktree, needs execution_id) or the id of a "
                 "read root the operator granted."
             ),
@@ -555,6 +555,9 @@ def create_server(
                 ),
             ] = None,
             wait_seconds: WaitSeconds = 50,
+            working_directory: Annotated[str | None, Field(
+                description="Git repository relative to the registered project. Use . for the parent. "
+                "Omit to detect a unique repository path in the request.")] = None,
         ) -> dict[str, Any]:
             """Begin a NEW authorized project change, dispatch the workflow's first step, and
             wait for progress. ccc-mcp picks the workflow. Use it for one small change; for ongoing
@@ -571,7 +574,7 @@ def create_server(
                 "real",
                 "success",
                 None,
-                title,
+                title, working_directory=working_directory,
             )
             task_id = result["workstream"]["id"]
             result["workflow"] = await call(bridge.wait_for_task, project_id, task_id, wait_seconds)
@@ -932,6 +935,9 @@ def create_server(
             token_limit: Annotated[int | None, Field(description="Reported token stop threshold.")] = None,
             require_mcp: str | None = None,
             require_skill: str | None = None,
+            working_directory: Annotated[str | None, Field(
+                description="Git repository relative to the registered project. Use . for the parent. "
+                "Omit to detect a unique repository path in the request.")] = None,
         ) -> dict[str, Any]:
             """Start tracked work for a request that needs several steps, ongoing development or
             repeated review. Do NOT use it for plain questions (just answer) or for one small
@@ -946,6 +952,7 @@ def create_server(
             return await call(
                 bridge.start_goal_work, project_id, requirement, title, request_key,
                 confirm_new, plan, mode=mode, token_limit=token_limit, required=required,
+                working_directory=working_directory,
             )
 
         @server.tool(annotations=mutation)

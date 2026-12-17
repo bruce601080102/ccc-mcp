@@ -10,6 +10,7 @@ from .errors import BridgeError
 from .security import reject_secrets
 from .tool_evidence import observe
 
+RETRY_CHECK = ContextVar("ccc_retry_check", default=None)
 ACTIVE_AUDIT = ContextVar("ccc_mcp_audit", default=None)
 # Called with the pid of every process run_process spawns, right after it starts. A Host Test run
 # uses it to record which child it is waiting on, so a dead runner's child can be found again.
@@ -64,11 +65,13 @@ _DATE_SUFFIX = re.compile(r"-\d{8}$")
 
 
 @contextmanager
-def audit_scope(audit):
+def audit_scope(audit, *, retry_check=None):
     token = ACTIVE_AUDIT.set(audit)
+    guard = RETRY_CHECK.set(retry_check)
     try:
         yield
     finally:
+        RETRY_CHECK.reset(guard)
         ACTIVE_AUDIT.reset(token)
 
 
@@ -107,7 +110,7 @@ def usage_from_output(provider, stdout, resources=None):
                 continue
             if not isinstance(item, dict):
                 continue
-            if resources and item.get("type") == "item.completed":
+            if resources and item.get("type") in ("item.started", "item.completed"):
                 observe(resources, item, {})
             found = []
             _collect_models(item, found)
@@ -575,6 +578,57 @@ def record_output(provider, stdout, stderr=""):
         audit["stderr_sha256"] = hashlib.sha256(stderr.encode()).hexdigest()
 
 
+def token_counts(usage):
+    """Keep the two sides of a call separate, even if cache/reasoning splits are absent."""
+    normalized = (usage or {}).get("canonical") or {}
+    raw = (usage or {}).get("tokens") or {}
+    fields = normalized.get("fields") or {}
+    provider = normalized.get("provider")
+
+    def add(*values):
+        known = [value for value in values if _valid_int(value)]
+        return sum(known) if known else None
+
+    cached = add(fields.get("cache_read"))
+    written = add(fields.get("cache_write"))
+    incoming = add(fields.get("input_uncached"), cached, written)
+    outgoing = add(fields.get("output_visible"), fields.get("reasoning"))
+    if provider == "codex":
+        if _valid_int(raw.get("input_tokens")):
+            incoming = raw["input_tokens"]
+        if _valid_int(raw.get("output_tokens")):
+            outgoing = raw["output_tokens"]
+    total = add(incoming, outgoing)
+    assumed = normalized.get("total_assumed")
+    if total is None and not _valid_int(assumed):
+        return None
+    incomplete = (incoming is None or outgoing is None or normalized.get("status") == "CONFLICT"
+                  or (provider == "codex" and not all(_valid_int(raw.get(k)) for k in
+                      ("input_tokens", "output_tokens")) and normalized.get("status") != "COMPLETE")
+                  or (provider == "claude" and (cached is None or written is None)))
+    return {"input": incoming, "output": outgoing, "cached": cached,
+            "total": max(total or 0, assumed if _valid_int(assumed) else 0),
+            "incomplete": incomplete, "estimated": incomplete or normalized.get("status") == "PARTIAL"
+            or normalized.get("total_status") == "UNVERIFIED"}
+
+
+def invocation_counts(data):
+    """Previous launches may be old component-only records. Never count both formats."""
+    if "counts" in data:
+        return data["counts"]
+    prior = data.get("prior_counts")
+    if prior is None:
+        prior = [token_counts({"canonical": {"fields": fields}}) for fields in data.get("prior_usage", [])]
+    return [*prior, token_counts(data.get("usage"))]
+
+
+def check_retry():
+    """A running execution is absent from the persisted ledger until it finishes."""
+    audit, check = ACTIVE_AUDIT.get(), RETRY_CHECK.get()
+    if check and audit and audit.get("cli_starts"):
+        check(sum(call["total"] for call in invocation_counts(audit) if call))
+
+
 def process_started(argv, cwd, pid):
     observer = PROCESS_OBSERVER.get()
     if observer is not None:
@@ -587,7 +641,15 @@ def process_started(argv, cwd, pid):
         if flag in args and args.index(flag) + 1 < len(args):
             args[args.index(flag) + 1] = "<schema>"
     if audit.get("cli_starts"):
-        audit.setdefault("prior_usage", []).append((audit.get("usage") or {}).get("canonical", {}).get("fields"))
+        resources = audit.get("resources")
+        if resources:
+            prior = {"calls": resources.pop("calls", [])}
+            for key in ("edit_before_call", "blocked"):
+                if key in resources:
+                    prior[key] = resources.pop(key)
+            resources.setdefault("previous_launches", []).append(prior)
+            resources["calls"] = []
+        audit.setdefault("prior_counts", []).append(token_counts(audit.get("usage")))
         audit.pop("stdout_sha256", None)
         audit.pop("usage_evidence", None)
         audit["usage"] = {"available": False}

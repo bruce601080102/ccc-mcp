@@ -344,3 +344,87 @@ def test_estimated_security_credit_counts_only_reported_fixes_and_respects_floor
     assert estimated_score(items) == 22
     assert security_score(items)[0] == 2
     assert estimated_score(items + [{"points": 50}]) == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_expired_development_time_allows_one_final_check_and_security_review(env, tmp_path, monkeypatch, legacy):
+    from test_goal_run import after_ledger, phase_order
+
+    seen = reviewer_says(monkeypatch, [])
+    command, plan = two_phases(tmp_path, budget={"max_wall_clock_minutes": 30})
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal, security_review=True)
+    rid = run["id"]
+
+    def spend(owner, phase):
+        env.store.execute("UPDATE goal_runs SET active_seconds=2150 WHERE id=?", (rid,))
+
+    after_ledger(env, monkeypatch, spend, only="P2")
+    if legacy:
+        with monkeypatch.context() as patch:
+            patch.setattr(env, "_run_verification", lambda row, plan: env._wait_for_time(row))
+            stopped = drive_goal(env, rid)
+        assert stopped["reason"] == "TIME_BUDGET"
+        assert env.resume_final_checks(rid)
+        assert not env.resume_final_checks(rid)
+    done = drive_goal(env, rid)
+    assert done["status"] == "PASSED", done["detail"]
+    assert done["budget"]["minutes"]["left"] == 0
+    assert len(seen) == len(env._verification_rows(rid)) == 1
+    assert done["security"]["score"] == 100
+    assert phase_order(env) == ["P1", "P2"]
+    assert not env.resume_final_checks(rid)
+
+
+def test_time_grant_retries_refused_first_builder_once_without_replanning(env, tmp_path, monkeypatch):
+    seen = reviewer_says(monkeypatch, ["[low] Missing guard | file: app.py:1"], [])
+    command, plan = two_phases(tmp_path, budget={"max_wall_clock_minutes": 30})
+    goal = make_ready_goal(env, command, plan=plan)
+    rid = start(env, goal, security_review=True)["id"]
+    ready = drive_goal(env, rid)
+    env.store.execute("UPDATE goal_runs SET active_seconds=2150 WHERE id=?", (rid,))
+    env.fix_security_items("demo", rid, [ready["security"]["items"][0]["id"]])
+    stopped = drive_goal(env, rid)
+    assert stopped["reason"] == "TIME_BUDGET"
+    phase = env._phase_run(stopped["detail"]["phase_run_id"])
+    assert not roles_of(env, phase["task_id"])
+    assert not env.resume_final_checks(rid)
+    env.extend_goal_time_web("demo", rid, stopped["updated"], f"EXTEND {goal['id']} 30", spawn=False)
+    done = drive_goal(env, rid)
+    assert done["status"] == "PASSED", done["detail"]
+    assert len(seen) == 2
+    assert roles_of(env, phase["task_id"]).count("RD") == 1
+    assert len(env._attempt_rows(phase)) == 1
+
+
+def test_security_exceptions_follow_repository_across_goals_and_can_be_removed(env, tmp_path, monkeypatch):
+    from ccc_mcp.core.security_exceptions import change, rules
+
+    seen = reviewer_says(monkeypatch, ["[high] Temporary setting | file: local.py:1",
+                                      "[low] Same rule | file: app.py:3"],
+                         ["[low] Same rule | file: other.py:8", "[medium] Different risk | file: local.py:99",
+                          "[low] Still checked | file: sub/local.py:1"])
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    rid = start(env, goal, security_review=True)["id"]
+    first = drive_goal(env, rid)["security"]
+    file, rule = first["items"]
+    for item, scope in [(file, "file"), (rule, "rule")]:
+        change(env, "demo", rid, scope=scope, key=item["id"], review_seq=first["review_seq"])
+    done = drive_goal(env, rid)
+    assert done["status"] == "PASSED"
+    assert done["security"]["score"] == 100 and len(done["security"]["excluded"]) == 2
+    second = make_ready_goal(env, command, plan=plan, title="Different goal")
+    other = start(env, second, security_review=True)["id"]
+    sec = drive_goal(env, other)["security"]
+    assert sec["score"] == 97 and len(sec["excluded"]) == 2
+    assert sec["items"][0]["file"] == "sub/local.py:1"
+    with pytest.raises(BridgeError):
+        env.fix_security_items("demo", other, [sec["excluded"][0]["id"]])
+    with monkeypatch.context() as patch:
+        patch.setattr(env, "repository_path", lambda *args: "sibling")
+        assert rules(env, "demo", second["id"]) == []
+    for entry in sec["exceptions"]:
+        change(env, "demo", other, scope="remove", key=entry["id"])
+    assert env.get_goal_run("demo", other)["security"]["score"] == 84
+    assert len(seen) == 2

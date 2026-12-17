@@ -514,12 +514,16 @@ def test_the_ledger_cannot_be_rewritten_or_deleted(ready):
             connection.execute("UPDATE host_test_runs SET owner='{}'")
 
 
-def test_project_history_clearing_and_bundles_cope_with_the_ledger(ready):
+def test_project_history_clearing_and_bundles_cope_with_the_ledger(ready, tmp_path):
     ready.configure_test_command("demo", PASSING)
     ready.run_configured_test_command("demo", TASK)
 
     bundle = ready.export_project_bundle("demo")
-    assert "host_test_runs" not in json.loads(bundle)["payload"]["tables"]
+    target = tmp_path / "restored"
+    target.mkdir()
+    other = CCCMCP(tmp_path / "new-home")
+    other.import_project_bundle(bundle, target)
+    assert ledger(other) == ledger(ready) and ledger(other)[0]["status"] == "FINISHED"
 
     ready.clear_project_history_web("demo", "CLEAR HISTORY demo")
     assert ledger(ready) == []

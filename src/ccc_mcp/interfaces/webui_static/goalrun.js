@@ -174,7 +174,7 @@ window.cccGoalRun = function (ctx) {
           <span class="pill neutral mono">${esc(phase.id)}</span>
           ${phase.kind === "INTEGRATION" ? pill("accent", "Integration fix") : ""}
           ${phase.state === "CANCELLED" && phase.reason === "SUPERSEDED_BY_PLAN_REVISION" ? pill("neutral", "Stopped for plan revision") : statePill(PHASE_STATE, phase.state)}${phase.left_undone ? ` ${pill("warning", "Partly skipped")}` : ""}
-          ${phase.attempts ? `<span class="muted">${T("Attempt")} ${esc(Math.max(phase.attempts.used, phase.state === "READY" ? 0 : 1))} / ${esc(phase.attempts.max)}</span>` : ""}
+          ${phase.attempts && phase.reason !== "MANUAL_CHECK" ? `<span class="muted">${T("Attempt")} ${esc(Math.max(phase.attempts.used, phase.state === "READY" ? 0 : 1))} / ${esc(phase.attempts.max)}</span>` : ""}
           ${phase.recorded ? `<span class="muted">${T("evidence saved")}</span>` : ""}
           ${phase.working ? `<span class="muted">${esc(agentName(phase.working.agent))} · ${esc(phase.working.role)}</span>` : ""}
         </div>
@@ -346,9 +346,10 @@ window.cccGoalRun = function (ctx) {
     const run = goal.goal_run;
     if (!run) return "";
     return JSON.stringify([run.status, run.reason, run.plan_version, run.events.length, run.stalled, (run.issues || []).map(i => [i.id, i.progress]),
-      run.security?.state, run.security?.items?.map(i => [i.id, i.progress]), run.current?.handoff, run.current?.working?.status, run.chatgpt_handoff?.execution_id,
+      run.security?.state, run.security?.exceptions?.map(r => r.id), run.security?.items?.map(i => [i.id, i.progress]), run.current?.handoff, run.current?.working?.status, run.chatgpt_handoff?.execution_id,
       run.phases.map((p) => [p.id, p.state, p.attempts && p.attempts.used, p.working && p.working.role]),
-      run.budget.dispatches.used, run.budget.minutes.used, run.verifications.map((v) => v.status)]);
+      run.budget.dispatches.used, run.budget.minutes.used, run.verifications.map((v) => v.status),
+      run.final_test?.host_test_stage, run.final_test?.host_test_live?.updated]);
   }
 
   // ---- buttons ------------------------------------------------------------------------------------------
@@ -742,7 +743,7 @@ window.cccGoalRun = function (ctx) {
             showModal({
               title: "Accept the final result",
               // Edited after the check (by you, usually): said plainly, and you may still accept.
-              body: UI.translate("Every phase passed and the host test passed on the whole project. By accepting you say that you decided on the following yourself: ") + list
+              body: UI.translate(run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks." : "Every phase passed and the host test passed on the whole project. By accepting you say that you decided on the following yourself: ") + list
                 + (info.changed_since ? "\n\n" + UI.translate("Note: files were changed after that check{files}. The tests ran on the version before the change. You can still accept; this is written to the history.")
                   .replace("{files}", info.changed_since.length ? ` (${info.changed_since.join(", ")})` : "") : ""),
               fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],

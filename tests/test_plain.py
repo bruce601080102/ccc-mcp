@@ -130,3 +130,115 @@ def test_a_translation_that_fails_is_not_tried_again_at_once_and_the_cards_stay_
     assert shown["translating"]["status"] == "failed" and not any("translation" in i for i in shown["issues"])
     env.request_translation("demo", view["id"])
     assert not started
+
+
+def test_reading_aids_count_partial_codex_usage_even_on_failure_and_cache_hits_are_free(env, tmp_path, monkeypatch):
+    import json
+
+    from ccc_mcp.infra.telemetry import record_output
+
+    view = stopped(env, tmp_path)
+    original = env._plain_tool
+
+    def tool(current):
+        fake, settings = original(current)
+        run = fake.run
+
+        def report(package, *args):
+            record_output("codex", json.dumps({"type": "turn.completed", "usage": {
+                "input_tokens": 1000, "cached_input_tokens": 100, "output_tokens": 200}}))
+            if package["report_schema"] == "plain_note":
+                raise RuntimeError("invalid response")
+            return run(package, *args)
+
+        monkeypatch.setattr(fake, "run", report)
+        return fake, settings
+
+    monkeypatch.setattr(env, "_plain_tool", tool)
+    for _ in range(2):
+        env.write_plain("demo", view["id"])
+        env.write_translations("demo", view["id"])
+    report = env.goal_run_usage("demo", view["id"])
+    assert report["costs"]["plain_usage"] == report["costs"]["translation_usage"] == 1200
+    assert report["spent"]["input"] == 2000 and report["spent"]["output"] == 400
+    assert report["lineage"]["current"] == 2400 and report["lineage"]["estimated"] == 2
+
+
+def test_reading_aids_use_a_real_subprocess_and_the_selected_provider(env, monkeypatch):
+    import json
+    import sys
+
+    from ccc_mcp.adapters.agents import codex
+    from ccc_mcp.adapters.agents.base import run_process
+
+    goal = env.create_goal("demo", "Explain a stop")
+    view = {"goal_id": goal["id"], "adapter": "real"}
+    monkeypatch.setattr(env, "_plain_tool", lambda _: (codex.CodexAdapter(), {"provider": "codex"}))
+    monkeypatch.setattr(codex, "probe", lambda *args: sys.executable)
+    replies = iter([{"summary": "Please review", "items": []}, {"texts": ["Ready"]}])
+
+    def cli(argv, cwd, prompt, timeout, cancelled):
+        path = argv[argv.index("--output-last-message") + 1]
+        code = ("import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8');"
+                "print(sys.argv[3])")
+        event = {"type": "turn.completed", "usage": {"input_tokens": 42, "output_tokens": 8}}
+        return run_process([sys.executable, "-c", code, path, json.dumps(next(replies)), json.dumps(event)],
+                           cwd, prompt, timeout, cancelled)
+
+    monkeypatch.setattr(codex, "run_process", cli)
+    source = {"language": "en", "situation": "WAITING_USER", "report": {"why": "Check this"}}
+    assert env._ask_plain("demo", view, source)["summary"] == "Please review"
+    assert env._ask_translation("demo", view, "en", ["準備完成"]) == ["Ready"]
+    usage = env.goal_planning_usage("demo", goal["id"])
+    assert usage["costs"] == {"plain_usage": 50, "translation_usage": 50}
+    assert usage["cli_starts"] == 2
+
+
+def test_reading_preferences_default_off_and_only_opt_in_can_switch_tools(env, monkeypatch):
+    from ccc_mcp.core import plain
+    from ccc_mcp.infra.errors import BridgeError
+
+    seen = []
+
+    def installed(name):
+        seen.append(name)
+        if name == "codex":
+            raise BridgeError("missing")
+
+    monkeypatch.setattr(plain, "native_executable", installed)
+    monkeypatch.setattr(env, "_goal_run", lambda _: {"project_id": "demo", "goal_id": "goal",
+                                                   "id": "run", "adapter": "real", "pm_settings": "{}"})
+    monkeypatch.setattr(env, "goal_pm_settings", lambda *args: {"provider": "codex"})
+    assert not any(env.reading_settings("demo").values())
+    with pytest.raises(BridgeError, match="unavailable"):
+        env._plain_tool({"id": "run"})
+    assert seen == ["codex"]
+    env.save_reading_settings("demo", {"explain": False, "translate": False, "fallback": True})
+    assert env._plain_tool({"id": "run"})[1]["provider"] == "claude"
+    assert seen == ["codex", "codex", "claude"]
+
+
+def test_automatic_card_help_only_translates_foreign_text_after_opt_in(env, monkeypatch):
+    goal = env.create_goal("demo", "Translate only foreign cards")
+    local = "這項檢查發現有一些測試尚未完成，請先查看原因。"
+    foreign = "The project is missing the configuration file."
+    view = {"goal_id": goal["id"], "issues": [{"text": local}, {"text": foreign}]}
+    monkeypatch.setattr(env, "get_goal_run", lambda *args: view)
+    monkeypatch.setattr(env, "get_project_settings", lambda *args: {"language": "zh-TW"})
+    calls = []
+
+    def translate(project, current, language, batch):
+        calls.append(batch)
+        return ["請先檢查設定檔。"]
+
+    monkeypatch.setattr(env, "_ask_translation", translate)
+    env.write_translations("demo", "run", automatic=True)
+    assert not calls
+    env.save_reading_settings("demo", {"explain": False, "translate": True, "fallback": False})
+    env.write_translations("demo", "run", automatic=True)
+    env.write_translations("demo", "run", automatic=True)
+    assert calls == [[foreign]]
+    view["goal_id"] = env.create_goal("demo", "Capped goal", token_limit=500)["id"]
+    view["issues"] = [{"text": "A different translation that should not run."}]
+    env.write_translations("demo", "run", automatic=True)
+    assert calls == [[foreign]]

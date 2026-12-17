@@ -38,6 +38,7 @@ ROLE_TABLES = (
 # Project-scoped tables a bundle deliberately leaves out, with the reason. The exporter counts
 # what it skipped so the bundle can say so instead of silently shrinking.
 OMITTED_TABLES = {
+    "credential_allowances": "machine-specific permission to share credentials",
     # The complete text handed to a provider for each run: it includes the project's Context and
     # task conversation, so it is neither portable nor something to hand to another person.
     "execution_prompts": "the full text sent to a provider for each run",

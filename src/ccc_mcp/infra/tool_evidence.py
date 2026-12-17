@@ -5,12 +5,35 @@ import re
 def inventory(package):
     skills = package.get("content", {}).get("available_skills", [])
     locations = package.get("content", {}).get("code_locations") or {}
-    return {"servers": sorted(package.get("mcp_servers") or {}),
+    return {"checked_content": True, "servers": sorted(package.get("mcp_servers") or {}),
             "index_matches": len(locations.get("verified_in_project", [])),
             "index_stale": locations.get("recheck_from_source", []),
             "included": [s["id"] for s in skills if s.get("content")],
             "omitted": [s["id"] for s in skills if not s.get("content")],
             "calls": [], "excluded": []}
+
+
+def _present(value):
+    if isinstance(value, str):
+        return value.strip() not in ("", "{}", "[]", "null")
+    if isinstance(value, list):
+        return any(_present(part) for part in value)
+    if isinstance(value, dict):
+        if value.get("type") == "text":
+            return _present(value.get("text"))
+        return any(_present(part) for key, part in value.items() if key not in ("type", "_meta"))
+    return value is not None
+
+
+def _outcome(result):
+    if result is None:
+        return "unknown"
+    if isinstance(result, dict):
+        if result.get("isError") or result.get("is_error"):
+            return "failed"
+        return "ok" if any(_present(result.get(key)) for key in (
+            "content", "structured_content", "structuredContent")) else "empty"
+    return "ok" if _present(result) else "empty"
 
 
 def observe(evidence, event, pending):
@@ -26,6 +49,10 @@ def observe(evidence, event, pending):
         if (server not in evidence["servers"] or not isinstance(tool, str)
                 or not re.fullmatch(r"[\w.:-]{1,128}", tool)):
             return
+        if (state == "ok" and server in ("codebase-memory", "codebase-memory-mcp")
+                and tool.replace("-", "_") in (
+                    "list_projects", "index_status", "list_tools", "get_index_status", "index_repository")):
+            state = "inventory"
         for entry in evidence["calls"]:
             if (entry["server"], entry["tool"], entry["state"]) == (server, tool, state):
                 entry["count"] += 1
@@ -39,12 +66,9 @@ def observe(evidence, event, pending):
         edit()
     if kind == "item.completed" and isinstance(item, dict) and item.get("type") == "mcp_tool_call":
         result = item.get("result")
-        failed = item.get("error") or item.get("status") == "failed" or (
-            isinstance(result, dict) and (result.get("isError") or result.get("is_error")))
-        empty = isinstance(result, dict) and result.get("content") == [] and not (
-            result.get("structured_content") or result.get("structuredContent"))
-        add(item.get("server"), item.get("tool"), "failed" if failed else "empty" if empty else
-            "ok" if item.get("status") == "completed" else "unknown")
+        state = ("failed" if item.get("error") or item.get("status") == "failed" else
+                 _outcome(result) if item.get("status") == "completed" else "unknown")
+        add(item.get("server"), item.get("tool"), state)
     message = event.get("message")
     if kind not in ("assistant", "user") or not isinstance(message, dict):
         return
@@ -64,8 +88,7 @@ def observe(evidence, event, pending):
         if kind == "user" and part.get("type") == "tool_result":
             match = pending.pop(str(part.get("tool_use_id")), None)
             if match:
-                empty = part.get("content") in ([], "")
-                add(*match, "failed" if part.get("is_error") else "empty" if empty else "ok")
+                add(*match, "failed" if part.get("is_error") else _outcome(part.get("content")))
 
 
 def confirmed(evidence, server):

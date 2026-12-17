@@ -48,6 +48,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 import portalocker
@@ -85,6 +86,7 @@ REASONS = {
                            True),
     "DISPATCH_BUDGET": ("The goal's agent-dispatch budget is used up.", False),
     "TOKEN_BUDGET": ("The reported token limit has been reached.", False),
+    "MANUAL_CHECK": ("Waiting for the actual manual check results. No AI is running.", False),
     "TIME_BUDGET": ("The goal's time budget is used up.", False),
     "NO_PROGRESS": ("The last repair changed nothing that matters: the same failure came back.", True),
     "PM_NEEDS_HUMAN": ("The Delivery PM could not establish a safe repair and asked for a person.", True),
@@ -291,7 +293,11 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         phase = self._phase_run_of_task(project_id, task_id)
         if not phase:
             return ""
+        from .security_exceptions import guidance
+
         parts = []
+        if note := guidance(self, project_id, phase["goal_id"]):
+            parts.append(note)
         if not gate_step:
             parts.append(
                 "Do all the work of your step in this one turn: do not stop after one part and report that more "
@@ -515,6 +521,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         used = usage["executions"] + usage["analyses"] + usage["plans"]
         minutes = usage["seconds"] / 60
         runs_max, minutes_max = limits["max_agent_dispatches"], limits["max_wall_clock_minutes"]
+        if minutes_max:
+            query = ("SELECT MAX(json_extract(detail,'$.until_minutes')) AS cap FROM goal_events "
+                     "WHERE project_id=? AND goal_id=? AND kind='goal_time_granted'")
+            args = (project_id, goal_id)
+            grant = conn.execute(query, args).fetchone() if conn is not None else self.store.one(query, args)
+            minutes_max = max(minutes_max, grant["cap"] or 0)
         return {
             # A maximum of 0 is "no limit": there is always something left.
             "dispatches": {"used": used, "max": runs_max, "unlimited": runs_max == 0,
@@ -527,9 +539,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "enforced": True,
         }
 
-    def check_token_limit(self, project_id, goal_id, conn=None):
+    def retry_check(self, project_id, goal_id):
+        return lambda pending: self.check_token_limit(project_id, goal_id, pending=pending)
+
+    def check_token_limit(self, project_id, goal_id, conn=None, *, pending=0):
         usage = run_policy.token_status(self.store, project_id, goal_id, conn)
-        if usage and not usage["left"]:
+        if usage and pending >= usage["left"]:
             raise BudgetExhausted("TOKEN_BUDGET", "The reported token limit has been reached.")
 
     def reserve_dispatch(self, conn, project_id, goal_id, limits, what):
@@ -609,7 +624,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "SELECT detail FROM goal_events e WHERE project_id=? AND goal_id=? "
             "AND kind='phase_dispatch_refused' AND json_extract(detail,'$.run_id')=? "
             "AND NOT EXISTS (SELECT 1 FROM goal_events g WHERE g.project_id=e.project_id AND g.goal_id=e.goal_id "
-            "AND g.kind='phase_attempts_granted' AND json_extract(g.detail,'$.run_id')=? AND g.seq>e.seq) "
+            "AND (g.kind='phase_attempts_granted' OR (g.kind='goal_time_granted' AND "
+            "json_extract(e.detail,'$.code')='TIME_BUDGET')) AND json_extract(g.detail,'$.run_id')=? AND g.seq>e.seq) "
             "ORDER BY seq DESC LIMIT 1", (run["project_id"], run["goal_id"], run["id"], run["id"]))
 
     def _phase_dispatch_gate(self, project_id, task_id, role, report_schema, read_only, fallback_from):
@@ -619,6 +635,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         run = self._phase_run_of_task(project_id, task_id)
         if not run:
             return
+        if run["reason"] == "MANUAL_CHECK":
+            raise PermissionDenied("This stage only accepts results from a person.")
         budget = self.phase_budget(run)
         builder = (
             role in BUILDER_ROLES and report_schema == "agent_report" and not read_only
@@ -658,13 +676,13 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
 
     def _set_status(
         self, run_id, new, *, expect=None, reason=None, detail=None, resume_to=None,
-        kind=None, actor="system", extra=None, expect_handoff=None,
+        kind=None, actor="system", extra=None, expect_handoff=None, transaction=None,
     ):
         """Move a run to `new` if it is still in one of the `expect` statuses; the one place a
         status changes. Wall-clock time is accounted for here: it runs while the run is STARTING
         or RUNNING and stops the moment it is not. Returns True when it moved."""
         stamp = now()
-        with self.store.transaction() as conn:
+        with (nullcontext(transaction) if transaction is not None else self.store.transaction()) as conn:
             row = conn.execute("SELECT * FROM goal_phase_runs WHERE id=?", (run_id,)).fetchone()
             if not row:
                 raise BridgeError("Phase run not found")
@@ -697,7 +715,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             owner = row["goal_run_id"]
         # A goal run supervises this phase: tell it that something changed (after the commit, so
         # what it reads is what was just written). Never raises.
-        if owner and (new not in ACTIVE or row["status"] in ("PAUSED", "NEEDS_HUMAN", "AWAITING_ACCEPTANCE")):
+        if transaction is None and owner and (new not in ACTIVE or row["status"] in ("PAUSED", "NEEDS_HUMAN", "AWAITING_ACCEPTANCE")):
             self._notify_goal_run(owner)
         return True
 
@@ -710,8 +728,11 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         )
 
     def _exhaust(self, run_id, reason, detail=None):
-        """A budget is spent: the run ends, and its Task is stopped so nothing keeps working."""
+        """A timed-out goal keeps the current attempt. Other exhausted budgets stop the task."""
         run = self._phase_run(run_id)
+        if reason == "TIME_BUDGET" and run["goal_run_id"]:
+            return self._set_status(run_id, "NEEDS_HUMAN", expect=ACTIVE, reason=reason,
+                                    detail=detail, resume_to="HANDOVER", kind="phase_run_needs_human")
         moved = self._set_status(
             run_id, "EXHAUSTED", expect=ACTIVE + ("PAUSED", "NEEDS_HUMAN"), reason=reason,
             detail={"message": REASONS[reason][0], **(detail or {})}, kind="phase_run_exhausted",
@@ -837,7 +858,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 "The project is not authorized for writes. Approving a goal does not authorize "
                 f"work on the project; run `ccc-mcp project authorize {project_id}` locally first"
             )
-        settings = self.get_project_settings(project_id)
+        settings = self.work_settings(project_id, goal_id=goal["id"])
         test_command = settings.get("test_command")
         requirement = requirement or phase_requirement(goal, phase)
         flow_id = phase["workflow"]
@@ -851,7 +872,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 self._require_unattended(
                     project_id, self._with_goal_role_overrides(project_id, flow, role_overrides)
                 )
-            if not self.goal_has_git_baseline(project_id):
+            if not self.goal_has_git_baseline(project_id, goal["id"]):
                 raise BridgeError("Create an initial Git commit in the project folder before starting a goal.")
         return access, test_command, flow_id, choice, flow
 
@@ -1056,7 +1077,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             try:
                 created = self.create_task(
                     project_id, requirement, acceptance, task_id=task_id,
-                    workflow=run["workflow_id"], frozen_workflow=frozen, phase_workflow=True,
+                    workflow=run["workflow_id"], frozen_workflow=frozen, phase_workflow=True, goal_id=run["goal_id"],
                 )
             except BridgeError as exc:
                 if "already exists" not in str(exc):
@@ -1073,6 +1094,14 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             (project_id, task_id),
         )["n"]
         if task["state"] == "CREATED" and not started:
+            from .manual_acceptance import instructions, manual_only
+
+            if all(item["kind"] == "manual" for item in json.loads(run["criteria"])):
+                spec = self._bound_phase(run)[2]
+                if manual_only(spec):
+                    self._set_status(run_id, "AWAITING_ACCEPTANCE", expect=("STARTING",), reason="MANUAL_CHECK",
+                                     detail={"manual": instructions(spec)}, kind="phase_manual_check")
+                    return
             self._open_attempt(run, "INITIAL", None)
             self._set_status(run_id, "RUNNING", expect=("STARTING",), kind="phase_run_running")
             try:
@@ -1251,6 +1280,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         run = self._phase_run(run_id)
         if run["project_id"] != project_id or run["status"] != "AWAITING_ACCEPTANCE":
             raise BridgeError("This stage is not waiting for your acceptance")
+        if run["reason"] == "MANUAL_CHECK":
+            raise BridgeError("This stage only accepts results from a person.")
         flow = self._task_flow(project_id, run["task_id"])
         step = next((i for i, item in enumerate(flow["steps"]) if item["role"] in BUILDER_ROLES), None) if flow else None
         if step is None:
@@ -1340,6 +1371,13 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 return {"status": "NEEDS_HUMAN", "acted": "host_test_unsafe"}
         passed = bool(evidence.get("executed_by_host") and evidence.get("passed")
                       and not evidence.get("no_tests_collected"))
+        if passed and not why:
+            location = self.store.one("SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                                      "AND kind='repository_located' AND json_extract(detail,'$.escalation_id')=?",
+                                      (project_id, run["goal_id"], escalation["id"]))
+            if location:
+                why = ("The approved tests passed in the requested repository. Review its actual changes, including "
+                       + ", ".join(json.loads(location["detail"])["reported"]))
         why = why or "The person resumed this stage, so the host ran the tests again and they passed."
         skipped = not passed and self._host_test_skipped(project_id, task_id)
         if skipped:
@@ -1554,21 +1592,28 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             run_id, "CANCELLED", reason="SUPERSEDED_BY_PLAN_REVISION" if superseded else "CANCELLED_BY_USER", actor=actor,
             detail={"note": note}, kind="phase_run_cancelled",
         ):
-            self._close_open_attempt(run, "FAILED", "cancelled")
-            try:
-                self.cancel_task(project_id, run["task_id"], note or "Phase run cancelled")
-            except (BridgeError, PermissionDenied):
-                pass
-            # A report nobody will act on would otherwise hold up every later step of the project.
-            self._set_aside_pending_results(
-                project_id, run["task_id"], None,
-                "The stage was replaced by a revised plan." if superseded else "The stage was cancelled.")
+            self._finish_cancelled_phase(run, note, superseded)
         return self.get_phase_run(project_id, run_id)
+
+    def _finish_cancelled_phase(self, run, note, superseded):
+        self._close_open_attempt(run, "FAILED", "cancelled")
+        try:
+            self.cancel_task(run["project_id"], run["task_id"], note or "Phase run cancelled")
+        except BridgeError:
+            pass
+        self._set_aside_pending_results(
+            run["project_id"], run["task_id"], None,
+            "The stage was replaced by a revised plan." if superseded else "The stage was cancelled.")
 
     def accept_phase_description(self, project_id, run_id):
         """What a person reads before accepting the criteria no command can decide."""
         run = self._phase_run(run_id)
         # Say only what was observed: a stage nobody tested must not read as tested.
+        if run["reason"] == "MANUAL_CHECK":
+            return {"challenge": f"ACCEPT {run['goal_id']} {run['phase_id']}", "manual": True,
+                    "description": "Confirm only after performing the manual checks.\n" +
+                                   json.loads(run["detail"])["manual"]["instructions"],
+                    "criteria": json.loads(run["criteria"])}
         tested = self._host_test_passed(run["project_id"], run["task_id"])
         pending = [c for c in json.loads(run["criteria"]) if not tested or c["coverage"] != "host_test"]
         # What a reviewer still raised after its one send-back is not a pass, and must not read as one.
@@ -1605,18 +1650,23 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
 
         info = self.accept_phase_description(project_id, run_id)
         identity = confirm_local(info["description"], info["challenge"])
-        return self._accept(project_id, run_id, identity)
+        evidence = input("Manual check results or evidence reference: ") if info.get("manual") else ""
+        return self._accept(project_id, run_id, identity, evidence)
 
-    def accept_phase_web(self, project_id, run_id, typed_confirmation):
+    def accept_phase_web(self, project_id, run_id, typed_confirmation, evidence=""):
         info = self.accept_phase_description(project_id, run_id)
         if typed_confirmation != info["challenge"]:
             raise PermissionDenied("The confirmation text does not match.")
-        return self._accept(project_id, run_id, self._goal_actor())
+        return self._accept(project_id, run_id, self._goal_actor(), evidence)
 
-    def _accept(self, project_id, run_id, identity):
+    def _accept(self, project_id, run_id, identity, evidence=""):
         run = self._phase_run(run_id)
         if run["project_id"] != project_id or run["status"] != "AWAITING_ACCEPTANCE":
             raise BridgeError("This run is not waiting for a person's acceptance")
+        if run["reason"] == "MANUAL_CHECK":
+            from .manual_acceptance import finish
+
+            return finish(self, run, identity, evidence)
         tested = self._host_test_passed(run["project_id"], run["task_id"])
         pending = [c["id"] for c in json.loads(run["criteria"]) if not tested or c["coverage"] != "host_test"]
         if self._set_status(
@@ -1795,16 +1845,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 )
                 if pending and self._wait_for_phase_chatgpt(run, pending):
                     return {"status": "NEEDS_HUMAN", "acted": "chatgpt_handoff"}
-        budget = self.phase_budget(run)
-        if budget["minutes"]["left"] <= 0 and task["state"] != "COMPLETED":
-            self._exhaust(run_id, "TIME_BUDGET", {"budget": budget})
-            return {"status": "EXHAUSTED", "acted": "time_budget"}
         if self.store.one(
             "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
             "AND status IN ('QUEUED','RUNNING')", (project_id, task_id)):
             return {"status": run["status"], "acted": None, "waiting_for": "agent"}
         if control.get("host_test_running") and not recovering and self._host_test_in_progress(project_id, task_id):
             return {"status": run["status"], "acted": None, "waiting_for": "host_test"}
+        budget = self.phase_budget(run)
+        if budget["minutes"]["left"] <= 0 and task["state"] != "COMPLETED":
+            self._exhaust(run_id, "TIME_BUDGET", {"budget": budget})
+            return {"status": self._phase_run(run_id)["status"], "acted": "time_budget"}
         refused = self._unheeded_refusal(run)
         if refused and task["state"] != "COMPLETED":
             code = json.loads(refused["detail"])["code"]
@@ -1813,7 +1863,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"refused": json.loads(refused["detail"])})
                 return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
             self._exhaust(run_id, code, {"budget": budget, "refused": json.loads(refused["detail"])})
-            return {"status": "EXHAUSTED", "acted": code.lower()}
+            return {"status": self._phase_run(run_id)["status"], "acted": code.lower()}
         handover = run["resume_to"] == "HANDOVER"
         progressed = False
         # A worker can disappear after saving a report but before dispatching the
@@ -1850,7 +1900,10 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             stale_test = False
             if _json(escalation["detail"], {}).get("verdict") == "HOST_TEST":
                 from .goal_repair import same_command
+                from .repository_recovery import recover
 
+                if recover(self, run, escalation, waiting=False):
+                    return {"status": "RUNNING", "acted": "repository_located"}
                 selected = phase_check(self, run)
                 prior = self._latest_test_result(project_id, task_id) or {}
                 stale_test = (selected != json.loads(run["test_command"]) and
@@ -1954,7 +2007,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"error": str(exc)})
                 return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
             self._exhaust(run_id, exc.code, {"error": str(exc)})
-            return {"status": "EXHAUSTED", "acted": exc.code.lower()}
+            return {"status": self._phase_run(run_id)["status"], "acted": exc.code.lower()}
         except (BridgeError, PermissionDenied) as exc:
             self._stop_for_person(run_id, "PROVIDER_UNAVAILABLE", {"error": redact(str(exc))[:500]})
             return {"status": "NEEDS_HUMAN", "acted": "dispatch_refused"}
@@ -2174,6 +2227,21 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                     self._clear_pending_dispatch(project_id, task_id, pending["source_execution_id"])
                 else:
                     return bool(self.resume_pending_dispatch(project_id, task_id).get("resumed"))
+            # A refused first dispatch has neither a report nor a handoff pointer.
+            # The initial attempt already exists and a builder's plan is already approved.
+            if not latest and json.loads(run["detail"] or "{}").get("was") == "TIME_BUDGET":
+                task = self.task(project_id, task_id)
+                flow = self._task_flow(project_id, task_id)
+                expected = "CREATED" if flow["steps"][0]["role"] == "SA" else "APPROVED"
+                if task["state"] == expected:
+                    try:
+                        self._flow_dispatch(project_id, task_id, flow, 0, run["adapter"],
+                                            run["fake_scenario"] or "success")
+                    except BudgetExhausted:
+                        raise
+                    except (BridgeError, PermissionDenied) as exc:
+                        self._stop_for_person(run["id"], "PROVIDER_UNAVAILABLE", {"error": str(exc)[:500]})
+                    return True
             if latest and latest["status"] == "SUCCEEDED" and latest["role"] != "SA":
                 outcome = self.auto_advance_low_risk(latest["id"], allow_fake=run["adapter"] == "fake")
                 return bool(outcome.get("advanced"))

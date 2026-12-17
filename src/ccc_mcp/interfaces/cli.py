@@ -192,6 +192,20 @@ def project_id(ctx):
     return max(candidates, key=lambda p: len(p["root"]))["id"]
 
 
+def request_directory(ctx, project, requested):
+    """With no explicit project, follow the checkout the CLI was started in."""
+    if requested is not None or ctx.obj["project"]:
+        return requested
+    root = Path(bridge(ctx).project(project)["root"])
+    cwd = Path.cwd().resolve()
+    for folder in (cwd, *cwd.parents):
+        if folder == root:
+            break
+        if (folder / ".git").exists():
+            return folder.relative_to(root).as_posix()
+    return None
+
+
 def output(value):
     typer.echo(json.dumps(value, ensure_ascii=False, indent=2))
 
@@ -521,7 +535,7 @@ def project_import(
     from ..core.project_bundle import MAX_BYTES
 
     if not bundle.is_file() or bundle.stat().st_size > MAX_BYTES:
-        raise BridgeError("Project bundle must be a file under 100 MB")
+        raise BridgeError("Project bundle must be a file under 256 MB")
     output(bridge(ctx).import_project_bundle(bundle.read_bytes(), path))
 
 
@@ -1209,8 +1223,12 @@ def task_create(
     ctx: typer.Context,
     requirement: str,
     acceptance: Annotated[list[str] | None, typer.Option()] = None,
+    working_directory: Annotated[str | None, typer.Option(
+        "--working-directory", help="Relative Git repository path")] = None,
 ):
-    output(bridge(ctx).create_task(project_id(ctx), requirement, acceptance))
+    project = project_id(ctx)
+    output(bridge(ctx).create_task(project, requirement, acceptance,
+                                   working_directory=request_directory(ctx, project, working_directory)))
 
 
 @task_app.command(
@@ -1550,6 +1568,8 @@ def goal_create(
     file: Annotated[Path | None, typer.Option("--file", help="Read the requirement from a file")] = None,
     title: Annotated[str | None, typer.Option("--title")] = None,
     request_key: Annotated[str | None, typer.Option("--request-key")] = None,
+    working_directory: Annotated[str | None, typer.Option(
+        "--working-directory", help="Relative Git repository path")] = None,
     mode: str | None = None, token_limit: int | None = None,
     require_mcp: str | None = None, require_skill: str | None = None,
 ):
@@ -1562,7 +1582,8 @@ def goal_create(
     project = project_id(ctx)
     required = {k: v for k, v in (("mcp", require_mcp), ("skill", require_skill)) if v}
     policy = resolve(service.store, project, text, mode, token_limit, required)
-    output(service.create_goal(project, text, title, request_key, **policy))
+    directory = request_directory(ctx, project, working_directory)
+    output(service.create_goal(project, text, title, request_key, working_directory=directory, **policy))
 
 
 @goal_app.command("recover-files")

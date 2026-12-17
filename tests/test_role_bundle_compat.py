@@ -72,7 +72,7 @@ def test_the_version_a_bundle_declares_tells_an_older_release_to_refuse_it(tmp_p
     while preparing P5: it imported a version 1 bundle written by this release and answered
     "Unsupported project bundle version" to a version 2 one). A bundle carries version 2
     exactly when it carries role records, so an older release never imports half a project."""
-    assert SUPPORTED_VERSIONS == (1, 2)
+    assert SUPPORTED_VERSIONS == (1, 2, 3)
     repo = tmp_path / "repo"
     repo.mkdir()
     service = CCCMCP(tmp_path / "home")

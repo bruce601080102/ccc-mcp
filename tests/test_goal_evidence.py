@@ -79,5 +79,101 @@ def test_code_index_revalidates_locations_before_reuse(tmp_path, monkeypatch):
     finally:
         con.close()
     assert hints(root, "check run_handler")["verified_in_project"][0]["line"] == 1
+    assert hints(root, "修正錯字", preview=True)["indexed_at"] == "today"
     path.write_bytes(b"xyz")
     assert hints(root, "check run_handler")["recheck_from_source"] == ["handler.py"]
+
+
+def test_mcp_needs_content_beyond_metadata_and_a_project_list():
+    from ccc_mcp.infra.tool_evidence import observe
+
+    server = "codebase-memory"
+    evidence = inventory({"mcp_servers": {server: {}}})
+    item = {"type": "mcp_tool_call", "server": server, "status": "completed"}
+
+    def codex(tool, result):
+        observe(evidence, {"type": "item.completed", "item": {**item, "tool": tool, "result": result}}, {})
+
+    for result in (None, {}, {"content": [{"type": "text", "text": " \n "}]}, {"structuredContent": {}}):
+        codex("search_graph", result)
+    codex("list_projects", {"content": "private"})
+    assert not confirmed(evidence, server)
+    assert evidence["calls"][-1]["state"] == "inventory"
+    pending = {}
+    for content in (None, "", [{"type": "text", "text": "   "}]):
+        observe(evidence, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "mcp__codebase-memory__search_graph"}]}}, pending)
+        observe(evidence, {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "1", "content": content}]}}, pending)
+        assert not confirmed(evidence, server)
+    codex("search_graph", {"content": [], "structuredContent": {"hits": ["private"]}})
+    assert confirmed(evidence, server)
+    assert "private" not in json.dumps(evidence)
+
+
+def test_recorded_codex_edit_start_precedes_mcp_even_when_it_finishes_later():
+    def event(kind, item):
+        return json.dumps({"type": "item." + kind, "item": item})
+
+    edit = {"type": "file_change"}
+    query = {"type": "mcp_tool_call", "server": "memory", "tool": "lookup",
+             "status": "completed", "result": {"content": "found"}}
+    for late in (True, False):
+        resources = inventory({"mcp_servers": {"memory": {}}})
+        resources["required"] = {"mcp": "memory"}
+        events = [event("started", edit), event("completed", query)]
+        if not late:
+            events.reverse()
+        with audit_scope({"resources": resources}):
+            record_output("codex", "\n".join([*events, event("completed", edit)]))
+        assert confirmed(resources, "memory") is not late
+        assert resources["calls"][0]["count"] == 1
+
+
+def test_only_complete_pytest_summaries_can_be_compared():
+    from ccc_mcp.core.goal_repair import comparable_pytest_run
+
+    test = {"executed_by_host": True, "returncode": 1, "command": ["pytest"],
+            "stdout": "FAILED tests/test_example.py::test_a - AssertionError\n=== 1 failed, 5 passed in 0.21s ==="}
+    assert comparable_pytest_run(test) == {"failed": 1, "total": 6}
+    for change in ({"truncated": True}, {"interrupted": True}, {"executed_by_host": False},
+                   {"stdout": "2 failed in 0.21s"}, {"stdout": "FAILED a\n1 failed, 3 skipped in 0.21s"}):
+        assert comparable_pytest_run({**test, **change}) is None
+
+
+def test_retry_checks_pending_usage_before_launch_and_resets_the_required_call(bridge, human, tmp_path):
+    import sys
+
+    import pytest
+
+    from ccc_mcp.adapters.agents.base import run_process
+    from ccc_mcp.core.phase_runner import BudgetExhausted
+    from ccc_mcp.infra.telemetry import invocation_counts
+
+    events = "\n".join(json.dumps(row) for row in [
+        {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "memory", "tool": "lookup",
+                                             "status": "completed", "result": {"content": "private"}}},
+        {"type": "turn.completed", "usage": {"input_tokens": 80, "output_tokens": 20}}])
+
+    def launch(stream):
+        return run_process([sys.executable, "-c", "import sys; print(sys.argv[1])", stream],
+                           tmp_path, "", 15, lambda: False)
+
+    for limit in (100, 101):
+        goal = bridge.create_goal("demo", f"Retry within {limit} tokens", token_limit=limit)
+        resources = inventory({"mcp_servers": {"memory": {}}})
+        resources["required"] = {"mcp": "memory"}
+        audit = {"provider": "codex", "resources": resources}
+        with audit_scope(audit, retry_check=bridge.retry_check("demo", goal["id"])):
+            launch(events)
+            assert confirmed(resources, "memory")
+            if limit == 100:
+                with pytest.raises(BudgetExhausted):
+                    launch("{}")
+                assert audit["cli_starts"] == 1
+            else:
+                launch(json.dumps({"type": "item.started", "item": {"type": "file_change"}}))
+                assert not confirmed(resources, "memory") and resources["edit_before_call"]
+                assert resources["previous_launches"][0]["calls"][0]["state"] == "ok"
+                assert audit["cli_starts"] == 2 and invocation_counts(audit)[0]["total"] == 100
+                assert "private" not in json.dumps(resources)

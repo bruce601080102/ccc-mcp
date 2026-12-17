@@ -13,7 +13,7 @@ from .goal_repair import protected_reason
 
 def recover(service, project, execution, destination):
     row = service.store.one(
-        "SELECT e.result FROM agent_executions e JOIN goal_phase_runs p ON p.project_id=e.project_id "
+        "SELECT e.result,e.task_id FROM agent_executions e JOIN goal_phase_runs p ON p.project_id=e.project_id "
         "AND p.task_id=e.task_id WHERE e.project_id=? AND e.id=?", (project, execution))
     if not row:
         raise BridgeError("Choose a developer execution from this project.")
@@ -22,11 +22,11 @@ def recover(service, project, execution, destination):
     if not mark or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", mark.get("head", "")):
         raise BridgeError("This execution has no recoverable snapshot.")
     diff = service._artifact_text(project, result["diff_reference"])
-    root = Path(service.project(project)["root"])
+    root = service.task_root(project, row["task_id"])
     if not diff and result.get("changed_files"):
         raise BridgeError("The saved changes are missing.")
     dest = Path(destination).absolute()
-    if dest.exists() or dest.is_symlink() or dest.resolve().is_relative_to(root.resolve()):
+    if dest.exists() or dest.is_symlink() or dest.resolve().is_relative_to(Path(service.project(project)["root"]).resolve()):
         raise BridgeError("Choose a new directory outside the project.")
     with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
         stage = Path(folder) / "recovered"

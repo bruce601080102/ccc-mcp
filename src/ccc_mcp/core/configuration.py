@@ -777,7 +777,31 @@ class ConfigurationHub:
             self.sync_documents(project_id)
             return saved
 
-    def configure_runtime(self, project_id, runtime):
+    def work_settings(self, project_id, *, goal_id=None, task_id=None):
+        """Keep automatic runtime repairs and test defaults local to the selected repository."""
+        settings = self.get_project_settings(project_id)
+        path = self.repository_path(project_id, "task" if task_id else "goal", task_id or goal_id)
+        if path == ".":
+            return settings
+        for row in self.store.all("SELECT name,inherited,value FROM repository_defaults WHERE project_id=? AND path=?",
+                                  (project_id, path)):
+            key = row["name"]
+            # A later operator choice supersedes the old automatic selection.
+            if key in {"runtime", "test_command"} and canonical(settings[key]) == row["inherited"]:
+                settings[key] = json.loads(row["value"])
+        return settings
+
+    def _save_work_default(self, project_id, goal_id, settings, key, value):
+        path = self.repository_path(project_id, "goal", goal_id)
+        if path == ".":
+            settings[key] = value
+            return self._save_settings(project_id, settings)
+        self.store.execute(
+            "INSERT OR REPLACE INTO repository_defaults VALUES(?,?,?,?,?)",
+            (project_id, path, key, canonical(settings[key]), canonical(value)))
+        return self.work_settings(project_id, goal_id=goal_id)
+
+    def configure_runtime(self, project_id, runtime, *, goal_id=None):
         validated = validate_runtime(runtime)
         reject_secrets(validated)
         with self.lock(project_id):
@@ -787,8 +811,7 @@ class ConfigurationHub:
             ):
                 raise BridgeError("Wait for the active agent before changing the runtime")
             settings = self.get_project_settings(project_id)
-            settings["runtime"] = validated
-            return self._save_settings(project_id, settings)
+            return self._save_work_default(project_id, goal_id, settings, "runtime", validated)
 
     def discover_runtimes(self, language):
         """Interpreters of one language that are installed on this computer (read-only scan)."""
@@ -799,14 +822,13 @@ class ConfigurationHub:
         settings = self.get_project_settings(project_id)
         return resolve_runtime(settings["runtime"] if runtime is None else runtime)
 
-    def configure_test_command(self, project_id, command):
+    def configure_test_command(self, project_id, command, *, goal_id=None):
         """The fixed host-run test command; project authorize also consents to running it
         automatically before REVIEW. `command=None` clears it (tasks fall back to unverified)."""
         validated = self._validated_test_command(command)
         with self.lock(project_id):
             settings = self.get_project_settings(project_id)
-            settings["test_command"] = validated
-            return self._save_settings(project_id, settings)
+            return self._save_work_default(project_id, goal_id, settings, "test_command", validated)
 
     def configure_context_token_budget(self, project_id, budget):
         """A per-project default passed into every real dispatch's build_handoff.
@@ -1039,12 +1061,26 @@ class ConfigurationHub:
         self._save_global_mcp_servers(servers)
         return {"name": name, "scope": "global", "removed": True}
 
+    def verified_workspace(self, row):
+        """A legacy builder's original cwd stays in history. Only its recorded correction may redirect a read."""
+        expected = self.execution_workspace(row)
+        if Path(row["worktree"]) == expected:
+            return expected
+        project = row["project_id"]
+        if (row["worktree"] == self.project(project)["root"] and self.store.one(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND kind='repository_located' "
+                "AND json_extract(detail,'$.execution_id')=? AND json_extract(detail,'$.task_id')=? "
+                "AND json_extract(detail,'$.working_directory')=?",
+                (project, row["id"], row["task_id"], self.repository_path(project, "task", row["task_id"])))):
+            return expected
+        raise BridgeError("Invalid stored worktree path")
+
     def execution_workspace(self, row):
         options = row.get("options") or {}
         if isinstance(options, str):
             options = json.loads(options)
         if options.get("workspace_mode", "worktree") == "project":
-            return Path(self.project(row["project_id"])["root"])
+            return self.task_root(row["project_id"], row["task_id"])
         return self.task_worktree(row["project_id"], row["task_id"])
 
     def projects_directory(self):

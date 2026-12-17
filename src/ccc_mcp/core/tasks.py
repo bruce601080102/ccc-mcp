@@ -552,6 +552,10 @@ class TaskHub:
             for row in self.store.all("SELECT id FROM tasks WHERE project_id=?", (project_id,))
             if (match := re.fullmatch(r"TASK-(\d+)", row["id"]))
         ]
+        retired = self.store.one("SELECT last_id FROM history_counters WHERE project_id=? AND kind='task'",
+                                 (project_id,))
+        if retired:
+            numbers.append(retired["last_id"])
         return f"TASK-{max(numbers, default=0) + 1:04d}"
 
     def delete_task(self, project_id, task_id, stop_first=False):
@@ -658,7 +662,7 @@ class TaskHub:
 
     def create_task(
         self, project_id, requirement, acceptance=None, task_id=None, workflow=None, *,
-        frozen_workflow=None, phase_workflow=False, title=None,
+        frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None,
     ):
         reject_secrets([requirement, acceptance])
         given = self._clean_title(title) if title and str(title).strip() else None
@@ -666,10 +670,13 @@ class TaskHub:
             raise BridgeError("Requirement is required")
         with self.lock(project_id):
             self.project(project_id)
+            repository = (self.repository_path(project_id, "goal", goal_id) if goal_id
+                          else self.choose_repository(project_id, requirement, working_directory))
             existing = self.list_tasks(project_id)
             continuous = self.get_project_access(project_id)["mode"] == "read-write"
             reuse = (
                 continuous and task_id is None and bool(existing)
+                and self.repository_path(project_id, "task", existing[-1]["id"]) == repository
                 and existing[-1]["state"] not in TERMINAL_TASK_STATES
                 and not self.task_control(project_id, existing[-1]["id"])["stop_requested"]
                 and not self.task_control(project_id, existing[-1]["id"])["paused"]
@@ -736,6 +743,7 @@ class TaskHub:
                         "INSERT INTO tasks VALUES(?,?,?,?,?,?)",
                         (task_id, project_id, requirement, canonical(acceptance), "CREATED", now()),
                     )
+                    self.pin_repository(conn, project_id, "task", task_id, repository)
                     event(conn, project_id, task_id, None, "CREATED", "PM created requirement")
                 # A new work round is a new thing being done, so it gets a new name.
                 self._save_task_title(conn, project_id, task_id, given or short_title(requirement),
@@ -765,20 +773,22 @@ class TaskHub:
                 )
             self.sync_documents(project_id)
         result = self.task(project_id, task_id)
+        result["working_directory"] = repository
         result["workstream"] = continuous
         result["reused"] = reuse
         return result
 
     def start_project_request(
         self, project_id, requirement, acceptance=None, adapter="real", fake_scenario="success",
-        workflow=None, title=None,
+        workflow=None, title=None, working_directory=None,
     ):
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
             raise PermissionDenied(
                 f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
             )
-        task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title)
+        task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title,
+                                working_directory=working_directory)
         self._require_task_runnable(project_id, task["id"])
         if self._task_flow(project_id, task["id"]):
             first = self._flow_start(project_id, task, adapter, fake_scenario)
@@ -1487,7 +1497,7 @@ class TaskHub:
         workspace_mode = self.get_project_settings(project_id)["workspace_mode"]
         identity = confirm_local(
             f"核准 {task_id} / {plan_id} v{plan['version']}\n"
-            f"專案：{project_id}　根目錄：{self.project(project_id)['root']}\n"
+            f"專案：{project_id}　根目錄：{self.task_root(project_id, task_id)}\n"
             f"修改位置模式：{workspace_mode}（project 為直接修改原專案）\n"
             f"SHA256: {plan['hash']}\n\n{plan['content']}",
             task_id,
@@ -1813,7 +1823,7 @@ class TaskHub:
                 ):
                     raise BridgeError("Existing task workspace mode is pinned; create a new task")
                 if prior is None:
-                    files_before = self._files_now(project_id, workspace_mode)
+                    files_before = self._files_now(project_id, workspace_mode, task_id)
                 live = self.store.all(
                     f"SELECT options FROM agent_executions WHERE project_id=? AND role NOT IN ({_READ_ONLY_SQL}) "
                     "AND status IN ('QUEUED','RUNNING')",
@@ -2008,7 +2018,7 @@ class TaskHub:
             (project_id, identifier(task_id), identifier(execution_id)))
         if not row or row["status"] != "FAILED" or "possible secret" not in str(row["error"]).lower():
             raise BridgeError("This step was not stopped by the secret check")
-        folder = Path(row["worktree"] or self.project(project_id)["root"])
+        folder = Path(row["worktree"] or self.task_root(project_id, task_id))
         if not folder.is_dir():
             raise BridgeError("The folder this step worked in is no longer there")
         diff = git(folder, "diff", "HEAD", "--no-ext-diff", "--no-textconv").stdout.decode("utf-8", "replace")
@@ -2608,9 +2618,9 @@ class TaskHub:
 
         task_id = task_id or self.project_workstream_task(project_id)
         self.task(project_id, task_id)
-        settings = self.get_project_settings(project_id)
+        settings = self.work_settings(project_id, task_id=task_id)
         access = self.get_project_access(project_id)
-        root = Path(self.project(project_id)["root"])
+        root = self.task_root(project_id, task_id)
         language = settings["language"]
         zh = language in {"zh-TW", "ch"}
         next_role = self._next_auto_role(project_id, task_id)
@@ -2941,7 +2951,8 @@ class TaskHub:
         venv_ready = None
         if detected and detected[0] in {"requirements.txt", "pyproject.toml"}:
             venv_dir = project_venv_dir(
-                self.home, project_id, runtime if runtime and runtime["language"] == "python" else None
+                self.home, self.task_environment_id(project_id, task_id),
+                runtime if runtime and runtime["language"] == "python" else None
             )
             venv_ready = venv_python_path(venv_dir).is_file()
         dependencies = {
@@ -2975,7 +2986,7 @@ class TaskHub:
         clean, clean_reason = None, None
         if settings["workspace_mode"] == "project" and git_revision != "UNBORN":
             try:
-                self._require_clean_project(project_id)
+                self._require_clean_project(project_id, task_id)
                 clean = True
             except BridgeError as exc:
                 clean = False
@@ -3013,11 +3024,11 @@ class TaskHub:
             "git": git_check,
         }
 
-    def _files_now(self, project_id, workspace_mode):
+    def _files_now(self, project_id, workspace_mode, task_id=None):
         """What differs from the last commit now, to tell later what this Task itself changed. None without git."""
         from .goal_verify import changed_paths
 
-        root = self.project(project_id)["root"]
+        root = self.task_root(project_id, task_id)
         head = revision(root)
         if head == "UNBORN":
             return None
@@ -3040,7 +3051,7 @@ class TaskHub:
         else:
             return False
         before = options["files_before"]
-        root = (self.project(project_id)["root"] if options.get("workspace_mode") == "project"
+        root = (self.task_root(project_id, task_id) if options.get("workspace_mode") == "project"
                 else row["worktree"])
         if not root or revision(root) != before["head"]:       # committed since: what changed can no longer be told
             return False
@@ -3089,7 +3100,8 @@ class TaskHub:
                 from .task_checks import phase_check
 
                 phase = self._phase_run_of_task(project_id, task_id)
-                command = phase_check(self, phase) if phase else self.get_project_settings(project_id).get("test_command")
+                command = (phase_check(self, phase) if phase else
+                           self.work_settings(project_id, task_id=task_id).get("test_command"))
                 if phase and not command:
                     result = record_test_evidence(self, project_id, task_id, {
                         "executed_by_host": False, "reason": "This phase calls for review only."})
@@ -3767,7 +3779,7 @@ class TaskHub:
         key = (project_id, task_id, row["created"], row["finished"])
         if key in cache and time.monotonic() - cache[key][0] < 5:
             return cache[key][1]
-        root = Path(self.project(project_id)["root"])
+        root = self.task_root(project_id, task_id)
         def stamp(value):
             return datetime.fromisoformat(value).timestamp()
         started = stamp(row["created"]) - 2

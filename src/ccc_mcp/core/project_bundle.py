@@ -8,12 +8,14 @@ import json
 import sqlite3
 import tempfile
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
-from ..adapters.storage import ADDED_COLUMNS, HOST_TEST_TABLES, now
+from ..adapters.storage import ADDED_COLUMNS, now
 from ..infra.config import metadata_name
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, digest, safe_path
+from . import bundle_history as history
 from .context import identifier
 from .role_bundle import (
     OMITTED_TABLES,
@@ -26,13 +28,12 @@ from .role_bundle import (
 )
 
 FORMAT = "ccc-mcp-project"
-# Version 1 is what every earlier ccc-mcp writes and reads. A bundle is written as version 2 only
-# when it carries custom-role records (roles, snapshots, roster pins); an older ccc-mcp refuses
-# those by version instead of importing half of a project. Both versions are read here.
+# Keep small legacy projects readable by earlier consoles.
 VERSION = 1
 ROLES_VERSION = 2
-SUPPORTED_VERSIONS = (VERSION, ROLES_VERSION)
-MAX_BYTES = 100 * 1024 * 1024
+HISTORY_VERSION = 3
+SUPPORTED_VERSIONS = (VERSION, ROLES_VERSION, HISTORY_VERSION)
+MAX_BYTES = 256 * 1024 * 1024
 
 # Parent rows precede their dependants. Keep this explicit: a new project-scoped table
 # must be considered before a backup can claim it contains the full project history.
@@ -64,7 +65,7 @@ TABLES = (
     "evaluations",
     "reputation_events",
 )
-SEQUENCE_TABLES = {"project_access_events", "task_events", "task_interventions"}
+SEQUENCE_TABLES = {"project_access_events", "task_events", "task_interventions", "goal_events", "chat_events"}
 OPTIONAL_TABLES = {
     # Older installations created this scoring ledger. Current code no longer
     # creates it, but a project export must still carry its historical rows.
@@ -89,7 +90,7 @@ def _columns(conn, table):
 
 def _check_schema(conn, project_id=None):
     known = (
-        set(TABLES) | set(ROLE_TABLES) | set(OMITTED_TABLES) | set(HOST_TEST_TABLES)
+        set(TABLES) | set(ROLE_TABLES) | set(OMITTED_TABLES) | set(history.HISTORY)
         | {"projects", "project_deletions", "operator_settings"}
     )
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
@@ -105,7 +106,7 @@ def _check_schema(conn, project_id=None):
                 ).fetchone()
             ):
                 raise BridgeError(f"Project bundle does not yet support table {table}")
-    for table in TABLES:
+    for table in (*TABLES, *history.HISTORY):
         if table not in OPTIONAL_TABLES and not _columns(conn, table):
             raise BridgeError(f"Project bundle requires table {table}")
 
@@ -135,7 +136,8 @@ class ProjectBundleHub:
                 if busy or pending or host_test:
                     raise BridgeError("Wait for the current agent handoff before exporting")
                 tables = {}
-                for table in TABLES:
+                remaining = history.MAX_EXPANSION
+                for table in (*TABLES, *history.HISTORY):
                     if table in OPTIONAL_TABLES and not _columns(conn, table):
                         tables[table] = []
                         continue
@@ -150,7 +152,12 @@ class ProjectBundleHub:
                     rows = [dict(row) for row in conn.execute(query, (project_id,))]
                     # Columns added in later versions stay out of a row that never used them,
                     # so a bundle with no custom roles still imports on an older ccc-mcp.
-                    added = ADDED_COLUMNS.get(table, ())
+                    added = set(ADDED_COLUMNS.get(table, ()))
+                    # Retired nullable extensions in databases upgraded in place.
+                    if table == "approvals":
+                        added.add("roster_hash")
+                    if table == "pending_dispatch":
+                        added.add("score_round_action")
                     rows = [
                         {key: value for key, value in row.items()
                          if not (key in added and value is None)}
@@ -169,6 +176,19 @@ class ProjectBundleHub:
                             ):
                                 settings.pop(key, None)
                             row["content"] = canonical(settings)
+                    if table in history.HISTORY:
+                        if not rows:
+                            continue
+                        for row in rows:
+                            history.check_idle(table, row)
+                    if table == "chats":
+                        for row in rows:
+                            row["session_id"] = None
+                    if table == "chat_turns":
+                        history.chat_files(self, rows)
+                    if table in history.HISTORY or sum(len(v) for row in rows for v in row.values()
+                                                       if isinstance(v, str)) >= 4 * 1024 * 1024:
+                        remaining = history.pack(rows, remaining)
                     tables[table] = rows
                 role_tables, omitted = export_role_tables(conn, project_id)
         # Role tables are written only when they hold something, so a project that never used
@@ -179,9 +199,12 @@ class ProjectBundleHub:
         with_roles = any(role_tables.values())
         if with_roles:
             tables.update({table: rows for table, rows in role_tables.items() if rows})
+        version = ROLES_VERSION if with_roles else VERSION
+        if remaining != history.MAX_EXPANSION or set(tables).intersection(history.HISTORY):
+            version = HISTORY_VERSION
         payload = {
             "format": FORMAT,
-            "version": ROLES_VERSION if with_roles else VERSION,
+            "version": version,
             "exported_at": now(),
             "project": {key: project[key] for key in ("id", "name", "created")},
             "tables": tables,
@@ -190,19 +213,19 @@ class ProjectBundleHub:
             payload["omitted"] = omitted
         bundle = canonical({"payload": payload, "sha256": digest(canonical(payload).encode())})
         if len(bundle.encode("utf-8")) > MAX_BYTES:
-            raise BridgeError("Project bundle exceeds 100 MB")
+            raise BridgeError("Project bundle exceeds 256 MB")
         return bundle
 
     def import_project_bundle(self, data, path):
         if isinstance(data, bytes):
             if len(data) > MAX_BYTES:
-                raise BridgeError("Project bundle exceeds 100 MB")
+                raise BridgeError("Project bundle exceeds 256 MB")
             try:
                 data = data.decode("utf-8")
             except UnicodeError as exc:
                 raise BridgeError("Project bundle must be UTF-8 JSON") from exc
         if not isinstance(data, str) or len(data.encode("utf-8")) > MAX_BYTES:
-            raise BridgeError("Project bundle must be UTF-8 JSON under 100 MB")
+            raise BridgeError("Project bundle must be UTF-8 JSON under 256 MB")
         try:
             envelope = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -225,15 +248,19 @@ class ProjectBundleHub:
         source = payload.get("project")
         tables = payload.get("tables")
         known = set(TABLES) | (set(ROLE_TABLES) if version >= ROLES_VERSION else set())
+        if version == HISTORY_VERSION:
+            known.update(history.HISTORY)
         if (
             not isinstance(source, dict)
             or not isinstance(tables, dict)
             or not set(tables) <= known
         ):
             raise BridgeError("Project bundle is missing project records")
-        tables = {table: tables.get(table, []) for table in (*TABLES, *ROLE_TABLES)}
+        tables = {table: tables.get(table, []) for table in (*TABLES, *ROLE_TABLES, *history.HISTORY)}
         if not all(isinstance(rows, list) for rows in tables.values()):
             raise BridgeError("Invalid project bundle tables")
+        if version == HISTORY_VERSION:
+            history.unpack(tables)
         if tables["pending_dispatch"] or any(
             isinstance(row, dict) and row.get("status") in {"QUEUED", "RUNNING"}
             for row in tables["agent_executions"]
@@ -273,6 +300,10 @@ class ProjectBundleHub:
         except OSError as exc:
             raise BridgeError(f"Import target is not writable: {exc}") from exc
 
+        try:
+            history.prepare_history(tables, root)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BridgeError("Invalid project history") from exc
         for row in tables["artifacts"]:
             if not isinstance(row, dict) or not isinstance(row.get("path"), str):
                 raise BridgeError("Invalid artifact path in project bundle")
@@ -287,8 +318,11 @@ class ProjectBundleHub:
 
         with self.lock(project_id):
             try:
-                with self.store.transaction() as conn:
-                    self._insert_bundle(conn, project_id, root, source, tables, roles, provenance)
+                with ExitStack() as rollback:
+                    with self.store.transaction() as conn:
+                        history.chat_files(self, tables["chat_turns"], restoring=rollback)
+                        self._insert_bundle(conn, project_id, root, source, tables, roles, provenance)
+                    rollback.pop_all()
             except sqlite3.DatabaseError as exc:
                 raise BridgeError(f"Invalid project bundle records: {exc}") from exc
             self.sync_documents(project_id)
@@ -297,6 +331,8 @@ class ProjectBundleHub:
             "root": str(root),
             "read_only": True,
             "tasks": len(tables["tasks"]),
+            "goals": len(tables["goals"]),
+            "chats": len(tables["chats"]),
             "context_versions": len(tables["context_versions"]),
             "custom_roles": len(roles.roles),
             # Imported roles cannot run until a person confirms each one in the local console.
@@ -329,7 +365,8 @@ class ProjectBundleHub:
         paused = history_names_snapshots(tables)
         if paused:
             conn.execute("DROP TRIGGER IF EXISTS agent_executions_role_identity")
-        for table in TABLES:
+        events = {}
+        for table in (*TABLES, *history.HISTORY):
             rows = tables[table]
             if table in OPTIONAL_TABLES and not _columns(conn, table):
                 if not rows:
@@ -369,7 +406,11 @@ class ProjectBundleHub:
                     if c in values and not (c == "seq" and table in SEQUENCE_TABLES)
                 ]
                 sql = f"INSERT INTO {table} ({','.join(insert_columns)}) VALUES ({','.join('?' for _ in insert_columns)})"
-                conn.execute(sql, tuple(values[column] for column in insert_columns))
+                if table == "goal_events":
+                    history.remap_review(values, events)
+                cursor = conn.execute(sql, tuple(values[column] for column in insert_columns))
+                if table == "goal_events":
+                    events[values["goal_id"], values.get("seq")] = cursor.lastrowid
         if paused:
             restore_identity_check(conn)
         if len(tables["project_settings"]) != 1 or not tables["context_versions"]:

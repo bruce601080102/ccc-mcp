@@ -19,6 +19,7 @@ from ..adapters.agents import FakeAgentAdapter, create_adapter
 from ..adapters.agents.base import native_executable
 from ..infra.errors import BridgeError
 from ..infra.security import atomic_write, canonical, digest, redact
+from ..infra.telemetry import audit_scope, invocation_counts
 
 PLAIN_TIMEOUT = 180
 _FIELDS = ("next_action", "said", "risks", "why", "failing_lines", "objections")
@@ -45,6 +46,28 @@ def wants_plain(item):
 
 
 class PlainHub:
+    def reading_settings(self, project_id):
+        defaults = {"explain": False, "translate": False, "fallback": False}
+        row = self.store.one("SELECT value FROM operator_settings WHERE key=?", ("reading:" + project_id,))
+        saved = json.loads(row["value"]) if row else {}
+        return {key: saved.get(key) is True for key in defaults}
+
+    def save_reading_settings(self, project_id, settings):
+        self.project(project_id)
+        if set(settings) != {"explain", "translate", "fallback"} or any(
+                type(value) is not bool for value in settings.values()):
+            raise BridgeError("Choose which reading aids to enable.")
+        self.store.execute("INSERT INTO operator_settings(key,value) VALUES (?,?) "
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           ("reading:" + project_id, canonical(settings)))
+        return settings
+
+    def _automatic_reading(self, project_id, view, option):
+        from .run_policy import frozen
+
+        return (self.reading_settings(project_id)[option]
+                and not frozen(self.store, project_id, view["goal_id"])["token_limit"])
+
     # ---- cards written in another language than the project writes in now (a reading aid, the original stays) ----
 
     def _translation_files(self, project_id):
@@ -67,7 +90,7 @@ class PlainHub:
         language = self.get_project_settings(project_id)["language"]
         wanted = [item for item in summary.get("issues", []) if wants_plain(item)]
         summary["translating"] = None
-        if not wanted:
+        if summary.get("reason") in ("MANUAL_CHECK", "TIME_BUDGET", "EXCEPTIONS_RECORDED") or not wanted:
             return
         stored = self._read_translations(project_id)
         missing = []
@@ -90,36 +113,46 @@ class PlainHub:
         failed = time.time() - float(stored.get("_failed", 0)) < TRANSLATION_RETRY_SECONDS
         key = digest("\n".join([language, *missing]).encode("utf-8"))[:16]
         summary["translating"] = {"status": "pending" if busy else "failed" if failed else "none", "key": key,
-                                  "language": language}
+                                  "language": language,
+                                  "foreign": any(needs_translation(text, language) for text in missing)}
 
-    def request_translation(self, project_id, run_id, spawn=True):
+    def request_translation(self, project_id, run_id, spawn=True, automatic=False):
         """Start translating the cards that need it, in a process of its own, unless that is under way or just failed."""
         view = self.get_goal_run(project_id, run_id)
         self.check_token_limit(project_id, view["goal_id"])
         state = view.get("translating")
         if not state:
             return {"status": "none"}
+        if automatic and (not state.get("foreign") or not self._automatic_reading(project_id, view, "translate")):
+            return state
         if state["status"] == "none" and spawn:
             subprocess.Popen(
                 [sys.executable, "-m", "ccc_mcp.plain_worker", "--home", str(self.home), "--project", project_id,
-                 "--run", run_id, "--translate"],
+                 "--run", run_id, "--translate", *(["--automatic"] if automatic else [])],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=os.name != "nt",
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             return {**state, "status": "pending"}
         return state
 
-    def write_translations(self, project_id, run_id):
+    def write_translations(self, project_id, run_id, automatic=False):
         view = self.get_goal_run(project_id, run_id)
         language = self.get_project_settings(project_id)["language"]
         texts = list(dict.fromkeys(item["text"] for item in view.get("issues", [])
                                    if wants_plain(item) and "translation" not in item))
+        if automatic:
+            if not self._automatic_reading(project_id, view, "translate"):
+                return
+            texts = [text for text in texts if needs_translation(text, language)]
         if not texts:
             return
         path, lock = self._translation_files(project_id)
         try:
             with portalocker.Lock(lock, timeout=0):
                 stored = self._read_translations(project_id)
+                texts = [text for text in texts if self._translation_key(language, text) not in stored]
+                if not texts:
+                    return
                 try:
                     for start in range(0, len(texts), TRANSLATION_BATCH):
                         batch = texts[start:start + TRANSLATION_BATCH]
@@ -131,6 +164,21 @@ class PlainHub:
                 atomic_write(path, canonical(stored))
         except portalocker.exceptions.LockException:
             return
+
+    def _reading_call(self, view, adapter, package, instruction, folder):
+        project, goal = package["project_id"], view["goal_id"]
+        self.check_token_limit(project, goal)
+        audit = {"provider": package["target_agent"], "requested": package["agent_settings"],
+                 "cli_invoked": False}
+        try:
+            with audit_scope(audit, retry_check=self.retry_check(project, goal)):
+                return adapter.run(package, instruction, folder, PLAIN_TIMEOUT, lambda: False)
+        finally:
+            if audit.get("cli_invoked") or audit.get("usage") or view.get("adapter") == "real":
+                kind = "translation_usage" if package["report_schema"] == "translation_note" else "plain_usage"
+                with self.store.transaction() as conn:
+                    self._event(conn, project, goal, kind, package["target_agent"],
+                                {"counts": invocation_counts(audit), "cli_starts": audit.get("cli_starts", 0)})
 
     def _ask_translation(self, project_id, view, language, texts):
         adapter, settings = self._plain_tool(view)
@@ -148,7 +196,7 @@ class PlainHub:
             "and quoted commands exactly as they are. Return texts with exactly as many items as you were given, "
             "in the same order, one rewrite for each.")
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-translate-") as folder:
-            report = adapter.run(package, instruction, folder, PLAIN_TIMEOUT, lambda: False)
+            report = self._reading_call(view, adapter, package, instruction, folder)
         said = [redact(str(text)).strip()[:600] for text in report["texts"]]
         if len(said) != len(texts) or not all(said):
             raise BridgeError("The translation did not match what was asked")
@@ -159,6 +207,8 @@ class PlainHub:
         if view.get("status") != "WAITING_USER":
             return None
         detail = view.get("detail") or {}
+        if view.get("reason") in ("MANUAL_CHECK", "TIME_BUDGET", "EXCEPTIONS_RECORDED"):
+            return None
         if detail.get("sign_in") or detail.get("bad_model"):
             return None      # the tool cannot be asked to explain: it is the one that cannot run
         reason = detail.get("phase_reason") or view.get("reason")
@@ -202,13 +252,15 @@ class PlainHub:
                 return {"status": "pending", "key": key}
         return {"status": "none", "key": key}
 
-    def request_plain(self, project_id, run_id, retry=False, spawn=True):
+    def request_plain(self, project_id, run_id, retry=False, spawn=True, automatic=False):
         """Start the rewrite in its own short process unless it is there or already being made."""
         view = self.get_goal_run(project_id, run_id)
         self.check_token_limit(project_id, view["goal_id"])
         state = view.get("plain")
         if not state:
             return {"status": "none"}
+        if automatic and not self._automatic_reading(project_id, view, "explain"):
+            return state
         if state["status"] in ("ok", "pending") or (state["status"] == "failed" and not retry):
             return state
         if state["status"] == "failed":
@@ -244,7 +296,7 @@ class PlainHub:
             return
 
     def _plain_tool(self, view):
-        """The Delivery PM's tool when it runs on this computer, otherwise whichever of the two is installed."""
+        """Use the configured AI. Looking for another reading provider requires project opt-in."""
         run = self._goal_run(view["id"])
         settings = self.goal_pm_settings(run["project_id"], run["goal_id"], run["id"],
                                          json.loads(run["pm_settings"] or "{}"))
@@ -253,7 +305,10 @@ class PlainHub:
         wanted = settings.get("provider")
         if wanted == "copilot":
             return create_adapter(wanted, self.home), self._bind_builtin_model(settings)
-        for provider in ([wanted] if wanted in ("codex", "claude") else []) + ["codex", "claude"]:
+        providers = [wanted] if wanted in ("codex", "claude") else []
+        if view.get("environment_fix") or self.reading_settings(run["project_id"])["fallback"]:
+            providers.extend(p for p in ("codex", "claude") if p not in providers)
+        for provider in providers:
             try:
                 native_executable(provider)
             except BridgeError:
@@ -262,7 +317,7 @@ class PlainHub:
             return create_adapter(provider, self.home), {
                 "provider": provider, "effort": "low",
                 "model": settings.get("model") if provider == wanted else None}
-        raise BridgeError("Neither Codex nor Claude Code is installed on this computer")
+        raise BridgeError("The selected AI is unavailable. Check the tool or allow another AI for reading aids.")
 
     def _ask_plain(self, project_id, view, source):
         adapter, settings = self._plain_tool(view)
@@ -295,7 +350,7 @@ class PlainHub:
         )
         # An empty folder: there is nothing to explore, and exploring is what costs.
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-plain-") as folder:
-            report = adapter.run(package, instruction, folder, PLAIN_TIMEOUT, lambda: False)
+            report = self._reading_call(view, adapter, package, instruction, folder)
 
         def short(value, limit):
             return redact(str(value or "")).strip()[:limit]

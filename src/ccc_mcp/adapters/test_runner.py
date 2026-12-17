@@ -31,10 +31,7 @@ def _implementation_workspace(bridge, project_id, task_id):
     )
     if not row:
         raise BridgeError("No implementation worktree")
-    cwd = bridge.execution_workspace(row)
-    if Path(row["worktree"]) != cwd:
-        raise BridgeError("Invalid worktree")
-    return cwd
+    return bridge.verified_workspace(row)
 
 
 _PYTHON_MANIFESTS = {"requirements.txt", "pyproject.toml"}
@@ -523,7 +520,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         command, selection = automatic_test_command(cwd)
     from ..core.task_checks import scoped_root
 
-    settings = bridge.get_project_settings(project_id)
+    settings = bridge.work_settings(project_id, task_id=task_id)
     module = scoped_root(cwd, command)
     setup_root = module or cwd
     runtime = settings.get("runtime")
@@ -546,9 +543,10 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
                 "runtime_blocked": True, "reason": str(exc),
             })
     try:
+        environment_id = bridge.task_environment_id(project_id, task_id)
         dependencies = (
-            install_dependencies(setup_root, home=bridge.home, project_id=project_id, runtime=runtime)
-            if runtime else install_dependencies(setup_root, home=bridge.home, project_id=project_id)
+            install_dependencies(setup_root, home=bridge.home, project_id=environment_id, runtime=runtime)
+            if runtime else install_dependencies(setup_root, home=bridge.home, project_id=environment_id)
         )
     except (BridgeError, OSError, subprocess.TimeoutExpired) as exc:
         return record_test_evidence(bridge, project_id, task_id, {
@@ -649,6 +647,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         "executed_by_host": True,
         "identity": identity,
         "git_revision": revision(cwd),
+        "working_directory": bridge.repository_path(project_id, "task", task_id),
         # The actual argv executed (post venv-resolution, if any), not just the
         # operator-configured nominal command — evidence should describe reality.
         "command": command,
@@ -675,7 +674,7 @@ def run_tests_local(bridge, project_id, task_id):
 
     bridge.approved_plan(project_id, task_id)
     cwd = _implementation_workspace(bridge, project_id, task_id)
-    command = bridge.get_project_settings(project_id).get("test_command")
+    command = bridge.work_settings(project_id, task_id=task_id).get("test_command")
     selection = None
     if command is None:
         command, selection = automatic_test_command(cwd)

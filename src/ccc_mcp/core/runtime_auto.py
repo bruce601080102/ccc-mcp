@@ -184,7 +184,7 @@ def _has_manifest(root, names):
 
 
 class RuntimeAutoHub:
-    def auto_configure_test_command(self, project_id, requirement, plan=None):
+    def auto_configure_test_command(self, project_id, requirement, plan=None, goal_id=None):
         """Fill in the project's test command when it has none, so nobody has to know it.
 
         The answer comes from the project's own files first (go.mod, Cargo.toml, package.json with a test
@@ -193,14 +193,14 @@ class RuntimeAutoHub:
         change it. Returns `status` configured, unchanged or undecided, with a plain `reason`; it never
         raises, because a project that could not be filled in automatically is still configurable by hand."""
         try:
-            return self._auto_test_command(project_id, requirement, plan)
+            return self._auto_test_command(project_id, requirement, plan, goal_id)
         except (BridgeError, OSError) as exc:
             return {"status": "failed", "reason": str(exc)}
 
-    def pick_test_command(self, project_id, requirement, plan=None):
+    def pick_test_command(self, project_id, requirement, plan=None, goal_id=None):
         """(language, command, why) the project would be tested with, or None. Only reads."""
-        settings = self.get_project_settings(project_id)
-        root = Path(self.project(project_id)["root"])
+        settings = self.work_settings(project_id, goal_id=goal_id)
+        root = self.goal_root(project_id, goal_id)
         found = test_command_from_files(root)
         if found:
             return found[0], found[1], "found by the project's own files"
@@ -215,34 +215,34 @@ class RuntimeAutoHub:
             return None
         return language, list(_TESTS[language][0]), why
 
-    def _auto_test_command(self, project_id, requirement, plan):
-        settings = self.get_project_settings(project_id)
+    def _auto_test_command(self, project_id, requirement, plan, goal_id=None):
+        settings = self.work_settings(project_id, goal_id=goal_id)
         if settings.get("test_command"):
             return {"status": "unchanged", "command": settings["test_command"], "reason": "already set"}
-        picked = self.pick_test_command(project_id, requirement, plan)
+        picked = self.pick_test_command(project_id, requirement, plan, goal_id)
         if picked is None:
             return {"status": "undecided", "reason": "no programming language could be told from the project"}
         language, command, why = picked
-        self.configure_test_command(project_id, command)
+        self.configure_test_command(project_id, command, goal_id=goal_id)
         return {"status": "configured", "language": language, "command": command, "reason": why}
 
-    def auto_configure_runtime(self, project_id, requirement, plan=None):
+    def auto_configure_runtime(self, project_id, requirement, plan=None, goal_id=None):
         """Detect the language a goal asks for and set the project's runtime to an installed copy.
 
         Returns a small record: `status` is one of configured, unchanged, undecided, not_found or
         failed, with a plain-language `reason`. It never raises, because a project that could not be
         configured automatically is still configurable by hand."""
         try:
-            return self._auto_configure_runtime(project_id, requirement, plan)
+            return self._auto_configure_runtime(project_id, requirement, plan, goal_id)
         except (BridgeError, OSError) as exc:
             return {"status": "failed", "reason": str(exc)}
 
-    def _auto_configure_runtime(self, project_id, requirement, plan):
-        root = Path(self.project(project_id)["root"])
+    def _auto_configure_runtime(self, project_id, requirement, plan, goal_id=None):
+        root = self.goal_root(project_id, goal_id)
         plan_text = json.dumps(plan, ensure_ascii=False) if plan else ""
         own = f"{requirement or ''}\n{plan_text}"
         language, version, why = detect_language([own, *_referenced_documents(root, own)])
-        settings = self.get_project_settings(project_id)
+        settings = self.work_settings(project_id, goal_id=goal_id)
         # What the project itself says beats the goal's wording: its test command, then the files it has.
         own_language = language_of_command(settings.get("test_command"))
         if own_language:
@@ -268,7 +268,7 @@ class RuntimeAutoHub:
             return {"status": "not_found", "language": language,
                     "reason": missing if "go.mod" in missing else f"{name} is asked for ({why}) but {missing}"}
         self.configure_runtime(project_id, {
-            "language": language, "version": pick["short_version"], "executable": pick["executable"]})
+            "language": language, "version": pick["short_version"], "executable": pick["executable"]}, goal_id=goal_id)
         result = {"status": "configured", "language": language, "executable": pick["executable"],
                   "version": pick["version"], "evidence": why, "test_command": None,
                   "reason": f"{name} {pick['version']} was found at {pick['executable']}"}
@@ -276,7 +276,7 @@ class RuntimeAutoHub:
         old = _TESTS.get(current.get("language"), (None, ()))[0]
         replaceable = not settings.get("test_command") or settings.get("test_command") == old
         if command and replaceable and _has_manifest(root, manifests):
-            self.configure_test_command(project_id, command)
+            self.configure_test_command(project_id, command, goal_id=goal_id)
             result["test_command"] = command
         elif command and replaceable:
             result["test_command_note"] = f"No test command was set: the project has no {manifests[0]} yet"

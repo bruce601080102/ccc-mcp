@@ -212,6 +212,24 @@ def _denoise(line):
     return line
 
 
+def comparable_pytest_run(test):
+    """Require a full pytest summary and every named failure before comparing counts."""
+    if (not test or not test.get("executed_by_host") or test.get("returncode") != 1
+            or test.get("truncated") or test.get("interrupted") or not test.get("command")):
+        return None
+    output = (test.get("stdout") or "").strip()
+    if not output:
+        return None
+    match = re.fullmatch(r"=*\s*(\d+) failed(?:, (\d+) passed)? in [\d.]+s(?: \([\d:]+\))?\s*=*",
+                         output.splitlines()[-1])
+    if not match:
+        return None
+    failed, passed = int(match[1]), int(match[2] or 0)
+    names = set(re.findall(r"^FAILED (\S+)", output, re.MULTILINE))
+    if failed and failed == len(names):
+        return {"failed": failed, "total": failed + passed}
+
+
 def failure_signature(stdout, stderr):
     """A stable fingerprint of *what* failed, not when or where: the failing test ids and error
     lines with timings, addresses and paths removed. Two attempts that fail the same way give the

@@ -25,6 +25,7 @@ from ...infra.telemetry import (
     ACTIVE_AUDIT,
     INHERITED_FDS,
     LIVE_OUTPUT,
+    check_retry,
     process_finished,
     process_started,
     record_output,
@@ -93,6 +94,7 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
     ):
         inp.write(prompt.encode("utf-8"))
         inp.seek(0)
+        check_retry()
         process = subprocess.Popen(
             argv,
             cwd=cwd,

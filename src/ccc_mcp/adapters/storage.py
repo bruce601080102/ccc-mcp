@@ -47,6 +47,16 @@ CREATE TRIGGER IF NOT EXISTS workspace_edits_no_delete BEFORE DELETE ON workspac
 CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
  created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history_counters (
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('goal','task')), last_id INTEGER NOT NULL CHECK(last_id BETWEEN 1 AND 999999999),
+ PRIMARY KEY(project_id,kind));
+CREATE TABLE IF NOT EXISTS work_repositories (
+ project_id TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL, work_id TEXT NOT NULL,
+ path TEXT NOT NULL, PRIMARY KEY(project_id,kind,work_id));
+CREATE TABLE IF NOT EXISTS repository_defaults (
+ project_id TEXT NOT NULL REFERENCES projects(id), path TEXT NOT NULL, name TEXT NOT NULL,
+ inherited TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(project_id,path,name));
 CREATE TABLE IF NOT EXISTS workspace_batches (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), edits TEXT NOT NULL,
  status TEXT NOT NULL, identity TEXT, created TEXT NOT NULL, approved_at TEXT, applied_at TEXT);
@@ -66,6 +76,10 @@ CREATE TABLE IF NOT EXISTS credential_allowances (
  project_id TEXT NOT NULL REFERENCES projects(id), fingerprint TEXT NOT NULL,
  rule TEXT NOT NULL, file TEXT NOT NULL, created TEXT NOT NULL,
  PRIMARY KEY(project_id,fingerprint));
+CREATE TABLE IF NOT EXISTS security_exceptions (
+ project_id TEXT NOT NULL REFERENCES projects(id), repository TEXT NOT NULL, id TEXT NOT NULL,
+ scope TEXT NOT NULL, target TEXT NOT NULL, note TEXT NOT NULL, created TEXT NOT NULL,
+ PRIMARY KEY(project_id,repository,id));
 CREATE TABLE IF NOT EXISTS file_acceptances (
  project_id TEXT NOT NULL REFERENCES projects(id), path TEXT NOT NULL,
  mark TEXT NOT NULL, task_id TEXT NOT NULL, created TEXT NOT NULL,
@@ -508,6 +522,12 @@ CREATE TRIGGER IF NOT EXISTS goal_phase_runs_identity_fixed
  BEGIN SELECT RAISE(ABORT, 'What a phase run was started with cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS goal_phase_runs_final_status
  BEFORE UPDATE ON goal_phase_runs WHEN OLD.status IN ('PASSED','EXHAUSTED','CANCELLED')
+ AND NOT (OLD.status='EXHAUSTED' AND OLD.reason IS 'TIME_BUDGET' AND NEW.status='AWAITING_ACCEPTANCE'
+  AND NEW.reason IS 'MANUAL_CHECK' AND NEW.finished IS NULL AND NEW.active_seconds=OLD.active_seconds
+  AND NEW.plan_sha256=OLD.plan_sha256 AND NEW.approval_id=OLD.approval_id
+  AND EXISTS (SELECT 1 FROM goal_events WHERE project_id=OLD.project_id AND goal_id=OLD.goal_id
+    AND kind='manual_check_restored' AND json_extract(detail,'$.run_id')=OLD.id
+    AND json_extract(detail,'$.stamp')=NEW.updated))
  BEGIN SELECT RAISE(ABORT, 'A finished phase run stays finished'); END;
 -- One builder pass over the phase's Task. Attempt 1 is the first; each later one is a repair the
 -- Delivery PM asked for. Rows are opened and then closed once with what was observed.
@@ -574,6 +594,12 @@ CREATE TRIGGER IF NOT EXISTS goal_runs_identity_fixed
  BEGIN SELECT RAISE(ABORT, 'What a goal run was started with cannot change'); END;
 CREATE TRIGGER IF NOT EXISTS goal_runs_final_status
  BEFORE UPDATE ON goal_runs WHEN OLD.status IN ('PASSED','EXHAUSTED','FAILED','CANCELLED')
+ AND NOT (OLD.status='EXHAUSTED' AND OLD.reason IS 'TIME_BUDGET' AND NEW.status='WAITING_USER'
+  AND NEW.reason IS 'MANUAL_CHECK' AND NEW.finished IS NULL AND NEW.active_seconds=OLD.active_seconds
+  AND NEW.plan_sha256=OLD.plan_sha256 AND NEW.approval_id=OLD.approval_id
+  AND EXISTS (SELECT 1 FROM goal_events WHERE project_id=OLD.project_id AND goal_id=OLD.goal_id
+    AND kind='manual_check_restored' AND json_extract(detail,'$.goal_run_id')=OLD.id
+    AND json_extract(detail,'$.stamp')=NEW.updated))
  BEGIN SELECT RAISE(ABORT, 'A finished goal run stays finished'); END;
 -- What the supervisor recorded when a phase run passed: the Task, roles, providers, prompts, git state and
 -- the context handed to the phases that depend on it. Written once; never changed or deleted.
@@ -785,6 +811,16 @@ class Store:
                     if name not in present:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
             conn.executescript(COLUMN_SCHEMA)
+            # Install the narrow, audited transition from a legacy timeout to manual acceptance.
+            # Replace both guards atomically and only when opening a database with the old guards.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name IN "
+                            "('goal_runs_final_status','goal_phase_runs_final_status') "
+                            "AND sql NOT LIKE '%manual_check_restored%'").fetchone():
+                conn.execute("BEGIN IMMEDIATE")
+                for name in ("goal_runs_final_status", "goal_phase_runs_final_status"):
+                    start = SCHEMA.index("CREATE TRIGGER IF NOT EXISTS " + name)
+                    conn.execute("DROP TRIGGER IF EXISTS " + name)
+                    conn.execute(SCHEMA[start:SCHEMA.index(" END;", start) + 5])
 
     @contextmanager
     def connect(self):

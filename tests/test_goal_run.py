@@ -7,6 +7,7 @@ test_goal_run_acceptance.py.
 """
 
 import json
+import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -591,8 +592,18 @@ def test_the_time_budget_is_spent_across_phases_and_stops_the_next_one(env, tmp_
 
     after_ledger(env, monkeypatch, spend, only="P1")
     done = drive_goal(env, run["id"])
-    assert done["status"] == "EXHAUSTED" and done["reason"] == "TIME_BUDGET", done["detail"]
+    assert done["status"] == "WAITING_USER" and done["reason"] == "TIME_BUDGET", done["detail"]
     assert done["budget"]["minutes"]["left"] == 0 and phase_order(env) == ["P1"]
+    stopped = done["updated"]
+    with pytest.raises(PermissionDenied):
+        env.extend_goal_time_web("demo", run["id"], stopped, "wrong", spawn=False)
+    grant = f"EXTEND {goal['id']} 30"
+    resumed = env.extend_goal_time_web("demo", run["id"], stopped, grant, spawn=False)
+    assert resumed["budget"]["minutes"]["left"] == 30
+    with pytest.raises(BridgeError):
+        env.extend_goal_time_web("demo", run["id"], stopped, grant, spawn=False)
+    assert drive_goal(env, run["id"])["status"] == "PASSED"
+    assert phase_order(env) == ["P1", "P2"]
 
 
 def test_waiting_for_a_person_and_pausing_do_not_spend_time(env, tmp_path):
@@ -1296,3 +1307,162 @@ def test_token_limit_blocks_another_call_and_restart_keeps_settings(env, tmp_pat
         env.check_token_limit("demo", goal["id"])
     draft = env.prepare_goal_restart("demo", goal["id"])
     assert env.get_goal("demo", draft["id"])["run_policy"] == goal["run_policy"]
+    report = env.goal_planning_usage("demo", draft["id"])
+    assert report["token_limit"]["left"] == 3000
+    assert report["lineage"]["current"] == 0 and report["lineage"]["restarts"] == 1
+    assert report["lineage"]["used"] == usage["token_limit"]["used"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_stalled_design_gets_one_bounded_draft_and_preserves_the_approved_checks(env, tmp_path, monkeypatch, existing):
+    from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
+    from ccc_mcp.core.review_revision import retry_waiting
+
+    command, plan = two_phases(tmp_path)
+    plan["phases"][1]["workflow"] = "full"
+    goal = make_ready_goal(env, command, plan=plan)
+    calls = []
+    env.spawn_planning_worker = calls.append
+    if not existing:
+        monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING")
+    run = start(env, goal, fake_scenario="AR:reject")
+    waiting = drive_goal(env, run["id"])
+    assert waiting["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+    assert len(calls) == int(not existing)
+    monkeypatch.delenv("CCC_MCP_ASK_BEFORE_DECIDING", raising=False)
+    retry_waiting(env)
+    retry_waiting(env)
+    assert len(calls) == 1
+    stage = waiting["phases"][1]["phase_run_id"]
+    assert env._phase_run(stage)["status"] == "NEEDS_HUMAN"
+    assert "Scripted fundamental flaw" in env._run_by_id(calls[0])["request"]
+    if existing:
+        env.cancel_planning_run("demo", goal["id"])
+        env.execute_planning_run(calls[0])
+        retry_waiting(env)
+        assert len(calls) == 1 and env._phase_run(stage)["status"] == "NEEDS_HUMAN"
+        assert env.get_goal("demo", goal["id"])["current_version"] == 1
+        return
+
+    def proposal(self, package, *args):
+        proposed = package["content"]["base_plan"]
+        proposed.pop("budget", None)
+        proposed.pop("schema_version", None)
+        proposed["phases"][0]["scope"] = "Do unrelated work"
+        proposed["phases"][1]["scope"] = "Use a different method"
+        proposed["phases"][1]["acceptance"] = []
+        return {"message": "New approach", "plan": proposed}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeAgentAdapter, "run", proposal)
+        env.execute_planning_run(calls[0])
+    assert env._run_by_id(calls[0])["status"] == "SUCCEEDED", env._run_by_id(calls[0])["error"]
+    assert env._phase_run(stage)["reason"] == "SUPERSEDED_BY_PLAN_REVISION"
+    fresh = env.get_goal("demo", goal["id"])["plan"]["plan"]
+    before = goal["plan"]["plan"]
+    assert fresh["phases"][0] == before["phases"][0]
+    assert fresh["phases"][1]["id"] == "P2R1"
+    assert fresh["phases"][1]["acceptance"] == before["phases"][1]["acceptance"]
+    with pytest.raises(PermissionDenied, match="not approved"):
+        env.resume_goal_run("demo", run["id"], spawn=False)
+    approve_current(env, goal["id"])
+    env.resume_goal_run("demo", run["id"], spawn=False)
+    again = drive_goal(env, run["id"])
+    assert again["reason"] == "PRE_IMPLEMENTATION_REVIEW"
+    assert phase_order(env) == ["P1", "P2", "P2R1"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_manual_windows_stage_waits_without_agents_and_preserves_the_ledger(env, tmp_path, monkeypatch, legacy):
+    from ccc_mcp.core import manual_acceptance
+
+    monkeypatch.setattr(manual_acceptance.platform, "system", lambda: "Darwin")
+    command, plan = two_phases(tmp_path, budget={"max_wall_clock_minutes": 30})
+    plan["phases"][1].update(title="Windows 實機驗收（人工）", scope="Use the Windows computer",
+                             acceptance=[{"id": "M", "statement": "Check on Windows",
+                                          "verify": {"kind": "manual", "description": "Attach results"}}])
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+
+    def spend(owner, phase):
+        env.store.execute("UPDATE goal_runs SET active_seconds=2150 WHERE id=?", (owner["id"],))
+
+    after_ledger(env, monkeypatch, spend, only="P1")
+    waiting = drive_goal(env, run["id"])
+    assert waiting["reason"] == "MANUAL_CHECK", waiting["detail"]
+    phase = waiting["detail"]["phase_run_id"]
+    if legacy:
+        with env.store.transaction() as conn:
+            for table, key in (("goal_runs", run["id"]), ("goal_phase_runs", phase)):
+                conn.execute(f"UPDATE {table} SET status='EXHAUSTED',reason='TIME_BUDGET',finished=updated WHERE id=?",
+                             (key,))
+        with pytest.raises(sqlite3.IntegrityError, match="stays finished"):
+            env.store.execute("UPDATE goal_runs SET status='WAITING_USER' WHERE id=?", (run["id"],))
+        waiting = manual_acceptance.restore(env, "demo", run["id"])
+    assert waiting["detail"]["manual"]["different_host"]
+    assert waiting["detail"]["manual"]["targets"] == ["Windows"]
+    assert len(waiting["ledger"]) == 1
+    before = waiting["ledger"][0]["evidence_sha256"]
+    assert drive_goal(env, run["id"])["reason"] == "MANUAL_CHECK"
+    assert env.get_phase_run("demo", phase)["executions"] == []
+    assert waiting["plain"] is None
+    challenge = env.accept_phase_description("demo", phase)["challenge"]
+    with pytest.raises(BridgeError):
+        env.accept_phase_web("demo", phase, challenge)
+    env.accept_phase_web("demo", phase, challenge, "Checked Windows, results in log.txt")
+    done = drive_goal(env, run["id"])
+    assert done["ledger"][1]["evidence"]["manual_evidence"].endswith("log.txt")
+    assert done["budget"]["minutes"]["left"] == 0
+    assert done["status"] == "PASSED", done["detail"]
+    assert done["ledger"][0]["evidence_sha256"] == before
+    assert phase_order(env) == ["P1", "P2"]
+
+
+def test_time_runs_out_during_a_stage_keeps_task_and_continues_same_attempt(env, tmp_path):
+    command, plan = two_phases(tmp_path, budget={"max_wall_clock_minutes": 10})
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    env.step_goal_run(run["id"])
+    phase = env.store.one("SELECT * FROM goal_phase_runs WHERE goal_run_id=?", (run["id"],))
+    env.store.execute("UPDATE goal_phase_runs SET active_seconds=620 WHERE id=?", (phase["id"],))
+    stopped = drive_goal(env, run["id"])
+    assert stopped["reason"] == "TIME_BUDGET" and stopped["status"] == "WAITING_USER"
+    assert not env.resume_final_checks(run["id"])
+    assert env._phase_run(phase["id"])["status"] == "NEEDS_HUMAN"
+    assert env.task("demo", phase["task_id"])["state"] != "CANCELLED"
+    env.extend_goal_time_web("demo", run["id"], stopped["updated"], f"EXTEND {goal['id']} 30", spawn=False)
+    done = drive_goal(env, run["id"])
+    assert done["status"] == "PASSED", (done["reason"], done["detail"])
+    assert done["phases"][0]["phase_run_id"] == phase["id"]
+    assert len(env._attempt_rows(phase)) == 1
+
+
+def test_finished_goal_can_move_to_another_device_without_replaying_steps(env, tmp_path):
+    from ccc_mcp.service import CCCMCP
+
+    command, plan = two_phases(tmp_path)
+    run = start(env, make_ready_goal(env, command, plan=plan))
+    with pytest.raises(BridgeError, match="Pause active work"):
+        env.export_project_bundle("demo")
+    before = drive_goal(env, run["id"])
+    target = tmp_path / "new-location"
+    target.mkdir()
+    other = CCCMCP(tmp_path / "second-home")
+    other.import_project_bundle(env.export_project_bundle("demo"), target)
+    after = other.get_goal_run("demo", run["id"])
+    assert after["status"] == "PASSED"
+    assert after["ledger"] == before["ledger"]
+    assert after["verifications"] == before["verifications"]
+    assert other.get_project_access("demo")["mode"] == "read-only"
+    from ccc_mcp.core.project_storage import clean, inventory
+
+    view = inventory(other, "demo")
+    assert len(view["groups"]) == 1
+    clean(other, "demo", {"mode": "permanent", "ids": [run["goal_id"]], "revision": view["revision"],
+                          "confirm": "permanent demo"})
+    tables = json.loads(other.export_project_bundle("demo"))["payload"]["tables"]
+    for name in ("goals", "goal_events", "goal_runs", "goal_phase_runs", "goal_verifications", "tasks",
+                 "artifacts", "agent_executions", "host_test_runs", "task_events"):
+        assert not tables.get(name), name
+    assert other.validate_context("demo")["valid"]

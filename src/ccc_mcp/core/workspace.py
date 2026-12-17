@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -48,6 +50,99 @@ def allowed_path(root, path):
 
 
 class WorkspaceHub:
+    def repository_path(self, project_id, kind, work_id):
+        """Legacy work and ordinary projects keep the registered root."""
+        if not work_id:
+            return "."
+        row = self.store.one(
+            "SELECT path FROM work_repositories WHERE project_id=? AND kind=? AND work_id=?",
+            (project_id, kind, work_id))
+        return row["path"] if row else "."
+
+    @staticmethod
+    def pin_repository(conn, project_id, kind, work_id, path):
+        if path != ".":
+            conn.execute("INSERT INTO work_repositories VALUES(?,?,?,?)", (project_id, kind, work_id, path))
+
+    def _repository_root(self, project_id, path):
+        root = Path(self.project(project_id)["root"])
+        if path == ".":
+            return root
+        repo = allowed_path(root, path)
+        marker = safe_path(repo, ".git")
+        if repo.is_dir() and (marker.is_dir() or marker.is_file()):
+            top = git(repo, "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel", check=False)
+            if not top.returncode and Path(top.stdout.decode("utf-8").rstrip("\r\n")).resolve() == repo:
+                return repo
+        raise BridgeError("The selected Git repository is unavailable. Check the folder before continuing.")
+
+    def goal_root(self, project_id, goal_id):
+        return self._repository_root(project_id, self.repository_path(project_id, "goal", goal_id))
+
+    def task_root(self, project_id, task_id):
+        return self._repository_root(project_id, self.repository_path(project_id, "task", task_id))
+
+    def task_environment_id(self, project_id, task_id=None, *, goal_id=None):
+        """Reuse installed packages across tasks on the same repo, never between parent and child."""
+        path = self.repository_path(project_id, "goal" if goal_id else "task", goal_id or task_id)
+        if path == ".":
+            return project_id
+        return ".repositories/" + project_id + "/" + hashlib.sha256(path.encode()).hexdigest()[:16]
+
+    def repository_choices(self, project_id):
+        from .changes import nested_repositories
+
+        root = Path(self.project(project_id)["root"])
+        choices = []
+        for name in nested_repositories(root, depth=6, descend=True):
+            try:
+                if any(ord(c) < 32 for c in name):
+                    continue
+                repo = allowed_path(root, name)
+                safe_path(repo, ".git")
+            except BridgeError:
+                continue
+            choices.append(name)
+        return choices
+
+    def choose_repository(self, project_id, requirement, working_directory=None):
+        """Resolve once at intake. Neither a generated plan nor later agent text can redirect a worker."""
+        root = Path(self.project(project_id)["root"])
+        if working_directory is not None:
+            if (not isinstance(working_directory, str) or not working_directory.strip()
+                    or any(ord(c) < 32 for c in working_directory)):
+                raise BridgeError("Choose a Git repository inside this project.")
+            path = working_directory.replace("\\", "/")
+        else:
+            text = requirement.replace("\\", "/")
+            choices = self.repository_choices(project_id)
+            matches = set()
+            # Consume the longest repository path at each mention. In a/b/src, b can itself
+            # be a Git checkout inside a. Never let an ordinary word like "app" select a repo.
+            for name in sorted(choices, key=len, reverse=True):
+                escaped = re.escape(name)
+                prefix = r"(?<![a-zA-Z0-9_./-])"
+                boundary = r"(?![a-zA-Z0-9_-]|\.[a-zA-Z0-9])"
+                full = re.escape((root / name).as_posix()) + boundary
+                qualified = r"(?:\./|" + re.escape(root.name) + "/)" + escaped + boundary
+                local = escaped + (boundary if "/" in name or "-" in name else r"(?=/)")
+                pattern = full + "|" + prefix + "(?:" + qualified + "|" + local + ")"
+                text, count = re.subn(pattern, " ", text)
+                if count:
+                    matches.add(name)
+            if not matches and choices:
+                # A precise file named by the requester is enough when only one checkout owns it.
+                for filename in set(re.findall(r"(?<![\w./-])tests/[\w./-]+\.py\b", text)):
+                    if ".." in filename or safe_path(root, filename).exists():
+                        continue
+                    for name in choices:
+                        if safe_path(root, name + "/" + filename).is_file():
+                            matches.add(name)
+            if len(matches) > 1:
+                raise BridgeError("Several Git repositories match. Choose a working directory.")
+            path = next(iter(matches), ".")
+        return self._repository_root(project_id, path).relative_to(root).as_posix()
+
     def screenshot_target(self, project_id, path, task_id=None):
         """Whether a picture may be saved at `path` of this project: the same authorization as a file the AI writes,
         a .png inside the project, and none of the folders that are never exposed. Returns the full path."""
@@ -58,7 +153,7 @@ class WorkspaceHub:
             self._require_task_runnable(project_id, task_id)
         if not isinstance(path, str) or not path.lower().endswith(".png") or len(path) > 200:
             raise BridgeError("A picture is saved as a .png file inside the project")
-        return allowed_path(Path(self.project(project_id)["root"]), path)
+        return allowed_path(self.task_root(project_id, task_id), path)
 
     def save_screenshot(self, project_id, png, path, task_id=None):
         target = self.screenshot_target(project_id, path, task_id)
@@ -75,8 +170,8 @@ class WorkspaceHub:
                 event(conn, project_id, task_id, state, state, f"Picture saved: {path}")
         return {"path": path, "bytes": len(png), "sha256": digest(png)}
 
-    def _require_clean_project(self, project_id):
-        root = Path(self.project(project_id)["root"])
+    def _require_clean_project(self, project_id, task_id=None):
+        root = self.task_root(project_id, task_id)
         if revision(root) == "UNBORN":
             raise BridgeError("Project mode requires an initial Git commit")
         changed = git(root, "diff", "HEAD", "--name-only", "-z").stdout
@@ -111,8 +206,8 @@ class WorkspaceHub:
         # operator's current project state. The worker snapshots that state before the agent runs,
         # so attribution does not depend on a clean Git checkout.
         if not prior and settings["workflow_mode"] != "agent-required":
-            self._require_clean_project(project_id)
-        return Path(self.project(project_id)["root"])
+            self._require_clean_project(project_id, task_id)
+        return self.task_root(project_id, task_id)
 
     def pending_chatgpt_handoffs(self, project_id):
         self.project(project_id)
@@ -159,7 +254,7 @@ class WorkspaceHub:
                 self._require_task_runnable(project_id, row["task_id"])
                 if self.latest(project_id)["version"] != row["context_version"]:
                     raise VersionConflict("Context changed before ChatGPT handoff")
-                cwd = Path(self.project(project_id)["root"])
+                cwd = source = self.task_root(project_id, row["task_id"])
                 options = json.loads(row["options"])
                 # One definition of "may write", shared with the CLI worker: READ_ONLY_ROLES, a
                 # design-only dispatch, or a non-report schema. (Only SA and REVIEW used to count
@@ -190,7 +285,7 @@ class WorkspaceHub:
                     "UPDATE agent_executions SET status='RUNNING',worktree=? WHERE id=? AND status='QUEUED'",
                     (
                         str(cwd)
-                        if not readonly or cwd != Path(self.project(project_id)["root"])
+                        if not readonly or cwd != source
                         else None,
                         execution_id,
                     ),
@@ -242,9 +337,9 @@ class WorkspaceHub:
 
     def _read_root(self, project_id, root_id, execution_id=None):
         project = self.project(project_id)
-        if root_id == "project":
+        if root_id == "project" and not execution_id:
             return Path(project["root"])
-        if root_id == "worktree":
+        if root_id in {"project", "worktree"}:
             if not execution_id:
                 raise BridgeError("Worktree reads require execution_id")
             row = self.store.one(
@@ -253,12 +348,12 @@ class WorkspaceHub:
             )
             if not row:
                 raise PermissionDenied("Execution does not belong to this project")
-            if row["worktree"]:
+            if root_id == "worktree" and row["worktree"]:
                 expected = self.execution_workspace(row)
                 if Path(row["worktree"]) != expected:
                     raise PermissionDenied("Unexpected worktree path")
                 return expected
-            return Path(project["root"])
+            return self.task_root(project_id, row["task_id"])
         root = self.get_project_settings(project_id)["read_roots"].get(root_id)
         if not root:
             raise PermissionDenied("Read root is not configured by the local operator")
@@ -326,7 +421,8 @@ class WorkspaceHub:
                 raise PermissionDenied("Unexpected worktree")
             target = allowed_path(root, path)
             if row["options"].get("workspace_mode", "worktree") == "project":
-                target, _ = self._edit_target(project_id, path)
+                relative = target.relative_to(self.project(project_id)["root"]).as_posix()
+                target, _ = self._edit_target(project_id, relative)
             actual = digest(target.read_bytes()) if target.is_file() else None
             if actual != expected_sha256:
                 raise VersionConflict(
@@ -372,7 +468,10 @@ class WorkspaceHub:
             # Do not replace an earlier host TEST-RESULT with a placeholder here.
             state = None
             if writes_files(row["role"], row["options"]):
-                evidence, state = implementation_evidence(self, row, Path(row["worktree"]))
+                cwd = self.execution_workspace(row)
+                if str(cwd) != row["worktree"]:
+                    raise PermissionDenied("Unexpected worktree")
+                evidence, state = implementation_evidence(self, row, cwd)
                 extras.update(evidence)
             self.finish_execution(
                 execution_id, report=parsed, state=state, extras=extras, locked=True

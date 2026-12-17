@@ -145,9 +145,9 @@ def test_a_project_that_never_used_custom_roles_still_exports_a_version_1_bundle
     assert not set(data["tables"]) & set(ROLE_TABLES)
 
 
-def test_a_project_with_roles_exports_a_version_2_bundle_with_every_role_table(exported):
+def test_a_project_with_roles_and_host_tests_exports_history_with_every_role_table(exported):
     data = envelope(exported["text"])["payload"]
-    assert data["version"] == 2
+    assert data["version"] == 3 and data["tables"]["host_test_runs"]
     for table in ("custom_roles", "custom_role_versions", "role_snapshots", "task_roster_pins",
                   "approval_rosters", "custom_role_events"):
         assert data["tables"][table], table
@@ -160,7 +160,7 @@ def test_a_version_1_bundle_imports_and_a_future_version_is_refused(tmp_path, br
     bundle = envelope(bridge.export_project_bundle("demo"))
     service, _, result = import_into(tmp_path, json.dumps(bundle))
     assert result["custom_roles"] == 0 and service.list_custom_roles("demo") == []
-    for forged in (3, 0, "1", True, None):
+    for forged in (4, 0, "1", True, None):
         changed = copy.deepcopy(bundle)
         changed["payload"]["version"] = forged
         with pytest.raises(BridgeError, match="Unsupported project bundle version"):
@@ -808,7 +808,7 @@ def test_a_second_device_can_import_what_the_first_exported_again(tmp_path, expo
     confirm(first_service, exported["first"]["id"])
     again = first_service.export_project_bundle("demo")
     data = envelope(again)["payload"]
-    assert data["version"] == 2
+    assert data["version"] == 3 and data["tables"]["host_test_runs"]
     # a re-export carries the roles as the first device knows them; the new device decides afresh
     third, _, _ = import_into(tmp_path, again, home="home-c", name="third")
     assert {r["status"] for r in third.list_custom_roles("demo")} == {"imported_pending"}

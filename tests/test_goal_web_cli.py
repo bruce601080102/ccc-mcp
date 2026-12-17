@@ -57,6 +57,7 @@ def make_goal(client, **extra):
 def test_every_goal_route_is_behind_the_session_token(client, tmp_path):
     anonymous = TestClient(client.app)
     for method, path in [("get", WORK), ("post", CREATE), ("get", goal_path("GOAL-0001")),
+                         ("get", goal_path("GOAL-0001") + "/usage"),
                          ("post", goal_path("GOAL-0001") + "/role-settings"),
                          ("post", goal_path("GOAL-0001") + "/plan"),
                          ("post", goal_path("GOAL-0001") + "/approve"),
@@ -303,7 +304,7 @@ def test_every_sentence_the_goal_pages_show_has_a_traditional_chinese_entry():
     shown = {text for text in literals if re.fullmatch(r"[A-Z][A-Za-z0-9 ,.'’()\-:?]+", text)}
     # Names that are not prose: protocol words, ids and CSS-like tokens.
     ignore = {"PM", "SA", "RD", "APPROVE", "APPROVE ", "Enter", "POST", "PLANNING", "READY", "VERIFYING", "DRAFT",
-              "EXHAUSTED"}
+              "EXHAUSTED", "EXTEND "}
     missing = sorted(shown - ignore - zh_keys())
     assert not missing, missing
 
@@ -363,3 +364,60 @@ def test_different_settings_do_not_silently_reuse_a_goal(client):
     assert other["reason"] == "different_settings" and other["current"]["mode"] == "standard"
     assert client.post(CREATE, json={**body, "confirm_new": True}).json()["id"] != first["id"]
     assert client.post(CREATE, json={"requirement": "totally unrelated", "token_limit": -1}).status_code == 400
+
+
+def test_planning_usage_before_approval_includes_prior_calls_and_matches_model(client, monkeypatch):
+    bridge = client.app.state.bridge
+    monkeypatch.setattr(bridge, "_planning_settings", lambda *a, **kw: {"provider": "codex"})
+    goal = make_goal(client, mode="standard", token_limit=5000)
+    path = goal_path(goal["id"]) + "/usage"
+    assert client.get(path).json()["token_limit"]["used"] == 0
+    for number, tokens in enumerate([1000, 1100, 200, 1900]):
+        run = bridge.request_goal_plan("demo", goal["id"], adapter="real", provider="codex", spawn=False)
+        data = {"requested": {"model": "other" if number == 2 else "model-a"},
+                "prior_usage": [{"input_uncached": 100}] if number == 0 else [],
+                "usage": {"canonical": {"fields": {"input_uncached": tokens}}}}
+        bridge._finish_run(run["id"], "FAILED", "INVALID_OUTPUT", invocation=data)
+        report = client.get(path).json()
+        if number < 3:
+            assert report["reference"] is None
+    assert report["token_limit"] == {"used": 4300, "left": 700, "missing": 0, "max": 5000}
+    assert report["reference"]["median"] == 1100 and report["reference"]["samples"] == 3
+    assert report["spent"]["input"] == 4300
+    assert client.get(goal_path("GOAL-9999") + "/usage").status_code == 400
+
+
+def test_partial_codex_totals_stop_another_plan_including_previous_launches(client):
+    from ccc_mcp.core.phase_runner import BudgetExhausted
+    from ccc_mcp.infra.telemetry import audit_scope, process_started, record_output
+
+    bridge = client.app.state.bridge
+    goal = make_goal(client, mode="standard", token_limit=2400)
+    run = bridge.request_goal_plan("demo", goal["id"], adapter="fake", spawn=False)
+    audit = {}
+    with audit_scope(audit):
+        for pid in (1, 2):
+            process_started(["codex"], ".", pid)
+            record_output("codex", json.dumps({"type": "turn.completed", "usage": {
+                "input_tokens": 1000, "cached_input_tokens": 100, "output_tokens": 200}}))
+    bridge._finish_run(run["id"], "FAILED", "INVALID_OUTPUT", invocation=audit)
+    usage = client.get(goal_path(goal["id"]) + "/usage").json()
+    assert usage["token_limit"]["used"] == usage["costs"]["planning"] == 2400
+    assert usage["spent"] == {"input": 2000, "output": 400, "cached": 200, "steps": 2, "without": 0}
+    with pytest.raises(BudgetExhausted, match="token limit"):
+        bridge.request_goal_plan("demo", goal["id"], adapter="fake", spawn=False)
+
+
+@pytest.mark.parametrize("text,mode", [
+    ("Update docs", "quick"), ("更新文件", "quick"), ("請把登入按鈕的錯字改掉", "quick"),
+    ("請幫我新增訂單匯出功能，並更新文件", "standard"), ("新增批次刪除所有客戶資料功能，順便寫文件", "standard"),
+    ("Delete accounts and update docs", "standard"), ("Rewrite login permissions in docs", "standard"),
+    ("Migrate the database and rename a column", "standard"), ("Update doctor", "standard"),
+    ("依照文件完成訂單管理系統", "standard"), ("根據文件修好訂單問題", "standard"),
+    ("Fix a crash following the docs", "standard"), ("Correct a typo in the welcome guide", "quick"),
+    ("更新安裝說明文件", "quick"),
+])
+def test_only_standalone_minor_edits_use_quick_mode(client, text, mode):
+    from ccc_mcp.core.run_policy import resolve
+
+    assert resolve(client.app.state.bridge.store, "demo", text, "auto")["mode"] == mode

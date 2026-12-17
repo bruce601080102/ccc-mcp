@@ -932,10 +932,16 @@ def test_clearing_task_history_leaves_goals_alone(goals):
     assert after["state"] == "READY" and after["plan"]["sha256"] == goal["plan"]["sha256"]
 
 
-def test_a_project_bundle_refuses_goals_instead_of_silently_dropping_them(goals):
-    goals.create_goal("demo", REQUIREMENT)
-    with pytest.raises(BridgeError, match="does not yet support table goals"):
-        goals.export_project_bundle("demo")
+def test_a_project_bundle_restores_the_plan_and_its_approval(goals, tmp_path):
+    goal = plan(goals, goals.create_goal("demo", REQUIREMENT)["id"])
+    approve(goals, goal)
+    target = tmp_path / "restored"
+    target.mkdir()
+    other = CCCMCP(tmp_path / "new-home")
+    other.import_project_bundle(goals.export_project_bundle("demo"), target)
+    after = other.get_goal("demo", goal["id"])
+    assert after["state"] == "READY" and after["plan"]["sha256"] == goal["plan"]["sha256"]
+    assert other.get_project_access("demo")["mode"] == "read-only"
 
 
 def test_the_stage_zero_host_test_guarantees_still_hold_beside_goals(goals):

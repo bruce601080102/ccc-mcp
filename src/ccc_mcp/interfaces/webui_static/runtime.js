@@ -71,7 +71,7 @@ window.cccRuntime = (() => {
         <div class="settings-card-body">${body}</div>${foot ? `<footer class="settings-card-foot">${foot}</footer>` : ""}</section>`;
     const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     const importField = (key, title) => field("import-" + key, title,
-      `<input type="file" accept=".json,.jsonc" data-file="${key}">
+      `<input type="file" aria-label="${t(title)}" accept=".json,.jsonc" data-file="${key}">
        <textarea id="import-${key}" name="${key}" rows="4" autocomplete="off" spellcheck="false"></textarea>`);
     el.addEventListener("change", async event => {
       const input = event.target;
