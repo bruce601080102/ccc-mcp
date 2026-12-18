@@ -38,8 +38,15 @@ window.cccAlive = (function () {
         <details data-key="cli-${esc(data.execution_id)}"><summary style="cursor:pointer">${esc(data.role)} · ${esc(ui.translate("View CLI activity"))}</summary>
         <small>${esc(ui.translate("Recent samples while this page is open. CPU activity and child tools do not confirm progress. No command arguments are shown."))}</small>
         <ol>${samples}</ol></details>`;
+      const testing = (data.tool?.tests || []).map(test =>
+        `<br><strong>${esc(ui.translate("Developer checks"))} · ${esc(test.runner)} · ${esc(span(test.seconds))}</strong>`
+      ).join("");
+      const checks = data.tool?.checks;
+      const detail = checks ? [checks.current, fill("Developer totals: {ok} passed, {bad} failed", {
+        ok: checks.passed, bad: checks.failed
+      })].filter(Boolean).join(" · ") : ui.translate("Waiting for test counts from the tool.");
       return line("ok", "Really running.", fill("{tool} has been working for {elapsed}. Its AI tool has used {cpu} s of processor time so far.", {
-        tool, elapsed: span(data.elapsed_seconds), cpu: data.tool ? data.tool.cpu_seconds : 0 }), tail + panel);
+        tool, elapsed: span(data.elapsed_seconds), cpu: data.tool ? data.tool.cpu_seconds : 0 }), testing + (testing ? `<br>${esc(detail)}` : "") + tail + panel);
     }
     if (data.verdict === "finishing") return line("ok", "Nearly done.", ui.translate("The AI tool has ended and ccc-mcp is saving what it produced."));
     if (data.verdict === "starting") return line("wait", "Starting.", fill("The background process was started {elapsed} ago and the AI tool has not begun yet.", { elapsed: span(data.elapsed_seconds) }));

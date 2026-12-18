@@ -144,7 +144,7 @@ ccc-mcp context export --out session-handoff.txt
 
 角色：PM（發起並驗收的 ChatGPT 對話）、SA 系統分析、SD 系統設計（只做設計、不改檔案）、RD 開發、CR 程式碼審查（內部代號 `REVIEW`）、SR 規格審查、AR 對抗式審查、SEC 資安審查、QA 品質驗證、SW 規格寫手。SA、SD、RD、SW 是**產出**步驟；CR、SR、AR、SEC、QA 是**關卡**，負責評判。每個角色可各自設定 provider（`config role`），也能取聊天室名稱（`config role-name`，預設是縮寫）。
 
-**關卡會退回。** 關卡發現阻擋問題時，由它前面最近的產出步驟依發現重做，之後的每一步都重新跑，所以不會有審查者評判過期的成果。一個關卡最多退回 `max_rounds` 次（`config review-gate --max-rounds`，1–5，預設 2）。超過後任務會停在 `waiting_on: PM_FLOW_DECISION`，不再循環；PM 呼叫 `resolve_flow_gate`，選 `proceed`（接受並繼續）、`retry`（再退回一次）或 `stop`。`--escalation ask-user`（預設）要求 ChatGPT 把決定交給真人使用者；`auto-pm` 則讓 ChatGPT 自行決定並說明理由。
+**關卡會退回。** 關卡發現阻擋問題時，由它前面最近的產出步驟依發現重做，之後的每一步都重新跑，所以不會有審查者評判過期的成果。關卡預設不限退回次數。你可以用 `config review-gate --max-rounds` 設定次數，0 表示不限。意見重複且沒有進展，或超過指定次數時，任務會停在 `waiting_on: PM_FLOW_DECISION`，不再循環；PM 呼叫 `resolve_flow_gate`，選 `proceed`（接受並繼續）、`retry`（再退回一次）或 `stop`。`--escalation ask-user`（預設）要求 ChatGPT 把決定交給真人使用者；`auto-pm` 則讓 ChatGPT 自行決定並說明理由。
 
 **AR 不能用沒有證據的主張卡住流程。** AR 的每個發現都寫成 `[blocker|major|minor|assumption] 主張 | evidence: ...`，沒有證據的發現會被捨棄。強度（`--ar normal|strict|extreme`）決定哪些嚴重度能擋下流程：normal 擋 `major` 以上，strict 連 `minor` 也擋，extreme 連 `assumption` 也擋。`blocker` 表示整個做法有根本問題：直接交給 PM（`REJECT`），不退回產出步驟。判定由 ccc-mcp 依發現計算，不採信模型自己的結論。其他關卡信任審查者自己的 `needs_revision`；CR 與 QA 在 host 執行的測試失敗或沒驗證到任何東西時，也一律不通過。
 

@@ -1,6 +1,6 @@
 # 17. Running a whole goal: from the approved plan to a verified result
 
-Once a goal's plan is approved you can run **the whole goal** with one start. The goal run starts the phases for you, one at a time, in the order their dependencies allow. Each phase is run the way [chapter 16](16-phase-runner.md) describes (an ordinary Task in the existing workflow engine, the role and provider snapshots saved with the plan, the Review Gate, the host test, the Delivery PM's repair loop). When a phase passes, the goal run writes down what happened, hands the next phase what it needs, and starts it. When every phase has passed, the **whole project is tested again** before the goal is called done.
+Once a goal's plan is approved you can run **the whole goal** with one start. The goal run starts the phases for you, one at a time, in the order their dependencies allow. Each phase is run the way [chapter 16](16-phase-runner.md) describes (an ordinary Task in the existing workflow engine, the role and provider snapshots saved with the plan, the Review Gate, the host test, the Delivery PM's repair loop). When a phase passes, the goal run writes down what happened, hands the next phase what it needs, and starts it. When every phase has passed, the **whole-project test result is verified** before the goal is called done.
 
 Select **Start execution** on the goal page. Phase roles can use any combination of Codex, Claude Code and ChatGPT. When a ChatGPT role is ready, **Execution progress** shows its handoff prompt. Paste the prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal continues when ChatGPT submits its result. Time spent waiting for a handoff is excluded from the run’s time limit.
 
@@ -17,9 +17,9 @@ While a goal that uses ChatGPT is running, or waiting at a ChatGPT step, the pag
 
 It uses that tool's quota. The run still stops for a failure, for files only you can check, and for criteria only a person can accept; a goal that writes documents therefore still asks you to accept each stage. Every switch is written to the goal's history with the settings the run was started with. It is a console action, not a ChatGPT tool.
 
-**Tries per stage.** The plan's limit on developer tries (3 by default) bounds what happens unattended. When you answer or resume a stage that has used them all, it is given a fresh set and the grant is written to the history; your own reply is never refused by the limit. When a repair loop uses them all with nobody involved, the stage does not end: it stops and asks you, showing how many tries it made, what failed and what was objected to. Nothing more runs until you answer.
+**Tries per stage.** The default has no fixed limit. An explicitly configured limit still applies.
 
-**When a developer says it is not done.** Every step of a stage is told your earlier replies and which criteria you check yourself, so a machine you do not have here is not a reason to stop. If the developer still reports unfinished work, the console also offers **Test and review what is done**: the developer is not asked to finish, the host test runs, the reviewer judges what exists, and what is missing is listed as a risk for your acceptance. Only you can choose it, from the console, and it is written to the history. It does not skip the test or the review.
+**Unfinished work.** The developer continues when no decision is required and the files show progress. Repeating an earlier file state stops the loop.
 
 **When the analyst asks before planning.** The card shows the analyst's questions. Answer them, and the analyst redoes the analysis with your words; or choose **Go on without answering**, and the approved stage is designed and built without them: what has no approved answer stays blocked and is listed as a risk.
 
@@ -63,7 +63,7 @@ It uses that tool's quota. The run still stops for a failure, for files only you
 
 **Unfinished work.** A developer on Codex or Claude Code that ends its turn unfinished and asks nothing is sent on automatically, once, and not again if it changed no file. Then the run stops and asks you. A step done in ChatGPT is never repeated by itself.
 
-**A stage too big to finish.** When a developer was sent on once and the stage is still not done, ccc-mcp asks the planner to replace that stage with 2 to 5 small ones, one deliverable each, keeping every output and acceptance criterion. That ends the stuck stage; files already written stay, and what you had decided in it reaches the new stages. Nothing continues until you approve the draft, and approving it carries the run on. A small stage made this way is not split again by itself: the console then offers to test and review what is done, split it again, change the tool, or answer. The planner can still keep a stage too large; read the draft before approving. A goal may use at most 40 planning runs and a plan at most 30 stages.
+**A stage too big to finish.** When a developer stops making progress, ccc-mcp asks the planner to replace that stage with 2 to 5 small ones, one deliverable each, keeping every output and acceptance criterion. That ends the stuck stage; files already written stay, and what you had decided in it reaches the new stages. Nothing continues until you approve the draft, and approving it carries the run on. A small stage made this way is not split again by itself: the console then offers to test and review what is done, split it again, change the tool, or answer. The planner can still keep a stage too large; read the draft before approving.
 
 **Before you accept a stage** the card shows what the approved plan said it delivers, how it was checked, what is yours to judge and what the last reviewer lists as unverified.
 
@@ -91,7 +91,7 @@ Before starting, the console checks approval for the exact plan version and hash
 
 ## The final verification
 
-Every phase showing PASSED is not enough. The configured test command runs again on the **whole project**, on the host, through the Stage 0 host-test session (mutually exclusive with any other test, an interrupted test is recognised). Around it:
+Final verification checks the last stage’s host test under the host-test lock. A matching pass for the same plan, command, directory, project files and environment can be reused. The console identifies the source. An AI report alone, incomplete evidence, different coverage or a custom script still requires running the approved command. Acceptance checks and any enabled security review still apply.
 
 | Check | A failure means |
 |---|---|
@@ -109,7 +109,7 @@ A model saying "done" is never evidence. The checks can only make a pass need yo
 ### When the final verification fails
 
 * **An ordinary implementation problem** is handled inside its phase by chapter 16's repair loop, before the phase can pass.
-* **A cross-phase problem** (every phase passed, the whole fails) gets **one integration fix** (`INT-1`): a traceable run of the same machinery, with the verification's failing output as its requirement. It cannot rewrite a finished phase's record, the criteria or the plan. The final verification runs again after it. Its attempts and dispatches come out of the same goal budget.
+* **A cross-phase problem** (every phase passed, the whole fails) gets an integration fix for each distinct failure (`INT-1`, `INT-2`, etc.): a traceable run of the same machinery, with the verification's failing output as its requirement. It cannot rewrite a finished phase's record, the criteria or the plan. The final verification runs again after it. Its attempts and dispatches come out of the same goal budget.
 * **A change of requirement or architecture** cannot be decided by a model. If the Delivery PM says the failure cannot be fixed inside the approved scope, or the integration fix did not help, the goal waits for you. **Ask the Delivery PM for a revised plan** drafts a *new, unapproved version*; nothing continues until you read it and approve that exact version. The run continues under it only if every phase that already passed is unchanged and every phase that ended without passing has a new id (a phase id is spent once it has been run).
 * **Cannot be established safely** (an unsafe leftover host test, a blocked environment, no improvement) stops the goal and says why.
 
@@ -123,9 +123,9 @@ When the run ends, the goal run shows the matrix: for each final criterion the h
 
 | Unit | Counted | Default |
 |---|---|---|
-| Attempts | per phase: developer dispatches of that phase's Task, the first included | 3 |
-| Agent dispatches | over the **whole goal**: every provider run of every phase's Task (any role, fallbacks and interrupted runs included), every Delivery PM analysis, and every revised plan asked for during the run | 20 |
-| Time | over the whole goal: time phases were working and the final verification ran. Waiting for a person and a pause do not count. A computer that sleeps while a run is active does (wall-clock) | 60 minutes |
+| Attempts | per phase: developer dispatches of that phase's Task, the first included | Unlimited |
+| Agent dispatches | over the **whole goal**: every provider run of every phase's Task (any role, fallbacks and interrupted runs included), every Delivery PM analysis, and every revised plan asked for during the run | Unlimited |
+| Time | over the whole goal: time phases were working and the final verification ran. Waiting for a person and a pause do not count. A computer that sleeps while a run is active does (wall-clock) | Unlimited |
 | Tokens / money | **unknown**: the providers' command-line tools do not report them, and the page says so | |
 
 The budget is frozen when the run starts; a revised plan cannot raise it, and starting a new phase never gives a new one. It is derived from the database rows, so a crash cannot make a counter wrong, and it is enforced where the work starts: in `dispatch_agent` for every execution, and in the transaction that records a Delivery PM analysis or a revised-plan request (`BEGIN IMMEDIATE`, so two runners cannot both take the last unit).
@@ -149,3 +149,11 @@ Commit, push, reset, rebase, release, deploy or publish. Widen a provider's perm
 * Time is wall-clock: if the supervisor is killed while the final verification runs, that time keeps counting until the run is picked up again.
 * The protected-path list and the final checks are guards, not a sandbox: read the diff.
 * `clear_project_history` and project-bundle export are refused for projects with goal runs.
+
+## Diagnosing version mismatches
+
+For checksum failures the host checks paths in the test output against the owning Git repository, including ignored nested repositories. Local inspection is read-only and bounded to about three seconds, 800 directories and 12 revisions per file. Missing evidence never turns a failure into a pass.
+
+If the file matches HEAD, a single full SHA-256 pin identifies a historical blob and the difference consists only of spaces or tabs on blank lines, the developer receives the path, pin source and revision. A developer asking which version to use in a locally authorized phase can receive one evidence-based continuation within the existing limits. The original acceptance checks still apply. Conflicting pins, uncommitted changes and scope changes are not permission to overwrite files.
+
+Failing Go packages under Git-ignored paths are identified for investigation. This does not exclude any package or waive a failed test.

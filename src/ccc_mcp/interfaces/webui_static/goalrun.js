@@ -41,6 +41,7 @@ window.cccGoalRun = function (ctx) {
   const canRestart = (run) => Boolean(run && !LIVE.includes(run.status));
   const PROBLEM = {
     TREE_CHANGED: "The files changed after the last phase passed, outside any recorded run.",
+    VISUAL_UNVERIFIED: "Rendered review missing. Inspect the output before accepting.",
     UNREPORTED_FILES: "Some changed files were not reported by any phase.",
     HOST_TEST_SKIPPED: "The host test did not pass; you skipped it as a problem of this computer.",
     PROTECTED_PATHS: "Protected files differ from the last commit.",
@@ -174,7 +175,7 @@ window.cccGoalRun = function (ctx) {
           <span class="pill neutral mono">${esc(phase.id)}</span>
           ${phase.kind === "INTEGRATION" ? pill("accent", "Integration fix") : ""}
           ${phase.state === "CANCELLED" && phase.reason === "SUPERSEDED_BY_PLAN_REVISION" ? pill("neutral", "Stopped for plan revision") : statePill(PHASE_STATE, phase.state)}${phase.left_undone ? ` ${pill("warning", "Partly skipped")}` : ""}
-          ${phase.attempts && phase.reason !== "MANUAL_CHECK" ? `<span class="muted">${T("Attempt")} ${esc(Math.max(phase.attempts.used, phase.state === "READY" ? 0 : 1))} / ${esc(phase.attempts.max)}</span>` : ""}
+          ${phase.attempts && phase.reason !== "MANUAL_CHECK" ? `<span class="muted">${T("Attempt")} ${esc(Math.max(phase.attempts.used, phase.state === "READY" ? 0 : 1))} / ${phase.attempts.max ? esc(phase.attempts.max) : T("no limit")}</span>` : ""}
           ${phase.recorded ? `<span class="muted">${T("evidence saved")}</span>` : ""}
           ${phase.working ? `<span class="muted">${esc(agentName(phase.working.agent))} · ${esc(phase.working.role)}</span>` : ""}
         </div>
@@ -200,7 +201,7 @@ window.cccGoalRun = function (ctx) {
     return `<div class="phase-budget">
       ${meter("Agent runs (whole goal)", b.dispatches.used, b.dispatches.max, null, b.dispatches.unlimited)}
       ${meter("Minutes (whole goal)", b.minutes.used, b.minutes.max, null, b.minutes.unlimited)}
-      <div class="muted">${T("Tries per phase")}: ${esc(l.max_attempts_per_phase)}${b.dispatches.unlimited && b.minutes.unlimited ? "" : ` · ${T("Left")}: ${b.dispatches.unlimited ? T("no limit") : esc(b.dispatches.left)} ${T("agent runs")}, ${b.minutes.unlimited ? T("no limit") : esc(b.minutes.left)} ${T("minutes")}`}</div>
+      <div class="muted">${T("Tries per phase")}: ${l.max_attempts_per_phase ? esc(l.max_attempts_per_phase) : T("no limit")}${b.dispatches.unlimited && b.minutes.unlimited ? "" : ` · ${T("Left")}: ${b.dispatches.unlimited ? T("no limit") : esc(b.dispatches.left)} ${T("agent runs")}, ${b.minutes.unlimited ? T("no limit") : esc(b.minutes.left)} ${T("minutes")}`}</div>
       ${b.dispatches.unlimited && b.minutes.unlimited ? "" : `<p class="muted">${T("These limits belong to the whole goal. Starting a new phase never adds to them, and resuming never adds to them.")}</p>`}
       <p class="muted">${T("Time counts while a phase works or the final verification runs. Waiting for you and a pause do not count; a computer that sleeps while the goal works does.")}</p>
       <p class="muted">${T("Tokens and cost: unknown. The providers' command-line tools do not report them.")}</p></div>`;
@@ -220,6 +221,7 @@ window.cccGoalRun = function (ctx) {
         <p>${T("Check")} ${esc(v.seq)}: ${pill(tone, v.status === "PASSED" ? "Passed" : v.status === "FAILED" ? "Failed" : v.status === "NEEDS_PERSON" ? "Needs you" : v.status === "RUNNING" ? "Working" : "No result")}
         <span class="muted">${v.outcome ? T(v.outcome) : ""}</span></p>
         ${host.command ? `<p class="mono">${esc((host.command || []).join(" "))} · ${host.passed ? T("passed") : T("did not pass")}</p>` : ""}
+        ${(e.visual || []).map(check => `<p>${T("Rendered previews seen")} · ${esc(check.kind)} · ${esc(check.evidence.at(-1)?.views || 0)}</p>`).join("")}
         ${problems ? `<ul>${problems}</ul>` : ""}
         ${criteria ? `<h4>${T("Final criteria")}</h4><ul class="goal-criteria">${criteria}</ul>` : ""}
         ${host.stdout || host.stderr ? `<details><summary>${T("Host test output")}</summary>${codeBlock((host.stdout || "") + (host.stderr ? "\n" + host.stderr : ""))}</details>` : ""}
@@ -536,9 +538,9 @@ window.cccGoalRun = function (ctx) {
           const kept = (run.phases || []).filter((phase) => phase.state === "PASSED").map((phase) => phase.id).join(", ");
           showModal({
             title: run.newer_stages?.length ? "Make a new goal for these stages" : "Continue with the stages that are left",
-            body: UI.translate("This makes a new draft with only the stages that did not pass. Stages {kept} are kept and not run again; their files stay in the project. You approve the new draft once on the next page. The same limits start over for this draft, including any unlimited settings.").replace("{kept}", kept),
+            body: (run.reason === "DISPATCH_BUDGET" ? UI.translate("The new draft removes the AI call limit.") + " " : "") + UI.translate("This makes a new draft with only the stages that did not pass. Stages {kept} are kept and not run again; their files stay in the project. You approve the new draft once on the next page. The same limits start over for this draft, including any unlimited settings.").replace("{kept}", kept),
             confirmLabel: "Prepare the draft", pendingLabel: "Preparing the draft…",
-            onSubmit: () => api(`${base}/goals/${encodeURIComponent(goal.id)}/restart`, { method: "POST", body: { continue_rest: true } }),
+            onSubmit: () => api(`${base}/goals/${encodeURIComponent(goal.id)}/restart`, { method: "POST", body: { continue_rest: true, remove_dispatch_limit: run.reason === "DISPATCH_BUDGET" } }),
             onSuccess: ({ id }) => open(id),
           });
         } else if (act === "accept-files") {

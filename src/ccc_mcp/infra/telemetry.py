@@ -644,7 +644,7 @@ def process_started(argv, cwd, pid):
         resources = audit.get("resources")
         if resources:
             prior = {"calls": resources.pop("calls", [])}
-            for key in ("edit_before_call", "blocked"):
+            for key in ("edit_before_call", "blocked", "visual_views"):
                 if key in resources:
                     prior[key] = resources.pop(key)
             resources.setdefault("previous_launches", []).append(prior)

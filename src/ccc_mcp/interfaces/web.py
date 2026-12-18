@@ -1811,6 +1811,17 @@ async def save_reading_settings(request: Request):
 
 
 @endpoint
+async def goal_model_check(request: Request):
+    from ..core.smart_delivery import probe
+
+    body = await _body(request)
+    if body.get("confirm") is not True:
+        raise BridgeError("Confirm the model check first.")
+    return JSONResponse(await run(probe, bridge_of(request), request.path_params["project_id"],
+                                  request.path_params["goal_id"], body.get("provider")))
+
+
+@endpoint
 async def goal_save_role_settings(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "planner", "roles", "delivery", "local_tools", "step_minutes")
@@ -1889,9 +1900,12 @@ async def goal_phase_team(request: Request):
 @endpoint
 async def goal_restart(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "continue_rest")
-    prepare = bridge.prepare_goal_continuation if body.get("continue_rest") is True else bridge.prepare_goal_restart
-    return JSONResponse(await run(prepare, request.path_params["project_id"], request.path_params["goal_id"]))
+    body = _only(await _body(request), "continue_rest", "remove_dispatch_limit")
+    args = request.path_params["project_id"], request.path_params["goal_id"]
+    if body.get("continue_rest") is True:
+        return JSONResponse(await run(bridge.prepare_goal_continuation, *args,
+                                      remove_dispatch_limit=body.get("remove_dispatch_limit") is True))
+    return JSONResponse(await run(bridge.prepare_goal_restart, *args))
 
 
 @endpoint
@@ -2473,6 +2487,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goals/{goal_id}/delete", goal_delete, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
     Route("/api/projects/{project_id}/reading-settings", save_reading_settings, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/model-check", goal_model_check, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
           methods=["POST"]),
     Route("/api/projects/{project_id}/git-baseline", goal_git_baseline, methods=["POST"]),

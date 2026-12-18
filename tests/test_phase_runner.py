@@ -175,6 +175,7 @@ def test_a_developer_stopped_by_the_time_limit_carries_on_by_itself_with_more_ti
     monkeypatch.setattr(FakeAgentAdapter, "run", run)
     stops = 1
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    env.save_goal_role_settings("demo", goal["id"], {"step_minutes": 30})
     done = drive(env, start(env, goal)["id"])
     assert done["status"] == "PASSED", done
     assert limits == [1800, 3600]                       # sent on once, with an hour, on the same try
@@ -185,12 +186,14 @@ def test_a_developer_stopped_by_the_time_limit_carries_on_by_itself_with_more_ti
 
     stops, limits[:] = 2, []
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
+    env.save_goal_role_settings("demo", goal["id"], {"step_minutes": 30})
     stuck = drive(env, start(env, goal, phase="P1")["id"])
     assert stuck["status"] == "NEEDS_HUMAN" and stuck["reason"] == "PROVIDER_TIMEOUT", stuck
     assert limits == [1800, 3600]
 
 
-def test_long_step_stops_once_without_an_automatic_restart(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("minutes", [None, 120])
+def test_long_step_stops_once_without_an_automatic_restart(env, tmp_path, monkeypatch, minutes):
     from ccc_mcp.adapters.agents.fake import FakeAgentAdapter
     from ccc_mcp.infra.errors import AgentTimeout
 
@@ -202,11 +205,12 @@ def test_long_step_stops_once_without_an_automatic_restart(env, tmp_path, monkey
 
     monkeypatch.setattr(FakeAgentAdapter, "run", run)
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))
-    saved = env.save_goal_role_settings("demo", goal["id"], {"step_minutes": 120})
-    assert saved["step_minutes"] == 120
+    if minutes:
+        saved = env.save_goal_role_settings("demo", goal["id"], {"step_minutes": minutes})
+        assert saved["step_minutes"] == minutes
     stopped = drive(env, start(env, goal)["id"])
     assert stopped["reason"] == "PROVIDER_TIMEOUT"
-    assert limits == [7200]
+    assert limits == [7200 if minutes else None]
 
 
 def test_the_attempt_limit_holds_in_the_dispatch_gate_not_only_in_the_runner(env, tmp_path):
@@ -322,6 +326,20 @@ def test_a_review_that_does_not_pass_is_never_a_pass(env, tmp_path):
     assert env.task("demo", done["task_id"])["state"] != "COMPLETED"
     # the reviewer's findings reached the Delivery PM as evidence
     assert all(r["input_summary"]["kind"] == "review_not_passed" for r in done["repairs"])
+
+
+@pytest.mark.parametrize("explicit,review", [(False, "revision,success"), (False, "revision"), (True, "revision")])
+def test_first_review_after_host_failures_gets_one_followup_only_with_defaults(env, tmp_path, monkeypatch,
+                                                                             explicit, review):
+    create = env.create_goal
+    monkeypatch.setattr(env, "create_goal", lambda *a, **kw: create(*a, **kw, mode="quick"))
+    cmd = scripted_test(tmp_path, ["fail", "pass", "pass"])
+    plan = plan_dict(cmd)
+    plan["budget"] = {"max_attempts_per_phase": 2} if explicit else {}
+    goal = make_ready_goal(env, cmd, plan=plan)
+    done = drive(env, start(env, goal, fake_scenario="REVIEW:" + review)["id"])
+    assert done["status"] == ("PASSED" if "success" in review else "NEEDS_HUMAN"), done["reason"]
+    assert len(done["attempts"]) == (2 if explicit else 3)
 
 
 def test_a_review_that_fails_once_is_repaired_and_then_passes(env, tmp_path):
@@ -1294,3 +1312,28 @@ def test_standard_mode_pauses_on_first_timeout(env, tmp_path, monkeypatch):
     done = drive(env, start(env, goal)["id"])
     assert done["reason"] == "PROVIDER_TIMEOUT"
     assert len(executions(env, done["task_id"])) == 1
+
+
+def test_go_runner_deadline_does_not_dispatch_a_repair(env, monkeypatch):
+    from ccc_mcp.infra.errors import AgentProcessError
+
+    calls = []
+
+    def timeout(argv, cwd, limit, runtime):
+        calls.append(argv)
+        raise AgentProcessError(1, "panic: test timed out after 10m0s\nFAIL\tpkg\t600.4s\nFAIL\n", "")
+
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", timeout)
+    goal = make_ready_goal(env, ["go", "test", "-timeout=10m", "./..."])
+    done = drive(env, start(env, goal)["id"])
+    assert done["reason"] == "HOST_TEST_TIMEOUT", done
+    assert len(calls) == 1
+    assert len(builders(env, done["task_id"])) == 1 and not done["repairs"]
+
+
+def test_unlimited_attempts_still_accept_real_progress(env, tmp_path):
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["fail", "pass"]), budget={"max_attempts_per_phase": 0})
+    done = drive(env, start(env, goal)["id"])
+    assert done["status"] == "PASSED"
+    assert done["budget"]["attempts"]["max"] == 0
+    assert len(builders(env, done["task_id"])) == 2

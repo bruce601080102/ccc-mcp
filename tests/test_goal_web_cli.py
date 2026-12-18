@@ -421,3 +421,61 @@ def test_only_standalone_minor_edits_use_quick_mode(client, text, mode):
     from ccc_mcp.core.run_policy import resolve
 
     assert resolve(client.app.state.bridge.store, "demo", text, "auto")["mode"] == mode
+
+
+def test_smart_role_settings_and_metered_check(client, monkeypatch):
+    from ccc_mcp.core import smart_delivery
+
+    goal = make_goal(client)
+    path = goal_path(goal["id"])
+    monkeypatch.setattr(smart_delivery.model_catalog, "provider_models", lambda refresh=False: {
+        "claude": {"source": "cli", "models": [{"id": "haiku"}], "efforts": ["low"]}})
+    calls = []
+
+    class Fake:
+        def run(self, package, instruction, cwd, timeout, cancelled):
+            calls.append(package)
+            return {"texts": ["21", "ababab"]}
+
+    monkeypatch.setattr(smart_delivery, "create_adapter", lambda *args: Fake())
+    response = client.post(path + "/role-settings", json={"delivery": "smart"})
+    assert response.status_code == 200, response.text[:300]
+    assert client.post(path + "/model-check", json={"provider": "claude"}).status_code >= 400
+    assert not calls
+    bridge = client.app.state.bridge
+    monkeypatch.setattr(bridge, "_memory_busy", lambda project: {"task_id": "OTHER", "waiting_for_chatgpt": True})
+    request = {"provider": "claude", "confirm": True}
+    lock = bridge.home / "locks" / "probe-demo.lock"
+    lock.parent.mkdir(exist_ok=True)
+    with smart_delivery.portalocker.Lock(lock, timeout=0):
+        duplicate = client.post(path + "/model-check", json=request)
+        assert duplicate.status_code == 400 and "already running" in duplicate.json()["error"]
+    assert not calls
+    result = client.post(path + "/model-check", json=request)
+    assert result.status_code == 200, result.text
+    assert result.json()["passed"] and result.json()["model"] == "haiku"
+    assert len(calls) == 1 and calls[0]["read_only"] and REQUIREMENT not in str(calls)
+
+
+def test_console_defaults_to_smart_and_preserves_existing_choice(client):
+    body = {"requirement": REQUIREMENT, "request_key": "smart-console-default", "auto_plan": False}
+    created = client.post(CREATE, json=body)
+    assert created.status_code == 200, created.text
+    path = goal_path(created.json()["id"])
+    assert client.get(path).json()["role_settings"]["delivery"] == "smart"
+    assert client.get(path).json()["role_settings"]["local_tools"] is True
+    changes = {"delivery": "team", "local_tools": False}
+    assert client.post(path + "/role-settings", json=changes).status_code == 200
+    assert client.post(CREATE, json=body).json()["id"] == created.json()["id"]
+    assert client.get(path).json()["role_settings"]["delivery"] == "team"
+    assert client.get(path).json()["role_settings"]["local_tools"] is False
+
+
+def test_console_quick_goal_also_enables_local_tools_without_changing_other_goals(client):
+    existing = make_goal(client, title="Existing draft")
+    created = client.post(CREATE, json={"requirement": "Build a weather station dashboard",
+                                        "mode": "quick", "confirm_new": True, "auto_plan": False})
+    assert created.status_code == 200, created.text
+    assert client.get(goal_path(created.json()["id"])).json()["role_settings"]["local_tools"] is True
+    assert client.get(goal_path(created.json()["id"])).json()["role_settings"]["delivery"] == "smart"
+    assert client.get(goal_path(existing["id"])).json()["role_settings"]["local_tools"] is False

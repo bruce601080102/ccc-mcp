@@ -33,7 +33,7 @@ from .goal_repair import clip, coverage, failure_signature, protected_changes, s
 from .host_test_run import HostTestBusy, outcome_of
 from .task_checks import final_check
 
-MAX_INTEGRATION_RUNS = 1          # per plan version; each is also paid for out of the goal's budget
+MAX_INTEGRATION_RUNS = None
 HANDOFF_BLOCK, HANDOFF_TOTAL = 1100, 6000
 _NOISE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.ccc-mcp|\.agentbridge)(/|$)|\.pyc$|\.DS_Store$")
 _TESTISH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.(test|spec)\.[a-z]+$)")
@@ -117,7 +117,7 @@ def compose_handoff(records):
     for item in records:
         ev = item["evidence"]
         lines = [f"- {ev['phase_id']} \"{ev['title']}\" (task {ev['task_id']}): passed on attempt "
-                 f"{len(ev['attempts'])} of {ev['budget']['max_attempts_per_phase']}"]
+                 f"{len(ev['attempts'])}"]
         if ev.get("outputs"):
             lines.append("  Delivered: " + "; ".join(ev["outputs"])[:300])
         files = ev["files"]["changed"] + ev["files"]["untracked"]
@@ -219,6 +219,7 @@ class GoalVerifyMixin:
             "attempts": attempts, "repairs": repairs, "executions": executions,
             "gates": [{"role": g["role"], "verdict": g["verdict"]}
                       for g in self.flow_gate_history(project_id, task_id)],
+            "test_sha256": _sha(canonical(test)),
             "test": {"command": test.get("command"), "passed": test.get("passed"),
                      "returncode": test.get("returncode"),
                      "executed_by_host": test.get("executed_by_host"),
@@ -337,6 +338,11 @@ class GoalVerifyMixin:
         ):
             files = delivery.records(self, run["project_id"], run["goal_id"])
             problems.extend(delivery.archive_problems(root, goal_run_plan, files))
+        from .visual_delivery import visual_check
+
+        visual = visual_check(self, run, goal_run_plan, root)
+        if any(not check["evidence"] for check in visual):
+            problems.append({"code": "VISUAL_UNVERIFIED", "detail": "Rendered review is missing. Inspect the output before accepting."})
         base = self._verification_base(run)
         now_tree = tree_digest(root)
         # A manual report does not attest to unrelated edits made while the operator was away.
@@ -416,8 +422,58 @@ class GoalVerifyMixin:
             "tree": {"head": now_tree["head"], "digest": now_tree["digest"], "before": before,
                      "changed_since_last_phase": drift},
             "changed_files": current[:200], "unreported_files": unaccounted[:60],
-            "problems": problems, "criteria": criteria,
+            "problems": problems, "criteria": criteria, "visual": visual,
         }
+
+    def _final_test_candidate(self, run, ledger, previous, anchor):
+        """Only the last recorded stage of this run can supply a whole-project pass."""
+        if not ledger:
+            return None
+        stage = ledger[-1]["evidence"]
+        project = run["project_id"]
+        if (stage.get("manual_evidence") or stage.get("plan_sha256") != run["plan_sha256"]
+                or not stage.get("git", {}).get("tree_digest") or not stage.get("task_id")):
+            return None
+        task = stage["task_id"]
+        test = self._latest_test_result(project, task) or {}
+        saved = stage.get("test") or {}
+        if (saved.get("executed_by_host") is not True or saved.get("passed") is not True
+                or test.get("passed") is not True or test.get("executed_by_host") is not True
+                or test.get("returncode") not in (0, None)
+                or any(test.get(k) for k in ("interrupted", "runtime_blocked", "timed_out", "selection",
+                                             "resumed", "reused_from", "no_tests_collected", "error"))
+                or test.get("working_directory") != stage.get("working_directory")
+                or test.get("git_revision") != stage["git"]["head"]
+                or any(test.get(k) != value for k, value in saved.items())):
+            return None
+        # A later failed verification must never be erased by replaying an earlier pass.
+        last = previous[-1] if previous else None
+        for check in reversed(previous):
+            if check["evidence"].get("ledger_count") != len(ledger):
+                continue
+            host = check["evidence"].get("host_test") or {}
+            if check["status"] != "INTERRUPTED" or host.get("returncode") is not None:
+                return None
+        if "test_sha256" in stage:
+            if not test.get("suite_context") or stage["test_sha256"] != _sha(canonical(test)):
+                return None
+        else:
+            # Legacy supervisors stopped the verification anchor on its first poll. Require
+            # the matching second snapshot and actual launch record, never just the HEAD.
+            if not last or last["status"] != "INTERRUPTED":
+                return None
+            prior = last["evidence"]
+            launch = self._latest_test_result(project, anchor) or {}
+            if (prior.get("plan_sha256") != run["plan_sha256"] or prior.get("ledger_count") != len(ledger)
+                    or prior.get("tree", {}).get("digest") != stage["git"]["tree_digest"]
+                    or prior.get("host_test", {}).get("reason") != "Host test stopped by request"
+                    or not launch.get("interrupted") or launch.get("returncode") is not None
+                    or not test.get("executed_argv") or not test.get("runtime")
+                    or any(launch.get(k) != test.get(k) for k in (
+                        "command", "executed_argv", "identity", "dependencies", "runtime",
+                        "working_directory", "git_revision"))):
+                return None
+        return task, stage["git"]["tree_digest"], test
 
     def _run_verification(self, run, plan):
         """One verification: the configured test command on the whole project, then the checks. The
@@ -436,7 +492,8 @@ class GoalVerifyMixin:
         self._set_goal_status(run["id"], "VERIFYING", expect=("RUNNING",), kind="goal_run_verifying")
         anchor = self._verification_anchor(run, plan)
         ledger = self._ledger(run["id"])
-        seq = len(self._verification_rows(run["id"])) + 1
+        previous = self._verification_rows(run["id"])
+        seq = len(previous) + 1
         verification_id = "GVER-" + uuid.uuid4().hex[:16]
         with self.store.transaction() as conn:
             conn.execute(
@@ -458,9 +515,12 @@ class GoalVerifyMixin:
             return {"status": "WAITING_USER", "acted": "not_authorized"}
         try:
             if not document_only:
-                with self.host_test_session(project_id, anchor, enforce_runnable=False) as outcome:
+                with self.host_test_session(
+                    project_id, anchor, enforce_runnable=False, verifying_goal_run_id=run["id"]
+                ) as outcome:
                     result = execute_test_command(
-                        self, project_id, anchor, command, access["identity"], root)
+                        self, project_id, anchor, command, access["identity"], root,
+                        candidate=self._final_test_candidate(run, ledger, previous, anchor))
                     outcome[0] = outcome_of(result)
         except HostTestBusy as exc:
             self._finish_verification(
@@ -483,11 +543,12 @@ class GoalVerifyMixin:
             "command": test.get("command"), "passed": test.get("passed"),
             "returncode": test.get("returncode"), "executed_by_host": test.get("executed_by_host"),
             "no_tests_collected": bool(test.get("no_tests_collected")),
-            "interrupted": bool(test.get("interrupted")),
+            "interrupted": bool(test.get("interrupted") or test.get("timed_out")),
             "runtime_blocked": bool(test.get("runtime_blocked")),
             "reason": test.get("reason") or test.get("error"), "git_revision": test.get("git_revision"),
             "stdout": stdout, "stderr": stderr, "truncated": bool(cut), "signature": signature,
             "failing_lines": lines[:10],
+            **({"reused_from": test["reused_from"]} if test.get("reused_from") else {}),
         }
         evidence = {"working_directory": self.repository_path(project_id, "goal", goal_id),
                     "host_test": host, "ledger_count": len(ledger), "plan_sha256": run["plan_sha256"],
@@ -659,7 +720,13 @@ class GoalVerifyMixin:
             "SELECT COUNT(*) AS n FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND kind="
             "'INTEGRATION' AND plan_version=? AND phase_id NOT LIKE 'SEC-%'", (run["project_id"], run["goal_id"], run["plan_version"]))["n"]
         budget = self.goal_budget(run["project_id"], run["goal_id"], _json(run["budget"], {}))
-        if used >= MAX_INTEGRATION_RUNS or budget["dispatches"]["left"] < 1:
+        signature = last["evidence"]["host_test"].get("signature")
+        repeated = used and any(
+            v["id"] != last["id"] and v["status"] == "FAILED"
+            and v["evidence"].get("host_test", {}).get("signature") == signature
+            for v in self._verification_rows(run["id"])
+        )
+        if repeated or (MAX_INTEGRATION_RUNS is not None and used >= MAX_INTEGRATION_RUNS) or budget["dispatches"]["left"] < 1:
             # No further automatic repair. Finish the requested read-only review on this
             # snapshot, but never let a review turn failed tests into a passing result.
             reviewed = self._security_step(run, last)

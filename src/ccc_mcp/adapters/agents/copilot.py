@@ -158,7 +158,7 @@ class CopilotRuntime:
         if self.profiles.home.is_relative_to(self.root):
             raise BridgeError("The workspace must not contain the credential store")
         try:
-            async with asyncio.timeout(min(timeout, self.model.timeout)):
+            async with asyncio.timeout(min(timeout, self.model.timeout) if timeout is not None else self.model.timeout):
                 with tempfile.TemporaryDirectory(prefix="ccc-agent-") as folder:
                     client = self.client(self.root, folder)
                     try:

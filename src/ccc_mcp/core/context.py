@@ -1765,8 +1765,17 @@ class ContextHub:
             content["working_directory"] = workspace.relative_to(root).as_posix()
             content["path_policy"] = "Already in the selected repository. All file and test paths are relative to it."
         budget_omitted = []
+        from .visual_delivery import SKILLS, kinds
+
+        available = {s["id"] for s in content["available_skills"]}
+        preferred = [next((s for s in SKILLS[k] if s in available), None)
+                     for k in kinds(content.get("task", {}).get("requirement", ""))]
+        if any(preferred):
+            content["suggested_visual_skills"] = [s for s in preferred if s]
         if compact_skills:
             for skill in content["available_skills"]:
+                if skill["id"] in preferred:
+                    continue
                 if skill["id"] != required_skill and skill.get("content"):
                     skill["content"] = ""
                     skill["content_omitted"] = True

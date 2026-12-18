@@ -166,6 +166,38 @@ window.cccGoals = function (ctx) {
     ];
   }
 
+  function phaseReason(settings, phase) {
+    const id = phase.id;
+    const trigger = settings.phase_triggers?.[id];
+    const fixed = settings.started_phases?.includes(id);
+    const reason = {
+      full_sensitive: "Full checks sensitive changes before and after implementation.",
+      full_design: "Structural changes need independent design review before implementation.",
+      sensitive: "Sensitive changes need the full review sequence.", high: "High risk requires all planned checks.",
+      full: "The full workflow keeps design, implementation and independent checks.",
+      structure: "Agree on the structure before writing code.", visual: "Check the rendered work after implementation.",
+      review: "A separate review checks the scope and acceptance criteria.",
+      focused: "Low risk with few criteria. Start with implementation.", custom: "Keep the custom role order.",
+      quick: "Quick mode starts with implementation.",
+    }[settings.phase_reasons?.[id]] || "Keep the planned team.";
+    const tasks = { SA: "Clarify requirements", SD: "Design the solution", RD: "Build and test",
+      "SD/RD": "Build and test", REVIEW: "Review the result", SEC: "Check security",
+      AR: "Challenge the design", SR: "Check the specification", QA: "Verify acceptance" };
+    return `<p>${fixed ? T("Already started. Team locked.") + " " : ""}
+      ${trigger ? T("Detected in this phase") + "「" + esc(trigger) + "」 · " : ""}${T(reason)}</p><details class="phase-reason"><summary>${T("Why this order?")}</summary>
+      <p>${T("Acceptance checks")} · ${esc(phase.acceptance.length)} · ${esc(phase.acceptance[0]?.statement || "")}</p>
+      <ol>${settings.phase_teams[id].map((role, i, team) => {
+        const manual = settings.roles?.[role.id];
+        const runtime = toolRuntime(role, manual);
+        const basis = !manual && ({ history: "Past results", catalog: "Risk and availability" })[role.allocation];
+        const task = role.id === "SEC" && team.filter(r => r.id === "SEC").length > 1
+          ? (i === team.findIndex(r => r.id === "SEC") ? "Check design risks" : "Check implementation risks") : tasks[role.id];
+        return `<li>${esc(roleName(role))}${task ? " · " + T(task) : ""}
+          <div class="muted">${esc([TOOLS[runtime.provider] || runtime.provider, runtime.model || UI.translate("Tool default"),
+            runtime.effort].filter(Boolean).join(" · "))}${basis ? " · " + T(basis) : role.allocation === "configured" || manual ? " · " + T("Kept tool settings") : ""}</div></li>`;
+      }).join("")}</ol></details>`;
+  }
+
   function deliveryHtml(goal, busy) {
     const settings = goal.role_settings;
     if (!settings || goal.state === "CANCELLED") return "";
@@ -180,17 +212,27 @@ window.cccGoals = function (ctx) {
     if (goal.goal_run && !["RUNNING", "WAITING_USER", "PAUSED", "VERIFYING"].includes(goal.goal_run.status)) return extra;
     return `${extra}<section class="goal-actions goal-tools" data-key="delivery-settings">
       <label class="goal-tool-field"><span>${T("How should the team work?")}</span>
-      <select id="goal-delivery"${disabled}>${[["team", "Keep my team"], ["smart", "Smart · shorten simple phases"],
+      <select id="goal-delivery"${disabled}>${[["team", "Keep my team"], ["smart", "Smart · adapt roles and models"],
         ["quick", "Quick · developer first"]].map(([value, label]) =>
         `<option value="${value}"${settings.delivery === value ? " selected" : ""}>${T(label)}</option>`).join("")}</select></label>
-      <p class="muted">${T("Smart keeps a reviewer for medium risk. Quick skips planning roles on ordinary development phases. High-risk and custom teams stay intact.")}</p>
+      ${settings.delivery === "smart" ? `<div class="smart-tools">
+        <p>${T("Smart uses risk and past results to choose roles and supported models. Your settings take priority.")}</p>
+        <p class="muted">${Object.keys(settings.detected || {}).length ? T("Models listed by the tool") + " · " +
+          Object.entries(settings.detected).map(([key, n]) => esc(TOOLS[key] + " " + n)).join(" / ") :
+          T("No model list found. Using your tool settings.")} · ${T("Measured calls")} ${esc(settings.model_sample_count || 0)}</p>
+        <details><summary>${T("Advanced diagnostics")}</summary>
+        <p>${T("Samples use quota and do not affect selection.")}</p>
+        <button class="btn small" type="button" data-smart-refresh${disabled}>${T("Check again")}</button>
+        ${["codex", "claude"].filter(key => settings.tools?.[key] && settings.detected?.[key]).map(key =>
+          `<button class="btn small" type="button" data-model-check="${key}"${disabled}>${T("Try a sample")} · ${esc(TOOLS[key])}</button>`).join(" ")}
+        <p role="status" id="model-result"></p></details></div>` : `<p class="muted">${T("Smart keeps a reviewer for medium risk. Quick skips planning roles on ordinary development phases. High-risk and custom teams stay intact.")}</p>`}
       ${goal.plan ? `<p class="muted">${T("Mode changes apply to unstarted phases. Tool access changes apply to the next developer run. Saving will not restart or resume work.")}</p>` : ""}
       ${goal.plan && !goal.goal_run ? Object.keys(settings.tools || {}).filter(tool => settings.tools[tool]).map(tool =>
         `<button type="button" class="btn small" data-delivery-team="${esc(tool)}"${disabled}>${T("Use this AI for the whole team")} · ${esc(TOOLS[tool])}</button>`).join(" ") : ""}
       <label class="goal-tool-field"><span>${T("Time per CLI step (from the next launch)")}</span>
-      <select id="goal-minutes"${disabled}>${[30, 60, 120].map(m =>
-        `<option value="${m}"${m === (settings.step_minutes || 30) ? " selected" : ""}>${m} ${T("min")}</option>`).join("")}</select></label>
-      <p class="muted">${T("30 min allows one extra 60 min run. Longer limits stop on timeout. Existing work keeps its limit.")}
+      <select id="goal-minutes"${disabled}>${[0, 30, 60, 120].map(m =>
+        `<option value="${m}"${m === (settings.step_minutes || 0) ? " selected" : ""}>${m ? m + " " + T("min") : T("No time limit")}</option>`).join("")}</select></label>
+      <p class="muted">${T("Choosing no time limit also removes the overall goal timer. You can still stop work. Running steps keep their previous settings.")}
       ${T("When resuming in the same workspace, reported fixes stay done and the interrupted item comes first.")}</p>
       <label class="checkbox-row"><input type="checkbox" id="goal-local-tools"${settings.local_tools ? " checked" : ""}${disabled}>
       ${T("Let the AI prepare dependencies, build files and run checks for this goal")}</label>
@@ -482,7 +524,7 @@ window.cccGoals = function (ctx) {
       : !total && data.lineage ? `<p>${T("Reported tokens")} ${esc(data.lineage.current)}
         · ${T("Steps without figures")} ${esc(data.lineage.missing)}</p>` : "";
     const labels = { phase: "Phase work", planning: "Planning", security: "Security review",
-      repair: "Repair analysis", plain_usage: "Plain-language explanations", translation_usage: "Card translations" };
+      probe_usage: "Model check", repair: "Repair analysis", plain_usage: "Plain-language explanations", translation_usage: "Card translations" };
     const costs = Object.entries(data.costs || {}).map(([key, value]) =>
       `<li>${T(labels[key])} · ${esc(value)} Token</li>`).join("");
     const accounting = (data.lineage?.estimated ? `<p class="muted">${T("Estimated steps including previous goals")} · ${esc(data.lineage.estimated)}</p>` : "")
@@ -719,6 +761,7 @@ window.cccGoals = function (ctx) {
       <ul class="goal-issue-list">${items.map((item) => `<li class="goal-issue is-solved" data-key="solved-${esc(item.id)}">
         <p class="goal-issue-head"><span class="goal-issue-done">\u2713 ${T("Solved")}</span>
           <span class="muted">${T(SOLVED_BY[item.how] || "Solved")}</span>${item.at ? whenHtml(item.at) : ""}</p>
+        ${item.source_goal ? `<a class="mono" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(item.source_goal)}">${T("Original goal")} ${esc(item.source_goal)}</a>` : ""}
         ${issueBody(goal?.role_settings ? goal : null, item)}
         ${item.note ? `<p class="muted" data-no-i18n>${esc(item.note)}</p>` : ""}
         ${item.solver && goal ? `<p><a href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(item.solver)}">${T("Open the task")} <span class="mono">${esc(item.solver)}</span></a></p>` : ""}</li>`).join("")}</ul></details>`;
@@ -778,11 +821,8 @@ window.cccGoals = function (ctx) {
     const accepting = run.reason === "PHASE_AWAITING_ACCEPTANCE";
     const solved = run.resolved || [];
     const accepted = acceptedHtml(goal, run.accepted || []);
-    if (!all.length) {
-      return solved.length || accepted ? `<aside class="goal-issues">${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>` : "";
-    }
-    if (!sendable.length && !inflight.length && fyi.length) {
-      // Only remarks are left: nothing to solve, so no box and no list of problems.
+    // Keep the card column stable even before the first issue arrives.
+    if (!sendable.length && !inflight.length) {
       return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
         <h3 id="goal-issues-title">${T("Nothing here for you to solve")}</h3>
         ${fyiHtml(fyi)}${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>`;
@@ -909,14 +949,15 @@ window.cccGoals = function (ctx) {
     const at = nowAt >= 0 ? nowAt : stages.findIndex((phase) => phase.state !== "PASSED");
     const now = at >= 0 ? stages[at] : null;
     const after = stages.length - passed - (now ? 1 : 0);
-    const tries = ["MANUAL_CHECK", "TIME_BUDGET"].includes(run.reason) ? null : now?.attempts;
+    const tries = ["MANUAL_CHECK", "TIME_BUDGET", "DISPATCH_BUDGET"].includes(run.reason) ? null : now?.attempts;
     const used = tries ? Math.max(tries.used, now.state === "READY" ? 0 : 1) : 0;
     const say = now ? UI.translate("Stage {i} of {n}: {title}").replace("{i}", at + 1).replace("{n}", stages.length).replace("{title}", now.title) : "";
     // Done and only waiting for the person: tries used are no news, and "6 of 6" next to "passed" reads as a failure.
     const accepting = run.reason === "PHASE_AWAITING_ACCEPTANCE";
     const rest = accepting ? UI.translate("This stage is done: the tests passed and the reviewers passed it. Only your acceptance is left.")
+      : now && tries && !tries.max ? UI.translate("Stage attempts: {used}. Repeated failures pause work.").replace("{used}", used)
       : now && tries
-      ? UI.translate("Try {used} of {max} on this stage. Past the last try it stops and waits for you: nothing keeps running by itself.")
+      ? UI.translate("Stage attempts: {used} of {max}. Repeated failures pause work.")
         .replace("{used}", used).replace("{max}", tries.max) : "";
     return `<div class="goal-progress" data-key="goal-progress">
       <ol class="goal-progress-bar" aria-label="${T("Stages")}">${stages.map((phase, index) =>
@@ -950,6 +991,10 @@ window.cccGoals = function (ctx) {
     if (percent === null && packsDone && n(before.packages)) { percent = Math.min(99, Math.round(packsDone / n(before.packages) * 100)); about = true; }
     else if (percent === null && tests && !packsDone && n(before.tests)) { percent = Math.min(99, Math.round(tests / n(before.tests) * 100)); about = true; }
     const parts = [];
+    if (live.runner || live.current) {
+      parts.push(`<p class="test-live-count"><strong>${esc(UI.translate("Host verification"))} · ${esc([live.runner, live.current].filter(Boolean).join(" · "))}</strong></p>`);
+    }
+    if (live.cached) parts.push(`<p class="muted">${esc(UI.translate("Reused results for {n} packages.").replace("{n}", n(live.cached)))}</p>`);
     if (percent !== null) {
       parts.push(`<div class="test-live-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></div>`
         + `<p class="test-live-count"><strong>${esc(UI.translate(about ? "About {n}% done (compared with the last run)" : "{n}% done").replace("{n}", percent))}</strong></p>`);
@@ -957,7 +1002,7 @@ window.cccGoals = function (ctx) {
     if (packsDone) {
       parts.push(`<p class="test-live-count">${esc(UI.translate("{done} packages finished: {ok} passed, {bad} failed.").replace("{done}", packsDone).replace("{ok}", n(packs.passed)).replace("{bad}", n(packs.failed)))}${n(before.packages) ? " " + esc(UI.translate("The last run had {n}.").replace("{n}", before.packages)) : ""}</p>`);
     }
-    if (tests) {
+    if (tests || live.current) {
       parts.push(`<p class="test-live-count">${esc(UI.translate("Tests so far: {ok} passed, {bad} failed").replace("{ok}", n(live.passed)).replace("{bad}", n(live.failed)))}${n(live.skipped) ? esc(UI.translate(", {n} skipped").replace("{n}", live.skipped)) : ""}${UI.getLocale() === "zh-TW" ? "。" : "."}</p>`);
     }
     if ((live.failed_names || []).length) {
@@ -1107,7 +1152,8 @@ window.cccGoals = function (ctx) {
         text = "Continue from this point when ready. Completed stages will not run again.";
         extra = `<p class="goal-next-fact">${esc(UI.translate("Used {used} of {max} minutes across all stages.")
           .replace("{used}", run.budget.minutes.used).replace("{max}", run.budget.minutes.max))}</p>`;
-        buttons = [button("Add 30 minutes and continue", 'id="goal-extend-time"', true)];
+        buttons = [button("Continue without a time limit", 'id="goal-unlimit-time"', true),
+          button("Add 30 minutes and continue", 'id="goal-extend-time"')];
       } else if (rev && rev.problems.length) {
         title = "The new plan cannot continue this run";
         extra = `<ul class="goal-next-list">${rev.problems.map((item) => `<li>${esc(problemText(item))}</li>`).join("")}</ul>${pmSaid}`;
@@ -1431,6 +1477,10 @@ window.cccGoals = function (ctx) {
         }
         buttons = [button("Ask the Delivery PM for a revised plan", via('[data-grun-act="revise"]'), true)];
         steps = 0;
+      } else if (run.reason === "HOST_TEST_INTERRUPTED") {
+        title = "Whole-project tests were interrupted";
+        text = "Passed stages are saved. Resume to check the previous results and run tests only if needed.";
+        buttons = has("resume") ? [button("Resume the run", via('[data-grun-act="resume"]'), true)] : [];
       } else {
         title = "The run is waiting for you";
         text = run.reason_text || "";
@@ -1464,6 +1514,8 @@ window.cccGoals = function (ctx) {
         extra = `<p class="goal-next-fact">${T("To build it, start a new task from the Tasks page. The language the document names is set up for you.")}</p>`;
         buttons = [`<button class="btn primary" type="button" data-next-build="${esc(goal.id)}" data-no-i18n>${T("Build from this document")}</button>`];
       } else {
+        const source = run.verifications?.at(-1)?.evidence?.host_test?.reused_from;
+        if (source) extra = `<p class="goal-next-fact">${T("Reused the matching host test result without rerunning the suite.")} <code class="test-source">${esc(source)}</code></p>`;
         text = run.detail?.exception ? "Accepted with documented exceptions." : "Every phase passed and the whole project passed its test.";
       }
     } else {
@@ -1475,7 +1527,7 @@ window.cccGoals = function (ctx) {
         // Stopped part way: the stages that passed are kept, and the rest goes on in a new draft.
         const passed = (run.phases || []).filter((phase) => phase.state === "PASSED").length;
         const spent = run.status === "EXHAUSTED";
-        title = spent ? "The goal used up its budget part way" : "The goal stopped part way";
+        title = run.reason === "DISPATCH_BUDGET" ? "This plan reached its AI call limit" : spent ? "The goal used up its budget part way" : "The goal stopped part way";
         text = "Nothing that passed is lost. You can carry on with the stages that are left: they go into a new draft, you approve it once, and the passed stages are not run again.";
         extra = `<p class="goal-next-fact">${esc(UI.translate("{n} of {m} stages passed").replace("{n}", passed).replace("{m}", (run.phases || []).length))}</p>`;
         buttons = [button("Continue with the stages that are left", via('[data-grun-act="restart-rest"]'), true),
@@ -1566,7 +1618,9 @@ window.cccGoals = function (ctx) {
       attention: ["idle", "Not running: waiting for you"],
       accent: ["idle", "Not running: waiting for you"], stopped: ["stopped", "Stopped"], done: ["done", "Finished"],
     }[tone];
-    const issues = question || ["MANUAL_CHECK", "TIME_BUDGET"].includes(run.reason) ? "" : issuesHtml(goal, run, sendsBox);
+    const issues = !run.id ? "" : question || ["MANUAL_CHECK", "TIME_BUDGET"].includes(run.reason)
+      ? `<aside class="goal-issues" data-key="goal-own-add">${addCardHtml()}${solvedHtml(goal, run.resolved || [])}</aside>`
+      : issuesHtml(goal, run, sendsBox);
     const going = (run.issues || []).filter((item) => item.state === "sent").length;
     const progress = batchProgress(run.issues || []);
     if (progress) extra = progress + extra;
@@ -1593,7 +1647,7 @@ window.cccGoals = function (ctx) {
       ${buttons.length ? `<div class="goal-next-actions">${recommended}${buttons.join("")}</div>` : ""}
       ${effects ? `<div class="goal-next-effects"><p>${T("What each button does")}</p><ul>${effects}</ul></div>` : ""}
       ${other.length ? `<details class="goal-next-other" data-key="goal-next-other"><summary>${T("Other ways")}</summary>${other.map((item) => `<div class="goal-next-other-row">${item}${whenToUse(item) ? `<small class="muted">${T(whenToUse(item))}</small>` : ""}</div>`).join("")}</details>` : ""}
-    </section>${issues}</div>${!issues && run.id ? `<div class="goal-own-add" data-key="goal-own-add">${addCardHtml()}</div>` : ""}${run.id ? `<section class="goal-usage" data-owner="${esc(run.id)}" data-key="goal-usage" data-morph-skip></section>` : ""}`;
+    </section>${issues}</div>${run.id ? `<section class="goal-usage" data-owner="${esc(run.id)}" data-key="goal-usage" data-morph-skip></section>` : ""}`;
   }
 
   // The final security review: ticked when it was asked for with the work, off otherwise.
@@ -1819,10 +1873,12 @@ window.cccGoals = function (ctx) {
             <p>${esc(phase.scope)}</p>
             <h4>${T("Delivers")}</h4>${listHtml(phase.outputs)}
             <h4>${T("Accepted when")}</h4><ul class="goal-criteria">${phase.acceptance.map(criterionHtml).join("")}</ul>
-            <div class="muted">${T("Workflow")}: <span data-no-i18n>${esc(plan.teams?.[phase.workflow]?.builtin
+            <div class="muted">${T("Original team")} · <span data-no-i18n>${esc(plan.teams?.[phase.workflow]?.builtin
                 ? UI.translate(plan.teams[phase.workflow].name) : plan.teams?.[phase.workflow]?.name || phase.workflow)}</span>${phase.provider_hint ? ` · ${T("Suggested provider")}: ${esc(phase.provider_hint)}` : ""}</div>
             ${(goal.role_settings.phase_teams?.[phase.id] || []).length ? `
+              <strong>${T("Actual steps")} · ${esc(goal.role_settings.phase_teams[phase.id].length)}</strong>
               <ol class="goal-phase-order" aria-label="${T("Role order")}">${goal.role_settings.phase_teams[phase.id].map((role) => `<li data-no-i18n>${esc(roleName(role))}</li>`).join("")}</ol>
+              ${phaseReason(goal.role_settings, phase)}
               ${canEditOrder(goal) ? `<button class="btn" data-goal-edit-phase="${esc(phase.id)}" type="button"${busy || goal.live_run ? " disabled" : ""}>${T("Edit role order")}</button>` : ""}
             ` : ""}
           </li>`).join("")}</ol>
@@ -1833,7 +1889,7 @@ window.cccGoals = function (ctx) {
           <div><h3>${T("Assumptions")}</h3>${listHtml(body.assumptions)}</div>
           <div><h3>${T("Risks")}</h3>${listHtml(body.risks)}</div>
         </div>
-        <p class="goal-budget muted">${T("Limits when a phase runs")}: ${esc(body.budget.max_attempts_per_phase)} ${T("tries per phase")}${body.budget.max_agent_dispatches ? `, ${esc(body.budget.max_agent_dispatches)} ${T("agent runs")}` : `, ${T("no limit on agent runs")}`}${body.budget.max_wall_clock_minutes ? `, ${esc(body.budget.max_wall_clock_minutes)} ${T("minutes")}` : `, ${T("no limit on minutes")}`}. ${T("The program enforces these limits; a plan cannot switch them off.")}</p>
+        <p class="goal-budget muted">${T("Limits when a phase runs")}: ${body.budget.max_attempts_per_phase ? esc(body.budget.max_attempts_per_phase) : T("no limit")} ${T("tries per phase")}${body.budget.max_agent_dispatches ? `, ${esc(body.budget.max_agent_dispatches)} ${T("agent runs")}` : `, ${T("no limit on agent runs")}`}${body.budget.max_wall_clock_minutes && !goal.goal_run?.budget?.minutes?.unlimited ? `, ${esc(body.budget.max_wall_clock_minutes)} ${T("minutes")}` : `, ${T("no limit on minutes")}`}. ${T("The program enforces these limits; a plan cannot switch them off.")}</p>
       </section>`;
   }
 
@@ -1895,7 +1951,7 @@ window.cccGoals = function (ctx) {
     const rows = [["Goal ID", goal.id], ["Plan version", goal.current_version || "—"],
       ["Plan hash (sha256)", goal.plan ? goal.plan.sha256 : "—"],
       ["Approval", goal.approval ? goal.approval.id + " · " + goal.approval.identity : "—"],
-      ["Planning runs used", goal.limits.planning_runs_used + " / " + goal.limits.max_planning_runs]];
+      ["Planning runs used", goal.limits.planning_runs_used]];
     return `<details class="goal-advanced"><summary>${T("Advanced")}</summary>
       <dl>${rows.map(([k, v]) => `<dt>${T(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl></details>`;
   }
@@ -2364,6 +2420,27 @@ window.cccGoals = function (ctx) {
       const reviewer = document.getElementById("goal-security-provider");
       if (reviewer) reviewer.onchange = () => saveTools({ roles: { SEC: reviewer.value || null } }, false);
       const delivery = document.getElementById("goal-delivery");
+      const refresh = document.querySelector("[data-smart-refresh]");
+      if (refresh) refresh.onclick = () => saveTools({ delivery: "smart" });
+      document.querySelectorAll("[data-model-check]").forEach(button => {
+        button.onclick = () => showModal({
+          title: "Run a sample using your quota?",
+          body: "The tool will answer two short expressions without project files. This checks basic accuracy and speed only.",
+          confirmLabel: "Run sample", pendingLabel: "Checking answers…",
+          onSubmit: async () => {
+            const provider = button.dataset.modelCheck;
+            const result = await api(path + "/model-check", { method: "POST", body: { provider, confirm: true } });
+            const tokens = result.counts?.every(Boolean) && result.counts.length
+              ? result.counts.reduce((sum, c) => sum + c.total, 0).toLocaleString() + " Token" : "";
+            const message = [TOOLS[provider], result.model || UI.translate("Tool default"), result.effort,
+              UI.translate(result.passed ? "Both answers correct" : "Check failed. Review tool settings."),
+              result.seconds + " s", tokens].filter(Boolean).join(" · ");
+            const output = document.getElementById("model-result");
+            if (output) output.textContent = message;
+            toast(message);
+          },
+        });
+      });
       if (delivery) delivery.onchange = () => saveTools({ delivery: delivery.value });
       const local = document.getElementById("goal-local-tools");
       const minutes = document.getElementById("goal-minutes");
@@ -2649,6 +2726,14 @@ window.cccGoals = function (ctx) {
         const text = document.getElementById("goal-change").value.trim();
         if (!text) { toast("Describe what to change first.", true); return; }
         call("/plan", { change_request: text, base_version: goal.current_version });
+      });
+      on("goal-unlimit-time", async () => {
+        const run = goal.goal_run;
+        try {
+          await api(`/projects/${encodeURIComponent(project)}/goal-runs/${encodeURIComponent(run.id)}/extend-time`,
+            { method: "POST", body: { stopped_at: run.updated, confirm: "EXTEND " + goal.id + " UNLIMITED" } });
+          await reload();
+        } catch (error) { toast(error.message, true); }
       });
       on("goal-extend-time", () => {
         const run = goal.goal_run;

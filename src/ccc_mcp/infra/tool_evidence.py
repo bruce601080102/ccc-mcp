@@ -40,6 +40,13 @@ def observe(evidence, event, pending):
     if not evidence:
         return
 
+    def images(parts):
+        for block in parts if isinstance(parts, list) else []:
+            if isinstance(block, dict) and block.get("type") in ("image", "input_image", "image_url") and (
+                block.get("data") or block.get("source") or block.get("image_url")
+            ):
+                evidence["visual_views"] = evidence.get("visual_views", 0) + 1
+
     def edit():
         server = evidence.get("required", {}).get("mcp")
         if server and not any(c["server"] == server and c["state"] == "ok" for c in evidence["calls"]):
@@ -69,6 +76,11 @@ def observe(evidence, event, pending):
         state = ("failed" if item.get("error") or item.get("status") == "failed" else
                  _outcome(result) if item.get("status") == "completed" else "unknown")
         add(item.get("server"), item.get("tool"), state)
+        if state == "ok" and item.get("server") in evidence["servers"] and isinstance(result, dict):
+            images(result.get("content"))
+    if (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "image_view"
+            and item.get("path") and not item.get("error") and item.get("status", "completed") == "completed"):
+        evidence["visual_views"] = evidence.get("visual_views", 0) + 1
     message = event.get("message")
     if kind not in ("assistant", "user") or not isinstance(message, dict):
         return
@@ -80,6 +92,8 @@ def observe(evidence, event, pending):
             name = str(part.get("name"))
             if name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
                 edit()
+            if name == "Read":
+                pending[part["id"]] = (None, name)
             for server in sorted(evidence["servers"], key=len, reverse=True):
                 prefix = f"mcp__{server}__"
                 if name.startswith(prefix):
@@ -88,7 +102,11 @@ def observe(evidence, event, pending):
         if kind == "user" and part.get("type") == "tool_result":
             match = pending.pop(str(part.get("tool_use_id")), None)
             if match:
-                add(*match, "failed" if part.get("is_error") else _outcome(part.get("content")))
+                state = "failed" if part.get("is_error") else _outcome(part.get("content"))
+                if match[0]:
+                    add(*match, state)
+                if state == "ok":
+                    images(part.get("content"))
 
 
 def confirmed(evidence, server):

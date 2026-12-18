@@ -428,3 +428,10 @@ def test_security_exceptions_follow_repository_across_goals_and_can_be_removed(e
         change(env, "demo", other, scope="remove", key=entry["id"])
     assert env.get_goal_run("demo", other)["security"]["score"] == 84
     assert len(seen) == 2
+
+
+def test_large_security_review_keeps_every_distinct_finding():
+    from ccc_mcp.core.goal_security import parse_security_findings
+
+    findings = [f"[low] item {i} | file: file{i}.py | fix: review" for i in range(48)]
+    assert len(parse_security_findings(findings)) == 48

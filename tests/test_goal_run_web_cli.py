@@ -978,7 +978,7 @@ def test_codex_runs_at_the_persons_own_thinking_level_and_unfinished_work_is_nam
     (tmp_path / "home" / ".codex").mkdir(exist_ok=True)
     (tmp_path / "home" / ".codex" / "config.toml").write_text('model_reasoning_effort = "high"\n', encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))            # the worker processes read it from here
-    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=9,
+    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=9, progress_until=5,
                               phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
     goal = ready(client, phases=1)
     assert client.post(f"/api/projects/demo/goals/{goal}/role-settings", json={
@@ -986,11 +986,11 @@ def test_codex_runs_at_the_persons_own_thinking_level_and_unfinished_work_is_nam
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
     asked = wait_for(client, run_id, lambda r: r["status"] in ("WAITING_USER", "PASSED", "FAILED"), timeout=90)
     detail = asked["detail"]
-    assert detail["phase_reason"] == "TASK_NEEDS_DECISION" and detail["unfinished"] and detail["times"] == 4 and detail["auto"] == 3, detail
+    assert detail["phase_reason"] == "TASK_NEEDS_DECISION" and detail["unfinished"] and detail["times"] == 6 and detail["auto"] == 5, detail
     calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
     developer = [c for c in calls if c["role"] == "RD"]
-    assert len(developer) == 4, len(developer)                 # one turn and three automatic ones
-    assert "CONTINUE (automatic 3 of 3)" in developer[-1]["instruction"]
+    assert len(developer) == 6, len(developer)                 # until the files stop changing
+    assert "CONTINUE (automatic 5)" in developer[-1]["instruction"]
     assert "Keep writing the rest." in developer[-1]["instruction"]
     assert all("model_reasoning_effort=high" in c["argv"] for c in developer), developer[0]["argv"]
     assert "that machine is the reference" in developer[0]["instruction"]
@@ -1139,7 +1139,7 @@ def test_a_developer_that_still_cannot_finish_gets_the_stage_split_into_smaller_
     """Sending it on again only repeats the round: smaller stages are asked for instead, and what the person
     had already decided in the stuck stage still reaches the new ones."""
     # one turn and the three automatic ones, all unfinished (two would now be finished by the third)
-    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=4, replan=replan_for("P1A"),
+    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=4, progress_until=3, replan=replan_for("P1A"),
                               phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
     service = client.app.state.bridge
     goal = ready(client, phases=1)
@@ -1170,7 +1170,7 @@ def test_a_developer_that_still_cannot_finish_gets_the_stage_split_into_smaller_
 
 
 def test_a_piece_of_a_split_stage_that_cannot_finish_is_not_split_again_by_itself(client, tmp_path, monkeypatch):
-    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=99, replan=replan_for("P1A"),
+    _, log = install_fake_cli(tmp_path, monkeypatch, unfinished=99, progress_until=3, replan=replan_for("P1A"),
                               phases={"P1": {"initial": [{"file": "app.py", "content": FIXED}]}})
     goal = ready(client, phases=1)
     run_id = client.post(f"/api/projects/demo/goals/{goal}/run", json={}).json()["id"]
@@ -1183,7 +1183,7 @@ def test_a_piece_of_a_split_stage_that_cannot_finish_is_not_split_again_by_itsel
     assert resumed.status_code == 200, resumed.text
     again = wait_for(client, run_id, lambda r: r["status"] == "WAITING_USER"
                      and r["detail"].get("phase_id") == "P1A", timeout=120)
-    assert again["detail"]["auto"] == 3 and again["detail"]["can_split"] is False, again["detail"]
+    assert again["detail"]["auto"] == 1 and again["detail"]["can_split"] is False, again["detail"]
     assert "split" not in again, again["split"]
     planning = [c for c in map(json.loads, log.read_text().splitlines()) if c["schema"] == "goal_plan"]
     assert len(planning) == 1, "it must not keep splitting by itself"

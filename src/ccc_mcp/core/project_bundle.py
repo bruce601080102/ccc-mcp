@@ -163,6 +163,11 @@ class ProjectBundleHub:
                          if not (key in added and value is None)}
                         for row in rows
                     ]
+                    if table == "goals":
+                        for row in rows:
+                            settings = json.loads(row.get("role_settings") or "{}")
+                            if settings.pop("allocation", None) is not None:
+                                row["role_settings"] = canonical(settings)
                     if table == "project_settings":
                         for row in rows:
                             settings = json.loads(row["content"])
@@ -379,6 +384,10 @@ class ProjectBundleHub:
                 if table != "project_write_receipts" and row.get("project_id") != project_id:
                     raise BridgeError(f"Foreign project record in {table}")
                 values = dict(row)
+                if table == "goals" and values.get("role_settings"):
+                    settings = json.loads(values["role_settings"])
+                    if settings.pop("allocation", None) is not None:
+                        values["role_settings"] = canonical(settings)
                 if table == "project_settings":
                     try:
                         settings = json.loads(values["content"])

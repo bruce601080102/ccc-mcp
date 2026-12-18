@@ -22,7 +22,7 @@ class FakeAgentAdapter(BaseAgentAdapter):
         while time.monotonic() - started < self.delay:
             if cancelled():
                 raise AgentCancelled("Fake execution cancelled")
-            if time.monotonic() - started > timeout:
+            if timeout is not None and time.monotonic() - started > timeout:
                 raise AgentTimeout("Fake execution timed out")
             time.sleep(0.01)
         if cancelled():

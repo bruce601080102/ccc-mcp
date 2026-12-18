@@ -27,9 +27,9 @@ Watch it from the goal's page under **Tasks**, or with `ccc-mcp goal phase-show`
 
 | Unit | Meaning | Default |
 |---|---|---|
-| Attempt | One developer (RD / SD/RD) dispatch of the phase's Task. The first is attempt 1; each repair is the next. A quota fallback of the same role is not a new attempt. | 3 per phase |
-| Agent dispatch | Every provider run for the goal: each Task execution (any role, fallbacks included) and each Delivery PM analysis. | 20 per goal |
-| Time | Time the run was working. Waiting for a person does not count. | 60 minutes per goal |
+| Attempt | One developer (RD / SD/RD) dispatch of the phase's Task. The first is attempt 1; each repair is the next. A quota fallback of the same role is not a new attempt. | Unlimited |
+| Agent dispatch | Every provider run for the goal: each Task execution (any role, fallbacks included) and each Delivery PM analysis. | Unlimited |
+| Time | Time the run was working. Waiting for a person does not count. | Unlimited |
 | Retry vs new Task | A retry is a new attempt inside the same Task. A phase never gets a second Task. | |
 
 They are counted from the database rows, so a crash cannot make a counter wrong, and they are **enforced in `dispatch_agent`**, so the engine's own chain, a repair and a person asking directly are all held to them. Resuming never adds to them.
@@ -69,3 +69,8 @@ State is in SQLite (`goal_phase_runs`, `goal_phase_attempts`, `goal_phase_repair
 * Wall-clock time keeps running if the machine sleeps while a run is working.
 * A phase cannot run unattended with a role assigned to ChatGPT in the browser.
 * The ID of a finished phase cannot be run again in the same goal (a rerun needs a new goal).
+
+
+## Host tests
+
+Host verification has no default deadline. For Go the host adds `-timeout=0` unless an explicit timeout is configured. A runner timeout alone leaves verification incomplete without a developer repair. Independent failures still count. Large logs retain the beginning and end, with the process exit status deciding the result.

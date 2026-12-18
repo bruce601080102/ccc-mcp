@@ -147,10 +147,11 @@ def test_a_failed_gate_sends_work_back_to_the_producer_and_reruns_what_follows(f
 
 def test_a_gate_that_keeps_failing_stops_at_the_limit_and_waits_for_the_pm(full_flow):
     bridge = full_flow
+    bridge.configure_review_gate("demo", max_rounds=2)
     task_id = start(bridge, "AR:revision")
     drive(bridge, task_id, "AR:revision")
 
-    # max_rounds defaults to 2: the first failure bounces, the second escalates.
+    # An explicit two-round limit still escalates.
     assert roles_run(bridge, task_id) == ["SA", "SD", "AR", "SD", "AR"]
     brief = bridge.get_task_status("demo", task_id)["brief"]
     assert brief["waiting_on"] == "PM_FLOW_DECISION"
@@ -158,17 +159,25 @@ def test_a_gate_that_keeps_failing_stops_at_the_limit_and_waits_for_the_pm(full_
     assert "limit" in brief["workflow"]["pending_decision"]["reason"]
 
 
-def test_the_round_limit_is_configurable_and_capped(full_flow):
+def test_the_round_limit_is_optional_and_can_exceed_five(full_flow):
     bridge = full_flow
     bridge.configure_review_gate("demo", max_rounds=3)
     task_id = start(bridge, "AR:revision")
     drive(bridge, task_id, "AR:revision")
     assert roles_run(bridge, task_id) == ["SA", "SD", "AR", "SD", "AR", "SD", "AR"]
 
-    with pytest.raises(BridgeError, match="between 1 and 5"):
-        bridge.configure_review_gate("demo", max_rounds=6)
-    with pytest.raises(BridgeError, match="between 1 and 5"):
-        bridge.configure_review_gate("demo", max_rounds=0)
+    bridge.configure_review_gate("demo", max_rounds=6)
+    bridge.configure_review_gate("demo", max_rounds=0)
+    with pytest.raises(BridgeError, match="nonnegative"):
+        bridge.configure_review_gate("demo", max_rounds=-1)
+
+
+def test_identical_review_without_a_limit_does_not_loop(full_flow):
+    bridge = full_flow
+    task_id = start(bridge, "AR:revision")
+    drive(bridge, task_id, "AR:revision")
+    assert roles_run(bridge, task_id) == ["SA", "SD", "AR", "SD", "AR"]
+    assert bridge.pending_flow_decision("demo", task_id)
 
 
 def test_rejecting_the_approach_escalates_without_another_round(full_flow):
@@ -362,13 +371,13 @@ def test_work_goes_back_to_the_nearest_earlier_producer():
 def test_workflow_and_review_gate_settings_round_trip(bridge):
     settings = bridge.get_project_settings("demo")
     assert settings["workflow"] == "classic"
-    assert settings["review_gate"] == {"ar_strictness": "normal", "max_rounds": 2, "escalation": "ask_user"}
+    assert settings["review_gate"] == {"ar_strictness": "normal", "max_rounds": 0, "escalation": "ask_user"}
 
     bridge.configure_workflow("demo", "full")
     bridge.configure_review_gate("demo", ar_strictness="extreme", escalation="auto_pm")
     saved = bridge.get_project_settings("demo")
     assert saved["workflow"] == "full"
-    assert saved["review_gate"] == {"ar_strictness": "extreme", "max_rounds": 2, "escalation": "auto_pm"}
+    assert saved["review_gate"] == {"ar_strictness": "extreme", "max_rounds": 0, "escalation": "auto_pm"}
 
 
 @pytest.mark.parametrize(

@@ -5,9 +5,8 @@ RD, SD/RD) makes something; a *gate* step (CR, SR, AR, SEC, QA) judges it. When 
 work back, the nearest earlier producer redoes it and every later step runs again, so a
 reviewer never judges a stale artifact.
 
-Gates are bounded: a gate may send work back at most ``max_rounds`` times (never more than
-GATE_ROUNDS_HARD_CAP). After that, or when AR reports a fundamental flaw, the decision goes
-to the PM instead of looping.
+A project may set a review limit. Without one, repeated identical feedback
+or a fundamental flaw goes to the PM.
 
 Only pure rules live here. Dispatching and persistence are in ``core/flow_engine.py``.
 """
@@ -50,9 +49,8 @@ SKIPPED_TEST_NOTE = ("The person looked at this host test failure, decided it is
                      "risks with [env].")
 
 STRICTNESS_LEVELS = ("normal", "strict", "extreme")
-GATE_ROUNDS_HARD_CAP = 5
 GATE_ESCALATIONS = {"ask_user", "auto_pm"}
-DEFAULT_REVIEW_GATE = {"ar_strictness": "normal", "max_rounds": 2, "escalation": "ask_user"}
+DEFAULT_REVIEW_GATE = {"ar_strictness": "normal", "max_rounds": 0, "escalation": "ask_user"}
 DEFAULT_WORKFLOW = "classic"
 # What a project added through the CLI or the console starts with. A project that never
 # chose keeps Classic, so existing projects behave exactly as before.
@@ -277,7 +275,7 @@ def skips_code_test(phase):
 
 # What a task's text asks for, used by the "auto" selection mode.
 _SECURITY = re.compile(
-    r"auth|login|log in|password|token|secret|permission|encrypt|payment|oauth|session|csrf|xss|"
+    r"auth(?!or(?:s|ing|ed)?\b)|login|log in|password|token|secret|permission|encrypt|payment|oauth|session|csrf|xss|"
     r"security|登入|登錄|密碼|權限|加密|付款|資安|安全|驗證",
     re.IGNORECASE,
 )
@@ -366,6 +364,21 @@ _EVERYDAY = {
 }
 
 
+def change_matches(text):
+    """Strip narrow display-only phrases, leaving any second, sensitive operation intact."""
+    words = re.sub(r"token\s*(?:用量|消耗|統計|usage|count)|(?:用量|消耗)\s*token|"
+                   r"資料庫(?:的)?(?:大小|容量)|database size|驗證(?:圖片|檔案)(?:大小|尺寸)|驗證\s*(?:排版|畫面|結果|功能|wheel\b|雜湊|容量|文件數|及發行|套件|安裝|項)|未驗證(?=[。，、 ]|$)|"
+                   r"登入按鈕(?:上)?的?(?:文字|文案|錯字)|login button (?:text|copy|label)|"
+                   r"重新設計(?:首頁|網頁|介面|版面|排版)|redesign (?:the )?(?:layout|homepage|ui)\b",
+                   "", text, flags=re.I)
+    return _SECURITY.search(words), _BIG.search(words)
+
+
+def change_signals(text):
+    sensitive, design = change_matches(text)
+    return bool(sensitive), bool(design)
+
+
 def choose_workflow(requirement, catalog, default_id):
     """Pick a workflow for a task from its text. Returns (workflow id, reason).
 
@@ -382,9 +395,10 @@ def choose_workflow(requirement, catalog, default_id):
             if flow_id in catalog and pattern.search(text):
                 return flow_id, "The request is everyday work, not software"
     needs = set()
-    if _SECURITY.search(text):
+    security, design = change_signals(text)
+    if security:
         needs.add("SEC")
-    if _BIG.search(text):
+    if design:
         needs |= {"SD", "AR"}
     ids = list(catalog)
 
@@ -399,7 +413,7 @@ def choose_workflow(requirement, catalog, default_id):
         best = max(ids, key=lambda i: (len(needs & roles(i)), -len(catalog[i]["steps"])))
         return best, "No workflow covers everything the task needs; used the closest one"
     if small_change(text):
-        pick = min(ids, key=lambda i: len(catalog[i]["steps"]))
+        pick = min((i for i in ids if roles(i) & BUILDER_ROLES), key=lambda i: len(catalog[i]["steps"]), default=default_id)
         return pick, "A small change needs only the shortest workflow"
     return default_id, "No special requirement detected; used the project's workflow"
 
@@ -414,8 +428,8 @@ def validated_review_gate(value):
     rounds = merged["max_rounds"]
     if not isinstance(rounds, int) or isinstance(rounds, bool):
         raise BridgeError("review_gate.max_rounds must be an integer")
-    if not 1 <= rounds <= GATE_ROUNDS_HARD_CAP:
-        raise BridgeError(f"review_gate.max_rounds must be between 1 and {GATE_ROUNDS_HARD_CAP}")
+    if rounds < 0:
+        raise BridgeError("review_gate.max_rounds must be nonnegative")
     if merged["escalation"] not in GATE_ESCALATIONS:
         raise BridgeError(f"review_gate.escalation must be one of {sorted(GATE_ESCALATIONS)}")
     return {key: merged[key] for key in DEFAULT_REVIEW_GATE}
@@ -749,6 +763,12 @@ def step_instruction_parts(
             "Answer in the same language as the request, in plain words a non-specialist can follow.",
         ))
     if requirement:
+        if (role in ("RD", "SD/RD", "REVIEW", "QA") and "Visual delivery:" not in requirement
+                and "Other phases of the goal are out of scope" not in requirement):
+            from .visual_delivery import guidance, kinds
+
+            if brief := guidance(kinds(requirement)):
+                parts.append(("visual_delivery", brief))
         parts.append(("requirement", "Requirement:\n" + requirement))
     return parts
 

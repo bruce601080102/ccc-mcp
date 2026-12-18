@@ -69,12 +69,22 @@ def _drain_output(files, read_to):
     for index, handle in enumerate(files):
         try:
             handle.seek(read_to[index])
-            data = handle.read(max(0, 8_000_000 - read_to[index]))
-            read_to[index] += len(data)
-            if data:
+            while data := handle.read(262144):
+                read_to[index] += len(data)
                 live(index, data)
         except Exception:
             pass  # progress must not hide the actual exit status
+
+
+def _test_excerpt(handle, size):
+    """Keep the start and the final summary without loading a large test log into memory."""
+    length = handle.seek(0, os.SEEK_END)
+    handle.seek(0)
+    if length <= size:
+        return handle.read(size)
+    head = handle.read(size // 2)
+    handle.seek(-size // 2, os.SEEK_END)
+    return head + b"\n[... test output omitted ...]\n" + handle.read(size // 2)
 
 
 def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
@@ -108,6 +118,10 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
             **({"pass_fds": INHERITED_FDS.get()} if os.name != "nt" and INHERITED_FDS.get() else {}),
         )
         process_started(argv, cwd, process.pid)
+        from ...core.host_test_live import LiveTestLog
+
+        observer = LIVE_OUTPUT.get()
+        host_test = isinstance(observer, LiveTestLog)
         live = LIVE_OUTPUT.get() if hasattr(os, "pread") else None
         read_to, looked = [0, 0], time.monotonic()
         job = None
@@ -115,11 +129,11 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
             if os.name == "nt":
                 job = windows_job(process)
             while process.poll() is None:
-                if cancelled():
+                if cancelled() or (host_test and observer.cancelled()):
                     raise AgentCancelled("Agent execution cancelled")
-                if time.monotonic() - start >= timeout:
+                if timeout is not None and time.monotonic() - start >= timeout:
                     raise AgentTimeout("Agent execution timed out")
-                if out.tell() + err.tell() > 8_000_000:
+                if not host_test and out.tell() + err.tell() > 8_000_000:
                     raise BridgeError("Agent output exceeded 8 MB safety limit")
                 if live and time.monotonic() - looked >= 2:
                     looked = time.monotonic()
@@ -147,8 +161,8 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
             process_finished(process.returncode)
         out.seek(0)
         err.seek(0)
-        stdout = out.read(8_000_000).decode("utf-8", "replace")
-        stderr = redact(err.read(1_000_000).decode("utf-8", "replace"))
+        stdout = (_test_excerpt(out, 8_000_000) if host_test else out.read(8_000_000)).decode("utf-8", "replace")
+        stderr = redact((_test_excerpt(err, 1_000_000) if host_test else err.read(1_000_000)).decode("utf-8", "replace"))
         audit = ACTIVE_AUDIT.get()
         if audit is not None:
             record_output(audit["provider"], stdout, stderr)

@@ -9,8 +9,7 @@ or a person importing JSON), it goes through the same two gates before it is sto
    host-run criterion is an argument list (never a shell string) that does not publish or
    rewrite anything, and the sizes are bounded.
 
-The number of phases is decided by the PM from the requirement. MAX_PHASES is a runaway guard,
-not a template.
+The number of phases is decided by the PM from the requirement. The payload size bounds the plan.
 
 Nothing here runs anything. The budget block is a *declaration*: a phase run (core/phase_runner.py)
 enforces it in code. The plan's own `enforced` flag is always False and cannot be set by a plan,
@@ -30,10 +29,6 @@ from ..infra.errors import BridgeError
 from ..infra.security import canonical, reject_secrets
 from .models import StrictModel
 
-MAX_PHASES = 30
-MAX_CRITERIA = 20
-MAX_OUTPUTS = 20
-MAX_LIST_ITEMS = 30
 MAX_ARGS = 50
 PLAN_BYTES_MAX = 5_000_000
 # A title stays a title, and a command argument stays an argument; what is written in sentences is not capped short.
@@ -43,14 +38,10 @@ ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 PROVIDER_HINTS = ("codex", "claude")
 VERIFY_KINDS = ("host_test", "host_command", "reviewer_check", "manual")
 
-# Budget caps, and the defaults. Agent runs and minutes for the whole goal are 0 by default, which means
-# no limit: a goal is not stopped half way because a number nobody asked for ran out. A plan that states a
-# number keeps it. Tries per phase stay limited: they bound a repair loop on one stage.
+# Zero means no fixed ceiling. Repeated failures are handled by the progress checks.
 NO_LIMIT = 0
-DEFAULT_BUDGET = {"max_attempts_per_phase": 5, "max_agent_dispatches": NO_LIMIT,
+DEFAULT_BUDGET = {"max_attempts_per_phase": NO_LIMIT, "max_agent_dispatches": NO_LIMIT,
                   "max_wall_clock_minutes": NO_LIMIT}
-BUDGET_CAPS = {"max_attempts_per_phase": 5, "max_agent_dispatches": 100,
-               "max_wall_clock_minutes": 240}
 
 _SHELLS = {"sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "cmd", "cmd.exe",
            "powershell", "powershell.exe", "pwsh", "pwsh.exe"}
@@ -207,8 +198,6 @@ def _check_verify(verify, label, problems):
 def _check_criteria(criteria, label, seen, problems, *, minimum=1):
     if len(criteria) < minimum:
         problems.append(f"{label} needs at least {minimum} acceptance criterion")
-    if len(criteria) > MAX_CRITERIA:
-        problems.append(f"{label} has more than {MAX_CRITERIA} criteria")
     for index, criterion in enumerate(criteria):
         where = f"{label} criterion {index + 1}"
         if not ID_PATTERN.fullmatch(criterion.id or ""):
@@ -277,8 +266,6 @@ def validate_plan(plan, *, known_workflows):
     model.summary = _text(model.summary, "summary", TEXT_LIMITS["summary"], problems)
     for name in ("in_scope", "out_of_scope", "assumptions", "risks"):
         items = getattr(model, name)
-        if len(items) > MAX_LIST_ITEMS:
-            problems.append(f"{name} has more than {MAX_LIST_ITEMS} items")
         setattr(model, name, [
             _text(item, f"{name} item", TEXT_LIMITS["item"], problems) for item in items])
     if not model.in_scope:
@@ -292,8 +279,8 @@ def validate_plan(plan, *, known_workflows):
             for option in decision.options]
 
     phases = model.phases
-    if not 1 <= len(phases) <= MAX_PHASES:
-        problems.append(f"a plan needs 1 to {MAX_PHASES} phases, not {len(phases)}")
+    if not phases:
+        problems.append("a plan needs at least one phase")
     ids, seen_criteria = [], set()
     for index, phase in enumerate(phases):
         where = f"phase {index + 1}"
@@ -306,8 +293,6 @@ def validate_plan(plan, *, known_workflows):
         phase.scope = _text(phase.scope, f"{where}: scope", TEXT_LIMITS["scope"], problems)
         if not phase.outputs:
             problems.append(f"{where}: outputs must name what the phase delivers")
-        if len(phase.outputs) > MAX_OUTPUTS:
-            problems.append(f"{where}: more than {MAX_OUTPUTS} outputs")
         phase.outputs = [
             _text(item, f"{where}: output", TEXT_LIMITS["item"], problems)
             for item in phase.outputs]
@@ -336,11 +321,9 @@ def validate_plan(plan, *, known_workflows):
         problems.append("phases depend on each other in a cycle: " + " -> ".join(cycle))
 
     _check_criteria(model.final_acceptance, "final_acceptance", seen_criteria, problems)
-    for name, cap in BUDGET_CAPS.items():
-        value = getattr(model.budget, name)
-        floor = 0 if name in ("max_agent_dispatches", "max_wall_clock_minutes") else 1
-        if not floor <= value <= cap:
-            problems.append(f"budget.{name} must be {floor} to {cap}" + (" (0 means no limit)" if floor == 0 else ""))
+    for name in DEFAULT_BUDGET:
+        if not 0 <= getattr(model.budget, name) < 2**63:
+            problems.append(f"budget.{name} must be a nonnegative integer in storage range (0 means no limit)")
     if problems:
         raise GoalPlanInvalid(problems)
     return model

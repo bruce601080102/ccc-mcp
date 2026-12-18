@@ -581,7 +581,8 @@ def test_the_dispatch_budget_is_one_budget_for_the_whole_goal(env, tmp_path):
     assert rows(env, "SELECT COUNT(*) AS n FROM agent_executions")[0]["n"] == n
 
 
-def test_the_time_budget_is_spent_across_phases_and_stops_the_next_one(env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("grant_type", ["30", "UNLIMITED"])
+def test_the_time_budget_is_spent_across_phases_and_stops_the_next_one(env, tmp_path, monkeypatch, grant_type):
     command, plan = two_phases(tmp_path, budget={"max_wall_clock_minutes": 30})
     goal = make_ready_goal(env, command, plan=plan)
     run = start(env, goal)
@@ -597,9 +598,13 @@ def test_the_time_budget_is_spent_across_phases_and_stops_the_next_one(env, tmp_
     stopped = done["updated"]
     with pytest.raises(PermissionDenied):
         env.extend_goal_time_web("demo", run["id"], stopped, "wrong", spawn=False)
-    grant = f"EXTEND {goal['id']} 30"
+    grant = f"EXTEND {goal['id']} {grant_type}"
     resumed = env.extend_goal_time_web("demo", run["id"], stopped, grant, spawn=False)
-    assert resumed["budget"]["minutes"]["left"] == 30
+    if grant_type == "UNLIMITED":
+        assert resumed["budget"]["minutes"]["unlimited"]
+        assert resumed["budget"]["minutes"]["used"] >= 31
+    else:
+        assert resumed["budget"]["minutes"]["left"] == 30
     with pytest.raises(BridgeError):
         env.extend_goal_time_web("demo", run["id"], stopped, grant, spawn=False)
     assert drive_goal(env, run["id"])["status"] == "PASSED"
@@ -1112,13 +1117,18 @@ def test_the_approval_says_before_hand_who_decides_each_criterion(env, tmp_path)
 # ---- carrying on with what is left --------------------------------------------------------------------------
 
 
-def test_a_goal_that_ran_out_of_budget_continues_with_only_the_stages_that_did_not_pass(env, tmp_path):
+@pytest.mark.parametrize("remove_limit", [False, True])
+def test_a_goal_that_ran_out_of_budget_continues_with_only_the_stages_that_did_not_pass(env, tmp_path, remove_limit):
     command, plan = two_phases(tmp_path, budget={"max_agent_dispatches": 7})
     goal = make_ready_goal(env, command, plan=plan)
+    env.save_goal_role_settings("demo", goal["id"], {"local_tools": remove_limit})
     done = drive_goal(env, start(env, goal)["id"])
     assert done["status"] == "EXHAUSTED" and "continue_rest" in done["actions"]
 
-    draft = env.prepare_goal_continuation("demo", goal["id"])
+    from ccc_mcp.core.delivery import enabled
+
+    draft = env.prepare_goal_continuation("demo", goal["id"], remove_dispatch_limit=remove_limit)
+    assert enabled(env, "demo", draft["id"]) is remove_limit
     assert draft["created_now"] and draft["kept"] == ["P1"] and draft["left"] == ["P2"]
     again = env.prepare_goal_continuation("demo", goal["id"])
     assert again == {"id": draft["id"], "created_now": False}                    # asking twice makes one draft
@@ -1126,7 +1136,7 @@ def test_a_goal_that_ran_out_of_budget_continues_with_only_the_stages_that_did_n
     assert [p["id"] for p in new["plan"]["plan"]["phases"]] == ["P2"]
     assert new["plan"]["plan"]["phases"][0]["depends_on"] == []                  # P1 is behind us, not a wait
     assert "already passed" in new["requirement"] and "P1" in new["requirement"]
-    assert new["plan"]["plan"]["budget"]["max_agent_dispatches"] == 7
+    assert new["plan"]["plan"]["budget"]["max_agent_dispatches"] == (0 if remove_limit else 7)
     assert new["state"] != "READY"                                                # it still needs the person's approval
     assert "continue_rest" not in env.get_goal_run("demo", done["id"])["actions"]  # only offered once
 
@@ -1138,7 +1148,7 @@ def test_a_plan_that_does_not_state_a_budget_has_no_limit_on_runs_or_minutes():
 
     budget = StoredGoalPlan.model_validate(good_plan(8)).budget
     assert budget.max_agent_dispatches == 0 and budget.max_wall_clock_minutes == 0     # 0 is "no limit"
-    assert budget.max_attempts_per_phase == 5                                          # a repair loop stays bounded
+    assert budget.max_attempts_per_phase == 0
     stated = StoredGoalPlan.model_validate({**good_plan(8), "budget": {"max_agent_dispatches": 20}})
     assert stated.budget.max_agent_dispatches == 20                                    # a plan that states one keeps it
 
@@ -1466,3 +1476,149 @@ def test_finished_goal_can_move_to_another_device_without_replaying_steps(env, t
                  "artifacts", "agent_executions", "host_test_runs", "task_events"):
         assert not tables.get(name), name
     assert other.validate_context("demo")["valid"]
+
+
+def test_passing_code_tests_do_not_certify_an_unseen_interface(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    plan["phases"][1]["title"] = "Redesign the dashboard"
+    goal = make_ready_goal(env, command, plan=plan)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert phase_order(env) == ["P1", "P2"]
+    assert done["reason"] == "VERIFICATION_NEEDS_PERSON"
+    assert any(p["code"] == "VISUAL_UNVERIFIED" for p in done["detail"]["problems"])
+
+
+def test_final_runner_timeout_never_opens_an_integration_repair(env, monkeypatch):
+    from ccc_mcp.infra.errors import AgentProcessError
+
+    calls = []
+
+    def observe(argv, cwd, limit, runtime):
+        calls.append(argv)
+        if len(calls) == 1:
+            return "ok  pkg  1s\n", ""
+        raise AgentProcessError(1, "panic: test timed out after 10m0s\nFAIL\tpkg\t600.4s\nFAIL\n", "")
+
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", observe)
+    goal = make_ready_goal(env, ["go", "test", "-timeout=10m", "./..."], phases=1)
+    done = drive_goal(env, start(env, goal)["id"])
+    assert done["reason"] == "HOST_TEST_INTERRUPTED", done
+    assert len(calls) == 2 and phase_order(env) == ["P1"]
+
+
+@pytest.mark.parametrize("cancel_goal", [False, True])
+def test_final_test_obeys_its_goal_not_the_stopped_evidence_task(env, tmp_path, monkeypatch, cancel_goal):
+    from ccc_mcp.adapters import test_runner
+    from ccc_mcp.infra.errors import AgentCancelled
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]), phases=1)
+    run = start(env, goal)
+    original = test_runner._observed_test
+    calls = []
+
+    def observe(*args):
+        calls.append(args[0])
+        live = LIVE_OUTPUT.get()
+        assert not live.stop_requested()
+        if len(calls) == 2:
+            if cancel_goal:
+                env.cancel_goal_run("demo", run["id"])
+                assert live.stop_requested()
+            raise AgentCancelled("interrupted")
+        return original(*args)
+
+    monkeypatch.setattr(test_runner, "_observed_test", observe)
+    stopped = drive_goal(env, run["id"])
+    anchor = goal["id"] + "-VERIFY"
+    assert rows(env, "SELECT stop_requested FROM task_controls WHERE task_id=?", anchor)[0]["stop_requested"]
+    result = rows(env, "SELECT detail FROM host_test_runs WHERE task_id=?", anchor)[0]
+    assert json.loads(result["detail"])["outcome"] == "interrupted"
+    assert len(calls) == 2 and phase_order(env) == ["P1"]
+    if cancel_goal:
+        assert stopped["status"] == "CANCELLED"
+        return
+    assert stopped["reason"] == "HOST_TEST_INTERRUPTED"
+    ledger = env._ledger(run["id"])
+    env.resume_goal_run("demo", run["id"], spawn=False)
+    done = drive_goal(env, run["id"])
+    assert done["status"] == "PASSED", (done["reason"], done["detail"])
+    assert len(calls) == 3 and phase_order(env) == ["P1"]
+    assert env._ledger(run["id"]) == ledger
+    assert [v["status"] for v in env._verification_rows(run["id"])] == ["INTERRUPTED", "PASSED"]
+
+
+@pytest.mark.parametrize("change", ["none", "environment", "files", "during_test"])
+def test_final_reuses_only_a_matching_host_suite(env, monkeypatch, change):
+    import sys
+    from pathlib import Path
+
+    command = [sys.executable, "-m", "pytest", "-q"]
+    goal = make_ready_goal(env, command, phases=1)
+    calls = []
+
+    def observe(argv, cwd, limit, runtime):
+        calls.append(argv)
+        if change == "during_test" and len(calls) == 1:
+            (Path(cwd) / "changed.py").write_text("x = 2", encoding="utf-8")
+        return "3 passed", ""
+
+    def change_context(run, phase):
+        if change == "environment":
+            monkeypatch.setenv("PYTEST_ADDOPTS", "-x")
+        if change == "files":
+            (env.goal_root("demo", goal["id"]) / "later.py").write_text("x = 3", encoding="utf-8")
+
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", observe)
+    from test_goal_security import reviewer_says
+
+    seen = reviewer_says(monkeypatch, [])
+    after_ledger(env, monkeypatch, change_context)
+    run = start(env, goal, security_review=change == "none")
+    done = drive_goal(env, run["id"])
+    last = env._verification_rows(run["id"])[-1]
+    assert len(calls) == (1 if change == "none" else 2)
+    host = last["evidence"]["host_test"]
+    if change == "none":
+        assert done["status"] == "PASSED"
+        assert len(seen) == 1
+        assert host["reused_from"] == goal["id"] + "-P1"
+        assert last["evidence"]["criteria"]
+    else:
+        assert "reused_from" not in host
+
+
+def test_legacy_pass_needs_matching_interrupted_launch_and_no_later_failure():
+    from types import SimpleNamespace
+
+    from ccc_mcp.adapters.test_runner import _reuse_suite
+    from ccc_mcp.core.goal_verify import GoalVerifyMixin
+
+    command = ["go", "test", "./..."]
+    actual = ["go", "test", "-json", "-timeout=0", "./..."]
+    runtime = {"language": "go", "actual_version": "1.25"}
+    test = dict(command=command, executed_argv=actual, passed=True, executed_by_host=True,
+                runtime=runtime, dependencies={}, working_directory="nested", identity="owner", git_revision="rev")
+    launch = dict(test, passed=False, interrupted=True)
+    service = SimpleNamespace(_latest_test_result=lambda project, task: test if task == "phase" else launch)
+    run = dict(project_id="p", plan_sha256="plan")
+    stage = dict(plan_sha256="plan", task_id="phase", working_directory="nested",
+                 git=dict(head="rev", tree_digest="tree"), test=dict(passed=True, executed_by_host=True,
+                                                                      command=command, git_revision="rev"))
+    previous = [dict(status="INTERRUPTED", evidence=dict(
+        plan_sha256="plan", ledger_count=1, tree=dict(digest="tree"),
+        host_test=dict(reason="Host test stopped by request")))]
+
+    def candidate():
+        return GoalVerifyMixin._final_test_candidate(service, run, [dict(evidence=stage)], previous, "anchor")
+
+    def reuse(directory="nested", selected=runtime, digest="tree"):
+        return _reuse_suite(candidate(), (digest, actual, "context"), command, "owner", directory, selected, {})
+
+    assert reuse()["reused_from"] == "phase"
+    assert not reuse(directory=".") and not reuse(selected={}) and not reuse(digest="changed")
+    launch["command"] = ["go", "test", "./subset"]
+    assert not candidate()
+    launch["command"] = command
+    previous.insert(0, dict(status="FAILED", evidence=dict(ledger_count=1)))
+    assert not candidate()

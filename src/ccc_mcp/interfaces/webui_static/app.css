@@ -1565,6 +1565,7 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .goal-next-files ul { margin: 6px 0 0; padding-left: 20px; max-height: 180px; overflow: auto; }
 .goal-next-said { margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--active); border-radius: 0 8px 8px 0; max-width: 70ch; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .goal-next-fact { margin: 6px 0 0; }
+.goal-next-fact .test-source { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .goal-next-fact code { padding: 2px 6px; border-radius: 6px; background: var(--active); }
 .goal-next-tries ul { margin: 4px 0 0; padding-left: 20px; }
 .goal-next-tries p { margin: 4px 0 0; }
@@ -1769,6 +1770,7 @@ body::after {
   transition: transform var(--t-mid) var(--ease), box-shadow var(--t-mid) var(--ease), background-color var(--t-mid) ease, border-color var(--t-mid) ease;
 }
 .goal-next { position: sticky; }
+@media (max-width: 1000px) { .goal-next-wrap.has-issues > .goal-next { position: static; } }
 .glass, .settings-card, .panel, .kpi-strip, .work-new, .work-intro, .task-conversation-room, .goal-next, .chat-log {
   -webkit-backdrop-filter: blur(var(--g-blur-1)) saturate(var(--g-sat)); backdrop-filter: blur(var(--g-blur-1)) saturate(var(--g-sat));
 }
@@ -2031,7 +2033,6 @@ input[type="checkbox"]:checked { box-shadow: 0 0 12px -3px var(--g-glow), inset 
 .secret-text { -webkit-text-security: disc; }
 .secret-text::placeholder { -webkit-text-security: none; }
 .goal-add-issue { align-self: flex-start; margin-bottom: 8px; }
-.goal-own-add { margin: 10px 0 0; }
 .change-scope { margin-bottom: 10px; }
 .change-nested { margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--fs-small); background: var(--raised); }
 .goal-next-changes { margin-left: 16px; }

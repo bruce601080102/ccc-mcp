@@ -1776,16 +1776,21 @@ class TaskHub:
             self.task(project_id, task_id)
             self._require_task_runnable(project_id, task_id)
             phase = self._phase_run_of_task(project_id, task_id)
-            if phase and timeout in (1800, 3600) and agent != "chatgpt":
-                goal = self.store.one("SELECT role_settings FROM goals WHERE project_id=? AND id=?",
-                                      (project_id, phase["goal_id"]))
-                minutes = json.loads(goal["role_settings"] or "{}").get("step_minutes")
-                if minutes in (60, 120):
-                    timeout = max(timeout, minutes * 60)
+            if timeout == 1800 and agent != "chatgpt":
+                goal_id = phase["goal_id"] if phase else None
+                if role == "SEC" and task_id.endswith("-SECURITY"):
+                    goal_id = task_id.removesuffix("-SECURITY")
+                if goal_id:
+                    goal = self.store.one("SELECT role_settings FROM goals WHERE project_id=? AND id=?",
+                                          (project_id, goal_id))
+                    if goal:
+                        minutes = json.loads(goal["role_settings"] or "{}").get("step_minutes", 0)
+                        timeout = minutes * 60 if minutes else None
             if phase and agent != "chatgpt" and self._guarded(phase):
                 remaining = self.goal_budget(project_id, phase["goal_id"], json.loads(phase["budget"]))["minutes"]
                 if not remaining["unlimited"] and remaining["left"] > 0:
-                    timeout = min(timeout, max(1, int(remaining["left"] * 60)))
+                    seconds = max(1, int(remaining["left"] * 60))
+                    timeout = min(timeout, seconds) if timeout is not None else seconds
             if adapter == "real" and agent == "chatgpt":
                 if phase and not (phase["goal_run_id"] and self._goal_run(phase["goal_run_id"])["allow_chatgpt"]):
                     raise BridgeError("This phase was started without ChatGPT handoffs")
@@ -2301,6 +2306,8 @@ class TaskHub:
         live = read_live(self.home, run["id"]) or {}
         counts = {k: live.get(k, 0) for k in ("passed", "failed", "skipped")}
         return {"host_test_started": run["started"], "host_test_stage": stage,
+                "host_test_runner": live.get("runner"), "host_test_current": live.get("current"),
+                "host_test_cached": live.get("cached", 0),
                 "host_test_counts": counts, "host_test_output_at": live.get("updated")}
 
     @reads
@@ -3106,7 +3113,8 @@ class TaskHub:
                     result = record_test_evidence(self, project_id, task_id, {
                         "executed_by_host": False, "reason": "This phase calls for review only."})
                 else:
-                    result = execute_test_command(self, project_id, task_id, command, access["identity"])
+                    result = execute_test_command(
+                        self, project_id, task_id, command, access["identity"], phase_suite=bool(phase))
             outcome[0] = outcome_of(result)
             return result
 
@@ -3153,7 +3161,7 @@ class TaskHub:
         return {"started": True, "task_id": task_id}
 
     @contextmanager
-    def host_test_session(self, project_id, task_id, *, enforce_runnable=True):
+    def host_test_session(self, project_id, task_id, *, enforce_runnable=True, verifying_goal_run_id=None):
         """The single place a host test run starts and ends, for the automatic runner and the
         manual `task test` command alike. Takes the lease, writes the ledger row and the task's
         flag, lets the test process inherit the lease, and on the way out records how it ended.
@@ -3165,7 +3173,18 @@ class TaskHub:
             observer = PROCESS_OBSERVER.set(self._host_test_child_recorder(run_id))
             inherited = INHERITED_FDS.set((lease.fh.fileno(),) if os.name == "posix" else ())
             # what the tests print while they run, for the console; gone again once they end
-            log = LiveTestLog(self.home, run_id)
+            def stop_requested():
+                # The verification task holds evidence only and is permanently stopped to
+                # prevent dispatch. Only its owning goal run can cancel the actual suite.
+                if verifying_goal_run_id is not None:
+                    return bool(self.store.one(
+                        "SELECT 1 FROM goal_runs WHERE project_id=? AND id=? AND status='CANCELLED'",
+                        (project_id, verifying_goal_run_id)))
+                return bool(self.store.one(
+                    "SELECT 1 FROM task_controls WHERE project_id=? AND task_id=? AND stop_requested=1",
+                    (project_id, task_id)))
+
+            log = LiveTestLog(self.home, run_id, stop_requested)
             if os.name == "posix":
                 log.save()
             watching = LIVE_OUTPUT.set(log)

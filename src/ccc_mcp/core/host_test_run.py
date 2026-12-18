@@ -151,6 +151,10 @@ def owner_alive(owner):
 
 
 def outcome_of(result):
+    if result.get("reused_from"):
+        return "reused"
+    if result.get("interrupted") or result.get("timed_out"):
+        return "interrupted"
     if not result.get("executed_by_host"):
         return "not_executed"
     return "passed" if result.get("passed") else "failed"

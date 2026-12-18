@@ -27,12 +27,11 @@ WEIGHTS = {"critical": 50, "high": 25, "medium": 10, "low": 3}
 URGENCY = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 GREEN_FROM, YELLOW_FROM = 80, 60
 REVIEW_TRIES = 2
-MAX_ITEMS = 30
 FIX_PREFIX = "SEC-"
 _FINDING = re.compile(r"^\s*(?:[-*]\s*)?\[(critical|high|medium|low)\]\s*(.+)$", re.IGNORECASE)
 _LEGACY_FLOW = {"id": "classic", "name": "Security review", "legacy": True, "builtin": True,
                 "steps": [{"role": "SEC"}],
-                "review_gate": {"ar_strictness": "normal", "escalation": "ask_user", "max_rounds": 2}}
+                "review_gate": {"ar_strictness": "normal", "escalation": "ask_user", "max_rounds": 0}}
 
 
 def _json(value, default=None):
@@ -95,7 +94,7 @@ def parse_security_findings(findings, prior=(), *, pending=None):
             continue
         seen[identity] = len(items)
         items.append(item)
-    return items[:MAX_ITEMS]
+    return items
 
 
 def security_score(items):
@@ -461,7 +460,6 @@ class GoalSecurityMixin:
         }
         pm = _json(run["pm_settings"], {})
         budget = _json(run["budget"], {})
-        budget["max_attempts_per_phase"] = min(2, budget["max_attempts_per_phase"])
         try:
             started = self.start_phase_run(
                 run["project_id"], run["goal_id"], fix["phase_id"], adapter=run["adapter"],
@@ -500,8 +498,8 @@ class GoalSecurityMixin:
 
     def fix_security_items(self, project_id, run_id, item_ids):
         """The problems the person picked go to a developer, then the code reviewer; then the review runs again."""
-        if not isinstance(item_ids, list) or not item_ids or len(item_ids) > MAX_ITEMS:
-            raise BridgeError(f"Choose 1–{MAX_ITEMS} problems to fix")
+        if not isinstance(item_ids, list) or not item_ids:
+            raise BridgeError("Choose at least one problem to fix")
         run, review = self._security_review_waiting(project_id, run_id)
         chosen = [item for item in review["items"] if item["id"] in set(item_ids)]
         if not chosen:

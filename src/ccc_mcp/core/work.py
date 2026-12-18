@@ -454,7 +454,7 @@ class WorkHub:
                     "to_create_anyway": "call start_goal again with confirm_new=true",
                 }
         created = self.create_goal(project_id, requirement, title, request_key,
-                                   working_directory=repository, **policy)
+                                   working_directory=repository, user_defaults=True, **policy)
         team_reason = None
         if workflow == "auto":
             # "Let ccc-mcp pick": only teams that can run phases, judged from the request's own words.
@@ -464,7 +464,7 @@ class WorkHub:
             picked, team_reason = choose_workflow(requirement, capable, fallback)
             workflow = picked if picked in capable and picked != fallback else None
         if workflow and created["created_now"]:
-            self.set_goal_workflow(project_id, created["id"], workflow)
+            self.set_goal_workflow(project_id, created["id"], workflow, automatic=bool(team_reason))
         planning = None
         if auto_plan and plan is None and created["created_now"]:
             try:

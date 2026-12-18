@@ -549,6 +549,13 @@ class FlowHub:
             (project_id, task_id, index, project_id, task_id),
         )["n"]
 
+    def _unchanged_review(self, project_id, task_id, index):
+        recent = self.store.all(
+            "SELECT detail FROM flow_gate_results WHERE project_id=? AND task_id=? AND step_index=? "
+            "ORDER BY created DESC, rowid DESC LIMIT 2", (project_id, task_id, index))
+        return len(recent) == 2 and feedback_text(json.loads(recent[0]["detail"])) == feedback_text(
+            json.loads(recent[1]["detail"]))
+
     def _flow_gate_failed(self, project_id, task_id, flow, index, gate, adapter, fake_scenario):
         if self._phase_run_of_task(project_id, task_id):
             if gate.get("for_implementation"):
@@ -574,7 +581,9 @@ class FlowHub:
         failed = self._flow_failed_rounds(project_id, task_id, index)
         if gate["verdict"] == "REJECT":
             reason = f"{gate['role']} rejected the approach: it reported a fundamental flaw."
-        elif failed >= limit:
+        elif not limit and failed > 1 and self._unchanged_review(project_id, task_id, index):
+            reason = f"{gate['role']} returned the same blocking review without progress."
+        elif limit and failed >= limit:
             reason = f"{gate['role']} still found blocking problems after {failed} round(s), the limit."
         elif target is None:
             reason = f"{gate['role']} found blocking problems and no earlier step can fix them."

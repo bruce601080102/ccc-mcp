@@ -96,7 +96,7 @@ def make_ready_goal(bridge, command, *, phases=2, manual_in=None, title="Slug to
     bridge.configure_test_command("demo", command)
     goal = bridge.create_goal("demo", REQUIREMENT, title=title)
     plan = plan or plan_dict(command, phases, manual_in, budget)
-    # The stories here count three tries; the product's default (five) is checked on its own.
+    # The stories here count three tries; the product's default (unlimited) is checked on its own.
     plan.setdefault("budget", {"max_attempts_per_phase": 3})
     bridge.import_goal_plan("demo", goal["id"], plan, 0)
     current = bridge.get_goal("demo", goal["id"])
@@ -231,7 +231,7 @@ if role in ("RD", "SD/RD") and schema == "agent_report":
             changed.append(item["file"])
 
 unfinished = role == "RD" and schema == "agent_report" and nth <= config.get("unfinished", 0)
-if unfinished and not config.get("idle"):
+if unfinished and not config.get("idle") and nth <= config.get("progress_until", nth):
     open(os.path.join(cwd, f"part_{{nth}}.py"), "w").write(f"PART = {{nth}}\\n")
 asks = (role in cfg("flags", []) and nth == 1) or role in cfg("always_asks", [])
 sends_back = role in cfg("always_revises", [])

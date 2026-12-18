@@ -18,7 +18,7 @@ ccc-mcp --project demo goal create "Fix the API" --working-directory tools/sdk
 
 Include “Manual acceptance” in the stage title, mark all its checks as `manual`, and specify the platform and evidence required. The console shows this computer, the target platform and the instructions. It waits without dispatching agents or charging active time. Record the actual results only when the checks pass. Keep implementation, host tests and reviews in separate stages.
 
-A goal pauses at the time limit. Work already dispatched may finish later. Confirm “Add 30 minutes and continue” in the console to grant another 30 minutes from the current usage. Attempt, agent and token limits stay unchanged. Standalone phase runs still stop at their time limit.
+New goals and their AI steps have no default time limit. You can still stop them manually. Imported time limits are preserved. For an existing goal paused at its limit, choose “Continue without a time limit” to keep progress, usage, attempt and dispatch caps and token limits. Running steps keep their original settings.
 
 Once all stages pass, final verification and the selected read-only security review run even after the development deadline. Repairs still use the budget. Missing manual evidence still needs confirmation.
 
@@ -34,7 +34,7 @@ Only the stage title, approach and deliverables can change. Other stages and acc
 
 In Tasks, **Save without AI** records a draft. **Start** requests a plan immediately. Initial planning uses quota outside the execution budget. Quick and Standard allow one automatic correction of an invalid plan.
 
-Standard is the console default with three tries per stage. Quick allows two, prefers one stage and sends optional Skills as descriptions and paths. AI plans in both modes share 12 dispatches and 30 active minutes per stage, capped at 100 dispatches and 240 minutes overall. A recognized question or AI timeout pauses work. An unfinished developer can continue automatically once per stage. Time is checked at dispatch and phase boundaries, so an ongoing operation can overrun. Autonomous retains five tries and the original automatic recovery behavior without default time or dispatch limits. Quick and Standard cap imported plans before review, preserving stricter limits. A new draft for the remaining stages keeps the same limits with fresh counters after approval.
+All modes default to unlimited attempts, dispatches and execution time. Explicit limits remain in effect. Unfinished work can continue while the files show progress.
 
 In Quick or Standard you can require one MCP server and one Skill for local developer steps. Each such Codex or Claude step must report a successful call to the selected server and receive the required Skill body. Missing proof stops the step. Review changes before retrying as files may already have changed. Planning, review and manual ChatGPT steps are outside this check.
 
@@ -109,7 +109,7 @@ Open a Goal from **Tasks** in the local console (`ccc-mcp ui`), or use `ccc-mcp 
 
 ## What a plan contains
 
-The Delivery PM decides how many phases the goal needs. There is no fixed template; the only limit is a runaway guard of 30. Each phase has a scope, what it delivers, the phases it depends on (no cycles), a suggested workflow and risk, and acceptance criteria. Only `host_test` and `host_command` criteria are decided by a command run by the host; `reviewer_check` is advice and `manual` always waits for a person. A command is an argument list, never a shell string, and plans may not propose commit, push, publishing, network tools or other changes to the repository.
+The Delivery PM decides how many phases the goal needs. There is no fixed template. Each phase has a scope, what it delivers, the phases it depends on (no cycles), a suggested workflow and risk, and acceptance criteria. Only `host_test` and `host_command` criteria are decided by a command run by the host; `reviewer_check` is advice and `manual` always waits for a person. A command is an argument list, never a shell string, and plans may not propose commit, push, publishing, network tools or other changes to the repository.
 
 A phase with no workflow specified, or with `workflow: "default"`, uses the workflow selected in **AI team and workflow**. Saving a plan version captures the step order, provider settings, review gates and trusted custom role versions. Later edits in project settings apply to new plans and tasks. A phase can run only on a workflow with a developer step (`RD` or `SD/RD`; see [chapter 14](14-ai-team-and-roles.md#6-which-teams-can-run-a-goal)), so a plan that names any other team, or says `default` while one is selected, is refused when it is stored, with the reason. The planner is told which workflows are `goal_ready`.
 
@@ -117,7 +117,7 @@ Everything a model returns is **data**. It must pass strict validation (unique p
 
 ## The Delivery PM
 
-The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal, up to 40 runs in total. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. A goal may also name ChatGPT as its Delivery PM: ccc-mcp cannot start ChatGPT, so it never drafts or revises a plan itself (ask ChatGPT in your chat), and when a step fails nothing is analysed — the findings and test output go straight to the writing role. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
+The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. A goal may also name ChatGPT as its Delivery PM: ccc-mcp cannot start ChatGPT, so it never drafts or revises a plan itself (ask ChatGPT in your chat), and when a step fails nothing is analysed — the findings and test output go straight to the writing role. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
 
 ## States
 
@@ -137,7 +137,7 @@ Approving is your act, at this machine: an interactive terminal (`ccc-mcp goal a
 
 ## Budget
 
-A plan declares limits (3 tries per phase, 20 agent runs, 60 minutes). Planning enforces nothing; a phase run enforces them in code (see chapter 16). The plan's own `enforced` flag stays `false` and cannot be set by a plan.
+A plan can declare limits. Attempts, dispatches and elapsed time are unlimited by default. Planning enforces nothing; a phase run enforces them in code (see chapter 16). The plan's own `enforced` flag stays `false` and cannot be set by a plan.
 
 ## Storage and limits
 
@@ -164,3 +164,12 @@ Developer tokens cover only the linked execution. The change in pytest failure c
 Opening a goal uses built-in guidance, original text and saved explanations by default. Under **AI reading settings**, each project can opt into automatic explanations, translation of foreign cards and use of another available local AI for reading aids. All three options start off. Capped goals always require a manual request for explanations or translation. Existing work continues independently.
 
 Automatic mode keeps mixed feature and documentation requests, bulk deletes and cross-module edits in Standard. A standalone docs edit or login button typo can use Quick without waiving security review. Each CLI retry checks reported usage from earlier launches against the remaining allowance. Earlier MCP calls remain visible but cannot satisfy the current launch’s required check.
+
+## Smart delivery and visual review
+
+New console, chat, MCP and CLI goals default to Smart delivery, including Quick mode. Environment setup, dependency downloads, packaging and testing start enabled for that goal on this machine. Turning them off persists when reopening the goal. Changing modes while paused preserves started phases. Each phase explains its team. Open **Why this order?** to see responsibilities and planned tool settings. **Check again** refreshes tool discovery and project statistics for unstarted phases. Explicit model and effort settings and custom teams take priority.
+
+- Small low-risk changes can start with implementation. Visual changes and work with more acceptance criteria retain review. Sensitive or irreversible changes retain the original team. Full checks security at design time and again after implementation.
+- Discovery sends no model requests. The comparison uses up to 200 recent eligible real executions in this project. It groups by tool, role, risk and target effort, charging measured failures and retries to successful phases. For ordinary work a candidate needs at least three distinct passed phases and a ratio of passed phases to launches of at least 80% to compete. Among the most reliable eligible choices at or above the effort floor, minimize the sum of relative time and token usage per passed phase. Use tokens alone if timing is missing. Otherwise selection uses tool capabilities and risk or keeps the configured settings. This cannot guarantee identical quality or the lowest price.
+- **Advanced diagnostics → Try a sample** asks before spending quota. It sends two short expressions in a temporary directory without project content. It reports accuracy, elapsed time and available token counts against the goal. A sample does not change settings or predict project performance.
+- UI, slide and document work calls for audience-specific design, brand consistency, hierarchy and legibility. Final goal verification compares image-view events with reported observations, including desktop and narrow sizes for UI and page counts for PPTX. Missing evidence requires confirmation and preserves passed phases. View counts alone cannot prove distinct images or judge aesthetic quality.

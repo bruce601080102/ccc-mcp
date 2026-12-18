@@ -54,6 +54,19 @@ def test_a_request_to_write_a_specification_is_routed_to_the_specification_team(
     assert choose_workflow("Fix the bug in the login function", catalog, "standard")[0] != "spec"
 
 
+def test_chat_plan_gets_smart_delivery_and_local_tools_before_approval(work):
+    key = "chat-defaults-01"
+    created = work.start_goal_work("demo", REQUEST, request_key=key, plan=good_plan(1))
+    gid = created["id"]
+    settings = work.goal_role_settings("demo", work.get_goal("demo", gid), preflight=False)
+    assert settings["delivery"] == "smart" and settings["local_tools"]
+    assert settings["phase_reasons"]["P1"] == "focused"
+    work.save_goal_role_settings("demo", gid, {"delivery": "team", "local_tools": False})
+    assert work.start_goal_work("demo", REQUEST, request_key=key)["id"] == gid
+    settings = work.goal_role_settings("demo", work.get_goal("demo", gid), preflight=False)
+    assert settings["delivery"] == "team" and not settings["local_tools"]
+
+
 def test_a_titled_goal_is_created_once_and_grouped_in_the_overview(work):
     first = work.start_goal_work("demo", REQUEST, title="Slug tool", request_key="chat-req-0001")
     again = work.start_goal_work("demo", REQUEST, title="Slug tool", request_key="chat-req-0001")
@@ -259,7 +272,10 @@ async def test_chatgpt_tools_create_and_read_the_same_goal_the_console_lists(bri
     assert refused.is_error  # not approved: the tool reports it instead of working around it
 
     # The console reads the same rows through the same service.
-    console = CCCMCP(bridge.home).work_overview("demo")
+    service = CCCMCP(bridge.home)
+    settings = service.goal_role_settings("demo", service.get_goal("demo", started["id"]), preflight=False)
+    assert settings["delivery"] == "smart" and settings["local_tools"]
+    console = service.work_overview("demo")
     assert console["groups"][0]["id"] == started["id"]
     assert console["groups"][0]["title"] == "Slug tool"
     assert console["revision"] == overview["revision"]

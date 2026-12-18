@@ -42,10 +42,26 @@ def read_live(home, run_id):
 class LiveTestLog:
     """Fed by run_process with (stream, bytes); keeps a small JSON file the console reads."""
 
-    def __init__(self, home, run_id):
+    def __init__(self, home, run_id, stop_requested=None):
+        self.stop_requested = stop_requested
+        self.next_check = 0.0
         self.path = live_path(home, run_id)
+        self.reset()
+
+    def cancelled(self):
+        now = time.monotonic()
+        if self.stop_requested and now >= self.next_check:
+            self.next_check = now + 1
+            return self.stop_requested()
+        return False
+
+    def reset(self):
+        self.observed_argv = None
         self.decoders = [codecs.getincrementaldecoder("utf-8")("replace") for _ in range(2)]
         self.partial = ["", ""]
+        self.active = {}
+        self.runner = ""
+        self.cached = 0
         self.tail = []
         self.passed = self.failed = self.skipped = 0
         self.packages = {"passed": 0, "failed": 0}
@@ -57,8 +73,12 @@ class LiveTestLog:
     def __call__(self, stream, data):
         text = self.partial[stream] + self.decoders[stream].decode(data)
         *lines, self.partial[stream] = text.split("\n")
+        self.partial[stream] = self.partial[stream][-65536:]
         for line in lines:
             self._line(_ANSI.sub("", line).rstrip("\r"))
+        partial = _ANSI.sub("", self.partial[stream][:300])
+        if match := re.match(r"^(\S+\.py::\S+|test \S+ \.\.\.)", partial):
+            self.active["partial"] = match[1].split("[")[0]
         self.updated = datetime.now(UTC).isoformat()
         if time.monotonic() - self.written >= WRITE_EVERY:
             self.save()
@@ -66,6 +86,21 @@ class LiveTestLog:
     def _line(self, line):
         if not line.strip():
             return
+        self.active.pop("partial", None)
+        if line.startswith("{"):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                event = {}
+            if isinstance(event, dict) and event.get("Action") in ("run", "cont", "pause", "pass", "fail", "skip", "output", "start"):
+                self._go_event(event)
+                return
+        if match := re.match(r"^=== (RUN|CONT|PAUSE)\s+(\S+)", line):
+            kind, name = match.groups()
+            if kind == "PAUSE":
+                self.active.pop(name, None)
+            else:
+                self.active[name] = name
         self.tail = [*self.tail, redact(line[:400])][-TAIL:]
         percent = _PERCENT.search(line)
         row = _PYTEST_ROW.match(line)
@@ -88,6 +123,9 @@ class LiveTestLog:
         test = _GO_TEST.match(line)
         if test:
             kind, name = test.groups()
+            self.active.pop(name, None)
+            if "/" in name:
+                return
             if kind == "PASS":
                 self.passed += 1
             elif kind == "SKIP":
@@ -98,6 +136,7 @@ class LiveTestLog:
             return
         if _GO_PACKAGE_OK.match(line):
             self.packages["passed"] += 1
+            self.cached += int(line.endswith("(cached)"))
         elif _GO_PACKAGE_FAIL.match(line):
             self.packages["failed"] += 1
         cargo = _CARGO.match(line)
@@ -117,12 +156,39 @@ class LiveTestLog:
             else:
                 self.failed += 1
 
+    def _go_event(self, event):
+        # Package streams interleave. Count terminal events once, never their verbose echoes.
+        action = event["Action"]
+        package, test = event.get("Package", ""), event.get("Test", "")
+        key = (package, test)
+        if action == "output":
+            output = event.get("Output", "").rstrip()
+            if output:
+                self.tail = [*self.tail, redact(output[:400])][-TAIL:]
+                self.cached += int(bool(_GO_PACKAGE_OK.match(output)) and output.endswith("(cached)"))
+        elif action in ("run", "cont"):
+            self.active[key] = f"{package} · {test}"
+        else:
+            self.active.pop(key, None)
+            if not test and action in ("pass", "fail"):
+                self.packages["passed" if action == "pass" else "failed"] += 1
+            elif test and "/" not in test:
+                if action == "pass":
+                    self.passed += 1
+                elif action == "fail":
+                    self.failed += 1
+                    self._failed(redact(test))
+                elif action == "skip":
+                    self.skipped += 1
+
     def _failed(self, name):
         if name not in self.failed_names:
             self.failed_names = [*self.failed_names, name[:120]][-10:]
 
     def view(self):
-        return {"lines": self.tail, "passed": self.passed, "failed": self.failed, "skipped": self.skipped,
+        return {"runner": self.runner, "cached": self.cached,
+                "current": redact(next(reversed(self.active.values()), "")[:180]),
+                "lines": self.tail, "passed": self.passed, "failed": self.failed, "skipped": self.skipped,
                 "packages": self.packages, "failed_names": self.failed_names, "percent": self.percent,
                 "updated": self.updated}
 
@@ -137,7 +203,10 @@ class LiveTestLog:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             spare = self.path.with_suffix(".tmp")
-            spare.write_text(json.dumps(self.view(), ensure_ascii=False), encoding="utf-8")
+            view = self.view()
+            if self.path.name.startswith("developer-"):
+                view = {k: view[k] for k in ("current", "passed", "failed", "skipped")}
+            spare.write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
             os.replace(spare, self.path)
         except OSError:
             pass
@@ -146,4 +215,27 @@ class LiveTestLog:
         try:
             self.path.unlink()
         except OSError:
+            pass
+
+
+class DeveloperChecks:
+    """Read only the worker's own temporary file. Display only, never host evidence."""
+
+    def __init__(self, home, execution_id, handle):
+        self.log = LiveTestLog(home, f"developer-{execution_id}")
+        self.handle = handle
+        self.next_sample = 0.0
+        self.offset = 0
+
+    def sample(self):
+        now = time.monotonic()
+        if now < self.next_sample:
+            return
+        self.next_sample = now + 2
+        try:
+            data = os.pread(self.handle.fileno(), 262144, self.offset)
+            if data:
+                self.offset += len(data)
+                self.log(0, data)
+        except (OSError, TypeError, ValueError, AttributeError):
             pass

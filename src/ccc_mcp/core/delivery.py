@@ -15,6 +15,12 @@ def grant_key(project, goal, created):
     return "local_delivery:" + json.dumps([project, goal, created])
 
 
+def inherit_grant(conn, project, source, new_id, created):
+    """Only carry forward a grant on this machine. enabled() still verifies the pinned root."""
+    conn.execute("INSERT INTO operator_settings(key,value) SELECT ?,value FROM operator_settings WHERE key=?",
+                 (grant_key(project, new_id, created), grant_key(project, source["id"], source["created"])))
+
+
 def enabled(bridge, project, goal):
     row = bridge.store.one("SELECT created FROM goals WHERE project_id=? AND id=?", (project, goal))
     if not row:
@@ -24,7 +30,48 @@ def enabled(bridge, project, goal):
     return bool(grant and grant["value"] == str(bridge.goal_root(project, goal)))
 
 
-def roster(mode, phase, flow):
+def roster(mode, phase, flow, settings=None):
+    from .flows import change_matches
+    from .smart_delivery import pick
+    from .visual_delivery import phase_kinds
+
+    settings = settings or {}
+    if mode not in ("smart", "quick") or flow["id"] not in ("standard", "classic", "full"):
+        return flow
+    if any(s.get("role_ref") or s.get("snapshot_id") for s in flow["steps"]):
+        return flow
+    if mode == "quick":
+        return _short(mode, phase, flow)
+    text = f"{getattr(phase, 'title', '')} {getattr(phase, 'scope', '')}"
+    sensitive, design = change_matches(text)
+    visual = phase_kinds(phase)
+    high = phase.risk == "high" or sensitive or bool(re.search(
+        r"永久刪除|清空資料|刪除資料|不可逆|purge|drop table|permanent delet", text, re.I))
+    if high or flow["id"] == "full":
+        selected = flow
+        reason = "sensitive" if sensitive else "high" if high else "full"
+    elif design:
+        selected = {**flow, "steps": [s for s in flow["steps"] if s["role"] != "SA"]}
+        reason = "structure"
+    elif visual or phase.risk != "low" or len(phase.acceptance) > 2:
+        selected = _short(mode, SimpleNamespace(risk="medium", acceptance=[]), flow)
+        reason = "visual" if visual else "review"
+    else:
+        selected = _short(mode, phase, flow)
+        reason = "focused"
+    steps = []
+    for original in selected["steps"]:
+        step = dict(original)
+        if step.get("runtime") and not settings.get("roles", {}).get(step["role"]):
+            level = "high" if high else "medium" if design or visual else phase.risk
+            step["runtime"], step["allocation"] = pick(
+                step["runtime"], step["role"], level, settings.get("allocation", {}))
+        steps.append(step)
+    trigger = (sensitive or design).group() if sensitive or design else None
+    return {**selected, "steps": steps, "decision": reason, "trigger": trigger}
+
+
+def _short(mode, phase, flow):
     """Only shorten built-in development teams, never remove a security or custom gate."""
     if mode not in ("smart", "quick") or flow["id"] not in ("standard", "classic"):
         return flow
@@ -49,7 +96,7 @@ def pending_teams(version, phases, settings):
         flow = teams.get(phase["workflow"])
         if not flow or (key in edited and not edited[key].get("automatic_delivery")):
             continue
-        selected = roster(settings["delivery"], SimpleNamespace(**phase), flow)
+        selected = roster(settings["delivery"], SimpleNamespace(**phase), flow, settings)
         if selected == flow:
             edited.pop(key, None)
         else:
@@ -60,7 +107,7 @@ def pending_teams(version, phases, settings):
 def configure(bridge, conn, project, goal, changes, settings):
     if "step_minutes" in changes:
         minutes = changes["step_minutes"]
-        if type(minutes) is not int or minutes not in (30, 60, 120):
+        if type(minutes) is not int or minutes not in (0, 30, 60, 120):
             raise BridgeError("Invalid step time limit")
         settings["step_minutes"] = minutes
     if "delivery" not in changes and "local_tools" not in changes:
@@ -110,7 +157,7 @@ def products(root, text):
             relative = path.relative_to(root)
             if name.startswith(".") or path.is_symlink():
                 continue
-            if path.suffix.lower() not in {".zip", ".whl", ".pdf", ".tar", ".gz", ".msi"} and not (
+            if path.suffix.lower() not in {".zip", ".whl", ".pptx", ".docx", ".xlsx", ".pdf", ".tar", ".gz", ".msi"} and not (
                 len(relative.parts) > 1 and relative.parts[0] in text
                 and path.suffix in {".py", ".js", ".ts", ".go", ".toml", ".sh", ".json"}
             ):
@@ -170,12 +217,18 @@ def prepare(bridge, phase, cwd, cancelled):
         try:
             environment_id = bridge.task_environment_id(project, task)
             deps = install_dependencies(cwd, home=bridge.home, project_id=environment_id,
-                                        runtime=settings.get("runtime"), timeout=120)
+                                        runtime=settings.get("runtime"), timeout=None)
             scripts = deps.get("venv_scripts_dir")
             if deps.get("installed") is False:
                 return {"lines": ["Dependency setup failed. Diagnose the manifest and retry locally."]}, []
         except (OSError, BridgeError, TimeoutExpired):
             return {"lines": ["Dependency setup unavailable. Check local runtime and dependencies."]}, []
+    # A speculative one-minute baseline cannot establish acceptance. Leave broad
+    # project suites to the host gate, retaining focused before/after diagnostics.
+    if command in (["go", "test", "./..."], ["cargo", "test"], ["pytest"], ["pytest", "-q"]) or (
+        command[1:3] == ["-m", "pytest"] and command[3:] in ([], ["-q"])
+    ):
+        return {}, []
     if not command or command != settings.get("test_command") or not (
         command[:2] == ["go", "test"] or command[:1] == ["pytest"] or command[1:3] == ["-m", "pytest"]
         or command[:2] == ["cargo", "test"]

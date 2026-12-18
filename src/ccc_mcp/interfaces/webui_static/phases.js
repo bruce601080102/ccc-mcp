@@ -67,7 +67,7 @@ window.cccPhases = function (ctx) {
   }
 
   function storyHtml(run) {
-    const max = run.budget.attempts.max;
+    const max = run.budget.attempts.max || UI.translate("no limit");
     const builders = run.executions.filter((e) => e.implementation && !e.fallback_from && !e.sent_on);
     const parts = [notice(`${T("Phase")} <span class="mono">${esc(run.phase_id)}</span> ${run.goal_run_id ? T("was started by the goal run.") : T("was started by you.")}`, run.created)];
     run.attempts.forEach((att) => {
@@ -117,7 +117,7 @@ window.cccPhases = function (ctx) {
   function budgetHtml(run) {
     const b = run.budget;
     return `<div class="phase-budget">
-      ${meter("Development attempts used", b.attempts.used, b.attempts.max)}
+      ${meter("Development attempts used", b.attempts.used, b.attempts.max, null, !b.attempts.max)}
       ${meter("Agent runs", b.dispatches.used, b.dispatches.max, null, b.dispatches.unlimited)}
       ${meter("Minutes", b.minutes.used, b.minutes.max, null, b.minutes.unlimited)}
       <p class="muted">${T("These limits are enforced by the program. Resuming never adds to them.")}</p></div>`;

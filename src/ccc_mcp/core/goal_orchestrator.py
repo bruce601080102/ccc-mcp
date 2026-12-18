@@ -68,7 +68,7 @@ from .flows import (
     parse_findings,
     skips_code_test,
 )
-from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
+from .goal_plan import DEFAULT_BUDGET
 from .goal_repair import failure_signature, protected_changes, settings_changes
 from .goal_security import GoalSecurityMixin
 from .goal_verify import GoalVerifyMixin, changed_paths, tree_digest
@@ -120,7 +120,8 @@ GOAL_REASONS = {
         "The project tests failed. Progress is saved and automatic repairs have stopped.", False),
     "ENVIRONMENT_BLOCKED": ("The test environment is blocked; a code change cannot fix it.", True),
     "HOST_TEST_UNSAFE": ("A host test may still be running; it was not run again.", True),
-    "HOST_TEST_INTERRUPTED": ("The final host test was interrupted, so nothing is verified.", True),
+    "HOST_TEST_INTERRUPTED": ("Whole-project tests were interrupted. Passed stages are saved. "
+                              "Resume to check the previous results and run tests only if needed.", True),
     "SUPERVISOR_ERROR": ("The supervisor met something unexpected and stopped to be safe.", True),
     "PHASE_CANCELLED": ("A phase run was cancelled, so the goal cannot be completed as planned.", False),
     "GOAL_CANCELLED": ("The goal was cancelled.", False),
@@ -161,7 +162,7 @@ def reason_text(code):
 def plan_budget(plan):
     """The budget a plan declares, capped. Frozen into the goal run when it starts."""
     budget = {key: plan.get("budget", {}).get(key, DEFAULT_BUDGET[key]) for key in DEFAULT_BUDGET}
-    return {key: min(int(budget[key]), BUDGET_CAPS[key]) for key in DEFAULT_BUDGET}
+    return {key: int(budget[key]) for key in DEFAULT_BUDGET}
 
 
 # What a stage changed that used to stop it. Now it carries on and the owner is only told.
@@ -808,6 +809,9 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             phase_id = _json(run["detail"], {}).get("phase_run_id")
             phase = conn.execute("SELECT * FROM goal_phase_runs WHERE id=?", (phase_id,)).fetchone()
             review = self._preimplementation_review(phase) if phase else None
+            from .delivery import inherit_grant
+
+            inherit_grant(conn, project_id, source, new_id, stamp)
             self._event(conn, project_id, new_id, "goal_created", actor,
                         {"title": source["display_title"] or source["title"], "requirement": source["requirement"],
                          **run_policy.frozen(self.store, project_id, goal_id, conn)})
@@ -1172,7 +1176,6 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         approves it. A piece of an earlier split is not split again by itself, so this cannot go on for ever."""
         if (phase["kind"] or "PLAN") != "PLAN" or self._is_split_piece(run, phase["phase_id"]):
             return
-        from .goals import MAX_PLANNING_RUNS
 
         project_id, goal_id = run["project_id"], run["goal_id"]
         try:
@@ -1185,7 +1188,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             planned = self.store.one(
                 "SELECT COALESCE(MAX(seq),0) AS used, SUM(status IN ('QUEUED','RUNNING')) AS live "
                 "FROM goal_plan_runs WHERE project_id=? AND goal_id=?", (project_id, goal_id))
-            if planned["used"] >= MAX_PLANNING_RUNS or planned["live"]:
+            if planned["live"]:
                 raise BridgeError("No further planning run can be started for this goal now")
             self.draft_goal_revision(project_id, run["id"])
         except (BridgeError, PermissionDenied) as exc:
@@ -1713,6 +1716,32 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
     def _issue_id(phase_id, role, claim):
         return hashlib.sha256(f"{phase_id}|{role}|{claim}".encode()).hexdigest()[:12]
 
+    def _resolved_history(self, run, runs, excluded):
+        """Read through continuations without copying cards or changing the old goal."""
+        result = self._resolved(run, runs, excluded)
+        seen = {run["goal_id"]}
+        excluded.update(item["id"] for item in result)
+        while True:
+            link = self.store.one(
+                "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? "
+                "AND kind='goal_restarted_from' ORDER BY seq LIMIT 1", (run["project_id"], run["goal_id"]))
+            info = _json(link["detail"], {}) if link else {}
+            parent = info.get("goal_id")
+            if not info.get("continued") or not parent or parent in seen:
+                break
+            seen.add(parent)
+            run = self.store.one("SELECT * FROM goal_runs WHERE project_id=? AND goal_id=? AND id=?",
+                                 (run["project_id"], parent, info.get("run_id")))
+            if not run:
+                break
+            runs = self._relevant_phase_runs(run, json.loads(self._plan_version_row(run)["content"]))
+            excluded.update(self.accepted_issues(run["project_id"], parent))
+            excluded.update(item["id"] for item in self._issues(runs))
+            for item in self._resolved(run, runs, excluded):
+                result.append({**item, "source_goal": parent})
+                excluded.add(item["id"])
+        return result
+
     def _resolved(self, run, runs, still_open):
         """What was a problem of this goal and no longer is, newest first, each with what shows it: a reviewer
         that objected and later passed the work; items the person sent to be solved whose stage then passed; and
@@ -1928,7 +1957,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
         run = self._owned(project_id, run_id)
         goal = run["goal_id"]
-        actor = confirm_web(f"EXTEND {goal} 30", confirm)
+        unlimited = confirm == f"EXTEND {goal} UNLIMITED"
+        actor = confirm_web(f"EXTEND {goal} " + ("UNLIMITED" if unlimited else "30"), confirm)
         detail = _json(run["detail"], {}) or {}
         phase = detail.get("phase_run_id")
         with self.store.transaction() as conn:
@@ -1939,8 +1969,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                         "AND d.cancelled IS NULL AND d.current_version=g.plan_version", (run_id, stopped_at)).fetchone()):
                 raise BridgeError("This run is no longer waiting for more time.")
             used = self.goal_usage(project_id, goal, conn)["seconds"] / 60
+            grant = {"unlimited": True} if unlimited else {"minutes": 30, "until_minutes": round(used + 30, 3)}
+            if unlimited:
+                conn.execute("UPDATE goals SET role_settings=json_set(COALESCE(role_settings,'{}'),"
+                             "'$.step_minutes',0) WHERE project_id=? AND id=?", (project_id, goal))
             self._event(conn, project_id, goal, "goal_time_granted", actor, {
-                "goal_run_id": run_id, "run_id": phase, "minutes": 30, "until_minutes": round(used + 30, 3)})
+                "goal_run_id": run_id, "run_id": phase, **grant})
             if phase and not conn.execute("SELECT 1 FROM goal_phase_runs WHERE id=? AND goal_run_id=? "
                                           "AND reason='TIME_BUDGET'", (phase, run_id)).fetchone():
                 raise BridgeError("The stage changed before time was added.")
@@ -2715,7 +2749,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='goal_run_tools_switched' "
                 "AND created>? AND json_extract(detail,'$.goal_run_id')=?",
                 (project_id, row["goal_id"], paused_phase["updated"], row["id"])))}
-        summary["resolved"] = self._resolved(row, runs, {item["id"] for item in summary["issues"]} | set(accepted))
+        summary["resolved"] = self._resolved_history(row, runs, {item["id"] for item in summary["issues"]} | set(accepted))
         way, why = self._defer_way(row, paused_phase)
         count = sum(1 for item in summary["issues"]
                     if paused_phase and item["phase_id"] == paused_phase["phase_id"] and not item["environment"])
@@ -2946,7 +2980,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "SELECT phase_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND status='PASSED' "
             "AND COALESCE(kind,'PLAN')='PLAN'", (project_id, goal_id))}
 
-    def prepare_goal_continuation(self, project_id, goal_id):
+    def prepare_goal_continuation(self, project_id, goal_id, *, remove_dispatch_limit=False):
         """A new draft that holds only the stages that did not pass, for a goal that stopped part way
         (a spent budget, a stop, a failure). Stages that passed are not run again: their files stay in the
         project and the new request says so. It is an ordinary draft: its plan has its own hash, a person
@@ -2980,6 +3014,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             for phase in left:
                 phase["depends_on"] = [dep for dep in phase["depends_on"] if dep not in passed]
             plan["phases"] = left
+            if remove_dispatch_limit and run["reason"] == "DISPATCH_BUDGET":
+                plan["budget"]["max_agent_dispatches"] = 0
+            if conn.execute("SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? "
+                            "AND kind='goal_time_granted' AND json_extract(detail,'$.unlimited')=1",
+                            (project_id, goal_id)).fetchone():
+                plan["budget"]["max_wall_clock_minutes"] = 0
             model = validate_plan(plan, known_workflows={phase["workflow"] for phase in left})
             done = ", ".join(sorted(passed))
             requirement = (f"{source['requirement']}\n\n(Continuing {source['id']}: stage(s) {done} already passed and "
@@ -3001,6 +3041,9 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 conn, project_id, new_id, model, source="manual",
                 author={"kind": "manual", "identity": actor}, based_on=0, expect_current=0,
                 snapshots=snapshots or None, phase_snapshots=edited)
+            from .delivery import inherit_grant
+
+            inherit_grant(conn, project_id, source, new_id, stamp)
             self._event(conn, project_id, new_id, "goal_created", actor,
                         {"title": title, "requirement": requirement,
                          **run_policy.frozen(self.store, project_id, goal_id, conn)})

@@ -845,3 +845,121 @@ def test_a_running_test_shows_its_last_lines_and_how_many_passed_and_failed(tmp_
     assert log.counted() == {"tests": 6, "packages": 2}
     log.close()
     assert read_live(tmp_path / "home", "HTRUN-x") is None
+
+
+def test_go_host_stream_counts_top_level_once_and_keeps_package_cache(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import test_runner
+    from ccc_mcp.core.host_test_live import LiveTestLog
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    log = LiveTestLog(tmp_path, "stream")
+    command = ["go", "test", "./..."]
+
+    def run(argv, *args, **kwargs):
+        assert argv == ["go", "test", "-json", "-timeout=1800s", "./..."]
+        text = ""
+        for action, test, output in [
+            ("run", "TestA", ""), ("run", "TestA/B", ""), ("pass", "TestA/B", ""),
+            ("output", "TestA", "--- PASS: TestA (0.00s)\n"), ("pass", "TestA", ""),
+            ("output", "", "ok  pkg\t(cached)\n"), ("pass", "", ""),
+        ]:
+            line = json.dumps(dict(Action=action, Package="pkg", Test=test, Output=output)) + "\n"
+            text += line
+            log(0, line[:10].encode())
+            log(0, line[10:].encode())
+            if action == "run":
+                assert log.view()["current"] == f"pkg · {test}"
+        return text, ""
+
+    monkeypatch.setattr(test_runner, "run_process", run)
+    monkeypatch.setattr(test_runner.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, b""))
+    token = LIVE_OUTPUT.set(log)
+    try:
+        stdout, _ = test_runner._observed_test(command, tmp_path, 1800, None)
+    finally:
+        LIVE_OUTPUT.reset(token)
+    assert command == ["go", "test", "./..."]
+    assert stdout == "--- PASS: TestA (0.00s)\nok  pkg\t(cached)\n"
+    assert log.view()["current"] == ""
+    assert log.cached == log.passed == log.packages["passed"] == 1
+
+
+def test_verbose_pytest_shows_name_before_result_without_parameters(tmp_path):
+    from ccc_mcp.core.host_test_live import LiveTestLog
+
+    log = LiveTestLog(tmp_path, "pytest")
+    log(0, b"test_api.py::test_route[private] ")
+    assert log.view()["current"] == "test_api.py::test_route"
+    log(0, b"FAILED [100%]\n")
+    assert not log.view()["current"] and log.failed == 1
+
+
+def test_go_host_preserves_operator_flags(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import test_runner
+
+    command = ["go", "test", "./..."]
+    monkeypatch.setattr(test_runner.subprocess, "run",
+                        lambda *a, **kw: subprocess.CompletedProcess([], 0, b"-timeout=90s"))
+    assert test_runner._go_live_command(command, tmp_path, 1800, None) == command
+
+
+@pytest.mark.skipif(not hasattr(os, "pread"), reason="worker uses positional reads on POSIX")
+def test_developer_progress_is_separate_from_host_evidence(tmp_path):
+    from ccc_mcp.core.host_test_live import DeveloperChecks, read_live
+
+    with (tmp_path / "log").open("w+b") as handle:
+        checks = DeveloperChecks(tmp_path, "x", handle)
+        handle.write(b"private output\n--- PASS: TestA (0.1s)\n=== RUN   TestB\n")
+        handle.flush()
+        checks.sample()
+        assert read_live(tmp_path, "developer-x") == dict(current="TestB", passed=1, failed=0, skipped=0)
+        assert read_live(tmp_path, "x") is None
+        checks.log.close()
+        assert read_live(tmp_path, "developer-x") is None
+
+
+def test_go_implicit_timeout_disabled_without_changing_explicit_limits(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import test_runner
+
+    monkeypatch.setattr(test_runner.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, b""))
+    command = ["go", "test", "./..."]
+    assert test_runner.test_time_limit(None, "any") is None
+    assert test_runner._go_live_command(command, tmp_path, None, None) == [
+        "go", "test", "-json", "-timeout=0", "./..."]
+    explicit = ["go", "test", "-timeout", "2m", "./..."]
+    assert test_runner._go_live_command(explicit, tmp_path, None, None) == explicit
+
+
+def test_go_timeout_does_not_mask_unrelated_failures():
+    from ccc_mcp.adapters.test_runner import go_timeout
+
+    cmd = ["go", "test", "./..."]
+    panic = "panic: test timed out after 10m0s\n\trunning tests:\n\t\tTestSlow (45s)\nFAIL\tpkg\t600.4s\nFAIL\n"
+    assert go_timeout(cmd, panic, "") == "10m0s"
+    assert not go_timeout(cmd, "--- FAIL: TestBroken (0.01s)\n" + panic, "")
+    assert not go_timeout(cmd, panic + "FAIL\tother\t3s\n", "")
+    assert not go_timeout(["pytest"], panic, "")
+
+
+def test_large_host_output_keeps_summary_and_process_verdict(tmp_path):
+    from ccc_mcp.adapters.agents.base import run_process
+    from ccc_mcp.core.host_test_live import LiveTestLog
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    log = LiveTestLog(tmp_path, "volume")
+    token = LIVE_OUTPUT.set(log)
+    try:
+        argv = [sys.executable, "-c", "import time; print('x'*8100000); time.sleep(.2); print('... [100%]')"]
+        stdout, _ = run_process(argv, tmp_path, "", None, lambda: False)
+        assert "test output omitted" in stdout and stdout.endswith("... [100%]\n")
+        assert log.passed == 3
+    finally:
+        LIVE_OUTPUT.reset(token)
+
+
+def test_manual_stop_ends_a_running_host_suite_without_a_deadline(ready, tag, reap):
+    runner = running_host_test(ready, tag, reap)
+    assert ready.cancel_task("demo", TASK)["status"] == "STOPPING"
+    wait_for(lambda: runner.poll() is not None)
+    wait_for(lambda: not processes_with(tag))
+    assert ready.get_task_status("demo", TASK)["brief"]["control"]["status"] == "CANCELLED"

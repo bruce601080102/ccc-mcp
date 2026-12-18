@@ -192,7 +192,7 @@ window.cccTeam = function (ctx) {
     const gate = overview.editable.review_gate || {};
     return {
       workflow: overview.editable.workflow, selection: overview.editable.workflow_selection, roles, custom,
-      gate: { ar_strictness: gate.ar_strictness || "normal", max_rounds: gate.max_rounds ?? 2, escalation: gate.escalation || "ask_user" },
+      gate: { ar_strictness: gate.ar_strictness || "normal", max_rounds: gate.max_rounds ?? 0, escalation: gate.escalation || "ask_user" },
     };
   }
 
@@ -297,7 +297,7 @@ window.cccTeam = function (ctx) {
           <h3>${T("Review gates")}</h3>
           <div class="settings-grid">
             <div class="field"><label for="gate-ar">${T("Adversarial review strictness")}</label><select id="gate-ar" aria-describedby="gate-ar-help">${opt("normal", "Normal: only clear faults", gate.ar_strictness)}${opt("strict", "Strict: minor issues too", gate.ar_strictness)}${opt("extreme", "Extreme: includes assumptions", gate.ar_strictness)}</select><small class="hint" id="gate-ar-help">${T("How serious a problem must be before the adversarial reviewer sends the work back.")}</small></div>
-            <div class="field"><label for="gate-rounds">${T("Max rounds per gate (1-5)")}</label><input type="text" inputmode="numeric" id="gate-rounds" value="${esc(gate.max_rounds)}" aria-describedby="gate-rounds-help" /><small class="hint" id="gate-rounds-help">${T("How many times a reviewer may send work back to its author before the gate gives up.")}</small></div>
+            <div class="field"><label for="gate-rounds">${T("Review rounds (0 for no limit)")}</label><input type="text" inputmode="numeric" id="gate-rounds" value="${esc(gate.max_rounds)}" aria-describedby="gate-rounds-help" /><small class="hint" id="gate-rounds-help">${T("Repeated identical feedback pauses the task for a decision.")}</small></div>
             <div class="field"><label for="gate-escalation">${T("When a gate gives up")}</label><select id="gate-escalation" aria-describedby="gate-escalation-help">${opt("ask_user", "Ask me", gate.escalation)}${opt("auto_pm", "ChatGPT decides", gate.escalation)}</select><small class="hint" id="gate-escalation-help">${T("What happens when the rounds are used up and a problem is still open: you decide, or ChatGPT decides for you.")}</small></div>
           </div>
         </details>

@@ -1439,7 +1439,7 @@ def test_a_goal_that_stopped_part_way_offers_to_carry_on_with_what_is_left(env, 
     assert done["status"] == "EXHAUSTED" and "continue_rest" in done["actions"], done
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
     try:
-        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('中途')")
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('AI 呼叫次數上限')")
         # the card's own button reaches a real control: pressing it must open the confirmation
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.getElementById('modal-overlay')")
@@ -1450,6 +1450,23 @@ def test_a_goal_that_stopped_part_way_offers_to_carry_on_with_what_is_left(env, 
         new_id = bg.get_goal(project, gid)["restart_draft_id"]
         assert new_id and new_id != gid
         assert [p["id"] for p in bg.get_goal(project, new_id)["plan"]["plan"]["phases"]] == ["P2"]
+        assert bg.get_goal(project, new_id)["plan"]["plan"]["budget"]["max_agent_dispatches"] == 0
+        with bg.store.transaction() as conn:
+            bg._event(conn, project, gid, "goal_issues_sent", "person", {
+                "goal_run_id": run["id"], "items": [
+                    {"id": "kept", "phase_id": "P1", "role": "person", "target": "P1", "text": "Prior fix"},
+                    {"id": "pending", "phase_id": "P2", "role": "person", "target": "P2", "text": "Not done"}]})
+        saved = bg.get_goal(project, new_id)["plan"]
+        bg.approve_goal_web(project, new_id, 1, saved["sha256"], f"APPROVE {new_id} v1")
+        resumed = bg.start_goal_run(project, new_id, adapter="fake", spawn=False)
+        assert drive_goal(bg, resumed["id"])["status"] == "PASSED"
+        page.eval(f"location.hash = '#/p/{project}/tasks/{new_id}'")
+        page.reload()
+        page.wait_for("document.querySelector('.goal-solved')")
+        page.eval("document.querySelector('.goal-solved summary').click()")
+        assert page.eval("return document.querySelector('.goal-solved a').hash") == f"#/p/{project}/tasks/{gid}"
+        history = page.eval("return document.querySelector('.goal-solved').innerText")
+        assert "Prior fix" in history and "Not done" not in history
     finally:
         page.close()
 
@@ -1587,7 +1604,7 @@ def test_a_stage_its_developer_cannot_finish_is_split_and_approving_the_split_ca
     for number, item in enumerate(smaller["phases"]):
         item.update(id=f"P1{'AB'[number]}", depends_on=["P1A"] if number else [])
     # sent on by itself three times, still unfinished: then it asks
-    install_fake_cli(tmp_path, monkeypatch, unfinished=4, replan=smaller)
+    install_fake_cli(tmp_path, monkeypatch, unfinished=4, progress_until=3, replan=smaller)
     gid = bg.create_goal(project, "Too much for one stage")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -1872,7 +1889,7 @@ def test_an_unfinished_developer_card_has_one_button_that_passes_its_problems(en
     bg.authorize_project_web(project, project)
     command = scripted_test(tmp_path, ["pass"])
     bg.configure_test_command(project, command)
-    install_fake_cli(tmp_path, monkeypatch, unfinished=99)
+    install_fake_cli(tmp_path, monkeypatch, unfinished=99, progress_until=3)
     gid = bg.create_goal(project, "Pass what is left")["id"]
     bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
     saved = bg.get_goal(project, gid)["plan"]
@@ -3457,10 +3474,19 @@ def test_a_running_stage_shows_its_own_steps_as_a_bar_with_the_current_one_marke
     page = open_page(env, f"#/p/{project}/tasks/{gid}")
     try:
         page.wait_for("document.querySelector('.goal-steps')")
+        page.wait_for("document.querySelector('.goal-issues [data-add-issue]')")
+        assert page.eval("""const progress = document.querySelector('.goal-next').getBoundingClientRect();
+            const cards = document.querySelector('.goal-issues').getBoundingClientRect();
+            return document.querySelectorAll('[data-add-issue]').length === 1 &&
+                (innerWidth > 1000 ? cards.left >= progress.right : cards.top >= progress.bottom);""")
         assert page.eval("return document.querySelectorAll('.goal-steps-bar li').length;") == 4
         assert page.eval("return document.querySelectorAll('.goal-steps-bar li.is-now').length;") == 1
         assert "第 1 步（共 4 步）" in page.eval("return document.querySelector('.goal-steps-text').innerText;")
         assert page.eval("return document.querySelector('.goal-steps-bar li.is-now span').innerText;") == "系統分析師"
+        page.send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        page.eval("document.querySelector('.goal-issues').scrollIntoView({block:'center', behavior:'instant'})")
+        page.wait_for("document.querySelector('.goal-issues').getBoundingClientRect().top >= "
+                      "document.querySelector('.goal-next').getBoundingClientRect().bottom")
     finally:
         bg.cancel_goal_run(project, run["id"])
         page.close()
@@ -3991,8 +4017,8 @@ def test_new_goal_saves_the_repository_selected_in_the_console(env, tmp_path, _t
         page.close()
 
 
-@pytest.mark.parametrize("phases", [1, 2])
-def test_manual_evidence_only_needs_time_grant_for_more_development(env, tmp_path, monkeypatch, phases):
+@pytest.mark.parametrize("phases, unlimited", [(1, False), (2, False), (2, True)])
+def test_manual_evidence_only_needs_time_grant_for_more_development(env, tmp_path, monkeypatch, phases, unlimited):
     bg = env["bg"]
     bg.authorize_project_web("demo", "demo")
     command = scripted_test(tmp_path, ["pass"])
@@ -4023,10 +4049,15 @@ def test_manual_evidence_only_needs_time_grant_for_more_development(env, tmp_pat
         if phases == 2:
             assert done["reason"] == "TIME_BUDGET"
             page.wait_for("document.getElementById('goal-extend-time')")
-            page.eval("document.getElementById('goal-extend-time').click();"
-                      f"document.getElementById('mf-0').value = 'EXTEND {gid} 30';"
-                      "document.getElementById('modal-confirm').click();")
-            page.wait_for("!document.getElementById('modal-overlay')")
+            if unlimited:
+                page.eval("document.getElementById('goal-unlimit-time').click()")
+                page.wait_for("!document.getElementById('goal-unlimit-time')")
+                assert bg.get_goal_run("demo", run["id"])["budget"]["minutes"]["unlimited"]
+            else:
+                page.eval("document.getElementById('goal-extend-time').click();"
+                          f"document.getElementById('mf-0').value = 'EXTEND {gid} 30';"
+                          "document.getElementById('modal-confirm').click();")
+                page.wait_for("!document.getElementById('modal-overlay')")
             done = drive_goal(bg, run["id"])
         assert done["status"] == "PASSED", done["detail"]
     finally:
@@ -4084,9 +4115,10 @@ def test_final_host_test_shows_live_output_then_failures_without_a_replan_prompt
         "    print('1 passed in 0.01s')\n"
         "    raise SystemExit(0)\n"
         "print('... [ 75%]', flush=True)\n"
+        "print('test_slug.py::test_value ', end='', flush=True)\n"
         "deadline = time.monotonic() + 60\n"
         "while not flag.with_name('finish').exists() and time.monotonic() < deadline: time.sleep(.1)\n"
-        "print('FAILED test_slug.py::test_value')\n"
+        "print('\\nFAILED test_slug.py::test_value')\n"
         "print('1 failed, 3 passed in 3.1s')\n"
         "raise SystemExit(1)\n", encoding="utf-8")
     command = [sys.executable, str(script)]
@@ -4107,6 +4139,8 @@ def test_final_host_test_shows_live_output_then_failures_without_a_replan_prompt
         page.wait_for("document.querySelector('.goal-next .test-live-bar')?.getAttribute('aria-valuenow') === '75'")
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('測試程式正在執行')")
         page.wait_for("document.querySelector('.goal-next time[data-since]')?.textContent.length")
+        assert page.eval("return document.querySelector('.test-live').textContent.includes('test_slug.py::test_value')")
+        assert page.eval("return document.querySelector('.test-live').textContent.includes('3 個通過、0 個失敗')")
         finish.touch()
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('全案測試未通過')")
         assert page.eval("return document.querySelector('.goal-next').textContent.includes('test_slug.py')")
@@ -4163,3 +4197,96 @@ def test_storage_previews_all_selected_and_newest_then_clears_and_restores(env):
     assert "TASK-0002" in page.eval("return document.querySelector('.modal .body').textContent")
     page.eval("document.querySelector('#modal-cancel').click()")
     assert len(bg.list_tasks("storage-test")) == 2
+
+
+def test_smart_delivery_explains_order_and_keeps_review_for_visual_work(env):
+    bg = env["bg"]
+    plan = good_plan(2)
+    plan["phases"][1].update(title="Design the dashboard", scope="Improve the dashboard layout")
+    goal = bg.start_goal_work("demo", "Improve the dashboard layout and add tests", title="Dashboard", plan=plan)
+    page = open_page(env, "#/p/demo/tasks/%s" % goal["id"])
+    try:
+        page.wait_for("document.querySelector('#goal-delivery:enabled')")
+        page.eval("const e=document.querySelector('#goal-delivery'); e.value='smart'; "
+                  "e.dispatchEvent(new Event('change')); return 1;")
+        page.wait_for("document.querySelector('[data-smart-refresh]')")
+        assert page.eval("return !document.querySelector('[data-smart-refresh]').closest('details').open")
+        page.eval("document.querySelector('.smart-tools summary').click(); return 1;")
+        page.wait_for("document.querySelector('[data-smart-refresh]').offsetWidth > 0")
+        assert page.eval("return Array.from(document.querySelectorAll('.goal-phase-order'), e=>e.children.length)") == [1, 2]
+        page.eval("document.querySelector('.phase-reason summary').click(); return 1;")
+        page.wait_for("document.querySelector('.phase-reason[open] li')")
+        for width in (1320, 390):
+            page.send("Emulation.setDeviceMetricsOverride", width=width, height=844, mobile=False, deviceScaleFactor=1)
+            page.eval("document.querySelector('.phase-reason').scrollIntoView({block:'center'});return 1;")
+            assert page.eval("return document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
+def test_interrupted_final_test_resumes_from_the_progress_card(env, monkeypatch):
+    from ccc_mcp.infra.errors import AgentCancelled
+
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    command = [sys.executable, "-c", "print('1 passed')"]
+    bg.configure_test_command("demo", command)
+    gid = bg.create_goal("demo", "Resume final tests")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    calls = []
+
+    def observe(argv, cwd, limit, runtime):
+        calls.append(argv)
+        if len(calls) == 2:
+            raise AgentCancelled("interrupted")
+        return "1 passed", ""
+
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", observe)
+    run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "HOST_TEST_INTERRUPTED"
+    page = open_page(env, f"#/p/demo/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('全案測試中斷')")
+        assert page.eval("return document.querySelector('.goal-next').textContent.includes('必要時才重跑全案測試')")
+        page.eval("document.querySelector('.goal-next .btn.primary').click()")
+        page.wait_for("document.getElementById('modal-confirm')")
+        page.eval("document.getElementById('modal-confirm').click()")
+        page.wait_for("!document.getElementById('modal-overlay') && "
+                      "!document.querySelector('.goal-next h2')?.textContent.includes('全案測試中斷')")
+        assert drive_goal(bg, run["id"])["status"] == "PASSED"
+        assert len(calls) == 3
+    finally:
+        page.close()
+
+
+def test_reused_final_suite_names_the_source_on_the_progress_card(env, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    command = [sys.executable, "-m", "pytest", "-q"]
+    bg.configure_test_command("demo", command)
+    gid = bg.create_goal("demo", "Check the previous suite")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    calls = []
+
+    def observe(argv, cwd, limit, runtime):
+        calls.append(argv)
+        return "3 passed", ""
+
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", observe)
+    run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
+    assert drive_goal(bg, run["id"])["status"] == "PASSED"
+    assert len(calls) == 1
+    page = open_page(env, f"#/p/demo/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next')?.textContent.includes('沒有重跑全案測試')")
+        assert page.eval(f"return document.querySelector('.goal-next').textContent.includes('{gid}-P1')")
+    finally:
+        page.close()

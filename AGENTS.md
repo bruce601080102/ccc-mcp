@@ -25,3 +25,14 @@
 - **Timing**: a check that a process has finished is made by looking again for a while, as the product's own watchdog does, never by one look right after the event.
 - **A test of only how the console looks or is worded**: add its name to `LOOK_TESTS` in `tests/conftest.py`, so GitHub leaves it out. A test that also shows something works or is protected stays on GitHub.
 - **Anything that needs a real browser**: use `tests/browser_driver.py`; the user's tests run with an empty user folder, and a browser needs the real one (`real_environment()`).
+
+## ccc-mcp 八條產品原則
+
+1. 讓使用者用最少的操作完成需求，能安全自動判斷的事由系統處理。
+2. 快速上手、快速啟動，重用仍有效的分析和驗證結果。
+3. 依據需求與證據精準交付，避免重工、重跑已完成階段和無限重試。
+4. 以同等驗收品質下的總 Token 不高於直接使用 Codex 或 Claude 為目標，計入重試成本。
+5. 第一次使用也能看懂，用日常用語說明安排和必要的選擇。
+6. 明確顯示進度、原因、下一步、阻礙與解法，區分可用工具和真正使用的 MCP 與 Skills。
+7. 優先使用本機確定性檢查，避免不必要的等待、輪詢與模型呼叫。
+8. 任何視覺交付都要有專業美感及自然表達，避免一眼可辨的 AI 模板感。依品牌、受眾與情境安排字體、色彩、留白、資訊層級和互動。保留既有風格，除非明確要求改版。介面必須在實際尺寸操作並檢視，簡報與文件須逐頁檢視渲染結果，圖表須核對數據與可讀性。沒有視覺證據時明示尚未驗證，不能只憑編譯或檔案產生就宣稱通過。

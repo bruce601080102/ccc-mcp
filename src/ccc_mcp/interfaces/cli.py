@@ -823,13 +823,13 @@ def config_workflow_selection(
     "review-gate",
     help=t(
         "設定審查關卡的力道。--ar 為 AR 對抗式審查強度：normal（只擋明確錯誤）、strict（連次要問題也擋）、"
-        "extreme（挑戰每個假設）；AR 每個發現都必須附證據，沒證據的不算。--max-rounds 是一個關卡最多可退回幾次（1–5），"
+        "extreme（挑戰每個假設）；AR 每個發現都必須附證據，沒證據的不算。--max-rounds 是一個關卡最多可退回幾次（0 表示不設上限），"
         "超過後交給 PM 決定；--escalation 決定誰來決定：ask-user（預設）要求 ChatGPT 問真人使用者，auto-pm 讓 ChatGPT 自行決定。"
         "省略的選項維持現有設定。例如：ccc-mcp config review-gate --ar strict --max-rounds 3",
         "Set how hard the review gates push back. --ar is the adversarial reviewer's strictness: "
         "normal (blocks only clear faults), strict (also minor problems), extreme (challenges every "
         "assumption); every AR finding must cite evidence or it does not count. --max-rounds is how "
-        "many times a gate may send work back (1-5) before the PM decides; --escalation says who "
+        "many times a gate may send work back (0 means unlimited) before the PM decides; --escalation says who "
         "decides: ask-user (default) makes ChatGPT ask the real user, auto-pm lets ChatGPT decide. "
         "Omitted options keep their current setting. Example: ccc-mcp config review-gate --ar strict --max-rounds 3",
     ),
@@ -842,7 +842,7 @@ def config_review_gate(
     ] = None,
     max_rounds: Annotated[
         int | None,
-        typer.Option("--max-rounds", help=t("1–5；系統硬上限 5", "1-5; hard system cap of 5")),
+        typer.Option("--max-rounds", help=t("0 表示不設上限", "0 means unlimited")),
     ] = None,
     escalation: Annotated[
         str | None,
@@ -1583,7 +1583,8 @@ def goal_create(
     required = {k: v for k, v in (("mcp", require_mcp), ("skill", require_skill)) if v}
     policy = resolve(service.store, project, text, mode, token_limit, required)
     directory = request_directory(ctx, project, working_directory)
-    output(service.create_goal(project, text, title, request_key, working_directory=directory, **policy))
+    output(service.create_goal(project, text, title, request_key, working_directory=directory,
+                               user_defaults=True, **policy))
 
 
 @goal_app.command("recover-files")

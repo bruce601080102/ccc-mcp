@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 
 import portalocker
@@ -103,7 +105,11 @@ def run_execution(bridge, execution_id):
                     "Context changed before worker start; dispatch again after review"
                 )
 
+            checks = None
+
             def cancelled():
+                if checks is not None:
+                    checks.sample()
                 return bool(
                     bridge.store.one(
                         "SELECT cancel_requested FROM agent_executions WHERE id=?", (execution_id,)
@@ -214,6 +220,19 @@ def run_execution(bridge, execution_id):
                                    previous_outputs=previous, baseline_failures=baseline.get("lines", []))
                 instruction = row["instruction"]
                 if implementation and phase:
+                    from .core.failure_diagnosis import GUIDANCE
+
+                    instruction += "\n" + GUIDANCE
+                    from .core.task_checks import phase_check
+
+                    if phase_check(bridge, phase):
+                        instruction += (
+                            "\nThe host automatically runs approved acceptance after your report. "
+                            "Leave full suites and whole-package verification to it. Run only focused checks "
+                            "needed for debugging or explicitly required by the user. Preserve native test caches, "
+                            "working directory and environment. Avoid -count=1, cache clearing and forced rebuilds "
+                            "unless required. Report only what you actually ran; host verification is pending."
+                        )
                     def save_progress(states):
                         bridge.store.execute(
                             "UPDATE agent_executions SET options=json_set(options,'$.issue_progress',json(?)) "
@@ -253,7 +272,19 @@ def run_execution(bridge, execution_id):
                     elif task_id.endswith("-SECURITY"):
                         bridge.check_token_limit(project_id, task_id.removesuffix("-SECURITY"), pending=pending)
 
-                with audit_scope(audit, retry_check=check_retry):
+                with ExitStack() as stack, audit_scope(audit, retry_check=check_retry):
+                    if local and row["agent"] in ("codex", "claude") and hasattr(os, "pread"):
+                        from .core.host_test_live import DeveloperChecks
+
+                        handle = stack.enter_context(tempfile.NamedTemporaryFile(prefix="ccc-checks-"))
+                        checks = DeveloperChecks(bridge.home, execution_id, handle)
+                        stack.callback(checks.log.close)
+                        instruction += (
+                            "\nFor any necessary focused test, append verbose output to "
+                            + canonical(handle.name)
+                            + " using >> and 2>&1 for live progress. Preserve the exit code. "
+                            "Do not run extra checks for telemetry."
+                        )
                     note(execution_id, f"calling {row['agent']}")
                     token = LIVE_OUTPUT.set(progress if progress and progress.states else None)
                     try:

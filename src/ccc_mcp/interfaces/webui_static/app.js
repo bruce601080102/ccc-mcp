@@ -1862,8 +1862,12 @@
       const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
       parts.push(UI.translate("{m} min {s} s").replace("{m}", Math.floor(seconds / 60)).replace("{s}", seconds % 60));
     }
+    if (control.host_test_runner || control.host_test_current) {
+      parts.push([UI.translate("Host verification"), control.host_test_runner, control.host_test_current].filter(Boolean).join(" · "));
+    }
+    if (control.host_test_cached) parts.push(UI.translate("Reused results for {n} packages.").replace("{n}", control.host_test_cached));
     const {passed=0, failed=0, skipped=0} = control.host_test_counts || {};
-    if (passed + failed + skipped) {
+    if (passed + failed + skipped || control.host_test_current) {
       parts.push(UI.translate("Reported so far: {ok} passed, {bad} failed, {skip} skipped.")
         .replace("{ok}", passed).replace("{bad}", failed).replace("{skip}", skipped));
     } else if (control.host_test_stage === "testing") parts.push(UI.translate("Waiting for the first test result."));
@@ -1875,7 +1879,7 @@
   function taskSignature(status, timeline) {
     return JSON.stringify({
       state: status.state,
-      control: status.brief?.control ? {...status.brief.control, host_test_counts:undefined, host_test_output_at:undefined} : null,
+      control: status.brief?.control ? {...status.brief.control, host_test_runner:undefined, host_test_current:undefined, host_test_cached:undefined, host_test_counts:undefined, host_test_output_at:undefined} : null,
       waiting: status.brief?.waiting_on,
       executions: (status.executions || []).map((e) => [e.id, e.status]),
       events: (timeline.events || []).map((e) => e.event_id),

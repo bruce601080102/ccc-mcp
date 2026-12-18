@@ -106,6 +106,8 @@ def _claude(executable):
         raise BridgeError("Claude Code's help did not name models or effort levels")
     # --help shows examples, not an exhaustive catalog. Keep both the rolling alias and the pinned ID.
     models = [_claude_choice(name) for name in dict.fromkeys([*aliases, *FALLBACK["claude"]["models"]])]
+    for model in models:
+        model["advertised"] = model["id"] in aliases and bool(efforts)
     return models, efforts or FALLBACK["claude"]["efforts"]
 
 

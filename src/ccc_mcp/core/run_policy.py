@@ -60,10 +60,10 @@ def from_event(data):
     return settings(data.get("mode", "custom"), data.get("token_limit"), data.get("required"))
 
 
-def caps(mode, size):
-    return {"max_agent_dispatches": min(100, 12 * size),
-            "max_wall_clock_minutes": min(240, 30 * size),
-            "max_attempts_per_phase": 2 if mode == "quick" else 3}
+def caps(mode):
+    return {"max_agent_dispatches": 0,
+            "max_wall_clock_minutes": 0,
+            "max_attempts_per_phase": 0}
 
 
 def accounting(store, project, goal, conn=None):
@@ -78,7 +78,7 @@ def accounting(store, project, goal, conn=None):
         UNION ALL SELECT invocation,NULL,'repair' FROM goal_phase_repairs
         WHERE project_id=?1 AND goal_id=?2 AND finished IS NOT NULL AND invocation IS NOT NULL
         UNION ALL SELECT detail,NULL,kind FROM goal_events
-        WHERE project_id=?1 AND goal_id=?2 AND kind IN ('plain_usage','translation_usage')"""
+        WHERE project_id=?1 AND goal_id=?2 AND kind IN ('plain_usage','translation_usage','probe_usage')"""
     rows = conn.execute(query, (project, goal)) if conn else store.all(query, (project, goal))
     spent = {"steps": 0, "without": 0, "input": 0, "cached": 0, "output": 0}
     costs, executions = {}, {}

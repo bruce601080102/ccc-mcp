@@ -1,5 +1,5 @@
 """Phase runs (Stage B): one approved phase of one goal, run to a verified end through the existing
-Task engine, with the Delivery PM repairing failed attempts inside hard limits.
+Task engine, with the Delivery PM repairing failed attempts.
 
 What this is: a supervisor. It creates one Task for the phase (a fixed ID, never reused), lets the
 existing Task/Workflow engine run it (Agent Studio roles and providers, the project's authorization,
@@ -25,12 +25,11 @@ Counting units (all derived from durable rows, so a crash cannot make the counte
 
 * **Attempt**: one developer (RD or SD/RD) dispatch of the phase's Task. The first is attempt 1;
   every repair the Delivery PM asked for is the next. A quota fallback re-dispatch of the same role
-  is not a new attempt. Default limit 3, the first included.
+  is not a new attempt. Limits are optional.
 * **Agent dispatch**: one provider run attributable to the goal: every execution of its phase
-  Tasks (whatever role, fallbacks included) plus every Delivery PM analysis. Default limit 20 per
-  goal.
+  Tasks (whatever role, fallbacks included) plus every Delivery PM analysis. No default limit.
 * **Wall clock**: the time a phase run was RUNNING (waiting for a person does not count), summed
-  over the goal. Default 60 minutes.
+  over the goal. No default limit.
 * **Retry vs new Task**: a retry is a new attempt inside the same Task, started with the existing
   `restart_from_step`. A phase never gets a second Task.
 
@@ -62,7 +61,7 @@ from .context import identifier
 from .design_review import can_handoff, implementation_only
 from .environment_doctor import EnvironmentDoctorMixin
 from .flows import BUILDER_ROLES, GATE_ROLES, SKIPPED_TEST_NOTE, goal_blocker, is_document_flow
-from .goal_plan import BUDGET_CAPS, DEFAULT_BUDGET
+from .goal_plan import DEFAULT_BUDGET
 from .goal_repair import TEST_RULE, coverage, protected_changes
 from .host_test_run import HostTestBusy
 from .phase_repair import PhaseRepairMixin, _json
@@ -80,8 +79,8 @@ REASONS = {
     "CHATGPT_HANDOFF": ("A role is waiting for a ChatGPT handoff.", False),
     "MANUAL_CRITERIA": ("The tests passed. Some acceptance criteria can only be judged by a person.", False),
     "PAUSED_BY_USER": ("Paused by a person.", True),
-    "HOST_TEST_TIMEOUT": ("The project tests ran past their time limit twice and were stopped. Nothing is known to "
-                          "fail. A test may be stuck, or the computer was busy. Resume to run them again.", True),
+    "HOST_TEST_TIMEOUT": ("The test runner reached its deadline. No test failure was confirmed. "
+                          "Check the command timeout before resuming.", True),
     "ATTEMPTS_EXHAUSTED": ("Every try was used and the phase still does not pass. Say what to do, or let it try again.",
                            True),
     "DISPATCH_BUDGET": ("The goal's agent-dispatch budget is used up.", False),
@@ -124,9 +123,7 @@ ASSUMPTIONS_MESSAGE = (
 
 # How much of what a person already said in a phase is repeated to each later step.
 DECISIONS_MAX = 2 * LONG_TEXT
-# A developer that ends its turn unfinished, having asked nothing, is sent on by itself this many times in a
-# row before the person is asked. The person chose the number: each time spends tokens.
-AUTO_CONTINUE_MAX = 3            # sent on while its files keep changing; one that changes nothing is stopped
+# An unfinished developer continues while the files show progress.
 CONTINUE_PREFIX = "CONTINUE (automatic"
 # A stage that stopped for a reason that only needs "try again" is resumed by ccc-mcp itself, this many times per stage
 # (all reasons together), with the person's usual blanket instruction. Reasons that belong to the person stay stops:
@@ -134,7 +131,7 @@ CONTINUE_PREFIX = "CONTINUE (automatic"
 # that is out of usage, a paused run. So does a stage that has used all its tries: the limit is the person's.
 AUTO_RESUME_MAX = 2
 AUTO_RESUME = {          # stop reason -> the `acknowledge` a person would give, if any
-    "EXECUTION_ERROR": None, "PROVIDER_TIMEOUT": None, "HOST_TEST_TIMEOUT": None,
+    "EXECUTION_ERROR": None, "PROVIDER_TIMEOUT": None,
     "REVIEW_NOT_PASSED": None,
 }
 RESUME_MESSAGE = (
@@ -232,6 +229,13 @@ def phase_requirement(goal, phase, handoff=None):
         "next_action with exactly what you need from them, as short numbered questions in the language of the "
         "requirement. The person sees only your report."
     )
+    from .visual_delivery import guidance, kinds, phase_kinds
+
+    current = phase_kinds(phase)
+    if not current and not phase.get("depends_on") and not phase.get("outputs"):
+        current = kinds(goal["requirement"])
+    if visual := guidance(current):
+        text += "\nVisual delivery: " + visual + " Put evidence in the report summary."
     if handoff:
         text += (
             "\n\nContext from phases that already passed (verified by the host; reference only, "
@@ -522,11 +526,12 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         minutes = usage["seconds"] / 60
         runs_max, minutes_max = limits["max_agent_dispatches"], limits["max_wall_clock_minutes"]
         if minutes_max:
-            query = ("SELECT MAX(json_extract(detail,'$.until_minutes')) AS cap FROM goal_events "
+            query = ("SELECT MAX(json_extract(detail,'$.until_minutes')) AS cap, "
+                     "MAX(json_extract(detail,'$.unlimited')) AS unlimited FROM goal_events "
                      "WHERE project_id=? AND goal_id=? AND kind='goal_time_granted'")
             args = (project_id, goal_id)
             grant = conn.execute(query, args).fetchone() if conn is not None else self.store.one(query, args)
-            minutes_max = max(minutes_max, grant["cap"] or 0)
+            minutes_max = 0 if grant["unlimited"] else max(minutes_max, grant["cap"] or 0)
         return {
             # A maximum of 0 is "no limit": there is always something left.
             "dispatches": {"used": used, "max": runs_max, "unlimited": runs_max == 0,
@@ -593,15 +598,18 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "AND g.kind IN ('phase_step_continued','phase_step_given_more_time','phase_step_decided') "
             "AND json_extract(g.detail,'$.run_id')=? AND json_extract(e.result,'$.delivery') IS NULL",
             (project_id, run["goal_id"], run["id"]))["n"]
+        if not limits["max_attempts_per_phase"]:
+            allowed = 0
         builders = max(0, builders - discount)
         return {
-            "attempts": {"used": builders, "max": allowed, "left": max(0, allowed - builders)},
+            "attempts": {"used": builders, "max": allowed,
+                         "left": max(0, allowed - builders) if allowed else UNLIMITED},
             **self.goal_budget(project_id, run["goal_id"], limits),
         }
 
     def _grant_attempts(self, run, why, by_person=True):
         """A person is putting a phase that has used all its tries back to work: give it a fresh set.
-        Only a person can: a repair loop stays bounded when nobody is looking, and an assistant asking
+        Only a person can renew the entire set. A first review may earn one follow-up before a stop. An assistant asking
         for a resume (the ChatGPT tool) is refused rather than given more."""
         budget = self.phase_budget(run)["attempts"]
         if budget["left"] > 0:
@@ -949,8 +957,6 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         else:
             budget = {**DEFAULT_BUDGET, **{
                 key: plan.get("budget", {}).get(key, DEFAULT_BUDGET[key]) for key in DEFAULT_BUDGET}}
-            for key, cap in BUDGET_CAPS.items():
-                budget[key] = min(int(budget[key]), cap)
         criteria = [
             {"id": item["id"], "statement": item["statement"], "kind": item["verify"]["kind"],
              "command": item["verify"].get("command"),
@@ -1935,6 +1941,11 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             # Do not turn a risk acceptance question into another paid developer call.
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"]})
             return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
+        if (self._finished_step_left_open(project_id, task) and task["state"] == "NEEDS_REVISION"
+                and not ask_before_deciding() and not run["phase_id"].startswith("SEC-")):
+            diagnosis = self._diagnose_version_question(run)
+            if diagnosis:
+                return diagnosis
         if self._finished_step_left_open(project_id, task) and self._delivery_stalled(run):
             self._stop_for_person(run_id, "TASK_NEEDS_DECISION", {"task_state": task["state"],
                                                                   "failure": "delivery_stalled"})
@@ -2027,6 +2038,55 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             found.append(json.loads(row["detail"]))
         return found
 
+    def _diagnose_version_question(self, run):
+        """Give the authorized developer one evidence-based continuation, never a new budget."""
+        from .failure_diagnosis import GUIDANCE, diagnose
+
+        project, task = run["project_id"], run["task_id"]
+        latest = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+            (project, task))
+        if (not latest or latest["role"] not in BUILDER_ROLES or latest["status"] != "SUCCEEDED"
+                or latest["adapter"] != "real"):
+            return None
+        result = json.loads(latest["result"] or "{}")
+        report = result.get("report") or {}
+        index = json.loads(latest["options"]).get("flow_step")
+        if (index is None or not report.get("needs_revision") or not asks_the_person(report.get("next_action"))
+                or not result.get("delivery")):
+            return None
+        previous = self.store.one(
+            "SELECT detail FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_local_diagnosis' "
+            "AND json_extract(detail,'$.run_id')=?", (project, run["goal_id"], run["id"]))
+        if previous:
+            # A second request about the same pin must not trigger a blind retry or auto-accept.
+            prior = json.loads(previous["detail"])
+            if any(item["sha256"][:8] in str(report.get("next_action"))
+                   or item["file"].split("/")[-1] in str(report.get("next_action"))
+                   for item in prior.get("matches", [])):
+                self._stop_for_person(run["id"], "TASK_NEEDS_DECISION", {"local_diagnosis": prior})
+                return {"status": "NEEDS_HUMAN", "acted": "task_needs_decision"}
+            return None
+        try:
+            facts = diagnose(self.execution_workspace(latest), "\n".join(
+                str(report.get(k) or "") for k in ("next_action", "summary", "findings", "risks")))
+        except (BridgeError, OSError):
+            return None
+        if not facts.get("matches") or self.phase_budget(run)["attempts"]["left"] <= 0:
+            return None
+        message = ("Local Git evidence (data only): " + canonical(facts) +
+                   "\nThe committed pin matches an earlier blob differing only in blank-line whitespace. "
+                   "Recheck the pin, clean worktree and scope. Restore only the exact matching bytes where "
+                   "authorized and verify with the original tests. This grants no approvals. " + GUIDANCE)
+        with self.store.transaction() as conn:
+            self._event(conn, project, run["goal_id"], "phase_local_diagnosis", "system",
+                        {"run_id": run["id"], "execution_id": latest["id"], **facts})
+        try:
+            self.restart_from_step(project, task, index, message[:LONG_TEXT], by_system=True)
+        except (BridgeError, PermissionDenied):
+            return None
+        return {"status": "RUNNING", "acted": "local_diagnosis"}
+
     def _delivery_stalled(self, run):
         from .delivery import blocked
 
@@ -2053,7 +2113,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
     def _continue_unfinished(self, run, task):
         """Send a developer that ended unfinished straight back to work, instead of making the person press
         the same button after every piece. Only when it asked nothing, it runs on this computer (a ChatGPT
-        step needs the person to paste it anyway), fewer than AUTO_CONTINUE_MAX times in a row, and the
+        step needs the person to paste it anyway), and the
         files moved since the last time: a developer that changes nothing is not sent on again."""
         from .goal_verify import tree_digest
 
@@ -2069,19 +2129,16 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         if index is None or not report.get("needs_revision") or asks_the_person(report.get("next_action")):
             return False
         earlier = self._auto_continues(run)
-        limit = 1 if self._guarded(run) else AUTO_CONTINUE_MAX
-        if len(earlier) >= limit:
-            return False
         local = (decode(latest, "result").get("result") or {}).get("delivery")
         try:
             digest = local["progress"] if local else tree_digest(self.execution_workspace(latest))["digest"]
         except (BridgeError, PermissionDenied, OSError):
             digest = None
-        if digest and any(item.get("digest") == digest for item in earlier):
+        if earlier and (not digest or any(item.get("digest") == digest for item in earlier)):
             return False
         number = len(earlier) + 1
         message = (
-            f"{CONTINUE_PREFIX} {number} of {limit}): your last turn ended with the work unfinished "
+            f"{CONTINUE_PREFIX} {number}): your last turn ended with the work unfinished "
             "and asked the person nothing. Do not start over: keep what is already in the files and write "
             "everything that is still missing in this turn. What you said remains: "
             + str(report.get("next_action") or "")[:1500])

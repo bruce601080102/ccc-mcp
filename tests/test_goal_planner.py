@@ -18,12 +18,11 @@ import pytest
 
 from ccc_mcp.adapters.storage import now
 from ccc_mcp.core.goal_plan import (
-    MAX_PHASES,
     GoalPlanInvalid,
     forbidden_command,
     validate_plan,
 )
-from ccc_mcp.core.goals import MAX_PLANNING_RUNS, approval_challenge
+from ccc_mcp.core.goals import approval_challenge
 from ccc_mcp.infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ccc_mcp.service import CCCMCP
 
@@ -103,12 +102,10 @@ def test_the_default_plan_is_not_a_fixed_three_phase_template(goals):
     assert sizes == {2, 1, 4}
 
 
-def test_more_phases_than_the_runaway_guard_are_refused(goals):
+def test_a_large_plan_is_not_refused_by_phase_count(goals):
     goal = goals.create_goal("demo", REQUIREMENT)
-    after = plan(goals, goal["id"], f"phases:{MAX_PHASES + 1}")
-    assert after["current_version"] == 0 and after["state"] == "DRAFT"
-    assert after["last_run"]["failure_kind"] == "INVALID_OUTPUT"
-    assert f"1 to {MAX_PHASES}" in after["last_run"]["error"]
+    after = plan(goals, goal["id"], "phases:35")
+    assert len(after["plan"]["plan"]["phases"]) == 35
 
 
 # 3, 4: dependencies are checked; invalid model output is refused ----------------------------
@@ -122,7 +119,7 @@ def test_more_phases_than_the_runaway_guard_are_refused(goals):
     ("shell_command", "shell"),
     ("git_push", "read-only git"),
     ("unknown_workflow", "not one this project can run"),
-    ("empty", f"1 to {MAX_PHASES} phases"),
+    ("empty", "at least one phase"),
     ("schema_error", "invalid structured report"),
 ])
 def test_an_invalid_model_answer_is_refused_and_nothing_is_stored(goals, scenario, fragment):
@@ -204,7 +201,7 @@ def test_every_problem_is_reported_not_just_the_first():
     (lambda p: p["phases"][0].update(scope="key sk-abcdefghijklmnopqrstuvwxyz123456"), "secret"),
     (lambda p: p["budget"].update(enforced=True) if "budget" in p else p.update(
         budget={"enforced": True}), "enforced"),
-    (lambda p: p.update(budget={"max_attempts_per_phase": 99}), "budget.max_attempts_per_phase"),
+    (lambda p: p.update(budget={"max_attempts_per_phase": -1}), "budget.max_attempts_per_phase"),
     (lambda p: p.update(budget={"max_wall_clock_minutes": -1}), "budget.max_wall_clock_minutes"),   # 0 means no limit
     (lambda p: p.update(in_scope=[]), "in_scope"),
 ])
@@ -236,7 +233,7 @@ def test_the_plan_declares_the_budget_and_the_plan_itself_never_enables_it(goals
     goal = plan(goals, goals.create_goal("demo", REQUIREMENT)["id"])
     budget = goal["plan"]["plan"]["budget"]
     assert (budget["max_attempts_per_phase"], budget["max_agent_dispatches"],
-            budget["max_wall_clock_minutes"], budget["enforced"]) == (5, 0, 0, False)     # 0 is "no limit"
+            budget["max_wall_clock_minutes"], budget["enforced"]) == (0, 0, 0, False)     # 0 is "no limit"
     # Stage B enforces the declared budget when a phase runs (core/phase_runner.py); the plan's own
     # `enforced` flag stays False and cannot be set by a plan. An unapproved goal cannot run.
     assert goal["budget_enforced"] is True and goal["execution"]["available"] is False
@@ -684,13 +681,11 @@ def test_creating_and_reading_never_call_a_model(goals):
     assert goals.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs")["n"] == 0
 
 
-def test_a_goal_can_only_use_a_bounded_number_of_planning_runs(goals):
+def test_explicit_planning_requests_can_continue_past_forty(goals):
     goal = goals.create_goal("demo", REQUIREMENT)
-    for _ in range(MAX_PLANNING_RUNS):
+    for _ in range(41):
         plan(goals, goal["id"], "error")
-    with pytest.raises(BridgeError, match=f"used its {MAX_PLANNING_RUNS} planning runs"):
-        goals.request_goal_plan("demo", goal["id"], spawn=False)
-    assert goals.get_goal("demo", goal["id"])["limits"]["planning_runs_used"] == MAX_PLANNING_RUNS
+    assert goals.get_goal("demo", goal["id"])["limits"]["planning_runs_used"] == 41
 
 
 def test_a_failed_run_is_not_retried_by_itself(goals):
@@ -980,13 +975,13 @@ def test_a_plan_refused_for_its_form_goes_back_to_the_planner_by_itself(goals, m
     assert goals.store.one("SELECT COUNT(*) AS n FROM goal_plan_runs WHERE goal_id=?", (other["id"],))["n"] == 3
 
 
-@pytest.mark.parametrize("mode,tries", [("quick", 2), ("standard", 3)])
-def test_guarded_plans_are_bounded_before_approval(goals, mode, tries):
+@pytest.mark.parametrize("mode,tries", [("quick", 0), ("standard", 0)])
+def test_guarded_plans_have_no_fixed_attempt_limit(goals, mode, tries):
     goal = goals.start_goal_work("demo", REQUIREMENT, mode=mode, auto_plan=False)
     assert not goals.store.one("SELECT id FROM goal_plan_runs")
     result = plan(goals, goal["id"], "phases:2")
     budget = result["plan"]["plan"]["budget"]
     assert budget["max_attempts_per_phase"] == tries
-    assert budget["max_agent_dispatches"] == 24
-    assert budget["max_wall_clock_minutes"] == 60
+    assert budget["max_agent_dispatches"] == 0
+    assert budget["max_wall_clock_minutes"] == 0
     assert goals._guarded({"project_id": "demo", "goal_id": goal["id"]})

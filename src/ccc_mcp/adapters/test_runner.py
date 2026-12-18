@@ -1,16 +1,18 @@
 import configparser
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
 import uuid
-from datetime import datetime
 from pathlib import Path
 
-from ..infra.errors import AgentProcessError, AgentTimeout, BridgeError
+from ..infra.errors import AgentCancelled, AgentProcessError, AgentTimeout, BridgeError
 from ..infra.security import canonical, redact, safe_path
+from ..infra.telemetry import LIVE_OUTPUT
 from .agents.base import run_process
 from .git import revision
 from .runtime import (
@@ -138,7 +140,7 @@ def project_venv_dir(home, project_id, runtime=None):
     return root
 
 
-def ensure_project_venv(home, project_id, timeout=300, runtime=None):
+def ensure_project_venv(home, project_id, timeout=None, runtime=None):
     """Lazily create (and on later calls, reuse) a ccc-mcp-managed virtual environment
     for this project's host test execution — separate from any venv the operator
     already has for their own local dev workflow, so `project authorize` never has to
@@ -196,7 +198,7 @@ def detect_dependency_setup(cwd, python_executable=None):
     return None
 
 
-def install_dependencies(cwd, home=None, project_id=None, timeout=600, runtime=None):
+def install_dependencies(cwd, home=None, project_id=None, timeout=None, runtime=None):
     """Best-effort, auto-detected dependency install before running the configured test
     command — the Agent writes/edits requirements.txt, pyproject.toml or package.json as
     part of implementing a feature; nothing previously installed those for the host test
@@ -324,22 +326,9 @@ def _looks_like_pytest(command):
     return any(Path(part).stem.lower() == "pytest" for part in command)
 
 
-# How long one project test may run. It follows how long this project's tests took before (three times the longest
-# of the last ten), so a suite that grew is not stopped half way and then taken for a failing one.
-TEST_TIME_MIN, TEST_TIME_MAX = 1800, 7200
-
-
 def test_time_limit(bridge, project_id):
-    longest = 0.0
-    for row in bridge.store.all(
-            "SELECT started, finished FROM host_test_runs WHERE project_id=? AND status='FINISHED' "
-            "AND finished IS NOT NULL ORDER BY finished DESC LIMIT 10", (project_id,)):
-        try:
-            longest = max(longest, (datetime.fromisoformat(row["finished"])
-                                    - datetime.fromisoformat(row["started"])).total_seconds())
-        except (TypeError, ValueError):
-            continue
-    return int(min(TEST_TIME_MAX, max(TEST_TIME_MIN, longest * 3)))
+    """No implicit wall clock budget. A test command may set its own deadline."""
+    return None
 
 
 _GO_FAILED = re.compile(r"^--- FAIL: (\w+)", re.MULTILINE)
@@ -404,7 +393,7 @@ def _prepare_pytest(python, cwd, env):
         if exc.returncode != 42:
             raise
     run_process([python, "-I", "-m", "pip", "install", "--no-input", "pytest"],
-                cwd, "", 180, lambda: False, env=env)
+                cwd, "", None, lambda: False, env=env)
     run_process(probe, cwd, "", 30, lambda: False, env=env)
     return "installed"
 
@@ -458,6 +447,82 @@ def _stopped_result(exc, limit):
             "stdout": (getattr(exc, "stdout", "") or "")[-20000:]}
 
 
+def _go_text(stdout):
+    """Restore readable diagnostics for failure matching and timeout recovery."""
+    parts = []
+    for line in stdout.splitlines(keepends=True):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            parts.append(line)
+            continue
+        if isinstance(event, dict) and "Action" in event:
+            if isinstance(event.get("Output"), str):
+                parts.append(event["Output"])
+        else:
+            parts.append(line)
+    return "".join(parts)
+
+
+def _go_live_command(argv, cwd, limit, env, *, stream=True):
+    # Preserve explicit command flags, including flags persisted with go env -w.
+    if (not argv or Path(argv[0]).stem.lower() != "go" or argv[1:2] != ["test"]
+            or any(a.split("=")[0] in ("-args", "--", "-c", "-i") for a in argv[2:])):
+        return argv
+    try:
+        flags = subprocess.run([argv[0], "env", "GOFLAGS"], cwd=cwd, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return argv
+    if flags.returncode:
+        return argv
+    explicit = {a.lstrip("-").split("=")[0] for a in [
+        *argv[2:], *flags.stdout.decode(errors="replace").split()] if a.startswith("-")}
+    extra = []
+    if stream and not explicit:
+        extra.append("-json")
+    if not explicit.intersection({"timeout", "test.timeout"}):
+        extra.append(f"-timeout={limit}s" if limit else "-timeout=0")
+    return [*argv[:2], *extra, *argv[2:]] if extra else argv
+
+
+def go_timeout(command, stdout, stderr):
+    """A Go watchdog panic also prints a FAIL package row. Do not hide independent failures."""
+    if not command or Path(command[0]).stem.lower() != "go" or command[1:2] != ["test"]:
+        return None
+    text = f"{stdout or ''}\n{stderr or ''}"
+    matches = re.findall(r"^panic: test timed out after ((?:[0-9.]+(?:h|ms|m|s|µs|ns))+)$", text, re.M)
+    if (not matches or len(matches) != len(_GO_PACKAGE_FAILED.findall(text))
+            or re.search(r"^(?:\s*--- FAIL:|panic: (?!test timed out after)|fatal error:|FAIL\s+.*\[build failed\])",
+                         text, re.M)):
+        return None
+    return matches[0]
+
+
+def _observed_test(argv, cwd, limit, env):
+    live = LIVE_OUTPUT.get()
+    streaming = hasattr(live, "reset") and bool(argv)
+    if streaming:
+        from ..core.liveness import _test_tool
+
+        live.reset()
+        live.runner = _test_tool(Path(argv[0]).stem.lower(), argv[1:]) or ""
+        if live.runner == "go test" and argv[2:] == ["./..."]:
+            live.runner += " ./..."
+        live.save()
+    actual = _go_live_command(argv, cwd, limit, env, stream=streaming)
+    if streaming and actual != argv:
+        live.observed_argv = actual
+    if "-json" not in actual or "-json" in argv:
+        return run_process(actual, cwd, "", limit, lambda: False, env=env)
+    try:
+        out, err = run_process(actual, cwd, "", limit, lambda: False, env=env)
+    except (AgentTimeout, AgentProcessError) as exc:
+        exc.stdout = _go_text(getattr(exc, "stdout", "") or "")
+        raise
+    return _go_text(out), err
+
+
 def _go_test_parts(command):
     """(index of `test`, flags, package patterns) of a plain `go test` command, or None when its arguments cannot be
     told apart safely (a flag that takes a separate value)."""
@@ -499,7 +564,49 @@ class _AlreadyDecided(Exception):
     """The failed tests, run on their own, already failed: the whole suite is not run."""
 
 
-def execute_test_command(bridge, project_id, task_id, command, identity, cwd=None, selection=None):
+def _suite_snapshot(command, cwd, env, limit):
+    """Recognized test runners only. Arbitrary scripts may perform required side effects."""
+    from ..core.goal_verify import tree_digest
+
+    tool = Path(command[0]).stem.lower()
+    if not (tool in {"pytest", "jest", "vitest", "phpunit", "rspec"}
+            or (re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", tool) and command[1:3] in (["-m", "pytest"], ["-m", "unittest"]))
+            or (tool in {"go", "cargo", "dotnet", "npm", "pnpm", "yarn", "mvn"}
+                and command[1:] == (["test", "./..."] if tool == "go" else ["test"]))):
+        return None
+    environment = dict(os.environ if env is None else env)
+    exe = shutil.which(command[0], path=environment.get("PATH"))
+    if not exe:
+        return None
+    try:
+        binary = (Path(cwd) / exe).resolve()
+        stat = binary.stat()
+        actual = _go_live_command(command, cwd, limit, env)
+        digest = tree_digest(cwd)["digest"]
+        if not digest:
+            return None
+        key = [digest, str(Path(cwd).resolve()), str(binary), stat.st_size, stat.st_mtime_ns, environment, actual]
+        return digest, actual, hashlib.sha256(canonical(key).encode("utf-8", "surrogatepass")).hexdigest()
+    except (OSError, BridgeError):
+        return None
+
+
+def _reuse_suite(candidate, snapshot, command, identity, directory, runtime, dependencies):
+    if not candidate or not snapshot:
+        return None
+    task, digest, test = candidate
+    tree, actual, context = snapshot
+    if (tree != digest or test.get("command") != command or test.get("identity") != identity
+            or test.get("working_directory") != directory or test.get("runtime") != runtime
+            or test.get("dependencies") != dependencies or test.get("executed_argv", command) != actual):
+        return None
+    if "suite_context" in test and test["suite_context"] != context:
+        return None
+    return {**test, "reused_from": task}
+
+
+def execute_test_command(bridge, project_id, task_id, command, identity, cwd=None, selection=None, *,
+                         phase_suite=False, candidate=None):
     """Run `command` (an argv, never a shell string) in the task's implementation
     workspace and persist it as TEST-RESULT.md evidence. Shared by the human-confirmed
     `ccc-mcp task test` path and the automatic project-authorize-consented path that
@@ -554,6 +661,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
             "runtime_blocked": bool(runtime),
             "reason": redact(str(exc)),
         })
+    snapshot = None
     first = None                        # the failed tests run on their own first, when they were
     if dependencies["detected"] and dependencies["installed"] is False:
         result = {"passed": False, "reason": dependencies["reason"]}
@@ -580,6 +688,13 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         elif selected:
             command = resolve_runtime_command(command, selected, env)
         limit = test_time_limit(bridge, project_id)
+        if not selection and (phase_suite or candidate):
+            snapshot = _suite_snapshot(command, cwd, env, limit)
+            if candidate and snapshot:
+                reused = _reuse_suite(candidate, snapshot, command, identity,
+                                      bridge.repository_path(project_id, "task", task_id), selected, dependencies)
+                if reused:
+                    return record_test_evidence(bridge, project_id, task_id, reused)
         # After a failure, the tests that failed are run on their own first: still failing, that is the answer at
         # once, without waiting for the whole suite. Passing, the whole suite still runs, since a fix can break
         # something else, and only a whole passing run lets the work go on.
@@ -587,7 +702,7 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         narrowed = narrowed_command(command, names, cwd)
         if narrowed:
             try:
-                run_process(narrowed, cwd, "", limit, lambda: False, env=env)
+                _observed_test(narrowed, cwd, limit, env)
                 first = {"tests": names, "passed": True}
             except AgentProcessError as exc:
                 first = {"tests": names, "passed": False}
@@ -596,6 +711,10 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
             except AgentTimeout as exc:
                 first = {"tests": names, "passed": False}
                 result = _stopped_result(exc, limit)
+                command = narrowed
+            except AgentCancelled:
+                result = {"passed": False, "interrupted": True, "error": "Host test stopped by request"}
+                first = {"tests": names, "passed": False}
                 command = narrowed
             except (BridgeError, OSError):
                 first = None            # could not be run on their own: the whole suite decides
@@ -606,12 +725,14 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         try:
             if first and not first["passed"]:
                 raise _AlreadyDecided
-            stdout, stderr = run_process(resumed[0] if resumed else command, cwd, "", limit, lambda: False, env=env)
+            stdout, stderr = _observed_test(resumed[0] if resumed else command, cwd, limit, env)
             result = {"passed": True, "stdout": redact(stdout), "stderr": stderr}
             if resumed:
                 result["resumed"] = {"already_passed": resumed[1], "run_now": resumed[0]}
         except _AlreadyDecided:
             pass
+        except AgentCancelled:
+            result = {"passed": False, "interrupted": True, "error": "Host test stopped by request"}
         except AgentTimeout as exc:
             # Stopped at the time limit. A failure it had already printed is a failure; otherwise nothing is known
             # to fail, so this is not a failing test.
@@ -643,6 +764,11 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
                 }
         except (BridgeError, OSError) as exc:
             result = {"passed": False, "error": redact(str(exc))}
+    if any("[... test output omitted ...]" in (result.get(k) or "") for k in ("stdout", "stderr")):
+        result["truncated"] = True
+    if result.get("returncode") and (duration := go_timeout(command, result.get("stdout"), result.get("stderr"))):
+        result.update(timed_out=True, runner_timeout=duration,
+                      error=f"Go stopped the test package after {duration}. Verification is incomplete.")
     result |= {
         "executed_by_host": True,
         "identity": identity,
@@ -656,6 +782,12 @@ def execute_test_command(bridge, project_id, task_id, command, identity, cwd=Non
         **({"selection": selection} if selection else {}),
         **({"failed_tests_first": first} if first else {}),
     }
+    live = LIVE_OUTPUT.get()
+    if getattr(live, "observed_argv", None):
+        result.update(executed_argv=live.observed_argv, cached_packages=live.cached)
+    if (phase_suite and snapshot and result.get("passed") and not result.get("no_tests_collected")
+            and snapshot == _suite_snapshot(command, cwd, env, limit)):
+        result["suite_context"] = snapshot[2]
     if missing_pytest(result):
         result.update(runtime_blocked=True, executed_by_host=False, reason="pytest is missing. Tests did not start.")
     return record_test_evidence(bridge, project_id, task_id, result)

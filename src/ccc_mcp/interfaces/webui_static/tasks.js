@@ -283,11 +283,11 @@ window.cccTasks = function (ctx) {
           <label for="work-mode">${T("How should the team work?")}</label>
           <select id="work-mode" aria-describedby="work-mode-hint work-conflict">
             <option value="auto">${T("Choose Quick for small edits, otherwise Standard")}</option>
-            <option value="standard">${T("Standard · 3 tries per stage")}</option>
-            <option value="quick">${T("Quick · prefer one stage, 2 tries, optional Skills by path")}</option>
-            <option value="custom">${T("Autonomous · 5 tries, no default time or run limit")}</option>
+            <option value="standard">${T("Standard · no fixed attempt limit")}</option>
+            <option value="quick">${T("Quick · prefer one stage, optional Skills by path")}</option>
+            <option value="custom">${T("Autonomous · no default time or attempt limit")}</option>
           </select>
-          <p id="work-mode-hint" class="hint">${T("Quick and Standard pause for questions or timeouts. Each stage adds 12 AI runs and 30 minutes to the shared budget, up to 100 runs and 240 minutes.")}</p>
+          <p id="work-mode-hint" class="hint">${T("No default time or AI call limit. Repeated failures still pause work.")}</p>
           <p class="hint">${data.history ? `${T("Recent successful goals · median active minutes")} ${esc(data.history.minutes)} (${esc(data.history.runs)})
             · ${data.history.tokens ? `${esc(data.history.tokens)} tokens (${esc(data.history.measured)})` : T("Insufficient token history")}`
             : T("Fewer than three successful local runs. Cost estimates are unavailable.")}</p>

@@ -266,6 +266,16 @@ class PhaseRepairMixin:
             "review": {"role": review["role"], "claims": len(review["blocking"])},
             "builder_execution": last["id"] if last else None,
         }
+        if kind == "host_test_failed" and last and test.get("executed_by_host"):
+            from .failure_diagnosis import diagnose
+
+            try:
+                facts = diagnose(self.execution_workspace(last),
+                                 (test.get("stdout") or "") + "\n" + (test.get("stderr") or ""))
+            except (BridgeError, OSError):
+                facts = {}
+            if facts:
+                failure["local_diagnosis"] = observation["local_diagnosis"] = facts
         baseline = local.get("baseline") or {}
         if (kind == "host_test_failed" and signature and signature == baseline.get("signature")
                 and baseline.get("command") == test.get("command")):
@@ -459,7 +469,11 @@ class PhaseRepairMixin:
         """The tests were stopped at their time limit: nothing failed, so no developer is sent and no try is spent.
         They run once more here; stopped again, the stage waits for the person. None when this is no time-out."""
         test = self._latest_test_result(run["project_id"], run["task_id"]) or {}
-        if not test.get("timed_out"):
+        from ..adapters.test_runner import go_timeout
+
+        # Workers started before the update may have saved a watchdog panic as a failure.
+        old_timeout = go_timeout(test.get("command"), test.get("stdout"), test.get("stderr"))
+        if not test.get("timed_out") and not old_timeout:
             return None
         earlier = self.store.one(
             "SELECT COUNT(*) AS n FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_test_timed_out' "
@@ -469,7 +483,7 @@ class PhaseRepairMixin:
             self._event(conn, run["project_id"], run["goal_id"], "phase_test_timed_out", "system",
                         {"run_id": run["id"], "phase_id": run["phase_id"], "escalation_id": escalation["id"],
                          "limit_seconds": test.get("time_limit_seconds")})
-        if earlier:
+        if earlier or test.get("runner_timeout"):
             self._stop_for_person(run["id"], "HOST_TEST_TIMEOUT",
                                   {"limit_seconds": test.get("time_limit_seconds"), "times": earlier + 1})
             return {"status": "NEEDS_HUMAN", "acted": "host_test_timeout"}
@@ -478,6 +492,28 @@ class PhaseRepairMixin:
                              "with more time and they passed.")
         # still not passing: look at the new result as at any other (a real failure goes to the developer)
         return again or self._on_failure(run, task, escalation)
+
+    def _review_followup(self, run, attempts):
+        """One repair on first reaching review after failed host tests, for default plans only."""
+        if (len(attempts) < 2 or run["kind"] != "PLAN"
+                or attempts[-1]["outcome"] != "review_not_passed"
+                or attempts[-1]["evidence"].get("test", {}).get("passed") is not True
+                or any(a["outcome"] != "host_test_failed" for a in attempts[:-1])
+                or not self._guarded(run)):
+            return
+        with self.store.transaction() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='plan_version_created' "
+                "AND json_extract(detail,'$.version')=? AND json_extract(detail,'$.review_followup')=1",
+                (run["project_id"], run["goal_id"], run["plan_version"]),
+            ).fetchone() or conn.execute(
+                "SELECT 1 FROM goal_events WHERE project_id=? AND goal_id=? AND kind='phase_attempts_granted' "
+                "AND json_extract(detail,'$.run_id')=?", (run["project_id"], run["goal_id"], run["id"]),
+            ).fetchone():
+                return
+            self._event(conn, run["project_id"], run["goal_id"], "phase_attempts_granted", "system",
+                        {"run_id": run["id"], "phase_id": run["phase_id"], "extra": 1,
+                         "why": "FIRST_REVIEW_AFTER_HOST_FAILURE"})
 
     def _on_failure(self, run, task, escalation):
         run_id = run["id"]
@@ -563,16 +599,23 @@ class PhaseRepairMixin:
         ):
             self._stop_for_person(run_id, "PROTECTED_PATH", {"paths": observation["protected"][:20]})
             return {"status": "NEEDS_HUMAN", "acted": "protected_path"}
-        if observation.get("baseline_match") and current and not self._resumed_past(
+        # A new, independently pinned historical match warrants one normal repair attempt.
+        facts = failure.get("local_diagnosis") or {}
+        fresh_match = facts.get("matches") and not any(
+            a["evidence"].get("local_diagnosis", {}).get("matches") for a in attempts[:-1])
+        if observation.get("baseline_match") and not fresh_match and current and not self._resumed_past(
                 run, "NO_PROGRESS", current["finished"]):
             self._stop_for_person(run_id, "NO_PROGRESS", {"failure": "baseline_match",
-                                  "lines": observation.get("failing_lines", [])})
+                                  "lines": observation.get("failing_lines", []), "local_diagnosis": facts})
             return {"status": "NEEDS_HUMAN", "acted": "baseline_match"}
         budget = self.phase_budget(run)
         if (current and (observation.get("cycling") or repeated_failure(attempts, self._guarded(run)))
                 and not self._resumed_past(run, "NO_PROGRESS", current["finished"])):
             self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
             return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
+        if budget["attempts"]["left"] == 0 and kind == "review_not_passed" and budget["dispatches"]["left"] >= 2:
+            self._review_followup(run, attempts)
+            budget = self.phase_budget(run)
         if budget["attempts"]["left"] < 1:
             self._stop_for_person(run_id, "ATTEMPTS_EXHAUSTED", {"budget": budget, "last_failure": kind})
             return {"status": "NEEDS_HUMAN", "acted": "attempts_exhausted"}
@@ -641,7 +684,8 @@ class PhaseRepairMixin:
             criteria=[{"id": c["id"], "statement": c["statement"], "kind": c["kind"],
                        "coverage": c["coverage"]} for c in criteria],
             test_command=configured, attempts=history, repairs=earlier,
-            budget={"attempts_left_after_this_one": max(0, budget["attempts"]["left"] - 1),
+            budget={"attempts_left_after_this_one": (max(0, budget["attempts"]["left"] - 1)
+                                                      if budget["attempts"]["max"] else None),
                     "dispatches_left": None if budget["dispatches"]["unlimited"] else budget["dispatches"]["left"],
                     "minutes_left": None if budget["minutes"]["unlimited"] else budget["minutes"]["left"]},
             failure=failure, operator_note=self._operator_note(run),
@@ -897,7 +941,7 @@ class PhaseRepairMixin:
             "A missing target OS alone is not a plan change. Use portable checks and list pending native checks. "
             "Do not accept risk, remove required features or claim an unrun test passed. "
             "budget_remaining.attempts_left_after_this_one counts what is left after the repair you are "
-            "deciding on: 0 still means this repair runs, and is not a reason for needs_human. "
+            "deciding on: null means unlimited, 0 still means this repair runs, and is not a reason for needs_human. "
             "Set needs_reanalysis=true only if the analysis or design itself was "
             "wrong, and say why. `instructions` is what the developer reads: concrete, short, "
             "verifiable. `message` is a few plain sentences for the user."
@@ -961,7 +1005,9 @@ class PhaseRepairMixin:
         try:
             with audit_scope(audit, retry_check=self.retry_check(project_id, run["goal_id"])):
                 report = adapter.run(
-                    package, self._repair_instruction_text(language), cwd, run["pm_timeout"],
+                    package, self._repair_instruction_text(language), cwd,
+                    None if run["pm_timeout"] == 300 and package["target_agent"] in ("codex", "claude")
+                    else run["pm_timeout"],
                     cancelled)
         except BudgetExhausted as exc:
             self._finish_repair(repair_id, "FAILED", exc.code, str(exc), invocation=audit)
@@ -1139,7 +1185,7 @@ class PhaseRepairMixin:
         else:
             code = "EXECUTION_ERROR"
         if (code == "PROVIDER_TIMEOUT" and not self._guarded(run)
-                and _json(latest["options"], {}).get("timeout", 0) < ROLE_TIME_LONGER):
+                and 0 < (_json(latest["options"], {}).get("timeout") or 0) < ROLE_TIME_LONGER):
             return self._give_more_time(run, task, latest)
         if latest and latest["role"] in BUILDER_ROLES and self._builder_is_attempt(run, latest):
             self._close_open_attempt(
