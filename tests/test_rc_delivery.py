@@ -226,7 +226,10 @@ def test_visual_delegation_does_not_assign_two_renderers():
         assert "assigned externally" in external and "headless renderer" not in external
     design = brief(["ui"], "設計有大幅主視覺的深色工作坊場次網頁")
     assert "No separate hero" not in design and "Do not default to a dark theme" not in design
-    assert "your own composition" in design and "keyboard access" in design
+    # Check creative choice and its selection criterion, independent of any fixed style.
+    assert "compare two different compositions" in design
+    assert "Pick the one that communicates the subject even without its logo" in design
+    assert "keyboard access" in design
 
 
 def test_repeat_benchmark_separates_platforms_and_keeps_failed_costs():
@@ -319,3 +322,58 @@ def test_nested_hint_only_probes_named_ancestors(tmp_path):
     assert '["parent","parent/app"]' in hint and "other" not in hint and str(tmp_path) not in hint
     assert not nested_hint(tmp_path, "../other/file.py /other/file.py https://other/file.py node_modules/x")
     assert not nested_hint(tmp_path, "other and parent")
+
+
+def test_optional_manual_does_not_expand_all_examples_under_prerequisites():
+    from ccc_mcp.core.guide_delivery import reference
+
+    body = ("# Field guide\n# Prerequisites\nCheck the version.\n"
+            "## Workflow\nChoose a scale.\n### Calibration\nKEEP-METHOD\n"
+            "## Example Workflow\n### Step 1\n" + ("unused specimen\n" * 530)
+            + "### Safety\nKEEP-WARNING\n## Notes\nYou must keep this intact.\n"
+              "## Checklist\nKEEP-CHECK\n")
+    guide = dict(id="lens", path="/library/lens", content=body)
+    result = reference(guide, "Create a diagram")
+    assert result["excerpt"] and "unused specimen" not in result["content"]
+    for item in ("Check the version.", "KEEP-METHOD", "KEEP-WARNING", "You must keep this intact.", "KEEP-CHECK"):
+        assert item in result["content"]
+    assert reference(guide, "Use lens to create a diagram") == guide
+
+
+def test_visual_directions_contrast_structure_and_use_before_color():
+    from ccc_mcp.core.visual_delivery import brief, preferences
+
+    for target in ("slides", "ui", "graphic", "word"):
+        prompt = brief([target], "New identity for a museum")
+        assert "how the audience uses" in prompt and "material or process" in prompt
+        assert "structure, imagery and rhythm" in prompt
+    assert "design" not in preferences(["word"])[0]
+    assert "design" in preferences(["graphic"])[0]
+
+
+def test_visual_brief_links_recommendations_to_evidence_and_play_to_feedback():
+    from ccc_mcp.core.visual_delivery import brief
+
+    for external in (True, False):
+        deck = brief(["slides"], "A transit proposal", external=external)
+        game = brief(["ui"], "Build a rhythm game", external=external)
+        assert "proposed change" in deck and "without inventing targets" in deck
+        assert "transform the object in place" in game and "proposed change" not in game
+
+
+def test_native_outline_offsets_include_frontmatter_blank_lines_and_ignore_fenced_headings(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import skills
+    from ccc_mcp.core.guide_delivery import reference
+
+    root = tmp_path / "native"
+    monkeypatch.setattr(skills, "_provider_skill_roots", lambda: [("Codex", root)])
+    folder = root / "lens"
+    folder.mkdir(parents=True)
+    body = ("---\nname: lens\n---\n\n# Field guide\n## Steps\n~~~\n## Not a heading\n~~~\n"
+            "## Safety\n## Checks\n" + "long example " * 850)
+    (folder / "SKILL.md").write_text(body, encoding="utf-8")
+    guide, = visual_guides(tmp_path, [("lens",)], provider="codex")
+    result = reference(guide, "Design a map")
+    assert result["index_only"] and "5 Field guide | 6 Steps | 10 Safety | 11 Checks" in result["content"]
+    assert "Not a heading" not in result["content"]
+    assert reference(guide, "Use lens for the map") == guide

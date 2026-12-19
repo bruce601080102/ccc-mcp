@@ -21,11 +21,21 @@ def _locate(names, path, platform, interval):
 
 
 @lru_cache(maxsize=32)
-def _python_hint(path, modules, interval):
+def _python_hint(path, modules, interval, home):
     # Login shells can resolve python3 differently. Inspect the interpreter's own
     # installation only, without importing anything or searching the project.
-    for name in ("python3", "python"):
-        executable = shutil.which(name, path=path)
+    # A virtualenv may shadow a complete installation later on PATH. Codex
+    # also ships an isolated runtime which need not be on the login PATH.
+    bundle = home / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "python"
+    bundled = bundle / ("python.exe" if os.name == "nt" else "bin/python")
+    candidates = dict.fromkeys(
+        shutil.which(name, path=directory)
+        for directory in path.split(os.pathsep) if directory
+        for name in ("python3", "python")
+    )
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        candidates[str(bundled)] = None
+    for executable in candidates:
         if not executable or not Path(executable).is_absolute() or not re.fullmatch(r"[\w ./\\:+()-]+", executable):
             continue
         binary = Path(executable)
@@ -57,7 +67,7 @@ def runtime_hint(targets, *, external=False, provider=None):
     found = [name for names in tools if (name := _locate(names, path, sys.platform, interval))]
     modules = tuple(m for kind, m in (("word", "docx"), ("sheet", "openpyxl"), ("slides", "pptx"))
                     if kind in targets)
-    runtime = _python_hint(path, modules, interval) if modules and provider == "codex" else ""
+    runtime = _python_hint(path, modules, interval, Path.home()) if modules and provider == "codex" else ""
     deck_check = ""
     if "slides" in targets:
         checker = Path(__file__).with_name("slide_geometry.py").resolve()
@@ -71,7 +81,7 @@ def runtime_hint(targets, *, external=False, provider=None):
                 'Move any obscured title into the visible area. This does not render or prove visual quality.')
     return ("Local executable hints only, availability in the sandbox may differ: "
             + (", ".join(found) or "none detected") + ". Prefer existing project tools. "
-            "Try permitted imports directly in the build, discover alternatives only if needed. "
+            "Confirm all needed imports together before writing the generator. Reuse that environment for checks. "
             "Do not infer verification from tool availability." + runtime + deck_check)
 
 

@@ -23,7 +23,7 @@ _SKILLS = {
     "slides": ("ppt-master", "presentations", "slides"),
     "sheet": ("spreadsheets", "spreadsheet", "excel"),
     "pdf": ("pdf", "documents", "design"),
-    "word": ("documents", "docx", "design"),
+    "word": ("documents", "docx"),
     "banner": ("banner-design", "design"),
     "graphic": ("design", "brand"),
 }
@@ -86,18 +86,14 @@ def preferences(targets):
 
 
 DESIGN = (
-    "Start from the audience, the decision they need to make and the existing brand. Choose a specific "
-    "visual direction from the actual content. Use a clear reading order, a type scale, aligned edges, "
-    "intentional whitespace and accessible contrast. Write concise, natural copy in the requested language. "
-    "Replace filler, generic slogans, decorative gradients, repeated card grids and stock icons with "
-    "meaningful details. Preserve the product's visual language unless a redesign was requested. "
-    "Use the supplied guide only for the matching deliverable, within role permissions. Resolve references "
-    "from its path. If no guide is available, work directly with the project's tools and these criteria. "
-    "For a new design or requested redesign, consider two different compositions silently and implement "
-    "only the stronger one. Choose your own composition, imagery, motion and palette from the subject and user constraints. If swapping the brand and "
-    "palette would fit any business, rethink the hierarchy, imagery and copy. Never invent facts. "
-    "Check claims against the exact subject, materials, steps and outcomes. Omit uncertain details "
-    "rather than borrowing them from a similar process. "
+    "Preserve the existing brand and the user's constraints. For new designs or redesigns, silently "
+    "compare two different compositions anchored in the audience's actual decision. Pick the one that "
+    "communicates the subject even without its logo. Let a distinctive detail from the material shape "
+    "the hierarchy, imagery and natural copy. Derive one direction from how the audience uses the result, "
+    "the other from the material or process. Vary structure, imagery and rhythm. Reject the first "
+    "literal genre motif and its stock palette unless requested. Choose a precise point of view, "
+    "use original craft, legible type, whitespace and contrast. Keep natural copy factual. "
+    "Apply matching guides within permissions. "
     "Do not control an active desktop window. "
 )
 INSPECTION = (
@@ -154,10 +150,31 @@ def brief(targets, request="", *, external=False):
                  "source checks in the same operation when possible. Avoid unrequested scaffolding. ")
     if "ui" in targets:
         text += (" Keep the main action easy to reach on mobile. Preserve keyboard access, visible focus, "
-                 "contrast, readable labels and space for wrapping. ")
+                 "contrast, readable labels and space for wrapping. "
+                 "Build the visual identity into a functional object or gesture. Group required lookups. ")
+        if re.search(r"遊戲|游戏|\bgame\b", request, re.I):
+            text += (" Make the playfield itself a tactile instrument. The moving piece should interact "
+                     "directly with the material. Make each outcome visibly transform the object in place. "
+                     "Avoid static scenery with a separate control strip. Keep progress visible.")
+        else:
+            text += (" Compose for narrow screens independently. Keep the first useful choice in view. "
+                     "Make the actual items people compare or edit the visual centerpiece. "
+                     "For small option sets, fit the choices and actions together in the first mobile "
+                     "viewport where feasible. Recompose large artwork as cropped details beside labels "
+                     "on narrow screens. Preserve legibility and touch targets. Size numeric fields to their "
+                     "content. Keep short values and units "
+                     "on one line, reflow adjacent controls before splitting or clipping a value.")
+    if "word" in targets or "sheet" in targets:
+        text += (" Use one source of truth across files. Prefer native editable elements. Reopen saved files "
+                 "and reconcile figures independently. Where advice is requested, tie it to a specific "
+                 "observation and its limits.")
     if "slides" in targets:
         text += (" Open with the specific decision or insight. Use the source material itself as the visual "
                  "anchor. Give each slide a distinct job and a concrete headline, with a coherent type system. "
+                 "For a recommendation, stage one original, finely detailed editorial illustration of the proposed "
+                 "change in its actual setting. Make the indicator part of the scene or annotate what to observe. "
+                 "Show how the decision follows from the evidence without inventing targets. Avoid a generic "
+                 "symbol beside bullets or repeating the preceding layout. "
                  "Reconcile every category, time period, value and unit with the supplied series. "
                  "Resolve shorthand from the enumerated data. Never add an unrequested period or blank category. "
                  "Verify saved slide geometry once per revision using the supplied tool where available. Check against "

@@ -1,0 +1,32 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile compressed="false">
+  <diagram id="island" name="島嶼暗房｜報名流程">
+    <mxGraphModel page="1" pageScale="1" pageWidth="960" pageHeight="240" grid="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="2" value="回信" vertex="1" parent="1" style="rounded=1;arcSize=12;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=22;fontStyle=1;fillColor=#953B2C;fontColor=#FFFFFF;strokeColor=#953B2C;strokeWidth=2;movable=1;editable=1;">
+          <mxGeometry x="56" y="80" width="152" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="3" value="確認名額" vertex="1" parent="1" style="rounded=1;arcSize=12;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=22;fontStyle=1;fillColor=#F6F4EF;fontColor=#202224;strokeColor=#525354;strokeWidth=2;movable=1;editable=1;">
+          <mxGeometry x="288" y="80" width="152" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="4" value="繳費" vertex="1" parent="1" style="rounded=1;arcSize=12;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=22;fontStyle=1;fillColor=#F6F4EF;fontColor=#202224;strokeColor=#525354;strokeWidth=2;movable=1;editable=1;">
+          <mxGeometry x="520" y="80" width="152" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="5" value="到場" vertex="1" parent="1" style="rounded=1;arcSize=12;whiteSpace=wrap;align=center;verticalAlign=middle;fontSize=22;fontStyle=1;fillColor=#202224;fontColor=#FFFFFF;strokeColor=#202224;strokeWidth=2;movable=1;editable=1;">
+          <mxGeometry x="752" y="80" width="152" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="6" parent="1" edge="1" source="2" target="3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;startArrow=none;endArrow=block;endFill=1;endSize=10;strokeColor=#414346;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="7" parent="1" edge="1" source="3" target="4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;startArrow=none;endArrow=block;endFill=1;endSize=10;strokeColor=#414346;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="8" parent="1" edge="1" source="4" target="5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;startArrow=none;endArrow=block;endFill=1;endSize=10;strokeColor=#414346;strokeWidth=2;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

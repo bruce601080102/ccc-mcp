@@ -2,6 +2,7 @@
   "use strict";
 
   const zh = {
+    "Skill index only": "只提供技能目錄，尚未確認讀取內容",
     "Selected sections only": "只提供相關章節",
     "Script mentioned in a command, result unconfirmed": "指令提到以下腳本，尚無法確認是否成功",
     "Confirmed Skill scripts": "確認執行成功的 Skill 腳本",

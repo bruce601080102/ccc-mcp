@@ -160,6 +160,7 @@ window.cccChat = function (ctx) {
           ? `<div>${T(title)} · <span data-no-i18n>${esc(items.join(", "))}</span></div>` : "";
         return wrap("is-step", list("Skill text in request", proof.included)
           + list("Unchanged Skill reused in this chat", proof.reused_guides)
+          + list("Skill index only", proof.guide_indexes)
           + list("Selected sections only", proof.excerpts) + list("Confirmed Skill scripts", proof.skill_scripts)
           + list("Script mentioned in a command, result unconfirmed", proof.script_mentions)
           + (proof.visual_views ? `<div>${T("Distinct previews opened")} · ${esc(proof.visual_views)}</div>` : "")

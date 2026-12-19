@@ -441,6 +441,7 @@ window.cccGoals = function (ctx) {
         ${info?.required ? list("Required for this step", Object.values(info.required)) : ""}
         ${info ? list("MCP in request", info.servers) + list("MCP unavailable", info.excluded)
           + list("Skill text in request", info.included) + list("Skill text missing", info.omitted)
+          + list("Skill index only", info.guide_indexes)
           + list("Selected sections only", info.excerpts) + list("Confirmed Skill scripts", info.skill_scripts)
           + list("Script mentioned in a command, result unconfirmed", info.script_mentions) : ""}
         ${calls || `<div class="muted">${T("No confirmed MCP calls")}</div>`}${previous}</li>`;

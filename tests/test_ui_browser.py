@@ -1830,12 +1830,16 @@ def test_issue_cards_are_dragged_into_the_box_answered_and_solved_together(env, 
         if shot:
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
         page.eval("document.querySelector('[data-solve-send]').click();")
-        deadline = time.time() + PATIENCE
-        while bg.get_goal_run(project, run["id"])["status"] != "RUNNING":
-            assert time.time() < deadline, bg.get_goal_run(project, run["id"])
+        # The request resumes the stage before it records the submitted cards.
+        # Seeing RUNNING alone can race the event write on the HTTP thread.
+        deadline = time.monotonic() + PATIENCE
+        while True:
+            status = bg.get_goal_run(project, run["id"])["status"]
+            events = [e["kind"] for e in bg.store.all("SELECT kind FROM goal_events WHERE goal_id=?", (gid,))]
+            if status == "RUNNING" and "goal_issues_sent" in events:
+                break
+            assert time.monotonic() < deadline, (status, events)
             time.sleep(0.2)
-        events = [e["kind"] for e in bg.store.all("SELECT kind FROM goal_events WHERE goal_id=?", (gid,))]
-        assert "goal_issues_sent" in events
     finally:
         bg.cancel_goal_run(project, run["id"])
         page.close()

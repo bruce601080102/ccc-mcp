@@ -217,3 +217,46 @@ def test_login_shell_hint_checks_local_module_files_without_importing(tmp_path, 
     assert str(binary) not in runtime.runtime_hint(["slides"], provider="codex")
     assert str(binary) not in runtime.runtime_hint(["word"], provider="claude")
     assert str(binary) not in runtime.runtime_hint(["ui"], provider="codex")
+
+
+def test_office_hints_require_one_complete_interpreter(tmp_path, monkeypatch):
+    from ccc_mcp.core import delivery_runtime as runtime
+
+    def install(root, module):
+        binary = root / "bin" / "python3"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_text("never execute me", encoding="utf-8")
+        binary.chmod(0o755)
+        package = root / "lib" / "python3.12" / "site-packages" / module
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("raise AssertionError()", encoding="utf-8")
+        return binary
+
+    first = install(tmp_path / "first", "docx")
+    other = install(tmp_path / "other", "openpyxl")
+    path = runtime.os.pathsep.join(str(binary.parent) for binary in (first, other))
+    monkeypatch.setattr(runtime.shutil, "which", lambda name, path: str(runtime.Path(path) / name)
+                        if name == "python3" else None)
+    modules = ("docx", "openpyxl")
+    assert not runtime._python_hint(path, modules, 0, tmp_path)
+    install(tmp_path / "other", "docx")
+    assert str(other) in runtime._python_hint(path, modules, 1, tmp_path)
+    bundle = tmp_path / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "python"
+    created = install(bundle, "pptx")
+    binary = created.rename(bundle / ("python.exe" if runtime.os.name == "nt" else "bin/python"))
+    assert str(binary) in runtime._python_hint(path, ("pptx",), 2, tmp_path)
+
+
+def test_visual_direction_keeps_verification_independent_of_medium():
+    from ccc_mcp.core.visual_delivery import brief
+
+    game = brief(["ui"], "Design a browser game")
+    assert "playfield" in game and "VISUAL_UI:" in game
+    dashboard = brief(["ui"], "Build a scheduling dashboard")
+    assert "playfield" not in dashboard
+    assert "values and units" in dashboard and "reflow adjacent controls" in dashboard
+    assert "values and units" in brief(["ui"], "Build a ticket form", external=True)
+    office = brief(["word", "sheet"])
+    assert "Reopen saved files" in office and "VISUAL_DOCUMENT:" in office
+    delegated = brief(["sheet"], external=True)
+    assert "Reopen saved files" in delegated and "VISUAL_DOCUMENT:" not in delegated

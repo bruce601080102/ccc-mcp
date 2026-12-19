@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="256" viewBox="0 0 720 205" role="img" aria-labelledby="title">
+  <title id="title">快取讀取減少 43.1%，非快取輸入減少 3.0%，輸出增加 0.9%。</title>
+  <rect width="720" height="205" rx="12" fill="#102b26"/>
+  <g font-family="system-ui,sans-serif" font-size="21" fill="#fcf6e5">
+    <text x="24" y="46" font-weight="600">直接執行</text>
+    <rect x="143.00" y="25" width="319.36" height="26" fill="#70d9b8"/>
+    <rect x="462.36" y="25" width="58.82" height="26" fill="#f7ead1"/>
+    <rect x="521.18" y="25" width="28.82" height="26" fill="#ff9158"/>
+    <text x="695" y="46" text-anchor="end" font-weight="600">3,364,717</text>
+    <text x="24" y="104" font-weight="600">ccc-mcp</text>
+    <rect x="143.00" y="83" width="181.60" height="26" fill="#70d9b8"/>
+    <rect x="324.60" y="83" width="57.03" height="26" fill="#f7ead1"/>
+    <rect x="381.63" y="83" width="29.09" height="26" fill="#ff9158"/>
+    <text x="695" y="104" text-anchor="end" font-weight="600">2,213,239</text>
+    <path d="M24 134H696" stroke="#40605a"/>
+    <rect x="24" y="160" width="15" height="15" fill="#70d9b8"/>
+    <text x="48" y="175">快取讀取 −43.1%</text>
+    <rect x="264" y="160" width="15" height="15" fill="#f7ead1"/>
+    <text x="288" y="175">非快取輸入 −3.0%</text>
+    <rect x="532" y="160" width="15" height="15" fill="#ff9158"/>
+    <text x="556" y="175">輸出 +0.9%</text>
+  </g>
+</svg>

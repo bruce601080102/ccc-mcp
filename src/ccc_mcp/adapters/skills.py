@@ -149,19 +149,24 @@ def remove_skill(home: Path, skill_id: str) -> dict:
     return {"id": skill_id, "removed": True}
 
 
-def _read_guide(folder):
+def _read_guide(folder, *, native=False):
     """Read a single installed guide. A broken optional install must not break a handoff."""
     path = folder / "SKILL.md"
     try:
         if not path.is_file() or path.is_symlink():
             return None
-        meta, body = _parse_skill_md(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        meta, body = _parse_skill_md(source)
     except (OSError, UnicodeError):
         return None
     if not body:
         return None
-    return {"id": folder.name, "name": meta.get("name", folder.name),
-            "description": meta.get("description", ""), "path": str(folder), "content": body}
+    guide = {"id": folder.name, "name": meta.get("name", folder.name),
+             "description": meta.get("description", ""), "path": str(folder), "content": body}
+    if native:
+        # Count stripped frontmatter and blank lines from the same file snapshot.
+        guide["body_line"] = source.count("\n", 0, source.rindex(body)) + 1
+    return guide
 
 
 def available_skills(home: Path, *, exclude=()) -> list[dict]:
@@ -196,7 +201,7 @@ def selected_guides(home, groups, required=None, *, provider=None):
                 if name in chosen:
                     break
                 folder = root / name
-                if guide := _read_guide(folder):
+                if guide := _read_guide(folder, native=root != local and provider in ("codex", "claude")):
                     chosen[name] = guide
                     break
             else:
@@ -491,8 +496,14 @@ def visual_guides(home, groups, required=None, *, provider=None):
     return selected_guides(home, groups, required, provider=provider)
 
 
+def has_skill_path(request):
+    """Leave an explicitly supplied file to the agent. Never resolve paths from prompt text here."""
+    return bool(re.search(r"(?:^|[/\\])skills[/\\][^/\\\r\n]+[/\\]SKILL[.]md(?![\w-]|[.]\w)", request, re.I))
+
+
 def automatic_guides_allowed(request):
-    return not re.search(
+    # A named project file must not be shadowed by another copy from the operator's home.
+    return not has_skill_path(request) and not re.search(
         r"(?:不要|不用|禁止|不使用|不套用|無需)\s*(?:任何|自動|使用|載入|套用)*\s*(?:技能|skills?\b)|"
         r"\b(?:no|without|do not use|don't use) (?:any )?skills?\b", request, re.I)
 

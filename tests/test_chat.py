@@ -461,3 +461,76 @@ def test_chat_reuse_depends_on_the_requested_sections(client, tmp_path, monkeypa
     assert proof["reused_guides"] == ["impeccable"] and not proof.get("excerpts")
     say(client, chat, "/impeccable " + ask)
     assert "unrelated appendix" in calls()[-1]["prompt"]
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_chat_only_resends_changed_parts_of_a_multi_guide_request(client, tmp_path, monkeypatch, tool):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    folder = bridge.home / "skills"
+    make_skill(folder, "impeccable", "SITE-METHOD")
+    make_skill(folder, "ppt-master", "DECK-METHOD")
+    chat = new_chat(client, tool)
+    say(client, chat, "設計網頁")
+    assert "SITE-METHOD" in calls()[-1]["prompt"]
+    proof = json.loads(dict(kinds(say(client, chat, "設計網頁並製作簡報")))["visual"])
+    assert proof["included"] == ["ppt-master"] and proof["reused_guides"] == ["impeccable"]
+    assert "SITE-METHOD" not in calls()[-1]["prompt"] and "DECK-METHOD" in calls()[-1]["prompt"]
+    (folder / "impeccable" / "SKILL.md").write_text("NEW-SITE-METHOD", encoding="utf-8")
+    proof = json.loads(dict(kinds(say(client, chat, "設計網頁並製作簡報")))["visual"])
+    assert proof["included"] == ["impeccable"] and proof["reused_guides"] == ["ppt-master"]
+    assert "NEW-SITE-METHOD" in calls()[-1]["prompt"] and "DECK-METHOD" not in calls()[-1]["prompt"]
+
+
+def test_standalone_edit_keeps_boundaries_and_explicit_project_context(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    ask = "Fix the rounding error in totals.rb without internet. Preserve the public API."
+    say(client, new_chat(client), ask)
+    first = calls()[-1]["prompt"]
+    assert first.count(ask) == 1 and "edit call" in first and "get_work_overview" not in first
+    assert all(word in first for word in ("credentials", "approve", "deploy", "required checks"))
+    say(client, new_chat(client), ask + " Read the project history first.")
+    assert "get_work_overview" in calls()[-1]["prompt"]
+
+
+def test_native_visual_index_is_not_claimed_as_a_loaded_guide(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    monkeypatch.setenv("HOME", str(tmp_path / "native"))
+    folder = tmp_path / "native" / ".agents" / "skills"
+    body = "# Manual\n## Workflow\n## Example\n" + "specimen " * 1400 + "\n## Checklist\n"
+    make_skill(folder, "ppt-master", body)
+    chat = new_chat(client)
+    for n in range(2):
+        proof = json.loads(dict(kinds(say(client, chat, "Create a slide deck")))["visual"])
+        sent = calls()[-1]
+        assert 'approval_policy="never"' in sent["argv"][sent["argv"].index("exec"):]
+        assert any("workspace-write" in flag for flag in sent["argv"])
+        assert proof["guide_indexes"] == ["ppt-master"]
+        assert not proof["included"] and not proof.get("reused_guides") and not proof.get("excerpts")
+        assert "specimen" not in sent["prompt"]
+        assert ("Headings:" in sent["prompt"]) == (n == 0)
+    path = folder / "ppt-master" / "SKILL.md"
+    path.write_text(body.replace("specimen", "revision"), encoding="utf-8")
+    say(client, chat, "Create a slide deck")
+    assert "Headings:" in calls()[-1]["prompt"]
+    say(client, chat, "Create a slide deck using ppt-master")
+    assert "revision" in calls()[-1]["prompt"]
+
+
+def test_project_skill_path_keeps_the_brief_without_a_second_manual(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    monkeypatch.setenv("HOME", str(tmp_path / "native"))
+    folder = tmp_path / "native" / ".agents" / "skills"
+    make_skill(folder, "ppt-master", "GLOBAL-METHOD")
+    for path in (".agents/skills/ppt-master/SKILL.md", r".claude\skills\other\SKILL.md"):
+        say(client, new_chat(client), "Create a slide deck using " + path)
+        sent = calls()[-1]["prompt"]
+        assert path in sent and "GLOBAL-METHOD" not in sent
+        assert "Visual delivery:" in sent and "Local executable hints" in sent
+    say(client, new_chat(client), "Create a slide deck using ppt-master")
+    assert "GLOBAL-METHOD" in calls()[-1]["prompt"]

@@ -116,6 +116,8 @@ class CodexAdapter(BaseAgentAdapter):
                 "never",
                 "exec",
                 "--ignore-user-config",
+                "-c",
+                'approval_policy="never"',
                 *(["-c", 'windows.sandbox="elevated"'] if platform.system() == "Windows" else []),
                 "--skip-git-repo-check",
                 "--sandbox",

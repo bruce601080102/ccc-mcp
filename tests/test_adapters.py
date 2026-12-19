@@ -170,10 +170,10 @@ def test_codex_adapter_uses_readonly_structured_stdin_outside_git(
         assert argv[argv.index("--sandbox") + 1] == "read-only"
         assert argv[argv.index("-a") + 1] == "never"
         assert "--ignore-user-config" in argv
-        if system == "Windows":
-            assert argv[argv.index("-c") + 1] == 'windows.sandbox="elevated"'
-        else:
-            assert "-c" not in argv
+        # The CLI may reset the global -a policy when entering exec.
+        overrides = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c"]
+        assert argv.index("-c") > argv.index("exec")
+        assert overrides == ['approval_policy="never"', *(['windows.sandbox="elevated"'] if system == "Windows" else [])]
         assert "--skip-git-repo-check" in argv
         assert cwd == tmp_path
         assert argv[argv.index("--cd") + 1] == str(tmp_path)

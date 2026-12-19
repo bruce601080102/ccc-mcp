@@ -14,6 +14,7 @@ from ..adapters.git import git
 from ..adapters.skills import (
     automatic_guides_allowed,
     available_skills,
+    has_skill_path,
     matching_guides,
     visual_guides,
 )
@@ -1789,13 +1790,14 @@ class ContextHub:
         preferred = []
         if targets:
             # Planning and review use the built-in criteria. Only makers need the playbook.
-            groups = preferences(targets) if automatic and role in ("RD", "SD/RD", "SW", "WR", "ED") else ()
+            maker = role in ("RD", "SD/RD", "SW", "WR", "ED")
+            groups = preferences(targets) if automatic and maker else ()
             guides = visual_guides(self.home, groups, required_skill, provider=skill_provider or agent)
             preferred = [g["id"] for g in guides]
             content["visual_formats"] = targets
             if not phase or "Visual delivery:" not in requirement:
                 content["visual_brief"] = brief(targets, requirement)
-            if groups:
+            if groups or (maker and (has_skill_path(scope) or (phase and has_skill_path(goal["requirement"])))):
                 from .delivery_runtime import runtime_hint
 
                 content["runtime_hint"] = runtime_hint(targets, provider=skill_provider or agent)

@@ -11,13 +11,15 @@ def inventory(package):
     locations = package.get("content", {}).get("code_locations") or {}
     roots = {hashlib.sha256(s["path"].replace("\\", "/").encode()).hexdigest(): s["id"]
              for s in skills if s.get("path") and s.get("content")}
-    excerpts = [s["id"] for s in skills if s.get("excerpt") and s.get("content")]
+    indexes = [s["id"] for s in skills if s.get("index_only") and s.get("content")]
+    excerpts = [s["id"] for s in skills if s.get("excerpt") and s.get("content") and not s.get("index_only")]
     return {**({"guide_roots": roots} if roots else {}),
+            **({"guide_indexes": indexes} if indexes else {}),
             **({"excerpts": excerpts} if excerpts else {}),
             "checked_content": True, "servers": sorted(package.get("mcp_servers") or {}),
             "index_matches": len(locations.get("verified_in_project", [])),
             "index_stale": locations.get("recheck_from_source", []),
-            "included": [s["id"] for s in skills if s.get("content")],
+            "included": [s["id"] for s in skills if s.get("content") and not s.get("index_only")],
             "omitted": [s["id"] for s in skills if not s.get("content")],
             "calls": [], "excluded": []}
 
@@ -150,7 +152,7 @@ def _skill_script(evidence, command):
     # publicly known tool names as a separate observation, never the command text.
     for guide, names in (("ui-ux-pro-max", ("search.py",)),
                          ("ppt-master", ("attribution_guard.py", "svg_to_pptx.py"))):
-        if guide in evidence["included"]:
+        if guide in evidence["included"] or guide in evidence.get("guide_indexes", ()):
             for name in names:
                 if f"scripts/{name}" in command.replace("\\", "/"):
                     key = f"{guide}/{name}"
