@@ -35,19 +35,21 @@ def history(bridge, project):
         if not asked.get("model") or not asked.get("effort"):
             continue
         counts = invocation_counts(audit)
-        if not counts or any(not c or c.get("incomplete") or c.get("estimated") for c in counts):
-            continue
         key = (row["agent"], row["role"], row["risk"], asked["model"], asked["effort"])
         item = stats[key]
-        item[0] += sum(c["total"] for c in counts)
-        item[1] += len(counts)
+        # A launch without metering still affects reliability. Its cost is unknown, never free.
+        if not counts or any(not c or c.get("incomplete") or c.get("estimated") for c in counts):
+            item[0] = None
+        elif item[0] is not None:
+            item[0] += sum(c["total"] for c in counts)
+        item[1] += max(1, len(counts))
         seconds = dict(row).get("seconds")
         if item[3] is not None:
             item[3] = item[3] + seconds if seconds and seconds > 0 else None
         if row["status"] == "SUCCEEDED" and row["phase_status"] == "PASSED":
             item[2].add(row["run"])
     return [dict(provider=p, role=r, risk=risk, model=m, effort=e, launches=n, passed=len(ok),
-                 tokens=total // len(ok) if ok else None,
+                 tokens=total // len(ok) if ok and total is not None else None,
                  seconds=round(duration / len(ok), 2) if duration and ok else None)
             for (p, r, risk, m, e), (total, n, ok, duration) in stats.items()]
 
@@ -84,10 +86,10 @@ def pick(runtime, role, risk, profile):
                and item["effort"] in levels[levels.index(level):]
                and item["effort"] in models.get(item["model"], [])]
     # Only prefer measured results after three distinct accepted phases and >=80% success.
-    good = [i for i in samples if i["passed"] >= 3 and i["passed"] * 5 >= i["launches"] * 4]
+    good = [i for i in samples if i.get("tokens") is not None and i["passed"] >= 3 and i["passed"] * 5 >= i["launches"] * 4]
     if good and level != "high":
         # Quality first. Compare time and tokens only among equally reliable choices.
-        best = max(i["passed"] / i["launches"] for i in samples)
+        best = max(i["passed"] / i["launches"] for i in samples if i["launches"])
         peers = [i for i in good if i["passed"] / i["launches"] == best]
         if peers:
             fastest = min(i.get("seconds") or 0 for i in peers)

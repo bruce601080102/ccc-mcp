@@ -3402,7 +3402,11 @@ def test_an_english_console_with_a_chinese_writing_project_says_so_and_switches_
         page.wait_for("document.getElementById('language-switch')", 30)
         said = page.eval("return document.getElementById('language-notice').innerText;")
         assert "writes in 繁體中文" in said and "Switch the AI team to English" in said
-        assert bg.console_language() == "en"                    # the console told the server which language it is in
+        # The notice reads the project language independently of the console preference POST.
+        deadline = time.monotonic() + 30
+        while bg.console_language() != "en" and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert bg.console_language() == "en"
         page.eval("document.getElementById('language-switch').click(); return 1;")
         deadline = time.time() + 30
         while bg.get_project_settings("demo")["language"] != "en" and time.time() < deadline:
@@ -3513,7 +3517,7 @@ def test_the_stop_page_says_where_the_run_is_and_shows_urgency_as_a_lamp(env, tm
         page.wait_for("document.querySelectorAll('.goal-issue-list .goal-issue').length === 1")
         # where the run is: which stage, how many are left, how many tries before it stops
         progress = page.eval("return document.querySelector('.goal-progress').innerText;")
-        assert "第 1 / 1 個階段" in progress and "已試" in progress and "不會一直自己跑" in progress
+        assert "第 1 / 1 個階段" in progress and "已嘗試 2 次" in progress and "反覆遇到相同問題，系統會暫停" in progress
         assert page.eval("return document.querySelectorAll('.goal-progress-bar li').length;") == 1
         # urgency is a lamp of four lights that goes from orange to red, with its words
         lamps = page.eval("return [...document.querySelectorAll('.goal-issue-list .goal-lamp[data-lamp]')].map((e) => [e.dataset.lamp, e.querySelectorAll('i.on').length, e.innerText.trim()]);")
@@ -4288,5 +4292,29 @@ def test_reused_final_suite_names_the_source_on_the_progress_card(env, monkeypat
     try:
         page.wait_for("document.querySelector('.goal-next')?.textContent.includes('沒有重跑全案測試')")
         assert page.eval(f"return document.querySelector('.goal-next').textContent.includes('{gid}-P1')")
+    finally:
+        page.close()
+
+
+def test_unseen_ui_is_identified_before_manual_acceptance(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command("demo", command)
+    gid = bg.create_goal("demo", "Redesign the dashboard")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
+    assert drive_goal(bg, run["id"])["reason"] == "VERIFICATION_NEEDS_PERSON"
+    page = open_page(env, f"#/p/demo/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('尚未檢查完畢')")
+        assert page.eval("return document.querySelector('.goal-next').textContent.includes('預覽檢查紀錄')")
+        page.eval("document.querySelector('.goal-next .btn.primary').click()")
+        page.wait_for("document.getElementById('modal-confirm')")
+        assert bg.get_goal_run("demo", run["id"])["status"] == "WAITING_USER"
     finally:
         page.close()

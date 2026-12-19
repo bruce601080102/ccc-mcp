@@ -763,12 +763,6 @@ def step_instruction_parts(
             "Answer in the same language as the request, in plain words a non-specialist can follow.",
         ))
     if requirement:
-        if (role in ("RD", "SD/RD", "REVIEW", "QA") and "Visual delivery:" not in requirement
-                and "Other phases of the goal are out of scope" not in requirement):
-            from .visual_delivery import guidance, kinds
-
-            if brief := guidance(kinds(requirement)):
-                parts.append(("visual_delivery", brief))
         parts.append(("requirement", "Requirement:\n" + requirement))
     return parts
 

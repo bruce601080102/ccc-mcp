@@ -129,7 +129,7 @@ class ClaudeUsage:
 
     def feed(self, line):
         try:
-            data = json.loads(line)
+            data = line if isinstance(line, dict) else json.loads(line)
             kind = data.get("type")
         except (ValueError, AttributeError):
             return
@@ -170,3 +170,28 @@ class ClaudeUsage:
                         "window": self.window} if self.last_call and self.window else None,
             "quota": {"captured_at": at, "plan": "", "windows": list(self.limits.values())} if self.limits else None,
         }
+
+
+class CodexUsage:
+    """Prefer native per-turn counters. Session files may be absent or lag behind the CLI."""
+
+    def __init__(self):
+        self.turn = None
+
+    def feed(self, line):
+        try:
+            data = line if isinstance(line, dict) else json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(data, dict) or data.get("type") != "turn.completed":
+            return
+        raw = data.get("usage")
+        if not isinstance(raw, dict):
+            return
+        values = (raw.get("input_tokens"), raw.get("cached_input_tokens", 0), raw.get("output_tokens"))
+        if any(type(n) is not int or n < 0 for n in values) or values[1] > values[0]:
+            return
+        if self.turn is None:
+            self.turn = dict(input=0, cached=0, output=0)
+        for key, value in zip(self.turn, values):
+            self.turn[key] += value

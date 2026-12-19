@@ -192,7 +192,7 @@ class PhaseRepairMixin:
             return "platform_unavailable"
         if test and (test.get("runtime_blocked") or missing_pytest(test)):
             return "environment_blocked"
-        if test and test.get("interrupted"):
+        if test and (test.get("interrupted") or test.get("timed_out")):
             return "host_test_interrupted"
         if not test or not test.get("executed_by_host"):
             return "host_test_not_run"
@@ -551,6 +551,10 @@ class PhaseRepairMixin:
             self._close_open_attempt(run, "FAILED", "pre_implementation_review", {"review": review})
             self._stop_for_person(run_id, "PRE_IMPLEMENTATION_REVIEW", review)
             return {"status": "NEEDS_HUMAN", "acted": "pre_implementation_review"}
+        # Resolve runner interruptions before loading diffs or diagnosing code failures.
+        timed_out = self._timed_out_test(run, task, escalation)
+        if timed_out:
+            return timed_out
         failure, observation = self._gather_failure(run, escalation)
         if observation["kind"] == "host_test_failed":
             from .goal_orchestrator import failed_tests
@@ -569,9 +573,6 @@ class PhaseRepairMixin:
                     returned = (set(checks) & set.union(*earlier[:-1])) - earlier[-1]
                     observation["regressions"] = sorted(returned)
                     observation["cycling"] = bool(returned and set(checks) in earlier[:-1])
-        timed_out = self._timed_out_test(run, task, escalation)
-        if timed_out:
-            return timed_out
         kind = observation["kind"]
         attempts = self._attempt_rows(run)
         open_attempt = next((a for a in attempts if a["status"] == "RUNNING"), None)
@@ -626,7 +627,9 @@ class PhaseRepairMixin:
             (a for a in reversed(attempts[:-1]) if a["status"] == "FAILED"), None)
         if (previous and current and kind == "review_not_passed" and previous["outcome"] == kind
                 and observation.get("signature") == previous["evidence"].get("signature")
-                and any(item.get("original_claim") for item in failure["review"]["blocking"])
+                and (any(item.get("original_claim") for item in failure["review"]["blocking"])
+                     or (not budget["attempts"]["max"] and observation.get("signature")
+                         and observation.get("tree") and observation["tree"] == previous["evidence"].get("tree")))
                 and not self._resumed_past(run, "NO_PROGRESS", current["finished"])):
             self._stop_for_person(run_id, "NO_PROGRESS", {"last_failure": kind, "budget": budget})
             return {"status": "NEEDS_HUMAN", "acted": "no_progress"}
@@ -636,8 +639,7 @@ class PhaseRepairMixin:
                  or previous["evidence"].get("diff_sha256") == observation.get("diff_sha256"))
             and not self._resumed_past(run, "NO_PROGRESS", current["finished"])
         ):
-            # The same failure with the same changes. That no longer stops the stage: the next try is told so
-            # and uses one of the tries left, which still bound it.
+            # Tell the next repair what already failed so it can try another approach.
             failure["repeated"] = True
             # Give one changed approach a chance. Three identical failures on the same files
             # must not spend the remaining budget, even across automatic supervisor resumes.

@@ -3,6 +3,9 @@ import os
 import time
 from pathlib import Path
 
+from pydantic import ConfigDict, Field
+
+from ...core.models import AgentReport
 from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
 from ...infra.errors import AgentProcessError, BridgeError
 from ...infra.security import redact
@@ -58,12 +61,28 @@ def error_detail(stdout):
     return redact("; ".join(messages).strip())[:1500] or "CLI returned no diagnostic text"
 
 
+class FocusedReport(AgentReport):
+    """Separate observed edits from actionable concerns on the wire. Store every concern unchanged."""
+
+    model_config = ConfigDict(populate_by_name=True)
+    summary: str = Field(description="Brief edit, location, and any out-of-scope assumptions.")
+    findings: list[str] = Field(alias="defects_affecting_delivery")
+    risks: list[str] = Field(
+        alias="unresolved_risks_needing_review",
+        description="Every remaining risk for valid inputs, required errors, safety or compatibility. "
+                    "Check against the actual specification. Put unrelated edge cases in summary.")
+    needs_revision: bool
+    simulated: bool
+
+
 class ClaudeCodeAdapter(BaseAgentAdapter):
     def run(self, package, instruction, cwd, timeout, cancelled):
         if package["role"] not in AGENT_ROLES:
             raise BridgeError("Unsupported Claude role")
         report_schema = package.get("report_schema", "agent_report")
         model = REPORT_MODELS[report_schema]
+        if model is AgentReport and package.get("focused_file"):
+            model = FocusedReport
         # Requesting anything other than the normal AgentReport schema is itself the
         # read-only signal (Meeting Mode's clarification-ask, role SD/RD, and
         # clarification-answer, role SA which is already read-only anyway).

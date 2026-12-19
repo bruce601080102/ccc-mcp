@@ -153,6 +153,17 @@ window.cccChat = function (ctx) {
       }
       if (item.kind === "text") return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${window.cccMarkdown(item.text, esc)}</div>`);
       if (item.kind === "command") return wrap("is-step", `<code data-no-i18n>${esc(item.text)}</code>`);
+      if (item.kind === "visual") {
+        let proof = {};
+        try { proof = JSON.parse(item.text); } catch (_) { /* unknown evidence */ }
+        const list = (title, items) => Array.isArray(items) && items.length
+          ? `<div>${T(title)} · <span data-no-i18n>${esc(items.join(", "))}</span></div>` : "";
+        return wrap("is-step", list("Skill text in request", proof.included)
+          + list("Selected sections only", proof.excerpts) + list("Confirmed Skill scripts", proof.skill_scripts)
+          + list("Script mentioned in a command, result unconfirmed", proof.script_mentions)
+          + (proof.visual_views ? `<div>${T("Distinct previews opened")} · ${esc(proof.visual_views)}</div>` : "")
+          + `<div>${T("Visual acceptance still needs a check of the actual output.")}</div>`);
+      }
       if (item.kind === "usage") return wrap("is-usage", usageHtml(item.text));
       if (item.kind === "output") return wrap("is-step", `<details><summary>${T("Command output")}</summary><pre data-no-i18n>${esc(item.text)}</pre></details>`);
       if (item.kind === "file") return wrap("is-step is-file", `<span>${T("Edited")}</span> <code data-no-i18n>${esc(item.text)}</code>`);

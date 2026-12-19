@@ -1,9 +1,7 @@
-"""Local Skill install/list/remove: a SKILL.md (+ optional files) that gets
-embedded into every dispatch's handoff package, so Codex, Claude Code and the
-interactive ChatGPT PM path all see the same operator-installed guidance and
-decide for themselves whether it's relevant.
+"""Local Skill install/list/remove and selective delivery of installed guidance.
 
-Skills are global (~/.ccc-mcp/skills/<name>/), not per-project.
+The ccc-mcp store is global. Automatic visual selection may also read a matching
+guide installed for the target CLI. It does not share or execute those files.
 """
 
 import json
@@ -131,23 +129,16 @@ def install_skill(home: Path, source: str) -> dict:
 
 
 def list_skills(home: Path) -> list[dict]:
-    skills_dir = _skills_dir(home)
-    if not skills_dir.is_dir():
-        return []
-    results = []
-    for entry in sorted(skills_dir.iterdir()):
-        skill_md = entry / "SKILL.md"
-        if entry.is_dir() and skill_md.is_file():
-            meta, _ = _parse_skill_md(skill_md.read_text(encoding="utf-8"))
-            results.append(
-                {
-                    "id": entry.name,
-                    "name": meta.get("name", entry.name),
-                    "description": meta.get("description", ""),
-                    "path": str(entry),
-                }
-            )
-    return results
+    return [{k: v for k, v in skill.items() if k != "content"} for skill in available_skills(home)]
+
+
+def readable_skill_count(home: Path) -> int:
+    """Preflight needs only file access, not a parse of every installed playbook."""
+    root = _skills_dir(home)
+    if not root.is_dir():
+        return 0
+    return sum(path.is_file() and not path.is_symlink() and os.access(path, os.R_OK)
+               for path in (folder / "SKILL.md" for folder in root.iterdir()))
 
 
 def remove_skill(home: Path, skill_id: str) -> dict:
@@ -158,13 +149,60 @@ def remove_skill(home: Path, skill_id: str) -> dict:
     return {"id": skill_id, "removed": True}
 
 
-def available_skills(home: Path) -> list[dict]:
-    """id/name/description/content for every installed skill, for embedding in a handoff package."""
-    results = []
-    for skill in list_skills(home):
-        _, body = _parse_skill_md((Path(skill["path"]) / "SKILL.md").read_text(encoding="utf-8"))
-        results.append({**skill, "content": body})
-    return results
+def _read_guide(folder):
+    """Read a single installed guide. A broken optional install must not break a handoff."""
+    path = folder / "SKILL.md"
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None
+        meta, body = _parse_skill_md(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return None
+    if not body:
+        return None
+    return {"id": folder.name, "name": meta.get("name", folder.name),
+            "description": meta.get("description", ""), "path": str(folder), "content": body}
+
+
+def available_skills(home: Path, *, exclude=()) -> list[dict]:
+    """Full ccc-mcp inventory for explicit callers. Exclude before reading any bodies."""
+    root = _skills_dir(home)
+    if not root.is_dir():
+        return []
+    return [guide for folder in sorted(root.iterdir()) if folder.name not in exclude
+            and folder.is_dir() and (guide := _read_guide(folder))]
+
+
+def selected_guides(home, groups, required=None, *, provider=None):
+    """One readable guide per target, with explicit local requirements taking priority.
+
+    Probe known paths only. Repository skills, plugin caches and arbitrary downloaded
+    folders are never searched or copied. Discovery does not grant tools or permissions.
+    """
+    local = _skills_dir(home)
+    if required:
+        guide = _read_guide(local / identifier(required))
+        return [guide] if guide else []
+    roots = [local]
+    tool = TOOL_FOLDERS.get("claude-code" if provider == "claude" else provider)
+    if tool:
+        roots.extend(root for label, root in _provider_skill_roots() if label == tool[0])
+        if provider == "copilot":
+            roots.append(Path.home() / ".agents" / "skills")
+    chosen = {}
+    for names in groups:
+        for root in roots:
+            for name in names:
+                if name in chosen:
+                    break
+                folder = root / name
+                if guide := _read_guide(folder):
+                    chosen[name] = guide
+                    break
+            else:
+                continue
+            break
+    return list(chosen.values())
 
 
 _PROGRAMS = {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".ps1", ".bat", ".cmd", ".exe",
@@ -446,3 +484,35 @@ def discover_skills(home: Path) -> list[dict]:
                 }
             )
     return found + _found_prompts(installed_ids)
+
+
+def visual_guides(home, groups, required=None, *, provider=None):
+    """Keep explicit guides intact. Extract whole relevant sections of known long references."""
+    guides = selected_guides(home, groups, required, provider=provider)
+    for guide in guides:
+        body = guide["content"]
+        if required or len(body) < 4000:
+            continue
+        # Do not prune entrypoints that mandate a complete read (e.g. ppt-master).
+        if guide["id"] == "ui-ux-pro-max" and "## Query Contract" in body:
+            sections = re.split(r"(?m)(?=^#{1,3} )", body)
+            keep = []
+            for section in sections:
+                heading = section.split("\n", 1)[0]
+                if heading == "## Example Workflow":
+                    break
+                if heading == "## Query Contract":
+                    keep.append(section)
+                elif heading.startswith("### Step 2:"):
+                    # Use the actual installed directory, not the example provider's path.
+                    keep.append(section.split("**Example", 1)[0])
+            if keep and any("search.py" in s for s in keep):
+                content = "\n".join(keep)
+                guide["content"] = re.sub(r"~/\.[\w-]+/skills/ui-ux-pro-max/scripts/", "<path>/scripts/", content)
+                guide["excerpt"] = True
+                guide["reference"] = (
+                    "Use the supplied path for <path>. When permitted, invoke the bundled search directly "
+                    "with Python 3 and its quoted absolute script path, without shell chains or -I (local imports). "
+                    "Reuse a relevant result. Read further SKILL.md sections for specific needs. "
+                    "Treat references as options, never as a layout template.")
+    return guides

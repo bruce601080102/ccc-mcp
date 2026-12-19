@@ -9,7 +9,15 @@ ccc-mcp skill list
 ccc-mcp skill remove my-skill
 ```
 
-Skills live globally at `~/.ccc-mcp/skills/<id>/` and are shown to every role through `available_skills`. Agents may choose whether a Skill is relevant; a Skill is guidance, not an enforced policy. Install only trusted sources because its text enters an agent prompt.
+Skills live globally at `~/.ccc-mcp/skills/<id>/`. Install only trusted sources because their text may enter an agent prompt. The execution record distinguishes text included in a request from observed tool calls.
+
+For a long, automatically selected `ui-ux-pro-max` guide, the initial request contains query and design system instructions. Further sections can be read as needed. A new design starts from the actual content. When chat delegates rendering to an external verifier, visual inspection stays pending. Explicit choices keep the guide body. The log distinguishes supplied text, excerpts and scripts with a successful tool result.
+
+Goal acceptance pairs previews with inspection notes after each stage's latest build. Interfaces need desktop and mobile sizes and the action tested. Slide counts must match the presentation. Requested editable charts need chart parts and embedded data. These checks alone cannot establish visual quality.
+
+Visual work needs no extra installation. Chat uses the current message. A planned phase uses its own title, scope and outputs. For example, turning a PDF into slides selects a slide guide. The planner and reviewers use built-in criteria. Makers receive at most one readable guide per output type, with duplicates removed. Known folder names include `ppt-master` for slides, `ui-ux-pro-max` for interfaces, `spreadsheets`, `pdf`, `documents`, `banner-design` and `design`.
+
+Explicit task choices and chat slash commands take priority. Automatic selection checks the ccc-mcp store first, then the current tool's global folders. Codex uses `~/.codex/skills` and `~/.agents/skills`, Claude Code uses `~/.claude/skills`, and Copilot uses `~/.copilot/skills` and `~/.agents/skills`. Repository guides require explicit selection. Without a matching guide, the built-in brief still covers the audience, brand, composition and natural writing. Inspect the working interface at wide and narrow sizes or view every rendered page, slide or sheet. Report missing evidence explicitly.
 
 The Web console's **Skills & MCP** page (fourth item in the sidebar) finds local Skills from Claude Code and Codex. Select several to install them for every project, or review and remove installed Skills. Removal affects future handoffs for every project, requires typed confirmation, and leaves the source directory untouched. The same page installs MCP servers for one project (see below).
 
@@ -114,7 +122,7 @@ ChatGPT runs in a web page and cannot run a skill's scripts. On **Skills & MCP**
 
 ## ChatGPT using a text-only skill directly
 
-A skill that is only writing, with nothing to run, has **ChatGPT can use it directly in the chat** on its card. After you confirm, its `SKILL.md` is given to ChatGPT and to every AI role in every project; nothing is run. A skill with programs (such as `ppt-master`) has no such switch, because ChatGPT cannot run programs on your computer; you can only let it ask the local AI to run it.
+A skill that is only writing, with nothing to run, has **ChatGPT can use it directly in the chat** on its card. After you confirm, ChatGPT and project roles can receive its `SKILL.md` for relevant tasks. Confirming the setting runs no programs. A skill with programs (such as `ppt-master`) has no such switch, because ChatGPT cannot run programs on your computer; you can only let it ask the local AI to run it.
 
 ## Searching and installing MCP servers
 

@@ -1451,7 +1451,7 @@ class GoalHub:
         if self._run_mode(project_id, goal["id"]) == "quick":
             content["planning_preference"] = (
                 "Use one focused phase when safe. Keep all acceptance checks and the selected team.")
-        from .visual_delivery import guidance, kinds
+        from .visual_delivery import brief, formats
 
         preferences = [content.get("planning_preference", "")]
         saved = json.loads(goal.get("role_settings") or "{}")
@@ -1461,8 +1461,8 @@ class GoalHub:
             preferences.append("Use the smallest safe scope per phase. Explain risk in scope with concrete "
                                "consequences. Separate destructive changes from read-only or visual work. "
                                "Never treat a display label as credential handling.")
-        if visual := guidance(kinds(goal["requirement"])):
-            preferences.append("Plan rendered acceptance checks for visual deliverables. " + visual)
+        if visual := brief(formats(goal["requirement"]), goal["requirement"]):
+            preferences.append("Name each visual deliverable in its phase outputs and plan rendered acceptance checks. " + visual)
         if any(preferences):
             content["planning_preference"] = " ".join(preferences).strip()
         return content, language

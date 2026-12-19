@@ -23,7 +23,7 @@ claims it is. Safety rests on the third kind of rule.
 
 import json
 
-from ..adapters.agents.base import meeting_mode_policy, operator_policy
+from ..adapters.agents.base import OPERATOR_ROLE_PREFIX, meeting_mode_policy, operator_policy
 from ..adapters.agents.claude import ClaudeCodeAdapter
 from ..adapters.agents.codex import CodexAdapter
 from ..infra.security import canonical, digest, redact
@@ -154,7 +154,7 @@ def markers(body):
     cannot forge a matching end marker, because it cannot contain its own hash."""
     tag = digest(body.encode("utf-8"))[:16]
     return (
-        f"<<<OPERATOR ROLE INSTRUCTIONS sha256:{tag}>>>",
+        f"{OPERATOR_ROLE_PREFIX}{tag}>>>",
         f"<<<END OPERATOR ROLE INSTRUCTIONS sha256:{tag}>>>",
     )
 
@@ -176,7 +176,7 @@ def operator_block(identity, body):
 def extract_operator_text(instruction):
     """The operator's text recovered from an assembled instruction, or None if the markers do
     not match their hash. Used by tests and by anything that audits a stored instruction."""
-    opening = "<<<OPERATOR ROLE INSTRUCTIONS sha256:"
+    opening = OPERATOR_ROLE_PREFIX
     begin = instruction.find(opening)
     if begin < 0:
         return None

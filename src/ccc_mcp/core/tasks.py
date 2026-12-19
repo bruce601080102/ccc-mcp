@@ -749,6 +749,11 @@ class TaskHub:
                 self._save_task_title(conn, project_id, task_id, given or short_title(requirement),
                                       "given" if given else "derived")
                 if continuous:
+                    if not (reuse or frozen_workflow or phase_workflow or workflow or goal_id) and choice[1] == "auto":
+                        from .focused import candidate
+
+                        frozen_workflow = candidate(self.freeze_workflow(conn, project_id, choice),
+                                                    requirement, acceptance, self.get_project_settings(project_id))
                     self._pin_task_flow(conn, project_id, task_id, choice, frozen_workflow)
                 immutable = (
                     f"{metadata_name(self.project(project_id)['root'])}/tasks/{task_id}/"
@@ -1851,7 +1856,7 @@ class TaskHub:
                                 "use_index": any(name in ("codebase-memory", "codebase-memory-mcp")
                                                  for name in mcp_servers)}
             package = self.build_handoff(
-                project_id, role, task_id, project_settings.get("context_token_budget"), **guidance
+                project_id, role, task_id, project_settings.get("context_token_budget"), skill_provider=agent, **guidance
             )
             if package["budget_exceeded"]:
                 raise BridgeError(
@@ -1862,6 +1867,10 @@ class TaskHub:
                     "reduce decision/report history, then dispatch again. Already omitted: "
                     f"{package['budget_omitted']}"
                 )
+            if not phase and flow_step is not None and not role_ref and role in ("RD", "SD/RD"):
+                pinned = self._task_flow(project_id, task_id)
+                if pinned and pinned.get("focused_file"):
+                    package["focused_file"] = pinned["focused_file"]
             package["target_agent"] = agent
             package["read_only"] = bool(read_only)
             package["agent_settings"] = settings
@@ -2613,7 +2622,7 @@ class TaskHub:
         task state and the filesystem; nothing here is a new tracked state, and
         nothing is installed, executed, or committed as a side effect of asking.
         """
-        from ..adapters.skills import available_skills
+        from ..adapters.skills import readable_skill_count
         from ..adapters.test_runner import (
             DEFAULT_TEST_COMMAND,
             detect_dependency_setup,
@@ -2844,7 +2853,7 @@ class TaskHub:
         # 5. Installed Skills readable, and the PM Context package within budget —
         # reuses build_handoff itself, never a parallel size estimate that could drift.
         try:
-            skill_count = len(available_skills(self.home))
+            skill_count = readable_skill_count(self.home)
             checks.append(
                 {
                     "id": "skills",

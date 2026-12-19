@@ -15,3 +15,21 @@ task,revision,model,checks,trial,route,passed,seconds,input,cached,output,launch
 每組各一列 direct 和 ccc。passed 以主機實際驗收結果填入 1 或 0。input 已包含 cached，兩者不可再相加。output 包含回報的推理用量。launches 是模型執行次數，interventions 是人工介入次數。請用原始數字，不要用介面四捨五入的 K 或 M 值。
 
 報表分別列出通過數，成本中位數只比較雙方皆通過的配對。ccc_within_token_target 是在該組配對中，ccc 的輸入加輸出不超過直接執行的次數。若只看成功案例，須同時報告兩邊失敗數。
+
+同一題在各環境至少各跑兩輪，交換先後順序。可以新增 `environment` 欄記錄作業系統、Python 和工具版本。不同環境不能配成一對。題目、輸入資料或 Skill 條件改變時，使用不同的 task。相同模型不同思考等級也要標成不同 model。每一列都要包含該輪所有重試成本。
+
+`all_trials` 包含失敗成本，`matched_successes` 只加總兩邊都通過的配對。每個分組的 `repeated_success_within_target` 需要至少兩輪、雙方每輪都通過，且 ccc-mcp 每輪 Token 都沒有超過直接使用。這只代表本次樣本。請另外檢視視覺成品，對照資訊順序、構圖、文案和操作，保留未通過的版本與原因。
+
+
+### 隨報告附上完整 Prompt
+
+正式比較預設採用相同需求與相同第一輪 CLI 輸入。用獨立的合成題目保存原文，不記錄一般使用者專案的對話、憑證或工具輸出。
+
+```sh
+python benchmarks/compare_runs.py matched.csv --prompts prompts.json --same-prompt > matched.json
+python benchmarks/compare_runs.py product.csv --prompts prompts.json > product.json
+```
+
+兩份 CSV 都增加 `request_sha256`（使用者需求）、`prompt_sha256`（第一次送入 CLI 的完整文字）及 `followup_sha256`（後續每一次派工的雜湊，按順序用空白隔開，無則留空）。保留換行與空白，依實際 UTF-8 位元組計算 SHA-256。用 `prompts.json` 保存「小寫雜湊 → 原文」的 JSON 物件。報告會驗證內容、核對派工次數，只收錄該份報告用到的原文，並在 `prompt_runs` 按輪次及順序列出索引。缺漏或竄改時拒絕產生報告。
+
+嚴格配對還會核對每一對第一輪 CLI 輸入是否相同。額外複審及重試仍計入成本。第二份報告只要求同一份使用者需求，用於觀察 ccc-mcp 加入工具指引和工作說明的影響。兩份報告共用的執行不能重複加總。舊版無原文 CSV 僅能供內部統計，不能作為相同 Prompt 的驗收證據。

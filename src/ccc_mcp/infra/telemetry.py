@@ -103,6 +103,7 @@ def usage_from_output(provider, stdout, resources=None):
     result = {"available": False, "source": "cli_output", "reported_models": []}
     if provider == "codex":
         usages, models, model_events = [], [], []
+        pending = {}
         for line in stdout.splitlines():
             try:
                 item = json.loads(line)
@@ -111,7 +112,7 @@ def usage_from_output(provider, stdout, resources=None):
             if not isinstance(item, dict):
                 continue
             if resources and item.get("type") in ("item.started", "item.completed"):
-                observe(resources, item, {})
+                observe(resources, item, pending)
             found = []
             _collect_models(item, found)
             for model in found:
@@ -644,7 +645,7 @@ def process_started(argv, cwd, pid):
         resources = audit.get("resources")
         if resources:
             prior = {"calls": resources.pop("calls", [])}
-            for key in ("edit_before_call", "blocked", "visual_views"):
+            for key in ("edit_before_call", "blocked", "visual_views", "skill_scripts"):
                 if key in resources:
                     prior[key] = resources.pop(key)
             resources.setdefault("previous_launches", []).append(prior)

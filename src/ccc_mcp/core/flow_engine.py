@@ -241,6 +241,13 @@ class FlowHub:
                 max_rounds=gate["max_rounds"], feedback=feedback,
                 document=self._untested_document_task(project_id, task_id, flow), review_scope=scope,
             )
+        if flow.get("focused_file") and role in BUILDER_ROLES:
+            instruction += (
+                "\nUse the supplied source or open focused_file directly. Make the smallest correct edit. Inspect again if "
+                "needed. The host checks the result. Give a short factual summary and put pending checks in "
+                "next_action. Record every defect and unresolved risk or ambiguity affecting delivery in the "
+                "corresponding issue lists for independent review. Use [] when none. Routine observations, "
+                "pending host verification and out-of-contract input examples belong in the summary.")
         # a review that sits before the developer's step reads a design: the code it would look for is not written yet
         before_build = (role in GATE_ROLES and not any(item["role"] in BUILDER_ROLES for item in flow["steps"][:index])
                         and any(item["role"] in BUILDER_ROLES for item in flow["steps"][index + 1:]))
@@ -330,21 +337,30 @@ class FlowHub:
             # run. The reviewers after this step judge the document itself.
             notes.append("No automated test was selected. Review the deliverables against the acceptance criteria.")
         elif role in BUILDER_ROLES:
+            focused = flow.get("focused_file")
+            before = self._tree_fingerprint(source) if focused else None
             evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = evidence
             notes.append(self._test_note(evidence))
             skipped = self._host_test_skipped(project_id, task_id)
             if skipped:
                 notes.append(SKIPPED_TEST_NOTE)
-            if self._phase_run_of_task(project_id, task_id) and not skipped and not (
-                evidence.get("executed_by_host") and evidence.get("passed")
-                and not evidence.get("no_tests_collected")
-            ):
+            if before and not skipped and not self.flow_gate_history(project_id, task_id):
+                from .focused import verified
+
+                if (verified(flow, json.loads(source["result"] or "{}"), evidence)
+                        and before == self._tree_fingerprint(source)):
+                    index += 1  # The final reviewer is conditional in this pinned team.
+            inconclusive = (not evidence.get("executed_by_host") or evidence.get("no_tests_collected")
+                            or evidence.get("interrupted") or evidence.get("runtime_blocked"))
+            phase = self._phase_run_of_task(project_id, task_id)
+            if not skipped and ((focused and inconclusive) or (phase and (inconclusive or not evidence.get("passed")))):
                 # A phase run supervises this Task: tests that failed or verified nothing are not
                 # sent to a reviewer who would only repeat it. They stop here for the Delivery PM,
                 # through the same open-decision record a gate that ran out of rounds uses.
                 result.update(self._flow_escalate(
                     project_id, task_id, flow, index,
+                    "Host tests did not verify the change." if focused else
                     "The host test did not pass; the Delivery PM analyses it.",
                     {"blocking": [], "verdict": "HOST_TEST",
                      # What the files were when the test did not pass, so a later resume can tell

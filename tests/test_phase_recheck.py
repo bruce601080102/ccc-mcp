@@ -116,12 +116,12 @@ def test_a_test_that_could_not_run_is_run_again_after_the_person_deals_with_it(e
     real = test_runner.execute_test_command
     broken = {"left": 1}
 
-    def execute(bridge, project_id, task_id, command, identity):
+    def execute(bridge, project_id, task_id, command, identity, **kwargs):
         if broken["left"]:
             broken["left"] -= 1
             return test_runner.record_test_evidence(
                 bridge, project_id, task_id, {"executed_by_host": False, "reason": "interpreter missing"})
-        return real(bridge, project_id, task_id, command, identity)
+        return real(bridge, project_id, task_id, command, identity, **kwargs)
 
     monkeypatch.setattr(test_runner, "execute_test_command", execute)
     goal = make_ready_goal(env, scripted_test(tmp_path, ["pass"]))

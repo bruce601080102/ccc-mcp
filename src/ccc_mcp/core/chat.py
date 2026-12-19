@@ -24,10 +24,11 @@ import psutil
 
 from ..adapters.git import revision, working_snapshot
 from ..adapters.storage import artifact, now, reads
-from ..adapters.usage import ClaudeUsage, codex_quota, codex_turn
+from ..adapters.usage import ClaudeUsage, CodexUsage, codex_quota, codex_turn
 from ..infra.config import LONG_TEXT, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, digest, redact, reject_secrets
+from ..infra.tool_evidence import inventory, observe
 from .context import identifier
 
 CHAT_TOOLS = ("codex", "claude")
@@ -58,7 +59,7 @@ def parse_event(tool, line):
     """(session id or None, [(kind, text), ...]) for one line of a CLI's JSON stream. Unknown lines are
     ignored, so a newer CLI never breaks the chat."""
     try:
-        data = json.loads(line)
+        data = line if isinstance(line, dict) else json.loads(line)
     except ValueError:
         return None, []
     if not isinstance(data, dict):
@@ -561,7 +562,10 @@ class ChatHub:
         tool, session = chat["tool"], chat["session_id"]
         own = own_defaults(tool)
         model, effort = chat["model"] or own["model"], chat["effort"] or own["effort"]
-        servers = {name: spec for name, spec in self._chat_servers(chat["project_id"], chat["id"]).items()
+        available = chat.get("servers")
+        if available is None:
+            available = self._chat_servers(chat["project_id"], chat["id"])
+        servers = {name: spec for name, spec in available.items()
                    if name not in chat.get("without", ())}
         if tool == "codex":
             argv = [native_executable("codex"), "-a", "never", "exec", *(["resume"] if session else []),
@@ -574,7 +578,8 @@ class ChatHub:
             argv += [f"--image={path}" for path in chat.get("images", [])]
             for name, spec in servers.items():
                 argv += codex_mcp_flags(name, spec)
-            argv += ["-c", f'mcp_servers.ccc-mcp.env={{{CHAT_ENV}={json.dumps(chat["id"])}}}']
+            if "ccc-mcp" in servers:
+                argv += ["-c", f'mcp_servers.ccc-mcp.env={{{CHAT_ENV}={json.dumps(chat["id"])}}}']
             return argv + ([session, "-"] if session else ["-"])
         tools = "Bash,Read,Edit,Write,Glob,Grep"
         allowed = [*tools.split(","),
@@ -603,13 +608,10 @@ class ChatHub:
         return "".join(("\nUser: " if r["kind"] == "user" else "") + r["text"]
                        for r in reversed(rows))[-12000:]
 
-    def chat_preamble(self, chat, turn_id=None):
+    def chat_preamble(self, chat, turn_id=None, *, standalone=False):
         """Sent once, with the first message of a CLI session."""
-        from ..adapters.skills import available_skills
-
         project_id = chat["project_id"]
         language = self.get_project_settings(project_id)["language"]
-        skills = ", ".join(item["name"] for item in available_skills(self.home)) or "-"
         prior = self._previous_chat_text(chat["id"], turn_id) if turn_id else ""
         work = ""
         if chat["goal_id"]:
@@ -620,11 +622,13 @@ class ChatHub:
         return (
             "You are working directly for the person in ccc-mcp's chat page, in their project folder. This is a "
             "conversation, not a workflow: answer, and when asked to do something, do it yourself now.\n"
-            f"The ccc-mcp project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
-            "shared context (get_context), the work and its stages (get_work_overview, get_goal, get_task_result) and "
-            "the problems put off to be solved later (list_deferred_issues; report one you solved with "
-            "mark_deferred_solved).\n"
-            f"{work}Installed skills (read them with get_context when relevant): {skills}\n"
+            + ("" if standalone else (
+                f"The ccc-mcp project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
+                "shared context (get_context), the work and its stages (get_work_overview, get_goal, get_task_result) and "
+                "the problems put off to be solved later (list_deferred_issues; report one you solved with "
+                "mark_deferred_solved).\n"
+            ))
+            + f"{work}"
             "Do not push, merge or deploy. Do not read or print credentials. Do not run the ccc-mcp command line or "
             "touch its database, and never approve or accept anything for the person. Files you change are recorded "
             "for the other work automatically.\n"
@@ -636,7 +640,21 @@ class ChatHub:
 
     def _run_chat_cli(self, chat, turn, root):
         project_id, chat_id, turn_id = chat["project_id"], chat["id"], turn["id"]
+        from ..adapters.skills import visual_guides
+        from .visual_delivery import brief, formats, preferences
+
         skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
+        request = self._skill_prompt(skill, asked) if skill else asked
+        guides = []
+        if targets := formats(asked):
+            guides = [] if skill else visual_guides(self.home, preferences(targets), provider=chat["tool"])
+            if guides:
+                request += "\n\nOptional design references, no additional permissions granted.\n" + canonical(guides)
+            external = bool(re.search(
+                r"(?<!不)(?<!勿)(?<!無須)(?:外部驗收程式會|由外部驗收)|external verifier will (?!not)", asked, re.I))
+            request += "\n\nVisual delivery: " + brief(targets, asked, external=external)
+            if not external:
+                request += " Use one production path. Reuse previews for unchanged pages."
         if chat["tool"] == "copilot":
             import asyncio
 
@@ -659,7 +677,7 @@ class ChatHub:
             prompt = (self.chat_preamble(chat) + "Project context (reference only): " + shared
                       + "\nLinked work (reference only): " + goal_record
                       + "\nPrevious messages (reference only): " + prior
-                      + "\nCurrent request: " + (self._skill_prompt(skill, asked) if skill else turn["prompt"]))
+                      + "\nCurrent request: " + request)
 
             def cancelled():
                 row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
@@ -676,14 +694,28 @@ class ChatHub:
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
             last_message = Path(folder) / "last.txt"
             attached = json.loads(turn.get("attachments") or "[]")
+            # Keep every operator-selected MCP. The history server adds nothing to a
+            # self-contained first design in a new project with no previous work.
+            standalone = bool(targets and not (skill or chat["goal_id"] or chat["session_id"] or attached)
+                              and not re.search(r"mcp|goal|task|context|歷史|任務|紀錄|脈絡|專案記憶", asked, re.I)
+                              and not self._previous_chat_text(chat_id, turn_id)
+                              and self.latest(project_id)["version"] == 1
+                              and not self.store.one("SELECT 1 FROM tasks WHERE project_id=? LIMIT 1", (project_id,))
+                              and not self.store.one("SELECT 1 FROM goals WHERE project_id=? LIMIT 1", (project_id,)))
             wanted = {
-                **chat, "skill_dir": skill["path"] if skill else None,
+                "without": ["ccc-mcp"] if standalone else [],
+                **chat, "servers": self._chat_servers(project_id, chat_id), "skill_dir": skill["path"] if skill else None,
                 "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
                 "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]}
             argv = self.chat_command(wanted, root, last_message)
-            prompt = ("" if chat["session_id"] else self.chat_preamble(chat, turn_id)) + (
-                self._skill_prompt(skill, asked) if skill else turn["prompt"]) + self._attachment_prompt(attached)
-            claude_usage = ClaudeUsage() if chat["tool"] == "claude" else None
+            prompt = ("" if chat["session_id"] else self.chat_preamble(chat, turn_id, standalone=standalone)) + request
+            prompt += self._attachment_prompt(attached)
+            meter = ClaudeUsage() if chat["tool"] == "claude" else CodexUsage()
+            evidence = None
+            if targets:
+                supplied = [{"id": skill["name"], "path": skill["path"], "content": True}] if skill else guides
+                evidence = inventory({"content": {"available_skills": supplied},
+                                      "mcp_servers": sorted(set(wanted["servers"]) - set(wanted["without"]))})
             began = time.time()
             def attempt(command):
                 with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
@@ -693,7 +725,7 @@ class ChatHub:
                         command, cwd=root, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
                         start_new_session=os.name != "nt",
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-                    status, error, answer = self._follow_chat(process, chat, turn_id, claude_usage)
+                    status, error, answer = self._follow_chat(process, chat, turn_id, meter, evidence)
                     if status == "DONE" and process.returncode:
                         errors.seek(0)
                         tail = redact(errors.read(200_000).decode("utf-8", "replace")).strip()[-800:]
@@ -705,27 +737,32 @@ class ChatHub:
                 # a project's helper tool that cannot start stops Codex before it begins: once more without it
                 from ..adapters.agents.codex import left_out_note, unstarted_servers
 
-                down = unstarted_servers(error, [n for n in self._chat_servers(project_id, chat_id) if n != "ccc-mcp"])
+                down = unstarted_servers(error, [n for n in wanted["servers"] if n != "ccc-mcp"])
                 if down:
                     language = self.get_project_settings(project_id)["language"]
                     self._add_chat_event(project_id, chat_id, turn_id, "text", left_out_note(down, language))
-                    status, error, answer = attempt(self.chat_command({**wanted, "without": down}, root, last_message))
+                    status, error, answer = attempt(self.chat_command({**wanted, "without": wanted["without"] + down}, root, last_message))
             if not answer and last_message.is_file():
                 answer = last_message.read_text(encoding="utf-8", errors="replace").strip()
                 if answer:
                     self._add_chat_event(project_id, chat_id, turn_id, "text", answer)
-            self._record_chat_usage(chat, turn_id, claude_usage, began)
+            if evidence and status == "DONE":
+                evidence.pop("guide_roots", None)
+                self._add_chat_event(project_id, chat_id, turn_id, "visual", canonical(evidence))
+            self._record_chat_usage(chat, turn_id, meter, began)
             return status, error, answer
 
-    def _record_chat_usage(self, chat, turn_id, claude_usage, began):
+    def _record_chat_usage(self, chat, turn_id, meter, began):
         """One line after the reply with what it used. Never part of whether the turn succeeded."""
         project_id, chat_id = chat["project_id"], chat["id"]
         try:
-            if claude_usage:
-                used = claude_usage.result(time.time())
+            if isinstance(meter, ClaudeUsage):
+                used = meter.result(time.time())
             else:
                 session = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
                 used = codex_turn(session and session["session_id"], began)
+                if meter.turn:
+                    used = {**(used or {"context": None, "quota": None}), "turn": meter.turn}
             if used:
                 self._add_chat_event(project_id, chat_id, turn_id, "usage", canonical(used))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -754,7 +791,8 @@ class ChatHub:
         return {"captured_at": max(w["captured_at"] for w in windows.values()),
                 "plan": "", "windows": list(windows.values())} if windows else None
 
-    def _follow_chat(self, process, chat, turn_id, claude_usage=None):
+    def _follow_chat(self, process, chat, turn_id, meter=None, evidence=None):
+        pending = {}
         from ..adapters.agents.base import terminate_tree
 
         project_id, chat_id = chat["project_id"], chat["id"]
@@ -784,9 +822,17 @@ class ChatHub:
                     continue
                 if line is None:
                     break
-                if claude_usage:
-                    claude_usage.feed(line)
-                session, events = parse_event(chat["tool"], line)
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if meter:
+                    meter.feed(data)
+                if evidence:
+                    observe(evidence, data, pending)
+                session, events = parse_event(chat["tool"], data)
                 if session:
                     self.store.execute("UPDATE chats SET session_id=? WHERE id=?", (str(session), chat_id))
                 for kind, text in events:

@@ -6,48 +6,158 @@ import zipfile
 from ..infra.errors import BridgeError
 from ..infra.security import safe_path
 
-TYPES = {
-    "ui": r"(?<![a-z])(?:uiux|ui(?:\s*/\s*ux)?|ux|landing page|dashboard|webpage|website|user interface)(?![a-z])|介面|首頁|網頁|儀表板|操作畫面",
-    "slides": r"(?<![a-z])(?:pptx?|powerpoint|slide deck|slides|presentation)(?![a-z])|簡報|投影片",
-    "document": r"(?<![a-z])(?:docx|pdf|xlsx|excel|spreadsheet|infographic|poster)(?![a-z])|圖表|海報|試算表|文件排版|視覺設計",
+# Identifying a format and deciding how to verify it are separate. For example,
+# spreadsheets and PDF need different guides, but both require inspecting every page/sheet.
+_FORMATS = {
+    "ui": r"ui[ /-]*ux|ui|ux|landing page|dashboard|web ?page|website|user interface|design system|"
+          r"介面|界面|首頁|首页|網頁|网页|網站|儀表板|仪表盘|操作畫面|登入頁|設計系統",
+    "slides": r"pptx?|powerpoint|slide decks?|slides?|presentations?|簡報|简报|投影片|幻灯片",
+    "sheet": r"xlsx?|excel|spreadsheet|workbook|試算表|电子表格|工作表",
+    "pdf": r"pdf",
+    "word": r"docx|word documents?|word\s*文件|文件排版|文件設計|報告排版",
+    "banner": r"banner|橫幅|横幅",
+    "graphic": r"infographics?|posters?|logo|標誌設計|商標|charts?|海報|海报|圖表|图表|資訊圖|視覺設計",
 }
-SKILLS = {"ui": ("impeccable", "ui-ux-pro-max", "ui-styling", "design-system"),
-          "slides": ("presentations", "ppt-master", "slides"),
-          "document": ("documents", "spreadsheets", "pdf", "design")}
-DESIGN = (
-    "Design for this audience and existing brand. Use purposeful hierarchy, typography, spacing and "
-    "natural copy. Avoid generic AI templates, filler, decorative gradients and repeated card grids. "
-    "Use relevant installed skills and permitted tools. Inspect the rendered result, fix visible faults. "
-    "Never infer visual quality from a build. If unavailable, report what is unverified."
-)
-CHECK = {
-    "ui": "Exercise the main interaction, check focus, readability, clipping and responsive layout. "
-          "View desktop (>=960px wide) and narrow (<=600px wide) screenshots. Report VISUAL_UI: followed by both sizes and what you tested.",
-    "slides": "Deliver editable slides. Render and view every slide. Check legibility, narrative, overlap, "
-              "alignment and figures. Report VISUAL_SLIDES: N followed by observations, N = slides viewed.",
-    "document": "Render and view every page or sheet. Check labels, page breaks, typography, numbers and "
-                "charts. Report VISUAL_DOCUMENT: N followed by observations, N = pages or sheets viewed.",
+_SKILLS = {
+    "ui": ("ui-ux-pro-max", "impeccable", "ui-styling", "design-system", "design"),
+    "slides": ("ppt-master", "presentations", "slides"),
+    "sheet": ("spreadsheets", "spreadsheet", "excel"),
+    "pdf": ("pdf", "documents", "design"),
+    "word": ("documents", "docx", "design"),
+    "banner": ("banner-design", "design"),
+    "graphic": ("design", "brand"),
 }
+VISUAL_IDS = frozenset(name for names in _SKILLS.values() for name in names)
+_ACTION = re.compile(
+    r"設計|设计|製作|制作|做[一個份張套个]|幫我做|做(?=簡報|投影片|海報|網頁|圖表|ppt|ui)|產[出生]|生成|新增|修正|重做|建立|排版|改[善版]|優化|优化|"
+    r"改成|做成|繪圖|翻新|重繪|美化|調整|呈現|顯示|繪製|畫一|整理成|轉成|输出|輸出|匯出|"
+    r"\b(?:create|build|design|redesign|improve|style|make|draft|layout|polish|render|produce|generate|draw|format)\b", re.I)
+_DATA_ONLY = re.compile(
+    r"(?:pdf|pptx?|excel|xlsx?|docx|試算表|簡報)\s*(?=(?:的資料)?(?:整理|改|做|轉)(?:換)?成)|"
+    r"(?:from|parse|read|extract from)\s+(?:an?\s+)?(?:pdf|xlsx?|pptx?|docx|excel|powerpoint)|"
+    r"(?:pdf|xlsx?|pptx?|docx|excel|powerpoint)[ -]*(?:parser|reader|import|extract|解析|讀取|匯入|擷取|轉文字)|"
+    r"(?:解析|讀取|匯入|擷取|從)\s*(?:pdf|xlsx?|pptx?|docx|excel)|"
+    r"(?:api|cli|程式|命令列|服務|資料庫|網路)\s*[介界]面|(?:api|cli)\s+(?:ui|interface)\s+parser", re.I)
+_PATTERNS = {key: re.compile(r"(?<![a-z])(?:" + pattern + r")(?![a-z])", re.I)
+             for key, pattern in _FORMATS.items()}
+
+
+def formats(text, *, output=False):
+    if not isinstance(text, str):
+        return []
+    text = _DATA_ONLY.sub(" ", text)
+    text = re.sub(r"(?:網站|網頁|首頁|website|web)\s*(?=橫幅|banner)", " ", text, flags=re.I)
+    text = re.sub(r"(?:不要|不需|不用|勿|do not |don't )(?:改動?|修改|製作|動|設計|change|edit|make|create)?"
+                  r"\s*(?:ui(?:/ux)?|簡報|介面|slides?|pdf|pptx?|網頁|首頁)", " ", text, flags=re.I)
+    if not output and not (_ACTION.search(text) or re.search(r"UI\s*/?\s*UX|\.(?:pptx|xlsx|docx)\b", text, re.I)):
+        return []
+    found = [key for key, pattern in _PATTERNS.items() if pattern.search(text)]
+    # A chart in a dashboard or deck is part of that deliverable.
+    if len(found) > 1 and "graphic" in found and not re.search(r"poster|logo|海報|海报|商標|資訊圖|infographic", text, re.I):
+        found.remove("graphic")
+    return found
+
+
+def _kinds(formats_found):
+    return list(dict.fromkeys(k if k in ("ui", "slides") else "document" for k in formats_found))
 
 
 def kinds(text):
-    if not isinstance(text, str):
-        return []
-    text = re.sub(r"\b(?:pdf|xlsx|pptx?|docx|excel)\s*(?:parser|reader|import|extract|解析|讀取|匯入)\w*", "", text, flags=re.I)
-    action = re.search(r"設計|製作|做一|做個|產[出生]|新增|修正|重做|建立|排版|改[善版]|優化|美化|調整|呈現|顯示|"
-                       r"\b(?:create|build|design|redesign|improve|style|make|draft|layout|polish|render)\b", text, re.I)
-    return [key for key, regex in TYPES.items() if re.search(regex, text, re.I) and (
-        action or re.search(r"UI\s*/?\s*UX|簡報製作|\.pptx\b|文件排版|視覺設計", text, re.I))]
+    return _kinds(formats(text))
+
+
+def phase_formats(phase, requirement=""):
+    data = phase if isinstance(phase, dict) else vars(phase)
+    outputs = data.get("outputs") or []
+    found = formats(" ".join((data.get("title", ""), data.get("scope", ""))))
+    for item in outputs:
+        found.extend(formats(item, output=True))
+    if not found and not data.get("depends_on") and not outputs:
+        return formats(requirement)
+    return list(dict.fromkeys(found))
 
 
 def phase_kinds(phase):
-    data = phase if isinstance(phase, dict) else vars(phase)
-    text = " ".join((data.get("title", ""), data.get("scope", ""), *data.get("outputs", [])))
-    return kinds(text) or kinds("Create " + " ".join(data.get("outputs", [])))
+    return _kinds(phase_formats(phase))
+
+
+def preferences(targets):
+    return [_SKILLS[target] for target in targets]
+
+
+DESIGN = (
+    "Start from the audience, the decision they need to make and the existing brand. Choose a specific "
+    "visual direction from the actual content. Use a clear reading order, a type scale, aligned edges, "
+    "intentional whitespace and accessible contrast. Write concise, natural copy in the requested language. "
+    "Replace filler, generic slogans, decorative gradients, repeated card grids and stock icons with "
+    "meaningful details. Preserve the product's visual language unless a redesign was requested. "
+    "Use the supplied guide only for the matching deliverable, within role permissions. Resolve references "
+    "from its path. If no guide is available, work directly with the project's tools and these criteria. "
+    "For a new design or requested redesign, consider two different compositions silently and implement "
+    "only the stronger one. Derive the structure and voice from the subject. If swapping the brand and "
+    "palette would fit any business, rethink the hierarchy, imagery and copy. Never invent facts. "
+    "Do not control an active desktop window. "
+)
+INSPECTION = (
+    "Use a headless renderer in the workspace. Inspect the rendered result at delivery size, "
+    "correct visible defects and recheck. Use evidence tags only after actual inspection. Report missing evidence honestly. A build cannot prove visual quality."
+)
+CHECK = {
+    "ui": "Prioritize the primary action. Exercise it in the running interface. Check focus, loading, empty and error states, "
+          "readability, clipping and responsive layout. View desktop (>=960px wide) and narrow (<=600px wide) "
+          "screenshots. Check keyboard operation, wrapped headings, and mobile instructions. Name the action or field instead of pointing left or right. Report VISUAL_UI: followed by both sizes, the action tested and its observed result.",
+    "slides": "Deliver editable slides. Build a narrative with one takeaway per slide. Use evidence-led titles, "
+              "vary composition with the argument and keep margins consistent. Render and view every slide. "
+              "Specify actual installed Latin and CJK font families, including for numbers. Leave extra width for "
+              "font substitution. Keep numbers with their units on one line. Check the final exported pages for "
+              "collisions and isolated punctuation. If editable charts are requested, verify native chart parts "
+              "and embedded workbook data in the final PPTX. Compare series, labels and units to the source. "
+              "Do not rebuild from scratch on a layout error. Adjust the affected text boxes and verify again. "
+              "Report VISUAL_SLIDES: N followed by observations, N = slides viewed.",
+    "document": "Use headings, captions and breaks to guide reading. For charts choose a scale that preserves "
+                "comparisons, label units and verify figures against source data. Render and view every page or "
+                "sheet. Check clipping, legibility and print layout. Report VISUAL_DOCUMENT: N followed by "
+                "observations, N = pages or sheets viewed.",
+}
 
 
 def guidance(types):
-    return DESIGN + " " + " ".join(CHECK[k] for k in types) if types else ""
+    return DESIGN + INSPECTION + " " + " ".join(CHECK[k] for k in types) if types else ""
+
+
+def brief(targets, request="", *, external=False):
+    if not targets:
+        return ""
+    if external:
+        # Never send both a command to render and a command to delegate the same renders.
+        text = DESIGN + (
+            "Rendering and visual inspection have been assigned externally. Do not launch a browser, "
+            "take screenshots, render or preview. Inspect source, data, accessibility and output structure. "
+            "Report visual inspection pending without evidence tags. ")
+        if "slides" in targets:
+            text += ("Check native charts and embedded workbook values for editable charts. Allow font fallback "
+                     "and keep numbers with units. ")
+    else:
+        text = guidance(_kinds(targets))
+    if "ui" in targets:
+        text += (" Keep the main action easy to reach on mobile. Preserve keyboard access, visible focus, "
+                 "contrast, readable labels and space for wrapping. ")
+        if re.search(r"預約|場次|報名|訂位|booking|reservations?", request, re.I):
+            text += (" For a new booking design, make the schedule itself the opening composition. No separate "
+                     "hero or slogan. Aim for at least one usable choice in the first mobile viewport. Put the "
+                     "dates, availability, price and action together. Build the page around a physical artifact "
+                     "from this activity. Show a distinct original specimen for each choice at meaningful scale, "
+                     "using the material's own colors and texture. Do not default to a dark theme or stock icons. "
+                     "Write like the organizer helping someone decide. Respect requested and existing styles.")
+    if "slides" in targets:
+        text += (" Open with the specific decision or insight. Use the source material itself as the visual "
+                 "anchor. Give each slide a distinct job and a concrete headline, with a coherent type system.")
+    if "sheet" in targets:
+        text += " Separate inputs and results. Use consistent number formats and inspect formulas and print areas."
+    if "graphic" in targets or "banner" in targets:
+        text += (" Compose around a single focal point. Check the crop, typography and legibility at actual placement "
+                 "size. Count each standalone image as a page.")
+    return text
 
 
 def visual_check(bridge, run, plan, root):
@@ -63,47 +173,95 @@ def visual_check(bridge, run, plan, root):
     rows = bridge.store.all(
         "SELECT p.phase_id,e.id,e.role,json_extract(e.result,'$.invocation.resources.visual_views') AS views,"
         "json_extract(e.result,'$.untracked_files') AS added,json_extract(e.result,'$.changed_files') AS changed,"
+        "json_extract(e.result,'$.delivery.files') AS products,"
         "json_extract(e.result,'$.report.summary') AS summary FROM goal_phase_runs p JOIN agent_executions e "
         "ON e.project_id=p.project_id AND e.task_id=p.task_id WHERE p.goal_run_id=? AND e.status='SUCCEEDED' "
         "AND e.role IN ('RD','SD/RD','REVIEW','QA') ORDER BY e.created,e.rowid", (run["id"],))
     checks = []
     for kind in sorted(needed):
-        relevant = {phase for phase, ts in targets.items() if kind in ts}
-        proof = []
-        for row in rows:
-            if relevant and row["phase_id"] not in relevant:
-                continue
-            if row["role"] in ("RD", "SD/RD"):
-                proof.clear()
-            text = row["summary"] or ""
-            pattern = r": *()(.+)" if kind == "ui" else r": *(\d{1,4}) +(.+)"
-            match = re.search(r"VISUAL_" + kind.upper() + pattern, text)
-            if not match or len(match[2].strip()) < 8:
-                continue
-            count = 2 if kind == "ui" else int(match[1] or 0)
-            views = row["views"] or 0
-            if not isinstance(views, int) or not 0 < count <= views:
-                continue
-            if kind == "ui":
-                widths = [int(w) for w in re.findall(r"(\d{3,4})\s*[×x]\s*\d{3,4}", match[0])]
-                notes = re.sub(r"\d{3,4}\s*[×x]\s*\d{3,4}", "", match[2])
-                if not widths or min(widths) > 600 or max(widths) < 960 or len(notes.strip()) < 8:
+        phases = [phase for phase, ts in targets.items() if kind in ts]
+        for phase in phases or [None]:
+            current = []
+            for row in rows:
+                if phase and row["phase_id"] != phase:
                     continue
-            if kind == "slides":
-                files = set(records(bridge, project, goal))
-                for entry in rows:
-                    for key in ("added", "changed"):
-                        files.update(json.loads(entry[key] or "[]"))
-                decks = [p for p in files if p.lower().endswith(".pptx")]
-                try:
-                    pages = 0
-                    for name in decks:
-                        with zipfile.ZipFile(safe_path(root, name)) as deck:
-                            pages += sum(bool(re.fullmatch(r"ppt/slides/slide\d+\.xml", n)) for n in deck.namelist())
-                    if not pages or count != pages:
-                        continue
-                except (OSError, ValueError, BridgeError, zipfile.BadZipFile):
-                    continue
-            proof.append({"execution": row["id"], "views": views, "reported": count})
-        checks.append({"kind": kind, "evidence": proof})
+                if row["role"] in ("RD", "SD/RD"):
+                    current.clear()
+                current.append(row)
+            files = set()
+            if kind != "ui":
+                for row in current:
+                    for key in ("added", "changed", "products"):
+                        files.update(json.loads(dict(row).get(key) or "[]"))
+                if not files and len(phases) <= 1 and kind == "slides":
+                    files.update(records(bridge, project, goal))
+            phase_data = next((p for p in plan["phases"] if p["id"] == phase), {})
+            scope = " ".join([request["requirement"] if request else "", phase_data.get("scope", ""),
+                              *(a.get("statement", "") for a in phase_data.get("acceptance", []) if isinstance(a, dict))])
+            proof = []
+            for row in current:
+                count = inspected(kind, row["summary"] or "", row["views"], files, root, scope)
+                if count:
+                    proof.append({"execution": row["id"], "views": row["views"], "reported": count})
+            checks.append({"kind": kind, "phase": phase, "evidence": proof})
     return checks
+
+
+def inspected(kind, text, views, files, root, scope=""):
+    """A report needs independent view events. Never use one set for several deliverables."""
+    if type(views) is not int or views <= 0:
+        return 0
+    matches = list(re.finditer(r"VISUAL_(UI|SLIDES|DOCUMENT):[ \t]*([^\n]+)", text))
+    counts = {}
+    for item in matches:
+        label, notes = item[1].lower(), item[2].strip()
+        if label in counts or re.search(r"not (?:tested|viewed|verified)|unverified|未(?:檢視|驗證|測試)", notes, re.I):
+            return 0
+        if label == "ui":
+            size = r"(\d{3,4})\s*[×x]\s*\d{3,4}"
+            widths = [int(w) for w in re.findall(size, notes)]
+            if not widths or min(widths) > 600 or max(widths) < 960:
+                return 0
+            notes = re.sub(size, "", notes)
+            counts[label] = 2
+        else:
+            number = re.match(r"([1-9]\d{0,8})\s+(.+)", notes)
+            if not number:
+                return 0
+            counts[label], notes = int(number[1]), number[2]
+        if len(notes.strip()) < 8:
+            return 0
+    if kind not in counts or sum(counts.values()) > views:
+        return 0
+    if kind == "ui":
+        return 2
+    extension, pattern = ((".pptx", r"ppt/slides/slide\d+\.xml") if kind == "slides" else
+                          (".xlsx", r"xl/worksheets/sheet\d+\.xml"))
+    paths = [name for name in files if name.lower().endswith(extension)]
+    if not paths:
+        return 0 if kind == "slides" else counts[kind]
+    try:
+        pages = 0
+        chart = False
+        for path in paths:
+            with zipfile.ZipFile(safe_path(root, path)) as package:
+                units = {n for n in package.namelist() if re.fullmatch(pattern, n)}
+                if not units:
+                    return 0
+                pages += len(units)
+                names = package.namelist()
+                if (any(re.fullmatch(r"ppt/charts/chart\d+\.xml", n) for n in names)
+                        and any(n.startswith("ppt/embeddings/") and n.lower().endswith(".xlsx") for n in names)):
+                    chart = True
+        if kind == "slides" and native_chart_requested(scope) and not chart:
+            return 0
+    except (OSError, ValueError, BridgeError, zipfile.BadZipFile):
+        return 0
+    return pages if pages == counts[kind] else 0
+
+
+def native_chart_requested(scope):
+    scope = re.sub(r"(?:不用|不要|不需要?|無需)\s*(?:原生|可編輯)|"
+                   r"\b(?:without|no|do not (?:use|need)) (?:an? )?(?:editable|native)\b", "", scope, flags=re.I)
+    return bool(re.search(r"(?:原生|可編輯)[^。；\n]{0,30}(?:圖表|長條圖|折線圖|圓餅圖)|"
+                          r"\b(?:editable|native) (?:bar |line |pie )?charts?\b", scope, re.I))

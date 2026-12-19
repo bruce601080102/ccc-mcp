@@ -229,12 +229,9 @@ def phase_requirement(goal, phase, handoff=None):
         "next_action with exactly what you need from them, as short numbered questions in the language of the "
         "requirement. The person sees only your report."
     )
-    from .visual_delivery import guidance, kinds, phase_kinds
+    from .visual_delivery import brief, phase_formats
 
-    current = phase_kinds(phase)
-    if not current and not phase.get("depends_on") and not phase.get("outputs"):
-        current = kinds(goal["requirement"])
-    if visual := guidance(current):
+    if visual := brief(phase_formats(phase, goal["requirement"]), phase["scope"]):
         text += "\nVisual delivery: " + visual + " Put evidence in the report summary."
     if handoff:
         text += (

@@ -440,7 +440,9 @@ window.cccGoals = function (ctx) {
         ${info?.edit_before_call ? `<strong>${T("An edit was reported before the required MCP call.")}</strong>` : ""}
         ${info?.required ? list("Required for this step", Object.values(info.required)) : ""}
         ${info ? list("MCP in request", info.servers) + list("MCP unavailable", info.excluded)
-          + list("Skill text in request", info.included) + list("Skill text missing", info.omitted) : ""}
+          + list("Skill text in request", info.included) + list("Skill text missing", info.omitted)
+          + list("Selected sections only", info.excerpts) + list("Confirmed Skill scripts", info.skill_scripts)
+          + list("Script mentioned in a command, result unconfirmed", info.script_mentions) : ""}
         ${calls || `<div class="muted">${T("No confirmed MCP calls")}</div>`}${previous}</li>`;
     }).join("");
     return `${data.cli_starts ? `<p>${T("Recorded local AI launches")} · ${esc(data.cli_starts)}</p>` : ""}
@@ -1335,6 +1337,9 @@ window.cccGoals = function (ctx) {
       } else if (run.reason === "PHASE_NEEDS_PERSON" && run.detail?.phase_reason === "NO_PROGRESS") {
         title = "Automatic repairs stopped";
         if (run.detail.failing_lines?.length) extra = `<pre class="goal-next-said mono" data-no-i18n>${esc(run.detail.failing_lines.join("\n"))}</pre>`;
+        if (run.detail.objections?.length) {
+          extra += `<p class="goal-next-fact">${T("What the reviewer objected to")}</p><ul class="goal-next-list">${run.detail.objections.map((item) => `<li data-no-i18n>${esc(item)}</li>`).join("")}</ul>`;
+        }
         text = "The same problem remains. Your changes are saved. No more AI calls will run automatically.";
         buttons = [button("Let the team fix it", 'data-next-assume', true),
           button("Add my own instruction", via('[data-grun-act="resume"]'), false)];
@@ -1434,8 +1439,10 @@ window.cccGoals = function (ctx) {
           button("Copy ChatGPT handoff prompt", 'id="goal-next-copy"', !rerun),
           ...(has("automate") ? switches.map(([name, label]) => button(label, via(`[data-grun-act="automate"][data-tool="${name}"]`), false)) : [])];
       } else if (has("accept")) {
-        title = "Your decision is needed";
-        text = run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks."
+        const unseen = run.detail?.problems?.some(p => p.code === "VISUAL_UNVERIFIED");
+        title = unseen ? "Visual review is incomplete" : "Your decision is needed";
+        text = unseen ? "The rendered work has not been fully checked. Inspect the layout, text and interactions before accepting."
+          : run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks."
           : "Everything the computer can check has passed. Some criteria only you can judge.";
         lead = `<p>${T(text)}</p><div class="goal-next-actions">${button("Review remaining checks", via('[data-grun-act="accept"]'), true)}</div>`;
         text = "";

@@ -45,7 +45,8 @@ if os.path.basename(sys.argv[0]) == "codex":
     say({{"type": "item.started", "item": {{"type": "command_execution", "command": "ls"}}}})
     say({{"type": "item.completed", "item": {{"type": "command_execution", "aggregated_output": "app.py", "exit_code": 0}}}})
     say({{"type": "item.completed", "item": {{"type": "agent_message", "text": "Done: " + said}}}})
-    say({{"type": "turn.completed", "usage": {{}}}})
+    usage = {{"input_tokens": 31, "cached_input_tokens": 10, "output_tokens": 2}} if said.startswith("Create a slide deck") else {{}}
+    say({{"type": "turn.completed", "usage": usage}})
 else:
     say({{"type": "system", "subtype": "init", "session_id": "session-9"}})
     say({{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "name": "Bash", "input": {{"command": "ls"}}}}]}}}})
@@ -356,3 +357,31 @@ def test_a_helper_tool_that_cannot_start_is_left_out_once_and_the_person_is_told
     assert any("broken" in text and "啟動失敗" in text for _, text in kinds(done))
     first, second = calls()
     assert "ccc-mcp" in " ".join(second["argv"]) and not any("mcp_servers.broken." in a for a in second["argv"])
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_chat_uses_only_current_visual_guide_and_respects_slash_choice(client, tmp_path, monkeypatch, tool):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    make_skill(bridge.home / "skills", "ppt-master", "DECK-GUIDE")
+    make_skill(bridge.home / "skills", "impeccable", "UI-GUIDE")
+    chat = new_chat(client, tool)
+    reply = dict(kinds(say(client, chat, "Create a slide deck")))
+    assert json.loads(reply["visual"])["included"] == ["ppt-master"]
+    assert "guide_roots" not in reply["visual"]
+    if tool == "codex":
+        assert json.loads(reply["usage"])["turn"] == {"input": 31, "cached": 10, "output": 2}
+    prompt = calls()[-1]["prompt"]
+    assert "DECK-GUIDE" in prompt and "UI-GUIDE" not in prompt and "VISUAL_SLIDES:" in prompt
+    assert "--add-dir" not in calls()[-1]["argv"]
+    assert "mcp_servers.ccc-mcp." not in " ".join(calls()[-1]["argv"])
+    assert "assigned externally" not in prompt
+    say(client, chat, "Fix the backend API")
+    assert "DECK-GUIDE" not in calls()[-1]["prompt"]
+    assert "ccc-mcp" in " ".join(calls()[-1]["argv"])
+    reply = dict(kinds(say(client, chat, "/impeccable Create a slide deck. 外部驗收程式會檢查排版。")))
+    assert "assigned externally" in calls()[-1]["prompt"]
+    assert json.loads(reply["visual"])["included"] == ["impeccable"]
+    prompt = calls()[-1]["prompt"]
+    assert "DECK-GUIDE" not in prompt and "UI-GUIDE" in prompt

@@ -95,3 +95,33 @@ def test_measured_time_and_effort_only_break_ties_after_quality():
     assert pick(runtime, "RD", "medium", profile)[0]["effort"] == "high"
     fast["passed"] = 4
     assert pick(runtime, "RD", "medium", profile)[0]["model"] == "main"
+
+
+def test_unmetered_failure_is_not_free_or_invisible_to_routing():
+    row = dict(agent="codex", role="RD", risk="low", phase_status="PASSED", status="SUCCEEDED",
+               audit=json.dumps(dict(requested=dict(model="main", effort="low"), counts=[{"total": 30}])))
+    rows = [dict(row, run=str(n)) for n in range(3)]
+    rows.append(dict(row, run="failed", status="FAILED", audit=json.dumps(
+        dict(requested=dict(model="main", effort="low"), counts=[None]))))
+    bridge = SimpleNamespace(store=SimpleNamespace(all=lambda *_: rows))
+    sample, = history(bridge, "demo")
+    assert (sample["passed"], sample["launches"], sample["tokens"]) == (3, 4, None)
+    runtime = dict(provider="codex")
+    profile = dict(history=[sample], choices={"codex": {"models": {"main": ["low"]}}})
+    assert pick(runtime, "RD", "low", profile) == (runtime, "configured")
+
+
+def test_reopening_the_same_preview_cannot_certify_two_pages():
+    from ccc_mcp.infra.telemetry import usage_from_output
+
+    evidence = {"servers": [], "calls": []}
+    event = json.dumps(dict(type="item.completed", item=dict(type="image_view", path="private")))
+    usage_from_output("codex", event + "\n" + event, evidence)
+    assert evidence["visual_views"] == 1
+    pending = {}
+    for key in ("one", "two"):
+        observe(evidence, dict(type="assistant", message={"content": [
+            dict(type="tool_use", name="Read", id=key)]}), pending)
+        observe(evidence, dict(type="user", message={"content": [
+            dict(type="tool_result", tool_use_id=key, content=[dict(type="image", source={"data": "private"})])]}), pending)
+    assert evidence["visual_views"] == 2 and "private" not in str(evidence)

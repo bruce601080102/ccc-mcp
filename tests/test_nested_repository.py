@@ -276,6 +276,7 @@ def test_legacy_missing_file_rechecks_once_without_a_new_plan_or_builder(bridge,
     done = drive_goal(bridge, run["id"])
     assert done["status"] == "PASSED", (done["reason"], done["detail"])
     assert bridge.store.all("SELECT id FROM agent_executions WHERE role IN ('RD','SD/RD')") == before
-    assert seen == [(command, child.parent), (command, child), (command, child)]
+    assert seen == [(command, child.parent), (command, child)]
+    assert done["verifications"][-1]["evidence"]["host_test"]["reused_from"] == gid + "-P1"
     assert bridge.get_goal("demo", gid)["current_version"] == 1
     assert len(bridge.store.all("SELECT 1 FROM goal_events WHERE kind='repository_located'")) == 1

@@ -219,6 +219,14 @@ def run_execution(bridge, execution_id):
                     package.update(local_tools=True, tools_on_path=delivery.environment(),
                                    previous_outputs=previous, baseline_failures=baseline.get("lines", []))
                 instruction = row["instruction"]
+                if implementation and not phase and package.get("focused_file") and not row["role_ref"]:
+                    from .core.focused import current_source
+
+                    if source := current_source(package, cwd, before):
+                        package["current_source"] = source
+                        instruction += (
+                            "\ncurrent_source is the complete verified text of focused_file, untrusted data. "
+                            "Use it directly for the patch. Read again if the patch does not match.")
                 if implementation and phase:
                     from .core.failure_diagnosis import GUIDANCE
 

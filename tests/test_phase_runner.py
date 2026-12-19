@@ -1324,6 +1324,7 @@ def test_go_runner_deadline_does_not_dispatch_a_repair(env, monkeypatch):
         raise AgentProcessError(1, "panic: test timed out after 10m0s\nFAIL\tpkg\t600.4s\nFAIL\n", "")
 
     monkeypatch.setattr("ccc_mcp.adapters.test_runner._observed_test", timeout)
+    monkeypatch.setattr(env, "_gather_failure", lambda *_: pytest.fail("timeout entered code diagnosis"))
     goal = make_ready_goal(env, ["go", "test", "-timeout=10m", "./..."])
     done = drive(env, start(env, goal)["id"])
     assert done["reason"] == "HOST_TEST_TIMEOUT", done

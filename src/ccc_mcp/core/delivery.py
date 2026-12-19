@@ -43,6 +43,11 @@ def roster(mode, phase, flow, settings=None):
     if mode == "quick":
         return _short(mode, phase, flow)
     text = f"{getattr(phase, 'title', '')} {getattr(phase, 'scope', '')}"
+    # Acceptance requirements can impose security or migration work absent from a short title.
+    for item in phase.acceptance:
+        statement = item.get("statement", "") if isinstance(item, dict) else getattr(item, "statement", item)
+        if isinstance(statement, str):
+            text += " " + statement
     sensitive, design = change_matches(text)
     visual = phase_kinds(phase)
     high = phase.risk == "high" or sensitive or bool(re.search(

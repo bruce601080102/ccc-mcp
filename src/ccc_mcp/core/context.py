@@ -11,7 +11,7 @@ import portalocker
 from pydantic import ValidationError
 
 from ..adapters.git import git
-from ..adapters.skills import available_skills
+from ..adapters.skills import available_skills, visual_guides
 from ..adapters.storage import (
     HOST_TEST_NO_DELETE_TRIGGERS,
     HOST_TEST_TABLES,
@@ -1565,6 +1565,8 @@ class ContextHub:
         }
 
     def bootstrap_project(self, project_id):
+        from .visual_delivery import VISUAL_IDS
+
         with self.lock(project_id):
             latest = self.latest(project_id)
             snapshot = latest["snapshot"]
@@ -1616,7 +1618,7 @@ class ContextHub:
                 "pending_chatgpt_handoffs": self.pending_chatgpt_handoffs(project_id),
                 "context_sync": self.context_sync_status(project_id),
                 "context_locations": self.context_locations(project_id),
-                "available_skills": available_skills(self.home),
+                "available_skills": available_skills(self.home, exclude=VISUAL_IDS),
                 "installed_mcp": self._installed_mcp_hint(project_id),
             }
 
@@ -1650,7 +1652,7 @@ class ContextHub:
 
     @reads
     def build_handoff(self, project_id, role="PM", task_id=None, token_budget=None, *,
-                      required_skill=None, compact_skills=False, use_index=False):
+                      required_skill=None, compact_skills=False, use_index=False, skill_provider=None):
         if role not in {"PM", *AGENT_ROLES}:
             raise BridgeError("Unsupported role")
         latest = self.latest(project_id)
@@ -1666,7 +1668,6 @@ class ContextHub:
             "purpose": snapshot["purpose"],
             "invariants": snapshot["invariants"],
             "next_action": snapshot["next_action"],
-            "available_skills": available_skills(self.home),
             "runtime": settings["runtime"],
             "runtime_policy": (
                 "Use the configured project language/runtime version for code, dependencies and tests. "
@@ -1765,13 +1766,29 @@ class ContextHub:
             content["working_directory"] = workspace.relative_to(root).as_posix()
             content["path_policy"] = "Already in the selected repository. All file and test paths are relative to it."
         budget_omitted = []
-        from .visual_delivery import SKILLS, kinds
+        from .visual_delivery import VISUAL_IDS, brief, formats, phase_formats, preferences
 
-        available = {s["id"] for s in content["available_skills"]}
-        preferred = [next((s for s in SKILLS[k] if s in available), None)
-                     for k in kinds(content.get("task", {}).get("requirement", ""))]
-        if any(preferred):
-            content["suggested_visual_skills"] = [s for s in preferred if s]
+        requirement = content.get("task", {}).get("requirement", "")
+        # Never route from the goal background or handoff history embedded in a phase.
+        phase = self._phase_run_of_task(project_id, task_id) if task_id else None
+        if phase:
+            goal, _, spec, _ = self._bound_phase(phase)
+            targets = phase_formats(spec, goal["requirement"])
+        else:
+            targets = formats(requirement)
+        agent = "chatgpt" if role == "PM" else self.get_project_settings(project_id)["roles"][role]["provider"]
+        preferred = []
+        if targets:
+            # Planning and review use the built-in criteria. Only makers need the playbook.
+            groups = preferences(targets) if role in ("RD", "SD/RD", "SW", "WR", "ED") else ()
+            guides = visual_guides(self.home, groups, required_skill, provider=skill_provider or agent)
+            preferred = [g["id"] for g in guides]
+            content["visual_formats"] = targets
+            if not phase or "Visual delivery:" not in requirement:
+                content["visual_brief"] = brief(targets, requirement)
+        else:
+            guides = available_skills(self.home, exclude=VISUAL_IDS - {required_skill})
+        content["available_skills"] = guides
         if compact_skills:
             for skill in content["available_skills"]:
                 if skill["id"] in preferred:
@@ -1786,15 +1803,19 @@ class ContextHub:
             budget_omitted += _trim_skills_to_budget(content, token_budget, required_skill)
             if len(canonical(content)) // 3 > token_budget:
                 budget_omitted += _trim_to_budget(content, token_budget)
+        if preferred:
+            included = [g["id"] for g in guides if g.get("content")]
+            if included:
+                content["suggested_visual_skills"] = included
+                if token_budget and len(canonical(content)) // 3 > token_budget:
+                    content.pop("suggested_visual_skills")
         serialized = canonical(content)
         estimated_tokens = len(serialized) // 3
         return {
             "project_id": project_id,
             "context_version": latest["version"],
             "task_id": task_id,
-            "target_agent": "chatgpt"
-            if role == "PM"
-            else self.get_project_settings(project_id)["roles"][role]["provider"],
+            "target_agent": agent,
             "role": role,
             "source_document_refs": refs,
             "git_revision": self.git_revision(workspace),
@@ -2240,7 +2261,7 @@ class ContextHub:
     def get_context(self, project_id, role="PM", task_id=None, scope=None):
         if scope is not None and scope not in {"project", "architecture", "constraints", "state"}:
             raise BridgeError("Unsupported context scope")
-        package = self.build_handoff(project_id, role, task_id)
+        package = self.build_handoff(project_id, role, task_id, skill_provider="chatgpt")
         if scope:
             allowed = {
                 "project": ["purpose", "invariants"],

@@ -440,7 +440,7 @@ class BaseAgentAdapter(ABC):
         return policy + meeting_mode_policy(
             package.get("report_schema", "agent_report"), language
         ) + delivery_pm_policy(package.get("report_schema", "agent_report"), language) + canonical(
-            {"context_package": package, "instruction": instruction}
+            dispatch_payload(package, instruction)
         )
 
 
@@ -516,3 +516,58 @@ def windows_job(process):
             return None
         raise
     return job
+
+
+OPERATOR_ROLE_PREFIX = "<<<OPERATOR ROLE INSTRUCTIONS sha256:"
+
+
+def dispatch_payload(package, instruction):
+    """Deduplicate the model input without altering the stored evidence or user prompts."""
+    content = dict(package.get("content") or {})
+    # Custom roles promise a byte-for-byte preview of the whole envelope, including the instruction.
+    if (not isinstance(instruction, str) or OPERATOR_ROLE_PREFIX in instruction
+            or not content.get("task") or package.get("report_schema", "agent_report") != "agent_report"):
+        return {"context_package": package, "instruction": instruction}
+    task = content["task"]
+    text = task.get("requirement")
+    shared = dict(content.get("shared_context") or {})
+    for key in ("purpose", "invariants", "architecture", "next_action", "summary"):
+        if key in shared and content.get(key) == shared[key]:
+            del shared[key]
+    if "shared_context" in content:
+        content["shared_context"] = shared
+    if isinstance(text, str) and text:
+        if "Requirement:\n" + text in instruction:
+            instruction = instruction.replace("Requirement:\n" + text, "Requirement: See content.task.requirement.", 1)
+        elif instruction == text:
+            instruction = "Follow content.task.requirement."
+        reports = dict(content.get("reports") or {})
+        plan = dict(content.get("approved_plan") or {})
+        approved = plan.get("content")
+        for name, original in (("REQUIREMENT.md", text), ("APPROVED-PLAN.md", approved)):
+            report = reports.get(name)
+            if not isinstance(original, str) or not original or not isinstance(report, str):
+                continue
+            key = "task.requirement" if name == "REQUIREMENT.md" else "approved_plan.content"
+            # Authorized plans embed the text as a JSON string in Markdown.
+            if name == "APPROVED-PLAN.md" and '"content":' + canonical(original) in report:
+                reports[name] = report.replace('"content":' + canonical(original),
+                                               '"content":"[see content.approved_plan.content]"', 1)
+            elif original in report:
+                reports[name] = report.replace(original, "[see content." + key + "]", 1)
+        if reports:
+            content["reports"] = reports
+        if approved in (text, "Requirement:\n" + text):
+            content["approved_plan"] = {**plan, "content": "[identical to content.task.requirement]"}
+    if package.get("focused_file"):
+        # Only transport and accounting fields. Never trim the task, decisions, limits or review feedback.
+        package = {k: v for k, v in package.items() if k not in (
+            "estimated_tokens", "token_budget", "agent_settings", "source_document_refs", "git_revision",
+            "repository_reference", "target_agent", "budget_exceeded")}
+        sync = content.get("context_sync") or {}
+        if not sync.get("needs_pm_refinement") and not sync.get("pending_reports"):
+            content.pop("context_sync", None)
+        if shared:
+            content["shared_context"] = {k: v for k, v in shared.items() if v != []}
+        content["task"] = {k: v for k, v in task.items() if k not in ("created", "project_id")}
+    return {"context_package": {**package, "content": content}, "instruction": instruction}

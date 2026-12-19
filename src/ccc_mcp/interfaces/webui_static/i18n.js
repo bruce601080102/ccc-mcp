@@ -2,6 +2,12 @@
   "use strict";
 
   const zh = {
+    "Selected sections only": "只提供相關章節",
+    "Script mentioned in a command, result unconfirmed": "指令提到以下腳本，尚無法確認是否成功",
+    "Confirmed Skill scripts": "確認執行成功的 Skill 腳本",
+    "Distinct previews opened": "已開啟的不同預覽圖",
+    "Visual acceptance still needs a check of the actual output.": "尚無完整的畫面驗收紀錄。開啟預覽只代表看過畫面，不能確認排版都正確。",
+    "Host tests did not verify the change.": "主機測試未能驗證這次修改，請查看測試紀錄。",
     "Recover saved text changes to a new folder with the execution ID below.": "將下方執行編號代入指令，可把已保存的文字變更取回到新資料夾。",
     "Fewest reported failures for this check": "這項檢查回報失敗最少的一次",
     "Index differs or cannot be verified. Read these files again.": "索引過期或無法確認，請重新讀取這些檔案。",
@@ -330,6 +336,8 @@
     "Check implementation risks": "複查實作風險",
     "Verify acceptance": "驗證是否達標",
     "Rendered review missing. Inspect the output before accepting.": "尚未確認實際畫面。請先查看成品，確認排版和內容後再驗收。",
+    "Visual review is incomplete": "畫面或文件尚未檢查完畢",
+    "The rendered work has not been fully checked. Inspect the layout, text and interactions before accepting.": "目前缺少完整的預覽檢查紀錄。請先查看成品的排版和文字，若有操作功能也請實際試用，再決定是否驗收。",
     "Rendered previews seen": "已檢視的預覽數",
     "Confirm the model check first.": "請先確認要使用額度試跑。",
     "No verified model catalog is available.": "工具沒有回報模型清單，請檢查工具設定後重新偵測。",

@@ -3576,7 +3576,13 @@
     };
   }
   // What a project created from now on writes in: the console's own language.
-  const rememberConsoleLanguage = () => api("/ui-language", { method: "POST", body: { language: UI.getLocale() } }).catch(() => {});
+  // The initial save and rapid changes must reach the database in selection order.
+  // Keep rendering independent of the network.
+  let languageWrite = Promise.resolve();
+  function rememberConsoleLanguage() {
+    const language = UI.getLocale();
+    languageWrite = languageWrite.then(() => api("/ui-language", { method: "POST", body: { language } })).catch(() => {});
+  }
 
   function route() {
     const shown = routeView();

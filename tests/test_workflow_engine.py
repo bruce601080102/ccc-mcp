@@ -413,7 +413,9 @@ def test_workflow_and_gate_cli(bridge):
     settings = bridge.get_project_settings("demo")
     assert settings["workflow"] == "full"
     assert settings["review_gate"] == {"ar_strictness": "strict", "max_rounds": 3, "escalation": "auto_pm"}
-    assert runner.invoke(app, prefix + ["review-gate", "--max-rounds", "9"]).exit_code != 0
+    assert runner.invoke(app, prefix + ["review-gate", "--max-rounds", "9"]).exit_code == 0
+    assert bridge.get_project_settings("demo")["review_gate"]["max_rounds"] == 9
+    assert runner.invoke(app, prefix + ["review-gate", "--max-rounds", "-1"]).exit_code != 0
 
 
 # -- custom workflows ---------------------------------------------------------------------

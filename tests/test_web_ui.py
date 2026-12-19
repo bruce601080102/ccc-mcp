@@ -1032,7 +1032,7 @@ def test_the_role_and_workflow_routes_refuse_bad_input_and_anonymous_callers(tmp
     for path, body in (("role", {"role": "NOPE", "provider": "codex"}),
                        ("role", {"role": "SA", "provider": "codex", "approve": True}),
                        ("workflow", {"workflow": "does-not-exist"}),
-                       ("review-gate", {"max_rounds": 99})):
+                       ("review-gate", {"max_rounds": -1})):
         assert client.post(f"/api/projects/adv2/config/{path}", json=body).status_code == 400, (path, body)
         assert TestClient(client.app).post(f"/api/projects/adv2/config/{path}", json=body).status_code == 401
 
@@ -1282,8 +1282,11 @@ def test_a_database_with_an_extra_legacy_approvals_column_still_records_approval
     assert client.post("/api/projects/add", json={"path": str(repo), "id": "legacy"}).status_code == 200
     bridge = client.app.state.bridge
     bridge.authorize_project_local("legacy")
+    # Pin the old analyst-led workflow. New projects route travel requests to the life team.
+    bridge.configure_workflow_selection("legacy", "fixed")
     monkeypatch.setattr(bridge, "spawn_worker", lambda execution_id: None)
     task_id = bridge.start_project_request("legacy", "Plan a trip")["workstream"]["id"]
+    assert bridge.task("legacy", task_id)["state"] == "ANALYZING"
     with bridge.store.transaction() as conn:
         conn.execute("UPDATE agent_executions SET status='SUCCEEDED' WHERE task_id=?", (task_id,))
         conn.execute("ALTER TABLE approvals ADD COLUMN roster_hash TEXT")
@@ -1317,7 +1320,7 @@ def test_host_tests_can_be_started_from_the_console_without_a_terminal(tmp_path,
 
     calls = []
 
-    def fake_execute(bridge_, project_id, task_id_, command, identity, *rest):
+    def fake_execute(bridge_, project_id, task_id_, command, identity, *rest, **kwargs):
         calls.append((project_id, task_id_, identity))
         return {"executed_by_host": True, "passed": True, "command": ["python", "-m", "pytest"]}
 

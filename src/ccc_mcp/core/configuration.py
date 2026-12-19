@@ -456,6 +456,8 @@ class ConfigurationHub:
                 return None
             settings = self.get_project_settings(project_id)
             settings["workflow"] = NEW_PROJECT_WORKFLOW
+            if not row or "workflow_selection" not in json.loads(row["content"]):
+                settings["workflow_selection"] = "auto"
             return self._save_settings(project_id, settings)
 
     def configure_workflow_selection(self, project_id, selection):
