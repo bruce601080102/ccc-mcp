@@ -1,46 +1,64 @@
 # ccc-mcp
 
-[English](README.md) · **繁體中文** · [快速開始](#快速開始) · [運作原理](#運作原理) · [作品對照](SHOWCASE.md) · [實測數據](BENCHMARK.md) · [使用手冊](docs/ch/README.md)
+[English](README.md) · **繁體中文** · [快速開始](#快速開始) · [四方比較](#四方比較) · [簡報](#多出來的三月) · [遊戲](#追光暗房) · [112 份實測](docs/assets/field-test/RESULTS_ZH.md) · [使用手冊](docs/ch/README.md)
 
-**讓 ChatGPT、Codex 和 Claude Code 接手同一個專案。** 在本機看計畫、追蹤改動、核對測試。換一個工具，下一位還是知道你要做什麼、做過什麼、剩下什麼。
+**讓 ChatGPT、Codex 和 Claude Code 接手同一個專案。** 在本機看改了哪些檔案、哪些測試已通過。換工具時，從上次停下的地方繼續。
 
-[![島嶼暗房實測作品，左側為工作坊選課網頁，右側為追光暗房遊戲及經營簡報](docs/assets/studio/cover.jpg)](SHOWCASE.md)
+[![七題、兩個模型、兩種 Skill 設定。ccc-mcp 的 28 份作品全數通過指定檢查，含快取的總 Token 比直接用 Codex 或 Claude Code 少 10.1%。右側是本次網頁、遊戲和簡報。](docs/assets/field-test/cover-zh.jpg)](docs/assets/field-test/RESULTS_ZH.md)
 
-*如果一家攝影工作室要開課，AI 能交出什麼？* 從報名網頁到最後一張結算表，我們用七份委託，讓兩個工具各做四遍。[看全部成品](SHOWCASE.md) · [原始 Prompt](BENCHMARK.md#casebook-題目與逐筆結果)
+## 四方比較
 
-| 同題實測 | 直接執行 | 透過 ccc-mcp |
-|---|---:|---:|
-| 通過指定檢查 | 27 / 28 | **28 / 28** |
-| 總 Token（含快取） | 3,364,717 | **2,213,239**（少 34.2%） |
-| 累計執行時間 | 1,804.11 秒 | **1,750.16 秒**（少 3.0%） |
+同一份提示，直接交給 Codex 或 Claude Code，或透過 ccc-mcp、Orca、Vibe Kanban 交給相同模型。每種方式各跑 28 次（7 題 × 2 個模型 × 2 種 Skill 設定），總 Token 含快取。
+
+| 方式 | 通過 | 總 Token | 秒數 |
+|---|---:|---:|---:|
+| **ccc-mcp** | **28/28** | **3,795,382** | 2,978.77 |
+| 直接用 Codex 或 Claude Code | 27/28 | 4,221,772 | **2,809.78** |
+| Orca | 27/28 | 7,077,992 | 3,280.21 |
+| Vibe Kanban | **28/28** | 10,307,973 | 3,344.43 |
+
+同樣通過 28 份，ccc-mcp 比 Vibe Kanban 少用 **63.2%** 的總 Token。直接用 Codex 或 Claude Code 最快，合計快了 **168.99 秒**。扣除快取讀取後，ccc-mcp 比這一組多用 15.2% 的 Token。
+
+[看排行榜](docs/assets/field-test/comparison-zh.png) · [按模型與 Skill 看結果](docs/assets/field-test/RESULTS_ZH.md) · [下載逐筆紀錄](docs/assets/field-test/metrics.csv)
+
+## 多出來的三月
+
+> 第一頁說明 2026 年 10 月 32 人、11 月 48 人、12 月 60 人，視覺比較三月人次與變化。
+
+同樣用 Claude Code 和 `ppt-master`。左邊把「三月」讀成 3 月，多留了一個待補欄位。右邊只畫了題目給的三個月，還標出人次上升、增幅放緩。
+
+| 直接用 Claude Code | 透過 ccc-mcp |
+|:---|:---|
+| [![第一頁多出 3 月空欄](docs/assets/field-test/direct-1.png)](docs/assets/field-test/direct-1.png) | [![第一頁呈現十月至十二月與兩段增幅](docs/assets/field-test/ccc-1.png)](docs/assets/field-test/ccc-1.png) |
+| [下載原始簡報](docs/assets/field-test/direct.pptx) | [下載原始簡報](docs/assets/field-test/ccc.pptx) |
+
+這份簡報，ccc-mcp 多花了 124 秒。[看第二頁和兩份簡報的用量](docs/assets/field-test/RESULTS_ZH.md#案例)
+
+## 追光暗房
+
+**第一拍命中，第二拍失手。只看底片，能看出來嗎？**
+
+等光點滑進顯影區，按空白鍵曝光。每局只能拍三次。以下四款都用 `claude-haiku-5-5`、`high` 和同一份 `design` Skill。點底片看完整畫面。
+
+| 直接用 Claude Code | ccc-mcp |
+|:---|:---|
+| [![直接用 Claude Code · 命中拍出山景，失手留下一格空白。](docs/assets/field-test/darkroom/direct-film.png)](docs/assets/field-test/darkroom/direct-desktop.png) | [![ccc-mcp · 夕陽顯出暖色，第二格的燈塔蒙上一層灰。](docs/assets/field-test/darkroom/ccc-film.png)](docs/assets/field-test/darkroom/ccc-desktop.png) |
+| 命中拍出山景，失手留下一格空白。 | 夕陽顯出暖色，第二格的燈塔蒙上一層灰。 |
+| **Orca** | **Vibe Kanban** |
+| [![Orca · 第一格亮起光暈，第二格只剩微光。](docs/assets/field-test/darkroom/orca-film.png)](docs/assets/field-test/darkroom/orca-desktop.png) | [![Vibe Kanban · 光點掠過藍色山景，得分與失手提示在下方。](docs/assets/field-test/darkroom/vk-film.png)](docs/assets/field-test/darkroom/vk-desktop.png) |
+| 第一格亮起光暈，第二格只剩微光。 | 光點掠過藍色山景，得分與失手提示在下方。 |
+
+**ccc-mcp 的顯影效果與互動最突出**。第一格的夕陽慢慢顯色，第二格的燈塔蒙上灰霧，第三格的竹林還是負片。不看分數，也知道哪一拍中了、哪一拍失手、還能再拍幾次。
+
+四款都通過 16 項操作檢查。這題 ccc-mcp 花的時間最長，直接用 Claude Code 最快，Vibe Kanban 用的 Token 最少。
+
+[下載四款離線遊戲](docs/assets/field-test/darkroom.zip) · [看手機畫面、用量和秒數](docs/assets/field-test/RESULTS_ZH.md#追光暗房)
 
 ## 運作原理
 
-1. **先找對地方。** 當父、子專案都有同名檔，系統會沿指定路徑尋找 Git 根目錄，提示 AI 到哪裡檢查，少走一次彎路。
-2. **少讀重複資料。** 按任務挑選 Skill 的相關段落。同一對話中，指引沒變就沿用，保留原始需求與限制。
-3. **用結果判斷下一步。** 主機會比對檔案、測試指令、工作目錄、環境與依賴。條件吻合才可沿用通過紀錄，避免為了同一份結果再跑一輪。
-
-**這次省下的 Token，幾乎都來自快取讀取減少。** 模型輸出量相近，累計時間只縮短了 3%。
-
-![快取讀取減少 43.1%，非快取輸入減少 3.0%，輸出增加 0.9%。](docs/assets/studio/tokens-zh.svg)
-
-## 七題實測
-
-2026 年 12 月 19 日，Codex、Claude Code 各測有無 Skill，每種組合一次。下表以直接執行為基準，負值代表用量較少或較快。
-
-| 任務與作品 | Token | 時間 |
-|---|---:|---:|
-| [選課網頁](SHOWCASE.md#ui) | -58.2% | -5.1% |
-| [暗房遊戲](SHOWCASE.md#game) | -11.1% | -16.7% |
-| [經營簡報](SHOWCASE.md#slides) | +17.8% | +16.8% |
-| [Word 與 Excel](SHOWCASE.md#office) | -48.3% | +14.4% |
-| [邀請信與流程圖](SHOWCASE.md#creative) | -5.2% | +4.7% |
-| [Python 函式](SHOWCASE.md#code) | -33.6% | +0.9% |
-| [巢狀 Git 專案](SHOWCASE.md#project) | -23.7% | -12.8% |
-
-點題目看四組作品。這組實測無法分離各機制的貢獻，也無法推論模型的通用推理能力或帳單變化。 [方法與數據](BENCHMARK.md)
-
-**想現場示範？** 先比較同一份需求的四種網頁排版，再揭曉 [Codex 網頁四組的用量](BENCHMARK.md#ui)。最後切到[簡報](SHOWCASE.md#slides)，看看為什麼圖表數字都對，仍有一份沒過。
+- **找對工作目錄。** 父子專案都有同名檔時，依指定路徑辨識 Git 根目錄，讓開發和驗收對準同一份程式。
+- **只帶需要的指引。** 長篇 Skill 可以先讀章節索引。指定專案內的手冊時，避免再附一份全域同名手冊。
+- **有證據才沿用。** 主機會核對檔案、工作目錄、指令、環境和依賴。條件相符，才能沿用先前通過的測試。
 
 ## 快速開始
 

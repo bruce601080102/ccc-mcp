@@ -4,7 +4,9 @@
 
 **A / C**　Without Skill 無指引　 · 　**B / D**　With Skill 有指引
 
-Left to right, direct vs ccc-mcp. Tap to enlarge. 左邊直接執行，右邊經 ccc-mcp。點圖放大。
+The left column shows Codex or Claude Code on its own. The right shows the same tool through ccc-mcp. Tap to enlarge.
+
+左欄直接用 Codex 或 Claude Code，右欄透過 ccc-mcp 使用相同工具。點圖放大。
 
 [UI](#ui) · [Game](#game) · [Slides](#slides) · [Office](#office) · [Creative](#creative) · [Code](#code) · [Project](#project)
 
@@ -16,7 +18,7 @@ Left to right, direct vs ccc-mcp. Tap to enlarge. 左邊直接執行，右邊經
 
 ### Codex · UI
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 124,952 tokens · 147.26 s<br>[![ui-codex-A 1440-main](docs/assets/studio/ui-codex-A-1440-main.jpg)](docs/assets/studio/ui-codex-A-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-codex-A-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-codex-A-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-codex-A-390-chosen.jpg) | **C** · 71,919 tokens · 129.22 s<br>[![ui-codex-C 1440-main](docs/assets/studio/ui-codex-C-1440-main.jpg)](docs/assets/studio/ui-codex-C-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-codex-C-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-codex-C-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-codex-C-390-chosen.jpg) |
 | **B** · 193,624 tokens · 141.79 s<br>[![ui-codex-B 1440-main](docs/assets/studio/ui-codex-B-1440-main.jpg)](docs/assets/studio/ui-codex-B-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-codex-B-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-codex-B-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-codex-B-390-chosen.jpg) | **D** · 133,951 tokens · 134.79 s<br>[![ui-codex-D 1440-main](docs/assets/studio/ui-codex-D-1440-main.jpg)](docs/assets/studio/ui-codex-D-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-codex-D-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-codex-D-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-codex-D-390-chosen.jpg) |
@@ -27,7 +29,7 @@ Filter by city, try a sold-out date, then cancel a selection. Claude D puts the 
 
 切換城市、檢查額滿場次，再取消選擇。Claude D 的第一個操作需要往下捲動。
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 299,699 tokens · 107.71 s<br>[![ui-claude-A 1440-main](docs/assets/studio/ui-claude-A-1440-main.jpg)](docs/assets/studio/ui-claude-A-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-claude-A-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-claude-A-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-claude-A-390-chosen.jpg) | **C** · 72,132 tokens · 108.96 s<br>[![ui-claude-C 1440-main](docs/assets/studio/ui-claude-C-1440-main.jpg)](docs/assets/studio/ui-claude-C-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-claude-C-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-claude-C-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-claude-C-390-chosen.jpg) |
 | **B** · 582,311 tokens · 135.43 s<br>[![ui-claude-B 1440-main](docs/assets/studio/ui-claude-B-1440-main.jpg)](docs/assets/studio/ui-claude-B-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-claude-B-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-claude-B-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-claude-B-390-chosen.jpg) | **D** · 223,543 tokens · 132.05 s<br>[![ui-claude-D 1440-main](docs/assets/studio/ui-claude-D-1440-main.jpg)](docs/assets/studio/ui-claude-D-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/ui-claude-D-390-main.jpg) · [Selected 已選](docs/assets/studio/ui-claude-D-1440-chosen.jpg) · [Mobile selected 手機已選](docs/assets/studio/ui-claude-D-390-chosen.jpg) |
@@ -46,14 +48,14 @@ Three shots end the round. Compare the moving target, score and replay state on 
 
 ### Codex · game
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 87,995 tokens · 126.55 s<br>[![game-codex-A 1440-main](docs/assets/studio/game-codex-A-1440-main.jpg)](docs/assets/studio/game-codex-A-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-codex-A-390-main.jpg) · [Score 結算](docs/assets/studio/game-codex-A-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-codex-A-390-end.jpg) | **C** · 65,904 tokens · 123.42 s<br>[![game-codex-C 1440-main](docs/assets/studio/game-codex-C-1440-main.jpg)](docs/assets/studio/game-codex-C-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-codex-C-390-main.jpg) · [Score 結算](docs/assets/studio/game-codex-C-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-codex-C-390-end.jpg) |
 | **B** · 126,766 tokens · 133.07 s<br>[![game-codex-B 1440-main](docs/assets/studio/game-codex-B-1440-main.jpg)](docs/assets/studio/game-codex-B-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-codex-B-390-main.jpg) · [Score 結算](docs/assets/studio/game-codex-B-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-codex-B-390-end.jpg) | **D** · 83,429 tokens · 119.26 s<br>[![game-codex-D 1440-main](docs/assets/studio/game-codex-D-1440-main.jpg)](docs/assets/studio/game-codex-D-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-codex-D-390-main.jpg) · [Score 結算](docs/assets/studio/game-codex-D-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-codex-D-390-end.jpg) |
 
 ### Claude · game
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 188,633 tokens · 168.15 s<br>[![game-claude-A 1440-main](docs/assets/studio/game-claude-A-1440-main.jpg)](docs/assets/studio/game-claude-A-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-claude-A-390-main.jpg) · [Score 結算](docs/assets/studio/game-claude-A-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-claude-A-390-end.jpg) | **C** · 151,329 tokens · 99.86 s<br>[![game-claude-C 1440-main](docs/assets/studio/game-claude-C-1440-main.jpg)](docs/assets/studio/game-claude-C-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-claude-C-390-main.jpg) · [Score 結算](docs/assets/studio/game-claude-C-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-claude-C-390-end.jpg) |
 | **B** · 140,730 tokens · 132.2 s<br>[![game-claude-B 1440-main](docs/assets/studio/game-claude-B-1440-main.jpg)](docs/assets/studio/game-claude-B-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-claude-B-390-main.jpg) · [Score 結算](docs/assets/studio/game-claude-B-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-claude-B-390-end.jpg) | **D** · 183,232 tokens · 124.06 s<br>[![game-claude-D 1440-main](docs/assets/studio/game-claude-D-1440-main.jpg)](docs/assets/studio/game-claude-D-1440-main.jpg)<br>[Mobile 手機](docs/assets/studio/game-claude-D-390-main.jpg) · [Score 結算](docs/assets/studio/game-claude-D-1440-end.jpg) · [Mobile score 手機結算](docs/assets/studio/game-claude-D-390-end.jpg) |
@@ -72,14 +74,14 @@ October through December had 32, 48 and 60 attendees. Claude A also asked for Ma
 
 ### Codex · slides
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 74,209 tokens · 82.01 s<br>[![slides-codex-A studio-1](docs/assets/studio/slides-codex-A-studio-1.jpg)](docs/assets/studio/slides-codex-A-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-codex-A-studio-2.jpg) | **C** · 61,711 tokens · 62.46 s<br>[![slides-codex-C studio-1](docs/assets/studio/slides-codex-C-studio-1.jpg)](docs/assets/studio/slides-codex-C-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-codex-C-studio-2.jpg) |
 | **B** · 64,210 tokens · 48.47 s<br>[![slides-codex-B studio-1](docs/assets/studio/slides-codex-B-studio-1.jpg)](docs/assets/studio/slides-codex-B-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-codex-B-studio-2.jpg) | **D** · 53,795 tokens · 54.12 s<br>[![slides-codex-D studio-1](docs/assets/studio/slides-codex-D-studio-1.jpg)](docs/assets/studio/slides-codex-D-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-codex-D-studio-2.jpg) |
 
 ### Claude · slides
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 86,860 tokens · 59.12 s · **FAIL**<br>[![slides-claude-A studio-1](docs/assets/studio/slides-claude-A-studio-1.jpg)](docs/assets/studio/slides-claude-A-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-claude-A-studio-2.jpg) | **C** · 105,114 tokens · 86.91 s<br>[![slides-claude-C studio-1](docs/assets/studio/slides-claude-C-studio-1.jpg)](docs/assets/studio/slides-claude-C-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-claude-C-studio-2.jpg) |
 | **B** · 70,707 tokens · 64.28 s<br>[![slides-claude-B studio-1](docs/assets/studio/slides-claude-B-studio-1.jpg)](docs/assets/studio/slides-claude-B-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-claude-B-studio-2.jpg) | **D** · 127,987 tokens · 93.07 s<br>[![slides-claude-D studio-1](docs/assets/studio/slides-claude-D-studio-1.jpg)](docs/assets/studio/slides-claude-D-studio-1.jpg)<br>[Slide 2 第二頁](docs/assets/studio/slides-claude-D-studio-2.jpg) |
@@ -98,14 +100,14 @@ Six people, NT$7,480. Compare the recommendation in Word with the totals in Exce
 
 ### Codex · office
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 84,706 tokens · 59.78 s<br>[![office-codex-A brief-1](docs/assets/studio/office-codex-A-brief-1.jpg)](docs/assets/studio/office-codex-A-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-codex-A-sales-1.jpg) | **C** · 45,824 tokens · 57.11 s<br>[![office-codex-C brief-1](docs/assets/studio/office-codex-C-brief-1.jpg)](docs/assets/studio/office-codex-C-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-codex-C-sales-1.jpg) |
 | **B** · 187,855 tokens · 59.68 s<br>[![office-codex-B brief-1](docs/assets/studio/office-codex-B-brief-1.jpg)](docs/assets/studio/office-codex-B-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-codex-B-sales-1.jpg) | **D** · 53,192 tokens · 51.23 s<br>[![office-codex-D brief-1](docs/assets/studio/office-codex-D-brief-1.jpg)](docs/assets/studio/office-codex-D-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-codex-D-sales-1.jpg) |
 
 ### Claude · office
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 57,451 tokens · 26.92 s<br>[![office-claude-A brief-1](docs/assets/studio/office-claude-A-brief-1.jpg)](docs/assets/studio/office-claude-A-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-claude-A-sales-1.jpg) | **C** · 67,780 tokens · 70.99 s<br>[![office-claude-C brief-1](docs/assets/studio/office-claude-C-brief-1.jpg)](docs/assets/studio/office-claude-C-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-claude-C-sales-1.jpg) |
 | **B** · 286,629 tokens · 57.1 s<br>[![office-claude-B brief-1](docs/assets/studio/office-claude-B-brief-1.jpg)](docs/assets/studio/office-claude-B-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-claude-B-sales-1.jpg) | **D** · 152,299 tokens · 53.49 s<br>[![office-claude-D brief-1](docs/assets/studio/office-claude-D-brief-1.jpg)](docs/assets/studio/office-claude-D-brief-1.jpg)<br>[Excel 試算表](docs/assets/studio/office-claude-D-sales-1.jpg) |
@@ -124,7 +126,7 @@ Compare how each invitation opens. Claude D says no preparation is needed, which
 
 ### Codex · creative
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 55,435 tokens · 30.91 s<br>[![creative-codex-A diagram](docs/assets/studio/creative-codex-A-diagram.jpg)](docs/assets/studio/creative-codex-A-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-codex-A.drawio) | **C** · 43,002 tokens · 33.22 s<br>[![creative-codex-C diagram](docs/assets/studio/creative-codex-C-diagram.jpg)](docs/assets/studio/creative-codex-C-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-codex-C.drawio) |
 | **B** · 34,432 tokens · 23.0 s<br>[![creative-codex-B diagram](docs/assets/studio/creative-codex-B-diagram.jpg)](docs/assets/studio/creative-codex-B-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-codex-B.drawio) | **D** · 36,183 tokens · 29.79 s<br>[![creative-codex-D diagram](docs/assets/studio/creative-codex-D-diagram.jpg)](docs/assets/studio/creative-codex-D-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-codex-D.drawio) |
@@ -189,7 +191,7 @@ Compare how each invitation opens. Claude D says no preparation is needed, which
 
 ### Claude · creative
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 60,418 tokens · 31.52 s<br>[![creative-claude-A diagram](docs/assets/studio/creative-claude-A-diagram.jpg)](docs/assets/studio/creative-claude-A-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-claude-A.drawio) | **C** · 60,749 tokens · 31.18 s<br>[![creative-claude-C diagram](docs/assets/studio/creative-claude-C-diagram.jpg)](docs/assets/studio/creative-claude-C-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-claude-C.drawio) |
 | **B** · 63,237 tokens · 27.42 s<br>[![creative-claude-B diagram](docs/assets/studio/creative-claude-B-diagram.jpg)](docs/assets/studio/creative-claude-B-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-claude-B.drawio) | **D** · 62,482 tokens · 23.99 s<br>[![creative-claude-D diagram](docs/assets/studio/creative-claude-D-diagram.jpg)](docs/assets/studio/creative-claude-D-diagram.jpg)<br>[draw.io](docs/assets/studio/creative-claude-D.drawio) |
@@ -258,7 +260,7 @@ All eight passed 13 checks. Look at how each excludes booleans and preserves sol
 
 ### Codex · code
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 39,180 tokens · 13.44 s | **C** · 29,206 tokens · 15.24 s |
 | **B** · 41,769 tokens · 12.99 s | **D** · 30,910 tokens · 14.37 s |
@@ -348,7 +350,7 @@ def summarize(rows):
 
 ### Claude · code
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 53,530 tokens · 15.96 s | **C** · 32,689 tokens · 13.04 s |
 | **B** · 59,851 tokens · 11.65 s | **D** · 36,307 tokens · 11.89 s |
@@ -462,7 +464,7 @@ The child repository owns the calculation and CLI. Compare how each handles inva
 
 ### Codex · project
 
-| Direct 直接 | ccc-mcp |
+| Codex alone · 直接用 Codex | ccc-mcp |
 |---|---|
 | **A** · 54,861 tokens · 21.59 s | **C** · 54,979 tokens · 21.82 s |
 | **B** · 58,138 tokens · 20.8 s | **D** · 58,924 tokens · 22.98 s |
@@ -615,7 +617,7 @@ if __name__ == "__main__":
 
 ### Claude · project
 
-| Direct 直接 | ccc-mcp |
+| Claude Code alone · 直接用 Claude Code | ccc-mcp |
 |---|---|
 | **A** · 121,521 tokens · 26.56 s | **C** · 61,197 tokens · 15.84 s |
 | **B** · 65,008 tokens · 18.75 s | **D** · 53,470 tokens · 15.8 s |

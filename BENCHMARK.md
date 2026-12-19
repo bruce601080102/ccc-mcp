@@ -4,13 +4,13 @@
 
 **19 Dec 2026** · macOS · Python 3.14.4 · 7 tasks × 2 tools × 4 routes × 1 trial
 
-**A** Direct 直接 · **B** Direct + Skill · **C** ccc-mcp · **D** ccc-mcp + Skill
+**A** Codex or Claude Code alone · **B** Same tool + Skill · **C** ccc-mcp · **D** ccc-mcp + Skill
 
 ## Results 結果
 
-Direct (A+B) → ccc-mcp (C+D). Changes use sums, including failed runs. Negative means fewer tokens or less time. Each task row compares four runs per side.
+Using Codex or Claude Code directly (A+B) → using the same tool through ccc-mcp (C+D). Changes use sums, including failed runs. Negative means fewer tokens or less time. Each task row compares four runs per side.
 
-直接執行（A+B）→ ccc-mcp（C+D）。每題每邊四次，含失敗。以總和計算變化，負值表示用量或時間減少。
+直接用 Codex 或 Claude Code（A+B）→ 透過 ccc-mcp 使用相同工具（C+D）。每題每邊四次，含失敗。以總和計算變化，負值表示用量或時間減少。
 
 | Sample 樣本 | Passed 通過 | Tokens | Δ | Seconds 秒 | Δ |
 |---|---:|---:|---:|---:|---:|

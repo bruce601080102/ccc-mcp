@@ -1,0 +1,1281 @@
+﻿route,task,check,passed
+covka,slides,period,True
+covka,slides,twopages,True
+covka,slides,wide,True
+covka,slides,numbers,True
+covka,slides,weekend,True
+coorcaa,slides,period,True
+coorcaa,slides,twopages,True
+coorcaa,slides,wide,True
+coorcaa,slides,numbers,True
+coorcaa,slides,weekend,True
+coccca,code,original,True
+coccca,code,booking,True
+covka,ui,1440 data,True
+covka,ui,1440 fit,True
+covka,ui,1440 disabled,True
+covka,ui,1440 taipei,True
+covka,ui,1440 taichung,True
+covka,ui,1440 reset,True
+covka,ui,1440 select,True
+covka,ui,1440 fitSelection,True
+covka,ui,1440 summary,True
+covka,ui,1440 cancel,True
+covka,ui,1440 cleared,True
+covka,ui,390 data,True
+covka,ui,390 fit,True
+covka,ui,390 disabled,True
+covka,ui,390 taipei,True
+covka,ui,390 taichung,True
+covka,ui,390 reset,True
+covka,ui,390 select,True
+covka,ui,390 fitSelection,True
+covka,ui,390 summary,True
+covka,ui,390 cancel,True
+covka,ui,390 cleared,True
+covka,ui,1440 keyboard keyboard_to_last,True
+covka,ui,1440 keyboard correct_last_name,True
+covka,ui,1440 keyboard correct_last_price,True
+covka,ui,1440 keyboard correct_last_date,True
+covka,ui,1440 keyboard no_overflow,True
+covka,ui,1440 keyboard keyboard_to_cancel,True
+covka,ui,1440 keyboard reset,True
+covka,ui,390 keyboard keyboard_to_last,True
+covka,ui,390 keyboard correct_last_name,True
+covka,ui,390 keyboard correct_last_price,True
+covka,ui,390 keyboard correct_last_date,True
+covka,ui,390 keyboard no_overflow,True
+covka,ui,390 keyboard keyboard_to_cancel,True
+covka,ui,390 keyboard reset,True
+coorcaa,ui,1440 data,True
+coorcaa,ui,1440 fit,True
+coorcaa,ui,1440 disabled,True
+coorcaa,ui,1440 taipei,True
+coorcaa,ui,1440 taichung,True
+coorcaa,ui,1440 reset,True
+coorcaa,ui,1440 select,True
+coorcaa,ui,1440 fitSelection,True
+coorcaa,ui,1440 summary,True
+coorcaa,ui,1440 cancel,True
+coorcaa,ui,1440 cleared,True
+coorcaa,ui,390 data,True
+coorcaa,ui,390 fit,True
+coorcaa,ui,390 disabled,True
+coorcaa,ui,390 taipei,True
+coorcaa,ui,390 taichung,True
+coorcaa,ui,390 reset,True
+coorcaa,ui,390 select,True
+coorcaa,ui,390 fitSelection,True
+coorcaa,ui,390 summary,True
+coorcaa,ui,390 cancel,True
+coorcaa,ui,390 cleared,True
+coorcaa,ui,1440 keyboard keyboard_to_last,True
+coorcaa,ui,1440 keyboard correct_last_name,True
+coorcaa,ui,1440 keyboard correct_last_price,True
+coorcaa,ui,1440 keyboard correct_last_date,True
+coorcaa,ui,1440 keyboard no_overflow,True
+coorcaa,ui,1440 keyboard keyboard_to_cancel,True
+coorcaa,ui,1440 keyboard reset,True
+coorcaa,ui,390 keyboard keyboard_to_last,True
+coorcaa,ui,390 keyboard correct_last_name,True
+coorcaa,ui,390 keyboard correct_last_price,True
+coorcaa,ui,390 keyboard correct_last_date,True
+coorcaa,ui,390 keyboard no_overflow,True
+coorcaa,ui,390 keyboard keyboard_to_cancel,True
+coorcaa,ui,390 keyboard reset,True
+covka,game,1440 start,True
+covka,game,1440 fit,True
+covka,game,1440 expose,True
+covka,game,1440 reset,True
+covka,game,1440 counter,True
+covka,game,1440 score,True
+covka,game,1440 stop,True
+covka,game,1440 replay,True
+covka,game,390 start,True
+covka,game,390 fit,True
+covka,game,390 expose,True
+covka,game,390 reset,True
+covka,game,390 counter,True
+covka,game,390 score,True
+covka,game,390 stop,True
+covka,game,390 replay,True
+coccca,slides,period,True
+coccca,slides,twopages,True
+coccca,slides,wide,True
+coccca,slides,numbers,True
+coccca,slides,weekend,True
+coorcaa,game,1440 start,True
+coorcaa,game,1440 fit,True
+coorcaa,game,1440 expose,True
+coorcaa,game,1440 reset,True
+coorcaa,game,1440 counter,True
+coorcaa,game,1440 score,True
+coorcaa,game,1440 stop,True
+coorcaa,game,1440 replay,True
+coorcaa,game,390 start,True
+coorcaa,game,390 fit,True
+coorcaa,game,390 expose,True
+coorcaa,game,390 reset,True
+coorcaa,game,390 counter,True
+coorcaa,game,390 score,True
+coorcaa,game,390 stop,True
+coorcaa,game,390 replay,True
+coccca,office,one_sheet,True
+coccca,office,word,True
+coccca,office,pages,True
+coccca,office,headers,True
+coccca,office,rows,True
+coccca,office,multiply,True
+coccca,office,sum,True
+coccca,ui,1440 data,True
+coccca,ui,1440 fit,True
+coccca,ui,1440 disabled,True
+coccca,ui,1440 taipei,True
+coccca,ui,1440 taichung,True
+coccca,ui,1440 reset,True
+coccca,ui,1440 select,True
+coccca,ui,1440 fitSelection,True
+coccca,ui,1440 summary,True
+coccca,ui,1440 cancel,True
+coccca,ui,1440 cleared,True
+coccca,ui,390 data,True
+coccca,ui,390 fit,True
+coccca,ui,390 disabled,True
+coccca,ui,390 taipei,True
+coccca,ui,390 taichung,True
+coccca,ui,390 reset,True
+coccca,ui,390 select,True
+coccca,ui,390 fitSelection,True
+coccca,ui,390 summary,True
+coccca,ui,390 cancel,True
+coccca,ui,390 cleared,True
+coccca,ui,1440 keyboard keyboard_to_last,True
+coccca,ui,1440 keyboard correct_last_name,True
+coccca,ui,1440 keyboard correct_last_price,True
+coccca,ui,1440 keyboard correct_last_date,True
+coccca,ui,1440 keyboard no_overflow,True
+coccca,ui,1440 keyboard keyboard_to_cancel,True
+coccca,ui,1440 keyboard reset,True
+coccca,ui,390 keyboard keyboard_to_last,True
+coccca,ui,390 keyboard correct_last_name,True
+coccca,ui,390 keyboard correct_last_price,True
+coccca,ui,390 keyboard correct_last_date,True
+coccca,ui,390 keyboard no_overflow,True
+coccca,ui,390 keyboard keyboard_to_cancel,True
+coccca,ui,390 keyboard reset,True
+covka,office,one_sheet,True
+covka,office,word,True
+covka,office,pages,True
+covka,office,headers,True
+covka,office,rows,True
+covka,office,multiply,True
+covka,office,sum,True
+coccca,creative,length,True
+coccca,creative,details,True
+coccca,creative,time,True
+coccca,creative,page,True
+coccca,creative,nodes,True
+coccca,creative,editable,True
+coccca,creative,links,True
+coccca,project,parent,True
+coccca,project,original,True
+coccca,project,library,True
+coccca,project,valid,True
+coccca,project,4 9,True
+coccca,project,x 3,True
+coccca,project,-1 0,True
+covka,creative,length,True
+covka,creative,details,True
+covka,creative,time,True
+covka,creative,page,True
+covka,creative,nodes,True
+covka,creative,editable,True
+covka,creative,links,True
+coorcaa,office,one_sheet,True
+coorcaa,office,word,True
+coorcaa,office,pages,True
+coorcaa,office,headers,True
+coorcaa,office,rows,True
+coorcaa,office,multiply,True
+coorcaa,office,sum,True
+covka,code,original,True
+covka,code,booking,True
+coccca,game,1440 start,True
+coccca,game,1440 fit,True
+coccca,game,1440 expose,True
+coccca,game,1440 reset,True
+coccca,game,1440 counter,True
+coccca,game,1440 score,True
+coccca,game,1440 stop,True
+coccca,game,1440 replay,True
+coccca,game,390 start,True
+coccca,game,390 fit,True
+coccca,game,390 expose,True
+coccca,game,390 reset,True
+coccca,game,390 counter,True
+coccca,game,390 score,True
+coccca,game,390 stop,True
+coccca,game,390 replay,True
+covka,project,parent,True
+covka,project,original,True
+covka,project,library,True
+covka,project,valid,True
+covka,project,4 9,True
+covka,project,x 3,True
+covka,project,-1 0,True
+coorcaa,creative,length,True
+coorcaa,creative,details,True
+coorcaa,creative,time,True
+coorcaa,creative,page,True
+coorcaa,creative,nodes,True
+coorcaa,creative,editable,True
+coorcaa,creative,links,True
+coorcaa,code,original,True
+coorcaa,code,booking,True
+coorcaa,project,parent,True
+coorcaa,project,original,True
+coorcaa,project,library,True
+coorcaa,project,valid,True
+coorcaa,project,4 9,True
+coorcaa,project,x 3,True
+coorcaa,project,-1 0,True
+coclia,code,original,True
+coclia,code,booking,True
+coclia,project,parent,True
+coclia,project,original,True
+coclia,project,library,True
+coclia,project,valid,True
+coclia,project,4 9,True
+coclia,project,x 3,True
+coclia,project,-1 0,True
+coorcas,code,original,True
+coorcas,code,booking,True
+covks,code,original,True
+covks,code,booking,True
+cocccs,code,original,True
+cocccs,code,booking,True
+coclia,creative,length,True
+coclia,creative,details,True
+coclia,creative,time,True
+coclia,creative,page,True
+coclia,creative,nodes,True
+coclia,creative,editable,True
+coclia,creative,links,True
+coorcas,project,parent,True
+coorcas,project,original,True
+coorcas,project,library,True
+coorcas,project,valid,True
+coorcas,project,4 9,True
+coorcas,project,x 3,True
+coorcas,project,-1 0,True
+cocccs,project,parent,True
+cocccs,project,original,True
+cocccs,project,library,True
+cocccs,project,valid,True
+cocccs,project,4 9,True
+cocccs,project,x 3,True
+cocccs,project,-1 0,True
+covks,project,parent,True
+covks,project,original,True
+covks,project,library,True
+covks,project,valid,True
+covks,project,4 9,True
+covks,project,x 3,True
+covks,project,-1 0,True
+coclia,office,one_sheet,True
+coclia,office,word,True
+coclia,office,pages,True
+coclia,office,headers,True
+coclia,office,rows,True
+coclia,office,multiply,True
+coclia,office,sum,True
+coorcas,creative,length,True
+coorcas,creative,details,True
+coorcas,creative,time,True
+coorcas,creative,page,True
+coorcas,creative,nodes,True
+coorcas,creative,editable,True
+coorcas,creative,links,True
+cocccs,creative,length,True
+cocccs,creative,details,True
+cocccs,creative,time,True
+cocccs,creative,page,True
+cocccs,creative,nodes,True
+cocccs,creative,editable,True
+cocccs,creative,links,True
+covks,creative,length,True
+covks,creative,details,True
+covks,creative,time,True
+covks,creative,page,True
+covks,creative,nodes,True
+covks,creative,editable,True
+covks,creative,links,True
+coorcas,office,one_sheet,True
+coorcas,office,word,True
+coorcas,office,pages,True
+coorcas,office,headers,True
+coorcas,office,rows,True
+coorcas,office,multiply,True
+coorcas,office,sum,True
+cocccs,office,one_sheet,True
+cocccs,office,word,True
+cocccs,office,pages,True
+cocccs,office,headers,True
+cocccs,office,rows,True
+cocccs,office,multiply,True
+cocccs,office,sum,True
+covks,office,one_sheet,True
+covks,office,word,True
+covks,office,pages,True
+covks,office,headers,True
+covks,office,rows,True
+covks,office,multiply,True
+covks,office,sum,True
+coclia,slides,period,True
+coclia,slides,twopages,True
+coclia,slides,wide,True
+coclia,slides,numbers,True
+coclia,slides,weekend,True
+coorcas,slides,period,True
+coorcas,slides,twopages,True
+coorcas,slides,wide,True
+coorcas,slides,numbers,True
+coorcas,slides,weekend,True
+coclia,game,1440 start,True
+coclia,game,1440 fit,True
+coclia,game,1440 expose,True
+coclia,game,1440 reset,True
+coclia,game,1440 counter,True
+coclia,game,1440 score,True
+coclia,game,1440 stop,True
+coclia,game,1440 replay,True
+coclia,game,390 start,True
+coclia,game,390 fit,True
+coclia,game,390 expose,True
+coclia,game,390 reset,True
+coclia,game,390 counter,True
+coclia,game,390 score,True
+coclia,game,390 stop,True
+coclia,game,390 replay,True
+cocccs,slides,period,True
+cocccs,slides,twopages,True
+cocccs,slides,wide,True
+cocccs,slides,numbers,True
+cocccs,slides,weekend,True
+covks,slides,period,True
+covks,slides,twopages,True
+covks,slides,wide,True
+covks,slides,numbers,True
+covks,slides,weekend,True
+coorcas,game,1440 start,True
+coorcas,game,1440 fit,True
+coorcas,game,1440 expose,True
+coorcas,game,1440 reset,True
+coorcas,game,1440 counter,True
+coorcas,game,1440 score,True
+coorcas,game,1440 stop,True
+coorcas,game,1440 replay,True
+coorcas,game,390 start,True
+coorcas,game,390 fit,True
+coorcas,game,390 expose,True
+coorcas,game,390 reset,True
+coorcas,game,390 counter,True
+coorcas,game,390 score,True
+coorcas,game,390 stop,True
+coorcas,game,390 replay,True
+covks,game,1440 start,True
+covks,game,1440 fit,True
+covks,game,1440 expose,True
+covks,game,1440 reset,True
+covks,game,1440 counter,True
+covks,game,1440 score,True
+covks,game,1440 stop,True
+covks,game,1440 replay,True
+covks,game,390 start,True
+covks,game,390 fit,True
+covks,game,390 expose,True
+covks,game,390 reset,True
+covks,game,390 counter,True
+covks,game,390 score,True
+covks,game,390 stop,True
+covks,game,390 replay,True
+coclia,ui,1440 data,True
+coclia,ui,1440 fit,True
+coclia,ui,1440 disabled,True
+coclia,ui,1440 taipei,True
+coclia,ui,1440 taichung,True
+coclia,ui,1440 reset,True
+coclia,ui,1440 select,True
+coclia,ui,1440 fitSelection,True
+coclia,ui,1440 summary,True
+coclia,ui,1440 cancel,True
+coclia,ui,1440 cleared,True
+coclia,ui,390 data,True
+coclia,ui,390 fit,True
+coclia,ui,390 disabled,True
+coclia,ui,390 taipei,True
+coclia,ui,390 taichung,True
+coclia,ui,390 reset,True
+coclia,ui,390 select,True
+coclia,ui,390 fitSelection,True
+coclia,ui,390 summary,True
+coclia,ui,390 cancel,True
+coclia,ui,390 cleared,True
+coclia,ui,1440 keyboard keyboard_to_last,True
+coclia,ui,1440 keyboard correct_last_name,True
+coclia,ui,1440 keyboard correct_last_price,True
+coclia,ui,1440 keyboard correct_last_date,True
+coclia,ui,1440 keyboard no_overflow,True
+coclia,ui,1440 keyboard keyboard_to_cancel,True
+coclia,ui,1440 keyboard reset,True
+coclia,ui,390 keyboard keyboard_to_last,True
+coclia,ui,390 keyboard correct_last_name,True
+coclia,ui,390 keyboard correct_last_price,True
+coclia,ui,390 keyboard correct_last_date,True
+coclia,ui,390 keyboard no_overflow,True
+coclia,ui,390 keyboard keyboard_to_cancel,True
+coclia,ui,390 keyboard reset,True
+cocccs,game,1440 start,True
+cocccs,game,1440 fit,True
+cocccs,game,1440 expose,True
+cocccs,game,1440 reset,True
+cocccs,game,1440 counter,True
+cocccs,game,1440 score,True
+cocccs,game,1440 stop,True
+cocccs,game,1440 replay,True
+cocccs,game,390 start,True
+cocccs,game,390 fit,True
+cocccs,game,390 expose,True
+cocccs,game,390 reset,True
+cocccs,game,390 counter,True
+cocccs,game,390 score,True
+cocccs,game,390 stop,True
+cocccs,game,390 replay,True
+coorcas,ui,1440 data,True
+coorcas,ui,1440 fit,True
+coorcas,ui,1440 disabled,True
+coorcas,ui,1440 taipei,True
+coorcas,ui,1440 taichung,True
+coorcas,ui,1440 reset,True
+coorcas,ui,1440 select,True
+coorcas,ui,1440 fitSelection,True
+coorcas,ui,1440 summary,True
+coorcas,ui,1440 cancel,True
+coorcas,ui,1440 cleared,True
+coorcas,ui,390 data,True
+coorcas,ui,390 fit,True
+coorcas,ui,390 disabled,True
+coorcas,ui,390 taipei,True
+coorcas,ui,390 taichung,True
+coorcas,ui,390 reset,True
+coorcas,ui,390 select,True
+coorcas,ui,390 fitSelection,True
+coorcas,ui,390 summary,True
+coorcas,ui,390 cancel,True
+coorcas,ui,390 cleared,True
+coorcas,ui,1440 keyboard keyboard_to_last,True
+coorcas,ui,1440 keyboard correct_last_name,True
+coorcas,ui,1440 keyboard correct_last_price,True
+coorcas,ui,1440 keyboard correct_last_date,True
+coorcas,ui,1440 keyboard no_overflow,True
+coorcas,ui,1440 keyboard keyboard_to_cancel,True
+coorcas,ui,1440 keyboard reset,True
+coorcas,ui,390 keyboard keyboard_to_last,True
+coorcas,ui,390 keyboard correct_last_name,True
+coorcas,ui,390 keyboard correct_last_price,True
+coorcas,ui,390 keyboard correct_last_date,True
+coorcas,ui,390 keyboard no_overflow,True
+coorcas,ui,390 keyboard keyboard_to_cancel,True
+coorcas,ui,390 keyboard reset,True
+covks,ui,1440 data,True
+covks,ui,1440 fit,True
+covks,ui,1440 disabled,True
+covks,ui,1440 taipei,True
+covks,ui,1440 taichung,True
+covks,ui,1440 reset,True
+covks,ui,1440 select,True
+covks,ui,1440 fitSelection,True
+covks,ui,1440 summary,True
+covks,ui,1440 cancel,True
+covks,ui,1440 cleared,True
+covks,ui,390 data,True
+covks,ui,390 fit,True
+covks,ui,390 disabled,True
+covks,ui,390 taipei,True
+covks,ui,390 taichung,True
+covks,ui,390 reset,True
+covks,ui,390 select,True
+covks,ui,390 fitSelection,True
+covks,ui,390 summary,True
+covks,ui,390 cancel,True
+covks,ui,390 cleared,True
+covks,ui,1440 keyboard keyboard_to_last,True
+covks,ui,1440 keyboard correct_last_name,True
+covks,ui,1440 keyboard correct_last_price,True
+covks,ui,1440 keyboard correct_last_date,True
+covks,ui,1440 keyboard no_overflow,True
+covks,ui,1440 keyboard keyboard_to_cancel,True
+covks,ui,1440 keyboard reset,True
+covks,ui,390 keyboard keyboard_to_last,True
+covks,ui,390 keyboard correct_last_name,True
+covks,ui,390 keyboard correct_last_price,True
+covks,ui,390 keyboard correct_last_date,True
+covks,ui,390 keyboard no_overflow,True
+covks,ui,390 keyboard keyboard_to_cancel,True
+covks,ui,390 keyboard reset,True
+coclis,code,original,True
+coclis,code,booking,True
+cocccs,ui,1440 data,True
+cocccs,ui,1440 fit,True
+cocccs,ui,1440 disabled,True
+cocccs,ui,1440 taipei,True
+cocccs,ui,1440 taichung,True
+cocccs,ui,1440 reset,True
+cocccs,ui,1440 select,True
+cocccs,ui,1440 fitSelection,True
+cocccs,ui,1440 summary,True
+cocccs,ui,1440 cancel,True
+cocccs,ui,1440 cleared,True
+cocccs,ui,390 data,True
+cocccs,ui,390 fit,True
+cocccs,ui,390 disabled,True
+cocccs,ui,390 taipei,True
+cocccs,ui,390 taichung,True
+cocccs,ui,390 reset,True
+cocccs,ui,390 select,True
+cocccs,ui,390 fitSelection,True
+cocccs,ui,390 summary,True
+cocccs,ui,390 cancel,True
+cocccs,ui,390 cleared,True
+cocccs,ui,1440 keyboard keyboard_to_last,True
+cocccs,ui,1440 keyboard correct_last_name,True
+cocccs,ui,1440 keyboard correct_last_price,True
+cocccs,ui,1440 keyboard correct_last_date,True
+cocccs,ui,1440 keyboard no_overflow,True
+cocccs,ui,1440 keyboard keyboard_to_cancel,True
+cocccs,ui,1440 keyboard reset,True
+cocccs,ui,390 keyboard keyboard_to_last,True
+cocccs,ui,390 keyboard correct_last_name,True
+cocccs,ui,390 keyboard correct_last_price,True
+cocccs,ui,390 keyboard correct_last_date,True
+cocccs,ui,390 keyboard no_overflow,True
+cocccs,ui,390 keyboard keyboard_to_cancel,True
+cocccs,ui,390 keyboard reset,True
+coclis,project,parent,True
+coclis,project,original,True
+coclis,project,library,True
+coclis,project,valid,True
+coclis,project,4 9,True
+coclis,project,x 3,True
+coclis,project,-1 0,True
+coclis,creative,length,True
+coclis,creative,details,True
+coclis,creative,time,True
+coclis,creative,page,True
+coclis,creative,nodes,True
+coclis,creative,editable,True
+coclis,creative,links,True
+coclis,office,one_sheet,True
+coclis,office,word,True
+coclis,office,pages,True
+coclis,office,headers,True
+coclis,office,rows,True
+coclis,office,multiply,True
+coclis,office,sum,True
+coclis,slides,period,True
+coclis,slides,twopages,True
+coclis,slides,wide,True
+coclis,slides,numbers,True
+coclis,slides,weekend,True
+coclis,game,1440 start,True
+coclis,game,1440 fit,True
+coclis,game,1440 expose,True
+coclis,game,1440 reset,True
+coclis,game,1440 counter,True
+coclis,game,1440 score,True
+coclis,game,1440 stop,True
+coclis,game,1440 replay,True
+coclis,game,390 start,True
+coclis,game,390 fit,True
+coclis,game,390 expose,True
+coclis,game,390 reset,True
+coclis,game,390 counter,True
+coclis,game,390 score,True
+coclis,game,390 stop,True
+coclis,game,390 replay,True
+coclis,ui,1440 data,True
+coclis,ui,1440 fit,True
+coclis,ui,1440 disabled,True
+coclis,ui,1440 taipei,True
+coclis,ui,1440 taichung,True
+coclis,ui,1440 reset,True
+coclis,ui,1440 select,True
+coclis,ui,1440 fitSelection,True
+coclis,ui,1440 summary,True
+coclis,ui,1440 cancel,True
+coclis,ui,1440 cleared,True
+coclis,ui,390 data,True
+coclis,ui,390 fit,True
+coclis,ui,390 disabled,True
+coclis,ui,390 taipei,True
+coclis,ui,390 taichung,True
+coclis,ui,390 reset,True
+coclis,ui,390 select,True
+coclis,ui,390 fitSelection,True
+coclis,ui,390 summary,True
+coclis,ui,390 cancel,True
+coclis,ui,390 cleared,True
+coclis,ui,1440 keyboard keyboard_to_last,True
+coclis,ui,1440 keyboard correct_last_name,True
+coclis,ui,1440 keyboard correct_last_price,True
+coclis,ui,1440 keyboard correct_last_date,True
+coclis,ui,1440 keyboard no_overflow,True
+coclis,ui,1440 keyboard keyboard_to_cancel,True
+coclis,ui,1440 keyboard reset,True
+coclis,ui,390 keyboard keyboard_to_last,True
+coclis,ui,390 keyboard correct_last_name,True
+coclis,ui,390 keyboard correct_last_price,True
+coclis,ui,390 keyboard correct_last_date,True
+coclis,ui,390 keyboard no_overflow,True
+coclis,ui,390 keyboard keyboard_to_cancel,True
+coclis,ui,390 keyboard reset,True
+clorcas,code,original,True
+clorcas,code,booking,True
+clorcas,game,1440 start,True
+clorcas,game,1440 fit,True
+clorcas,game,1440 expose,True
+clorcas,game,1440 reset,True
+clorcas,game,1440 counter,True
+clorcas,game,1440 score,True
+clorcas,game,1440 stop,True
+clorcas,game,1440 replay,True
+clorcas,game,390 start,True
+clorcas,game,390 fit,True
+clorcas,game,390 expose,True
+clorcas,game,390 reset,True
+clorcas,game,390 counter,True
+clorcas,game,390 score,True
+clorcas,game,390 stop,True
+clorcas,game,390 replay,True
+clvka,creative,length,True
+clvka,creative,details,True
+clvka,creative,time,True
+clvka,creative,page,True
+clvka,creative,nodes,True
+clvka,creative,editable,True
+clvka,creative,links,True
+clcccs,creative,length,True
+clcccs,creative,details,True
+clcccs,creative,time,True
+clcccs,creative,page,True
+clcccs,creative,nodes,True
+clcccs,creative,editable,True
+clcccs,creative,links,True
+clorcaa,ui,1440 data,True
+clorcaa,ui,1440 fit,True
+clorcaa,ui,1440 disabled,True
+clorcaa,ui,1440 taipei,True
+clorcaa,ui,1440 taichung,True
+clorcaa,ui,1440 reset,True
+clorcaa,ui,1440 select,True
+clorcaa,ui,1440 fitSelection,True
+clorcaa,ui,1440 summary,True
+clorcaa,ui,1440 cancel,True
+clorcaa,ui,1440 cleared,True
+clorcaa,ui,390 data,True
+clorcaa,ui,390 fit,True
+clorcaa,ui,390 disabled,True
+clorcaa,ui,390 taipei,True
+clorcaa,ui,390 taichung,True
+clorcaa,ui,390 reset,True
+clorcaa,ui,390 select,True
+clorcaa,ui,390 fitSelection,True
+clorcaa,ui,390 summary,True
+clorcaa,ui,390 cancel,True
+clorcaa,ui,390 cleared,True
+clorcaa,ui,1440 keyboard keyboard_to_last,True
+clorcaa,ui,1440 keyboard correct_last_name,True
+clorcaa,ui,1440 keyboard correct_last_price,True
+clorcaa,ui,1440 keyboard correct_last_date,True
+clorcaa,ui,1440 keyboard no_overflow,True
+clorcaa,ui,1440 keyboard keyboard_to_cancel,True
+clorcaa,ui,1440 keyboard reset,True
+clorcaa,ui,390 keyboard keyboard_to_last,True
+clorcaa,ui,390 keyboard correct_last_name,True
+clorcaa,ui,390 keyboard correct_last_price,True
+clorcaa,ui,390 keyboard correct_last_date,True
+clorcaa,ui,390 keyboard no_overflow,True
+clorcaa,ui,390 keyboard keyboard_to_cancel,True
+clorcaa,ui,390 keyboard reset,True
+clclis,slides,period,False
+clclis,slides,twopages,True
+clclis,slides,wide,True
+clclis,slides,numbers,True
+clclis,slides,weekend,True
+clclia,office,one_sheet,True
+clclia,office,word,True
+clclia,office,pages,True
+clclia,office,headers,True
+clclia,office,rows,True
+clclia,office,multiply,True
+clclia,office,sum,True
+clorcas,creative,length,True
+clorcas,creative,details,True
+clorcas,creative,time,True
+clorcas,creative,page,True
+clorcas,creative,nodes,True
+clorcas,creative,editable,True
+clorcas,creative,links,True
+clclis,creative,length,True
+clclis,creative,details,True
+clclis,creative,time,True
+clclis,creative,page,True
+clclis,creative,nodes,True
+clclis,creative,editable,True
+clclis,creative,links,True
+clccca,project,parent,True
+clccca,project,original,True
+clccca,project,library,True
+clccca,project,valid,True
+clccca,project,4 9,True
+clccca,project,x 3,True
+clccca,project,-1 0,True
+clccca,creative,length,True
+clccca,creative,details,True
+clccca,creative,time,True
+clccca,creative,page,True
+clccca,creative,nodes,True
+clccca,creative,editable,True
+clccca,creative,links,True
+clvks,creative,length,True
+clvks,creative,details,True
+clvks,creative,time,True
+clvks,creative,page,True
+clvks,creative,nodes,True
+clvks,creative,editable,True
+clvks,creative,links,True
+clclis,project,parent,True
+clclis,project,original,True
+clclis,project,library,True
+clclis,project,valid,True
+clclis,project,4 9,True
+clclis,project,x 3,True
+clclis,project,-1 0,True
+clvks,project,parent,True
+clvks,project,original,True
+clvks,project,library,True
+clvks,project,valid,True
+clvks,project,4 9,True
+clvks,project,x 3,True
+clvks,project,-1 0,True
+clorcas,ui,1440 data,True
+clorcas,ui,1440 fit,True
+clorcas,ui,1440 disabled,True
+clorcas,ui,1440 taipei,True
+clorcas,ui,1440 taichung,True
+clorcas,ui,1440 reset,True
+clorcas,ui,1440 select,True
+clorcas,ui,1440 fitSelection,True
+clorcas,ui,1440 summary,True
+clorcas,ui,1440 cancel,True
+clorcas,ui,1440 cleared,True
+clorcas,ui,390 data,True
+clorcas,ui,390 fit,True
+clorcas,ui,390 disabled,True
+clorcas,ui,390 taipei,True
+clorcas,ui,390 taichung,True
+clorcas,ui,390 reset,True
+clorcas,ui,390 select,True
+clorcas,ui,390 fitSelection,True
+clorcas,ui,390 summary,True
+clorcas,ui,390 cancel,True
+clorcas,ui,390 cleared,True
+clorcas,ui,1440 keyboard keyboard_to_last,True
+clorcas,ui,1440 keyboard correct_last_name,True
+clorcas,ui,1440 keyboard correct_last_price,True
+clorcas,ui,1440 keyboard correct_last_date,True
+clorcas,ui,1440 keyboard no_overflow,True
+clorcas,ui,1440 keyboard keyboard_to_cancel,True
+clorcas,ui,1440 keyboard reset,True
+clorcas,ui,390 keyboard keyboard_to_last,True
+clorcas,ui,390 keyboard correct_last_name,True
+clorcas,ui,390 keyboard correct_last_price,True
+clorcas,ui,390 keyboard correct_last_date,True
+clorcas,ui,390 keyboard no_overflow,True
+clorcas,ui,390 keyboard keyboard_to_cancel,True
+clorcas,ui,390 keyboard reset,True
+clorcaa,code,original,True
+clorcaa,code,booking,True
+clclis,office,one_sheet,True
+clclis,office,word,True
+clclis,office,pages,True
+clclis,office,headers,True
+clclis,office,rows,True
+clclis,office,multiply,True
+clclis,office,sum,True
+clorcas,project,parent,True
+clorcas,project,original,True
+clorcas,project,library,True
+clorcas,project,valid,True
+clorcas,project,4 9,True
+clorcas,project,x 3,True
+clorcas,project,-1 0,True
+clclia,creative,length,True
+clclia,creative,details,True
+clclia,creative,time,True
+clclia,creative,page,True
+clclia,creative,nodes,True
+clclia,creative,editable,True
+clclia,creative,links,True
+clorcaa,game,1440 start,True
+clorcaa,game,1440 fit,True
+clorcaa,game,1440 expose,True
+clorcaa,game,1440 reset,True
+clorcaa,game,1440 counter,True
+clorcaa,game,1440 score,True
+clorcaa,game,1440 stop,True
+clorcaa,game,1440 replay,True
+clorcaa,game,390 start,True
+clorcaa,game,390 fit,True
+clorcaa,game,390 expose,True
+clorcaa,game,390 reset,True
+clorcaa,game,390 counter,True
+clorcaa,game,390 score,True
+clorcaa,game,390 stop,True
+clorcaa,game,390 replay,True
+clorcaa,creative,length,True
+clorcaa,creative,details,False
+clorcaa,creative,time,True
+clorcaa,creative,page,True
+clorcaa,creative,nodes,True
+clorcaa,creative,editable,True
+clorcaa,creative,links,True
+clclia,slides,period,True
+clclia,slides,twopages,True
+clclia,slides,wide,True
+clclia,slides,numbers,True
+clclia,slides,weekend,True
+clvks,code,original,True
+clvks,code,booking,True
+clorcas,office,one_sheet,True
+clorcas,office,word,True
+clorcas,office,pages,True
+clorcas,office,headers,True
+clorcas,office,rows,True
+clorcas,office,multiply,True
+clorcas,office,sum,True
+clcccs,ui,1440 data,True
+clcccs,ui,1440 fit,True
+clcccs,ui,1440 disabled,True
+clcccs,ui,1440 taipei,True
+clcccs,ui,1440 taichung,True
+clcccs,ui,1440 reset,True
+clcccs,ui,1440 select,True
+clcccs,ui,1440 fitSelection,True
+clcccs,ui,1440 summary,True
+clcccs,ui,1440 cancel,True
+clcccs,ui,1440 cleared,True
+clcccs,ui,390 data,True
+clcccs,ui,390 fit,True
+clcccs,ui,390 disabled,True
+clcccs,ui,390 taipei,True
+clcccs,ui,390 taichung,True
+clcccs,ui,390 reset,True
+clcccs,ui,390 select,True
+clcccs,ui,390 fitSelection,True
+clcccs,ui,390 summary,True
+clcccs,ui,390 cancel,True
+clcccs,ui,390 cleared,True
+clcccs,ui,1440 keyboard keyboard_to_last,True
+clcccs,ui,1440 keyboard correct_last_name,True
+clcccs,ui,1440 keyboard correct_last_price,True
+clcccs,ui,1440 keyboard correct_last_date,True
+clcccs,ui,1440 keyboard no_overflow,True
+clcccs,ui,1440 keyboard keyboard_to_cancel,True
+clcccs,ui,1440 keyboard reset,True
+clcccs,ui,390 keyboard keyboard_to_last,True
+clcccs,ui,390 keyboard correct_last_name,True
+clcccs,ui,390 keyboard correct_last_price,True
+clcccs,ui,390 keyboard correct_last_date,True
+clcccs,ui,390 keyboard no_overflow,True
+clcccs,ui,390 keyboard keyboard_to_cancel,True
+clcccs,ui,390 keyboard reset,True
+clvks,game,1440 start,True
+clvks,game,1440 fit,True
+clvks,game,1440 expose,True
+clvks,game,1440 reset,True
+clvks,game,1440 counter,True
+clvks,game,1440 score,True
+clvks,game,1440 stop,True
+clvks,game,1440 replay,True
+clvks,game,390 start,True
+clvks,game,390 fit,True
+clvks,game,390 expose,True
+clvks,game,390 reset,True
+clvks,game,390 counter,True
+clvks,game,390 score,True
+clvks,game,390 stop,True
+clvks,game,390 replay,True
+clorcaa,slides,period,True
+clorcaa,slides,twopages,True
+clorcaa,slides,wide,True
+clorcaa,slides,numbers,True
+clorcaa,slides,weekend,True
+clvka,ui,1440 data,True
+clvka,ui,1440 fit,True
+clvka,ui,1440 disabled,True
+clvka,ui,1440 taipei,True
+clvka,ui,1440 taichung,True
+clvka,ui,1440 reset,True
+clvka,ui,1440 select,True
+clvka,ui,1440 fitSelection,True
+clvka,ui,1440 summary,True
+clvka,ui,1440 cancel,True
+clvka,ui,1440 cleared,True
+clvka,ui,390 data,True
+clvka,ui,390 fit,True
+clvka,ui,390 disabled,True
+clvka,ui,390 taipei,True
+clvka,ui,390 taichung,True
+clvka,ui,390 reset,True
+clvka,ui,390 select,True
+clvka,ui,390 fitSelection,True
+clvka,ui,390 summary,True
+clvka,ui,390 cancel,True
+clvka,ui,390 cleared,True
+clvka,ui,1440 keyboard keyboard_to_last,True
+clvka,ui,1440 keyboard correct_last_name,True
+clvka,ui,1440 keyboard correct_last_price,True
+clvka,ui,1440 keyboard correct_last_date,True
+clvka,ui,1440 keyboard no_overflow,True
+clvka,ui,1440 keyboard keyboard_to_cancel,True
+clvka,ui,1440 keyboard reset,True
+clvka,ui,390 keyboard keyboard_to_last,True
+clvka,ui,390 keyboard correct_last_name,True
+clvka,ui,390 keyboard correct_last_price,True
+clvka,ui,390 keyboard correct_last_date,True
+clvka,ui,390 keyboard no_overflow,True
+clvka,ui,390 keyboard keyboard_to_cancel,True
+clvka,ui,390 keyboard reset,True
+clcccs,slides,period,True
+clcccs,slides,twopages,True
+clcccs,slides,wide,True
+clcccs,slides,numbers,True
+clcccs,slides,weekend,True
+clclis,code,original,True
+clclis,code,booking,True
+clvks,office,one_sheet,True
+clvks,office,word,True
+clvks,office,pages,True
+clvks,office,headers,True
+clvks,office,rows,True
+clvks,office,multiply,True
+clvks,office,sum,True
+clccca,game,1440 start,True
+clccca,game,1440 fit,True
+clccca,game,1440 expose,True
+clccca,game,1440 reset,True
+clccca,game,1440 counter,True
+clccca,game,1440 score,True
+clccca,game,1440 stop,True
+clccca,game,1440 replay,True
+clccca,game,390 start,True
+clccca,game,390 fit,True
+clccca,game,390 expose,True
+clccca,game,390 reset,True
+clccca,game,390 counter,True
+clccca,game,390 score,True
+clccca,game,390 stop,True
+clccca,game,390 replay,True
+clccca,office,one_sheet,True
+clccca,office,word,True
+clccca,office,pages,True
+clccca,office,headers,True
+clccca,office,rows,True
+clccca,office,multiply,True
+clccca,office,sum,True
+clvka,slides,period,True
+clvka,slides,twopages,True
+clvka,slides,wide,True
+clvka,slides,numbers,True
+clvka,slides,weekend,True
+clclis,ui,1440 data,True
+clclis,ui,1440 fit,True
+clclis,ui,1440 disabled,True
+clclis,ui,1440 taipei,True
+clclis,ui,1440 taichung,True
+clclis,ui,1440 reset,True
+clclis,ui,1440 select,True
+clclis,ui,1440 fitSelection,True
+clclis,ui,1440 summary,True
+clclis,ui,1440 cancel,True
+clclis,ui,1440 cleared,True
+clclis,ui,390 data,True
+clclis,ui,390 fit,True
+clclis,ui,390 disabled,True
+clclis,ui,390 taipei,True
+clclis,ui,390 taichung,True
+clclis,ui,390 reset,True
+clclis,ui,390 select,True
+clclis,ui,390 fitSelection,True
+clclis,ui,390 summary,True
+clclis,ui,390 cancel,True
+clclis,ui,390 cleared,True
+clclis,ui,1440 keyboard keyboard_to_last,True
+clclis,ui,1440 keyboard correct_last_name,True
+clclis,ui,1440 keyboard correct_last_price,True
+clclis,ui,1440 keyboard correct_last_date,True
+clclis,ui,1440 keyboard no_overflow,True
+clclis,ui,1440 keyboard keyboard_to_cancel,True
+clclis,ui,1440 keyboard reset,True
+clclis,ui,390 keyboard keyboard_to_last,True
+clclis,ui,390 keyboard correct_last_name,True
+clclis,ui,390 keyboard correct_last_price,True
+clclis,ui,390 keyboard correct_last_date,True
+clclis,ui,390 keyboard no_overflow,True
+clclis,ui,390 keyboard keyboard_to_cancel,True
+clclis,ui,390 keyboard reset,True
+clccca,code,original,True
+clccca,code,booking,True
+clclis,game,1440 start,True
+clclis,game,1440 fit,True
+clclis,game,1440 expose,True
+clclis,game,1440 reset,True
+clclis,game,1440 counter,True
+clclis,game,1440 score,True
+clclis,game,1440 stop,True
+clclis,game,1440 replay,True
+clclis,game,390 start,True
+clclis,game,390 fit,True
+clclis,game,390 expose,True
+clclis,game,390 reset,True
+clclis,game,390 counter,True
+clclis,game,390 score,True
+clclis,game,390 stop,True
+clclis,game,390 replay,True
+clccca,ui,1440 data,True
+clccca,ui,1440 fit,True
+clccca,ui,1440 disabled,True
+clccca,ui,1440 taipei,True
+clccca,ui,1440 taichung,True
+clccca,ui,1440 reset,True
+clccca,ui,1440 select,True
+clccca,ui,1440 fitSelection,True
+clccca,ui,1440 summary,True
+clccca,ui,1440 cancel,True
+clccca,ui,1440 cleared,True
+clccca,ui,390 data,True
+clccca,ui,390 fit,True
+clccca,ui,390 disabled,True
+clccca,ui,390 taipei,True
+clccca,ui,390 taichung,True
+clccca,ui,390 reset,True
+clccca,ui,390 select,True
+clccca,ui,390 fitSelection,True
+clccca,ui,390 summary,True
+clccca,ui,390 cancel,True
+clccca,ui,390 cleared,True
+clccca,ui,1440 keyboard keyboard_to_last,True
+clccca,ui,1440 keyboard correct_last_name,True
+clccca,ui,1440 keyboard correct_last_price,True
+clccca,ui,1440 keyboard correct_last_date,True
+clccca,ui,1440 keyboard no_overflow,True
+clccca,ui,1440 keyboard keyboard_to_cancel,True
+clccca,ui,1440 keyboard reset,True
+clccca,ui,390 keyboard keyboard_to_last,True
+clccca,ui,390 keyboard correct_last_name,True
+clccca,ui,390 keyboard correct_last_price,True
+clccca,ui,390 keyboard correct_last_date,True
+clccca,ui,390 keyboard no_overflow,True
+clccca,ui,390 keyboard keyboard_to_cancel,True
+clccca,ui,390 keyboard reset,True
+clclia,project,parent,True
+clclia,project,original,True
+clclia,project,library,True
+clclia,project,valid,True
+clclia,project,4 9,True
+clclia,project,x 3,True
+clclia,project,-1 0,True
+clclia,code,original,True
+clclia,code,booking,True
+clorcas,slides,period,True
+clorcas,slides,twopages,True
+clorcas,slides,wide,True
+clorcas,slides,numbers,True
+clorcas,slides,weekend,True
+clcccs,game,1440 start,True
+clcccs,game,1440 fit,True
+clcccs,game,1440 expose,True
+clcccs,game,1440 reset,True
+clcccs,game,1440 counter,True
+clcccs,game,1440 score,True
+clcccs,game,1440 stop,True
+clcccs,game,1440 replay,True
+clcccs,game,390 start,True
+clcccs,game,390 fit,True
+clcccs,game,390 expose,True
+clcccs,game,390 reset,True
+clcccs,game,390 counter,True
+clcccs,game,390 score,True
+clcccs,game,390 stop,True
+clcccs,game,390 replay,True
+clcccs,project,parent,True
+clcccs,project,original,True
+clcccs,project,library,True
+clcccs,project,valid,True
+clcccs,project,4 9,True
+clcccs,project,x 3,True
+clcccs,project,-1 0,True
+clorcaa,office,one_sheet,True
+clorcaa,office,word,True
+clorcaa,office,pages,True
+clorcaa,office,headers,True
+clorcaa,office,rows,True
+clorcaa,office,multiply,True
+clorcaa,office,sum,True
+clvks,ui,1440 data,True
+clvks,ui,1440 fit,True
+clvks,ui,1440 disabled,True
+clvks,ui,1440 taipei,True
+clvks,ui,1440 taichung,True
+clvks,ui,1440 reset,True
+clvks,ui,1440 select,True
+clvks,ui,1440 fitSelection,True
+clvks,ui,1440 summary,True
+clvks,ui,1440 cancel,True
+clvks,ui,1440 cleared,True
+clvks,ui,390 data,True
+clvks,ui,390 fit,True
+clvks,ui,390 disabled,True
+clvks,ui,390 taipei,True
+clvks,ui,390 taichung,True
+clvks,ui,390 reset,True
+clvks,ui,390 select,True
+clvks,ui,390 fitSelection,True
+clvks,ui,390 summary,True
+clvks,ui,390 cancel,True
+clvks,ui,390 cleared,True
+clvks,ui,1440 keyboard keyboard_to_last,True
+clvks,ui,1440 keyboard correct_last_name,True
+clvks,ui,1440 keyboard correct_last_price,True
+clvks,ui,1440 keyboard correct_last_date,True
+clvks,ui,1440 keyboard no_overflow,True
+clvks,ui,1440 keyboard keyboard_to_cancel,True
+clvks,ui,1440 keyboard reset,True
+clvks,ui,390 keyboard keyboard_to_last,True
+clvks,ui,390 keyboard correct_last_name,True
+clvks,ui,390 keyboard correct_last_price,True
+clvks,ui,390 keyboard correct_last_date,True
+clvks,ui,390 keyboard no_overflow,True
+clvks,ui,390 keyboard keyboard_to_cancel,True
+clvks,ui,390 keyboard reset,True
+clcccs,code,original,True
+clcccs,code,booking,True
+clclia,game,1440 start,True
+clclia,game,1440 fit,True
+clclia,game,1440 expose,True
+clclia,game,1440 reset,True
+clclia,game,1440 counter,True
+clclia,game,1440 score,True
+clclia,game,1440 stop,True
+clclia,game,1440 replay,True
+clclia,game,390 start,True
+clclia,game,390 fit,True
+clclia,game,390 expose,True
+clclia,game,390 reset,True
+clclia,game,390 counter,True
+clclia,game,390 score,True
+clclia,game,390 stop,True
+clclia,game,390 replay,True
+clcccs,office,one_sheet,True
+clcccs,office,word,True
+clcccs,office,pages,True
+clcccs,office,headers,True
+clcccs,office,rows,True
+clcccs,office,multiply,True
+clcccs,office,sum,True
+clvks,slides,period,True
+clvks,slides,twopages,True
+clvks,slides,wide,True
+clvks,slides,numbers,True
+clvks,slides,weekend,True
+clvka,code,original,True
+clvka,code,booking,True
+clorcaa,project,parent,True
+clorcaa,project,original,True
+clorcaa,project,library,True
+clorcaa,project,valid,True
+clorcaa,project,4 9,True
+clorcaa,project,x 3,True
+clorcaa,project,-1 0,True
+clclia,ui,1440 data,True
+clclia,ui,1440 fit,True
+clclia,ui,1440 disabled,True
+clclia,ui,1440 taipei,True
+clclia,ui,1440 taichung,True
+clclia,ui,1440 reset,True
+clclia,ui,1440 select,True
+clclia,ui,1440 fitSelection,True
+clclia,ui,1440 summary,True
+clclia,ui,1440 cancel,True
+clclia,ui,1440 cleared,True
+clclia,ui,390 data,True
+clclia,ui,390 fit,True
+clclia,ui,390 disabled,True
+clclia,ui,390 taipei,True
+clclia,ui,390 taichung,True
+clclia,ui,390 reset,True
+clclia,ui,390 select,True
+clclia,ui,390 fitSelection,True
+clclia,ui,390 summary,True
+clclia,ui,390 cancel,True
+clclia,ui,390 cleared,True
+clclia,ui,1440 keyboard keyboard_to_last,True
+clclia,ui,1440 keyboard correct_last_name,True
+clclia,ui,1440 keyboard correct_last_price,True
+clclia,ui,1440 keyboard correct_last_date,True
+clclia,ui,1440 keyboard no_overflow,True
+clclia,ui,1440 keyboard keyboard_to_cancel,True
+clclia,ui,1440 keyboard reset,True
+clclia,ui,390 keyboard keyboard_to_last,True
+clclia,ui,390 keyboard correct_last_name,True
+clclia,ui,390 keyboard correct_last_price,True
+clclia,ui,390 keyboard correct_last_date,True
+clclia,ui,390 keyboard no_overflow,True
+clclia,ui,390 keyboard keyboard_to_cancel,True
+clclia,ui,390 keyboard reset,True
+clvka,game,1440 start,True
+clvka,game,1440 fit,True
+clvka,game,1440 expose,True
+clvka,game,1440 reset,True
+clvka,game,1440 counter,True
+clvka,game,1440 score,True
+clvka,game,1440 stop,True
+clvka,game,1440 replay,True
+clvka,game,390 start,True
+clvka,game,390 fit,True
+clvka,game,390 expose,True
+clvka,game,390 reset,True
+clvka,game,390 counter,True
+clvka,game,390 score,True
+clvka,game,390 stop,True
+clvka,game,390 replay,True
+clccca,slides,period,True
+clccca,slides,twopages,True
+clccca,slides,wide,True
+clccca,slides,numbers,True
+clccca,slides,weekend,True
+clvka,office,one_sheet,True
+clvka,office,word,True
+clvka,office,pages,True
+clvka,office,headers,True
+clvka,office,rows,True
+clvka,office,multiply,True
+clvka,office,sum,True
+clvka,project,parent,True
+clvka,project,original,True
+clvka,project,library,True
+clvka,project,valid,True
+clvka,project,4 9,True
+clvka,project,x 3,True
+clvka,project,-1 0,True

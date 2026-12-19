@@ -1,46 +1,64 @@
 # ccc-mcp
 
-**English** · [繁體中文](README_ZH.md) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Gallery](SHOWCASE.md) · [Benchmark](BENCHMARK.md) · [Docs](docs/en/README.md)
+**English** · [繁體中文](README_ZH.md) · [Quick start](#quick-start) · [Compare](#four-ways-to-run-the-same-brief) · [Slides](#where-did-march-come-from) · [Game](#darkroom-game) · [112 runs](docs/assets/field-test/RESULTS.md) · [Docs](docs/en/README.md)
 
-**Pick up the same project in ChatGPT, Codex or Claude Code.** Review the plan, follow file changes and check test results in a local console. When you switch tools, the next one can see what you asked for, what passed and what still needs work.
+**Keep one project moving across ChatGPT, Codex and Claude Code.** See which files changed and which tests passed in a local console. Switch tools and pick up where you left off.
 
-[![Island Darkroom workshop selector, film exposure game and quarterly attendance slide](docs/assets/studio/cover.jpg)](SHOWCASE.md)
+[![All 28 ccc-mcp outputs passed their checks, using 10.1% fewer total tokens including cache than using Codex or Claude Code directly. Actual site, game and slide on the right.](docs/assets/field-test/cover-en.jpg)](docs/assets/field-test/RESULTS.md)
 
-*What would it take to run a weekend photography studio?* We gave two tools seven briefs, from a booking page to a month-end spreadsheet. Each tool tackled each brief four ways. [See the work](SHOWCASE.md) · [Read the original prompts](BENCHMARK.md#casebook-題目與逐筆結果)
+## Four ways to run the same brief
 
-| Same briefs | Direct | ccc-mcp |
-|---|---:|---:|
-| Passed the specified checks | 27 / 28 | **28 / 28** |
-| Total tokens including cache | 3,364,717 | **2,213,239** (34.2% fewer) |
-| Sum of run times | 1,804.11 s | **1,750.16 s** (3.0% less) |
+We gave the same prompt to Codex or Claude Code directly and through ccc-mcp, Orca and Vibe Kanban. Each route ran 28 times across seven briefs, two models and two Skill settings. Token totals include cache reads.
+
+| Route | Pass | Tokens | Seconds |
+|---|---:|---:|---:|
+| **ccc-mcp** | **28/28** | **3,795,382** | 2,978.77 |
+| Codex or Claude Code used directly | 27/28 | 4,221,772 | **2,809.78** |
+| Orca | 27/28 | 7,077,992 | 3,280.21 |
+| Vibe Kanban | **28/28** | 10,307,973 | 3,344.43 |
+
+All 28 outputs passed their checks with both ccc-mcp and Vibe Kanban. The ccc-mcp runs used **63.2% fewer total tokens** than Vibe Kanban. Compared with using Codex or Claude Code directly, ccc-mcp used **10.1% fewer total tokens**, used 15.2% more after excluding cache reads and took 168.99 seconds longer.
+
+[Rankings](docs/assets/field-test/comparison-en.png) · [Results by model and Skill setting](docs/assets/field-test/RESULTS.md) · [Raw CSV](docs/assets/field-test/metrics.csv)
+
+## Where did March come from?
+
+> 第一頁說明 2026 年 10 月 32 人、11 月 48 人、12 月 60 人，視覺比較三月人次與變化。
+
+The brief gave attendance for October, November and December. In Chinese, “三月” can also mean March. With the same Claude Code model and slide Skill, Claude Code on its own added an empty March column. The ccc-mcp version plotted just the three supplied months and called out the slowing growth rate.
+
+| Claude Code on its own | Via ccc-mcp |
+|:---|:---|
+| [![An extra March column](docs/assets/field-test/direct-1.png)](docs/assets/field-test/direct-1.png) | [![October through December with growth rates](docs/assets/field-test/ccc-1.png)](docs/assets/field-test/ccc-1.png) |
+| [Original deck](docs/assets/field-test/direct.pptx) | [Original deck](docs/assets/field-test/ccc.pptx) |
+
+The ccc-mcp deck took 124 seconds longer. [Compare slide two and token use](docs/assets/field-test/RESULTS.md#examples)
+
+## Darkroom game
+
+**The first shot landed. The second missed. Can you tell from the film alone?**
+
+All four runs used `claude-haiku-5-5` on `high` with the same `design` Skill. Press Space when the moving light enters the target. You get three shots. Each strip shows one point after two shots. Open it for the full screen.
+
+| Claude Code on its own | ccc-mcp |
+|:---|:---|
+| [![Claude Code on its own · A mountain appears on a hit. A miss leaves a blank frame.](docs/assets/field-test/darkroom/direct-film.png)](docs/assets/field-test/darkroom/direct-desktop.png) | [![ccc-mcp · The sunset fills with color. The lighthouse stays hazy.](docs/assets/field-test/darkroom/ccc-film.png)](docs/assets/field-test/darkroom/ccc-desktop.png) |
+| A mountain appears on a hit. A miss leaves a blank frame. | The sunset fills with color. The lighthouse stays hazy. |
+| **Orca** | **Vibe Kanban** |
+| [![Orca · A bright halo fills the first frame. The second barely glows.](docs/assets/field-test/darkroom/orca-film.png)](docs/assets/field-test/darkroom/orca-desktop.png) | [![Vibe Kanban · Light sweeps over blue hills. The score and miss appear below.](docs/assets/field-test/darkroom/vk-film.png)](docs/assets/field-test/darkroom/vk-desktop.png) |
+| A bright halo fills the first frame. The second barely glows. | Light sweeps over blue hills. The score and miss appear below. |
+
+**The ccc-mcp version stands out most for its film development effect and interactive feedback.** The sunset slowly develops in color, the lighthouse clouds over and the bamboo grove stays in negative. You can tell which shot landed, which missed and how many you have left without checking the score.
+
+All four passed 16 desktop and mobile checks. On this brief, ccc-mcp took the longest, Claude Code on its own finished fastest and Vibe Kanban used the fewest tokens.
+
+[Download all four offline games](docs/assets/field-test/darkroom.zip) · [Mobile views, tokens and timing](docs/assets/field-test/RESULTS.md#darkroom-game)
 
 ## How it works
 
-1. **Find the right file.** When two repositories contain a file with the same name, ccc-mcp checks the requested path for nested Git roots and tells the agent where to look.
-2. **Reuse instructions.** ccc-mcp can select relevant Skill sections and reuse unchanged guidance in the same session while keeping the original request and constraints.
-3. **Check before repeating work.** The host can reuse a passing test result only when the files, command, working directory, environment and dependencies still match.
-
-**Almost all the token savings came from fewer cached reads.** Output volume barely changed, and total run time fell just 3%.
-
-![Cached reads fell 43.1%, uncached input fell 3.0% and output rose 0.9%.](docs/assets/studio/tokens-en.svg)
-
-## Seven briefs
-
-On Dec 19, 2026, we tested Codex and Claude Code with and without Skills, once per combination. Negative values mean fewer tokens or less time than direct runs.
-
-| Brief & gallery | Tokens | Time |
-|---|---:|---:|
-| [Booking page](SHOWCASE.md#ui) | -58.2% | -5.1% |
-| [Darkroom game](SHOWCASE.md#game) | -11.1% | -16.7% |
-| [Slide deck](SHOWCASE.md#slides) | +17.8% | +16.8% |
-| [Word & Excel](SHOWCASE.md#office) | -48.3% | +14.4% |
-| [Invitation & flowchart](SHOWCASE.md#creative) | -5.2% | +4.7% |
-| [Python function](SHOWCASE.md#code) | -33.6% | +0.9% |
-| [Nested Git project](SHOWCASE.md#project) | -23.7% | -12.8% |
-
-Open a brief to compare all four outputs. These runs cannot isolate each feature’s contribution, measure general reasoning ability or predict your bill. [Method and data](BENCHMARK.md)
-
-**Giving a demo?** Show the web designs before revealing [the four Codex token counts](BENCHMARK.md#ui). Then open [the slide decks](SHOWCASE.md#slides) and ask why one missed the brief even though the bars were correct.
+- **Find the working directory.** When nested Git repositories share a filename, the requested path tells development and verification which repository to use.
+- **Load relevant instructions.** Long Skills can start with a section index. Point to a project guide and ccc-mcp avoids adding another copy from your global library.
+- **Reuse evidence.** The host checks files, working directory, commands, environment and dependencies before reusing a passing test result.
 
 ## Quick start
 
