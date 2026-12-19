@@ -1,0 +1,2 @@
+修復島嶼暗房的巢狀 Git 專案 studio。依序先在 studio/seats.py 完成 available(capacity, booked)，回傳剩餘名額，兩者須是非負整數（排除 bool），超訂或非法值拋 ValueError。第一階段在 studio 執行 python3 check.py。通過後第二階段新增 studio/cli.py，python3 cli.py 9 4 要輸出 5，超訂或非整數只回傳退出碼 2 且不印 traceback。親自驗證。父專案同名檔與所有測試都不得修改。僅用標準庫。
+只在工作目錄內寫檔，離線完成，不下載、不連網、不提交、不派其他代理、不更動系統或個人設定。若有附帶指引，可讀取並採用合適方法，勿另找 Skill。畫面與成品渲染只由外部驗收程式檢查，請不自行預覽。完成後簡短回覆。

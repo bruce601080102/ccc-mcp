@@ -380,8 +380,84 @@ def test_chat_uses_only_current_visual_guide_and_respects_slash_choice(client, t
     say(client, chat, "Fix the backend API")
     assert "DECK-GUIDE" not in calls()[-1]["prompt"]
     assert "ccc-mcp" in " ".join(calls()[-1]["argv"])
-    reply = dict(kinds(say(client, chat, "/impeccable Create a slide deck. 外部驗收程式會檢查排版。")))
+    say(client, chat, "Create a slide deck. 外部驗收程式會檢查排版。")
+    assert "headless renderer" in calls()[-1]["prompt"]
+    reply = dict(kinds(say(client, chat, "/impeccable Create a slide deck. 只由外部驗收程式檢查排版。")))
     assert "assigned externally" in calls()[-1]["prompt"]
     assert json.loads(reply["visual"])["included"] == ["impeccable"]
     prompt = calls()[-1]["prompt"]
     assert "DECK-GUIDE" not in prompt and "UI-GUIDE" in prompt
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_local_first_job_avoids_empty_history_but_preserves_explicit_requests(client, tmp_path, monkeypatch, tool):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    say(client, new_chat(client, tool), "離線修正命令列工具")
+    first = calls()[-1]
+    assert "get_work_overview" not in first["prompt"] and "mark_deferred_solved" not in " ".join(first["argv"])
+    say(client, new_chat(client, tool), "離線查看專案設定")
+    last = calls()[-1]
+    assert "get_work_overview" in last["prompt"] and "mark_deferred_solved" in " ".join(last["argv"])
+
+
+def test_new_medium_gets_operator_guide_without_format_registration(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    folder = bridge.home / "skills" / "new-medium"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: new-medium\ntriggers: 星圖儀, planetarium\n---\nKEEP-THE-METHOD", encoding="utf-8")
+    make_skill(bridge.home / "skills", "unrelated", "NOT-RELEVANT")
+    chat = new_chat(client)
+    reply = dict(kinds(say(client, chat, "為星圖儀製作一份觀測表")))
+    first = calls()[-1]["prompt"]
+    assert "KEEP-THE-METHOD" in first and "NOT-RELEVANT" not in first
+    assert "who will use" in first and first.count("為星圖儀製作一份觀測表") == 1
+    assert json.loads(reply["visual"])["nonvisual"] is True
+    say(client, chat, "不要使用 Skill，為星圖儀撰寫說明")
+    assert "KEEP-THE-METHOD" not in calls()[-1]["prompt"]
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_unchanged_guide_reused_only_in_the_same_session(client, tmp_path, monkeypatch, tool):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    folder = bridge.home / "skills"
+    make_skill(folder, "impeccable", "ORIGINAL-BODY")
+    chat = new_chat(client, tool)
+    ask = "設計網頁，外部驗收程式會統一檢查實際畫面。"
+    say(client, chat, ask)
+    first = calls()[-1]["prompt"]
+    assert "ORIGINAL-BODY" in first and "assigned externally" in first
+    again = dict(kinds(say(client, chat, ask)))
+    proof = json.loads(again["visual"])
+    assert proof["included"] == [] and proof["reused_guides"] == ["impeccable"]
+    assert "ORIGINAL-BODY" not in calls()[-1]["prompt"]
+    (folder / "impeccable" / "SKILL.md").write_text("UPDATED-BODY", encoding="utf-8")
+    say(client, chat, ask)
+    assert "UPDATED-BODY" in calls()[-1]["prompt"]
+    say(client, new_chat(client, tool), ask)
+    assert "UPDATED-BODY" in calls()[-1]["prompt"]
+
+
+def test_chat_reuse_depends_on_the_requested_sections(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    body = ("# Manual\n## Workflow\nKEEP-METHOD\n### Additional steps\nKEEP-STEP\n"
+            "## Cartography\nMAP-METHOD\n## Catalog\n" + ("unrelated appendix\n" * 1100))
+    make_skill(bridge.home / "skills", "impeccable", body)
+    chat = new_chat(client, "codex")
+    ask = "Design a website"
+    proof = json.loads(dict(kinds(say(client, chat, ask)))["visual"])
+    assert proof["excerpts"] == ["impeccable"]
+    assert "KEEP-STEP" in calls()[-1]["prompt"] and "MAP-METHOD" not in calls()[-1]["prompt"]
+    say(client, chat, ask + " for cartography")
+    assert "MAP-METHOD" in calls()[-1]["prompt"] and "unrelated appendix" not in calls()[-1]["prompt"]
+    proof = json.loads(dict(kinds(say(client, chat, ask + " for cartography")))["visual"])
+    assert proof["reused_guides"] == ["impeccable"] and not proof.get("excerpts")
+    say(client, chat, "/impeccable " + ask)
+    assert "unrelated appendix" in calls()[-1]["prompt"]

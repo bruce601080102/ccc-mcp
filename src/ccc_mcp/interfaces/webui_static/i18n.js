@@ -125,6 +125,7 @@
     "Automatic continuations": "自動接續",
     "No confirmed MCP calls": "沒有可確認的 MCP 呼叫紀錄",
     "Skill text missing": "派工缺少 Skill 正文",
+    "Unchanged Skill reused in this chat": "沿用這次對話中內容未變的技能",
     "Skill text in request": "派工包含 Skill 正文",
     "MCP unavailable": "未能啟動的 MCP",
     "MCP in request": "派工設定中的 MCP",

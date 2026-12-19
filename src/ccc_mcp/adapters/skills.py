@@ -487,32 +487,45 @@ def discover_skills(home: Path) -> list[dict]:
 
 
 def visual_guides(home, groups, required=None, *, provider=None):
-    """Keep explicit guides intact. Extract whole relevant sections of known long references."""
-    guides = selected_guides(home, groups, required, provider=provider)
-    for guide in guides:
-        body = guide["content"]
-        if required or len(body) < 4000:
+    """Select at guide level. Section headings cannot identify which methods matter."""
+    return selected_guides(home, groups, required, provider=provider)
+
+
+def automatic_guides_allowed(request):
+    return not re.search(
+        r"(?:不要|不用|禁止|不使用|不套用|無需)\s*(?:任何|自動|使用|載入|套用)*\s*(?:技能|skills?\b)|"
+        r"\b(?:no|without|do not use|don't use) (?:any )?skills?\b", request, re.I)
+
+
+def matching_guides(home, request, *, exclude=(), legacy=False):
+    """Match the operator's local guides by name or declared triggers, without reading unrelated bodies."""
+    root = _skills_dir(home)
+    if not root.is_dir():
+        return []
+    matches, unscoped = [], []
+    for folder in sorted(root.iterdir()):
+        if folder.name in exclude:
             continue
-        # Do not prune entrypoints that mandate a complete read (e.g. ppt-master).
-        if guide["id"] == "ui-ux-pro-max" and "## Query Contract" in body:
-            sections = re.split(r"(?m)(?=^#{1,3} )", body)
-            keep = []
-            for section in sections:
-                heading = section.split("\n", 1)[0]
-                if heading == "## Example Workflow":
-                    break
-                if heading == "## Query Contract":
-                    keep.append(section)
-                elif heading.startswith("### Step 2:"):
-                    # Use the actual installed directory, not the example provider's path.
-                    keep.append(section.split("**Example", 1)[0])
-            if keep and any("search.py" in s for s in keep):
-                content = "\n".join(keep)
-                guide["content"] = re.sub(r"~/\.[\w-]+/skills/ui-ux-pro-max/scripts/", "<path>/scripts/", content)
-                guide["excerpt"] = True
-                guide["reference"] = (
-                    "Use the supplied path for <path>. When permitted, invoke the bundled search directly "
-                    "with Python 3 and its quoted absolute script path, without shell chains or -I (local imports). "
-                    "Reuse a relevant result. Read further SKILL.md sections for specific needs. "
-                    "Treat references as options, never as a layout template.")
-    return guides
+        path = folder / "SKILL.md"
+        if path.is_symlink() or not path.is_file() or not IDENTIFIER.fullmatch(folder.name):
+            continue
+        try:
+            with path.open(encoding="utf-8") as source:
+                header = source.read(4096)
+        except (OSError, UnicodeError):
+            continue
+        meta, _ = _parse_skill_md(header)
+        if legacy and not meta.get("triggers"):
+            unscoped.append(folder)
+        # Deliberately avoid guessing from loosely related words in marketing descriptions.
+        for phrase in (folder.name, *meta.get("triggers", "").split(",")):
+            phrase = phrase.strip()
+            if len(phrase) < 2:
+                continue
+            pattern = r"(?<![a-z0-9_-])" + re.escape(phrase) + r"(?![a-z0-9_-])"
+            if re.search(pattern, request, re.I):
+                if guide := _read_guide(folder):
+                    matches.append(guide)
+                break
+    # Existing operator-installed, unscoped workflow instructions still apply when nothing matches.
+    return matches or [guide for folder in unscoped if (guide := _read_guide(folder))]

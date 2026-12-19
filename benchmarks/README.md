@@ -33,3 +33,7 @@ python benchmarks/compare_runs.py product.csv --prompts prompts.json > product.j
 兩份 CSV 都增加 `request_sha256`（使用者需求）、`prompt_sha256`（第一次送入 CLI 的完整文字）及 `followup_sha256`（後續每一次派工的雜湊，按順序用空白隔開，無則留空）。保留換行與空白，依實際 UTF-8 位元組計算 SHA-256。用 `prompts.json` 保存「小寫雜湊 → 原文」的 JSON 物件。報告會驗證內容、核對派工次數，只收錄該份報告用到的原文，並在 `prompt_runs` 按輪次及順序列出索引。缺漏或竄改時拒絕產生報告。
 
 嚴格配對還會核對每一對第一輪 CLI 輸入是否相同。額外複審及重試仍計入成本。第二份報告只要求同一份使用者需求，用於觀察 ccc-mcp 加入工具指引和工作說明的影響。兩份報告共用的執行不能重複加總。舊版無原文 CSV 僅能供內部統計，不能作為相同 Prompt 的驗收證據。
+
+### 四組對照
+
+每題使用相同的 `task`、原始需求、起始版本和驗收條件，在每個模型、思考等級、環境和輪次各跑四組。CSV 增加 `skill` 欄位，用 `off` 或 `on` 與 `route` 的 `direct` 或 `ccc` 交叉配對。使用 `--four-way --prompts prompts.json` 會檢查四組齊全、每題需求原文相同，再分開統計有無 Skill 的結果。另用乾淨工作區直接重播兩種 ccc 的首輪輸入，搭配 `--same-prompt` 核對各自配對。附上各組成品、操作與視覺驗證結果，勿將一次比較視為穩定優勢。

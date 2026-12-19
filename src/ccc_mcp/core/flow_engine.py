@@ -218,7 +218,7 @@ class FlowHub:
 
     def _flow_dispatch(
         self, project_id, task_id, flow, index, adapter, fake_scenario,
-        requirement=None, feedback=None, timeout=None,
+        requirement=None, feedback=None, timeout=None, handoff_notes=None,
     ):
         step = flow["steps"][index]
         role = step["role"]
@@ -241,12 +241,15 @@ class FlowHub:
                 max_rounds=gate["max_rounds"], feedback=feedback,
                 document=self._untested_document_task(project_id, task_id, flow), review_scope=scope,
             )
+        if handoff_notes:
+            instruction += "\n\nHandoff evidence and decisions:\n" + handoff_notes
         if flow.get("focused_file") and role in BUILDER_ROLES:
             instruction += (
                 "\nUse the supplied source or open focused_file directly. Make the smallest correct edit. Inspect again if "
                 "needed. The host checks the result. Give a short factual summary and put pending checks in "
                 "next_action. Record every defect and unresolved risk or ambiguity affecting delivery in the "
-                "corresponding issue lists for independent review. Use [] when none. Routine observations, "
+                "corresponding issue lists for independent review. Read the error contract in task.requirement before reporting missing details. "
+                "Do not invent competing requirements. Use [] when none. Routine observations, "
                 "pending host verification and out-of-contract input examples belong in the summary.")
         # a review that sits before the developer's step reads a design: the code it would look for is not written yet
         before_build = (role in GATE_ROLES and not any(item["role"] in BUILDER_ROLES for item in flow["steps"][:index])
@@ -432,7 +435,7 @@ class FlowHub:
         feedback = "\n".join([*notes, *([f"PM decision: {pm_note}"] if pm_note else [])]) or None
         return {
             "next_execution": self._flow_dispatch(
-                project_id, task_id, flow, index, adapter, fake_scenario, feedback=feedback
+                project_id, task_id, flow, index, adapter, fake_scenario, handoff_notes=feedback
             )
         }
 

@@ -68,13 +68,13 @@ def test_deduplication_does_not_change_the_audit_record_or_drop_extra_feedback()
     assert json.dumps(package) == before
 
 
-def test_optional_ui_guide_is_progressive_but_required_text_is_exact(tmp_path):
+def test_selected_ui_guide_keeps_the_complete_method_and_checklist(tmp_path):
     folder = tmp_path / "skills" / "ui-ux-pro-max"
     folder.mkdir(parents=True)
     body = "## Query Contract\n### Step 2: Generate\npython3 scripts/search.py\n## Example Workflow\n" + "example" * 900
     (folder / "SKILL.md").write_text(body, encoding="utf-8")
     guide, = visual_guides(tmp_path, [(folder.name,)])
-    assert guide["excerpt"] and "search.py" in guide["content"] and "example" not in guide["content"]
+    assert guide["content"] == body and "excerpt" not in guide
     assert visual_guides(tmp_path, [], folder.name)[0]["content"] == body
 
 
@@ -201,9 +201,20 @@ def test_scoped_report_preserves_every_issue_in_the_normal_gate():
     from ccc_mcp.adapters.agents.claude import FocusedReport
 
     report = FocusedReport(summary="done", next_action="check", needs_revision=False, simulated=False,
-                           defects_affecting_delivery=["bug"], unresolved_risks_needing_review=["ambiguous"])
+                           scope_notes=["outside scope"], pending_host_checks=["check errors"],
+                           defects_affecting_delivery=["bug"],
+                           unresolved_risks_needing_review=["ambiguous"])
+    assert report.model_dump()["summary"] == "done\noutside scope"
+    assert report.model_dump()["next_action"] == "check\ncheck errors"
+    assert "pending_host_checks" not in report.model_dump()
+    assert "scope_notes" not in report.model_dump()
     assert report.model_dump()["findings"] == ["bug"]
     assert report.model_dump()["risks"] == ["ambiguous"]
+    schema = FocusedReport.model_json_schema()["properties"]["unresolved_risks_needing_review"]
+    assert schema["items"]["$ref"].endswith("/ReviewRisk")
+    issue = {"requirement": "保留原檔", "evidence": "寫入會覆蓋原檔"}
+    parsed = FocusedReport.model_validate(report.model_dump() | {"risks": [issue]})
+    assert "保留原檔" in parsed.risks[0] and "會覆蓋原檔" in parsed.risks[0]
 
 
 def test_visual_delegation_does_not_assign_two_renderers():
@@ -213,8 +224,9 @@ def test_visual_delegation_does_not_assign_two_renderers():
         normal, external = brief([target]), brief([target], external=True)
         assert "VISUAL_" in normal and "VISUAL_" not in external
         assert "assigned externally" in external and "headless renderer" not in external
-    assert "schedule" in brief(["ui"], "設計工作坊場次網頁")
-    assert "schedule" not in brief(["ui"], "設計資料儀表板")
+    design = brief(["ui"], "設計有大幅主視覺的深色工作坊場次網頁")
+    assert "No separate hero" not in design and "Do not default to a dark theme" not in design
+    assert "your own composition" in design and "keyboard access" in design
 
 
 def test_repeat_benchmark_separates_platforms_and_keeps_failed_costs():
@@ -240,7 +252,7 @@ def test_repeat_benchmark_separates_platforms_and_keeps_failed_costs():
 def test_report_verifies_and_includes_only_used_prompts():
     from hashlib import sha256
 
-    from benchmarks.compare_runs import compare
+    from benchmarks.compare_runs import compare, compare_four_way
 
     originals = {sha256(t.encode()).hexdigest(): t for t in ("需求\r\n", "開發", "複審", "無關")}
     request, first, review, other = originals
@@ -248,6 +260,12 @@ def test_report_verifies_and_includes_only_used_prompts():
                trial="1", passed="1", seconds="2", input="8", cached="5", output="1", launches="1",
                interventions="0", request_sha256=request, prompt_sha256=first, route="direct")
     pair = [row, dict(row, route="ccc", launches="2", followup_sha256=review)]
+    matrix = [dict(r, skill=mode) for mode in ("off", "on") for r in pair]
+    assert compare_four_way(matrix, same_prompt=True, originals=originals)["on"]["both_passed"] == 1
+    for bad in [matrix[:2], matrix[:-1], matrix + matrix[:1], matrix[:3] + [dict(matrix[3], model="other")],
+                matrix[:2] + [dict(r, request_sha256=other) for r in matrix[2:]]]:
+        with pytest.raises(ValueError):
+            compare_four_way(bad, originals=originals)
     result = compare(pair, same_prompt=True, originals=originals)
     assert result["prompts"] == {request: "需求\r\n", first: "開發", review: "複審"}
     assert result["prompt_runs"][1]["calls"] == [first, review]
@@ -257,3 +275,47 @@ def test_report_verifies_and_includes_only_used_prompts():
     with pytest.raises(ValueError):
         compare(pair, originals=originals | {request: "需求\n"})
     assert compare([dict(row, prompt_sha256=other), pair[1]], originals=originals)["prompt_scope"] == "request"
+
+
+def test_long_reference_keeps_methods_fences_and_full_explicit_guides():
+    from ccc_mcp.core.guide_delivery import reference
+
+    guide = dict(id="atlas", path="/skills/atlas", content=(
+        "# Atlas\n## Instructions\n~~~python\n## Example\ncode()\n~~~\n"
+        "### Nested\nKEEP\n## 列印\nPRINT-DETAILS\n## Appendix\n" + "detail " * 3000))
+    selected = reference(guide, "製作可列印的海報")
+    assert selected["excerpt"] and selected["content"].endswith("PRINT-DETAILS\n")
+    assert "## Example\ncode()\n~~~\n### Nested\nKEEP" in selected["content"]
+    assert "Appendix" in selected["content"] and "detail " not in selected["content"]
+    assert reference(guide, "Use ATLAS") == guide
+    for body in ("unstructured " * 2000, guide["content"].replace("~~~\n", "")):
+        assert reference(dict(guide, content=body), "make it")["content"] == body
+
+
+def test_claude_wire_separates_notes_before_review_without_dropping_risks():
+    from ccc_mcp.adapters.agents.claude import FocusedReport
+
+    schema = FocusedReport.model_json_schema()
+    assert schema["required"][:3] == ["summary", "scope_notes", "pending_host_checks"]
+    assert "unresolved_risks_needing_review" in schema["required"]
+    assert "defects_affecting_delivery" in schema["required"]
+    issue = dict(requirement="preserve history", evidence="deletes metadata", impact="records lost")
+    result = FocusedReport(summary="edit", next_action="verify", needs_revision=False, simulated=False,
+                           scope_notes=[], pending_host_checks=["tests"], defects_affecting_delivery=[],
+                           unresolved_risks_needing_review=[issue])
+    assert result.risks == ["preserve history · deletes metadata · records lost"]
+
+
+def test_nested_hint_only_probes_named_ancestors(tmp_path):
+    from ccc_mcp.core.delivery_runtime import nested_hint
+
+    (tmp_path / "parent" / ".git").mkdir(parents=True)
+    child = tmp_path / "parent" / "app"
+    child.mkdir()
+    (child / ".git").write_text("gitdir: ../x", encoding="utf-8")
+    (tmp_path / "other" / ".git").mkdir(parents=True)
+    (tmp_path / "node_modules" / ".git").mkdir(parents=True)
+    hint = nested_hint(tmp_path, r"Open parent/app/a.py and parent\app\b.py")
+    assert '["parent","parent/app"]' in hint and "other" not in hint and str(tmp_path) not in hint
+    assert not nested_hint(tmp_path, "../other/file.py /other/file.py https://other/file.py node_modules/x")
+    assert not nested_hint(tmp_path, "other and parent")

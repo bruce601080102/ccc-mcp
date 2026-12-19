@@ -11,7 +11,11 @@ ccc-mcp skill remove my-skill
 
 Skills live globally at `~/.ccc-mcp/skills/<id>/`. Install only trusted sources because their text may enter an agent prompt. The execution record distinguishes text included in a request from observed tool calls.
 
-For a long, automatically selected `ui-ux-pro-max` guide, the initial request contains query and design system instructions. Further sections can be read as needed. A new design starts from the actual content. When chat delegates rendering to an external verifier, visual inspection stays pending. Explicit choices keep the guide body. The log distinguishes supplied text, excerpts and scripts with a successful tool result.
+Chat, planning and role handoffs keep the original request and add guidance on use and acceptance within the same call. This works for unfamiliar formats too. Visual tasks select guides by output and keep their methods and checklists together. When the user delegates inspection exclusively to another verifier, the result stays pending. Logs distinguish supplied text from successful script calls.
+
+For long optional manuals, local Codex and Claude runs can receive selected procedures and checks with an index of other sections to read when needed. The activity record labels excerpts. A change in selected sections refreshes the guidance in the same session. Explicitly selected guides bypass this optimization.
+
+For other work, use a locally installed guide’s folder name or add `triggers: star map, planetarium` to the SKILL.md front matter. Say “without skills” to disable automatic selection. Existing workflows fall back to general guides with no triggers when nothing matches. A limited handoff budget may leave only a path.
 
 Goal acceptance pairs previews with inspection notes after each stage's latest build. Interfaces need desktop and mobile sizes and the action tested. Slide counts must match the presentation. Requested editable charts need chart parts and embedded data. These checks alone cannot establish visual quality.
 

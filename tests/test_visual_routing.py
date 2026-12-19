@@ -124,3 +124,96 @@ def test_one_guide_can_cover_multiple_formats(tmp_path):
     guide(tmp_path / "skills", "documents")
     picked = skills.selected_guides(tmp_path, preferences(["pdf", "word"]))
     assert [g["id"] for g in picked] == ["documents"]
+
+
+def test_unfamiliar_task_has_role_specific_delivery_intent(bridge, human):
+    task = bridge.create_task("demo", "為星圖儀製作觀測表", ["每筆標明時區"])["id"]
+    approve(bridge)
+    for role, expected in [("SA", "observable acceptance"), ("RD", "supplied acceptance criteria"),
+                           ("REVIEW", "remaining risk")]:
+        handoff = bridge.build_handoff("demo", role, task)["content"]
+        assert expected in handoff["delivery_intent"]
+        assert "visual_formats" not in handoff and "每筆標明時區" in handoff["task"]["acceptance"]
+
+
+def test_skill_triggers_are_scoped_and_opt_out_preserves_quality_checks(bridge, human):
+    root = bridge.home / "skills"
+    guide(root, "custom", "---\ntriggers: 星圖儀, planetarium\n---\n星圖規則")
+    guide(root, "other", "---\ntriggers: dairy\n---\n牛奶")
+    task = bridge.create_task("demo", "製作星圖儀使用指引")["id"]
+    approve(bridge)
+    content = bridge.build_handoff("demo", "RD", task)["content"]
+    assert [s["id"] for s in content["available_skills"]] == ["custom"]
+    from ccc_mcp.adapters.skills import automatic_guides_allowed, matching_guides
+
+    assert matching_guides(bridge.home, "dairyman", legacy=True) == []
+    assert not automatic_guides_allowed("不要使用 Skill，幫我做一份簡報")
+    assert not automatic_guides_allowed("Build this without skills")
+
+
+def test_renderer_discovery_cached_by_path_and_never_executed(monkeypatch):
+    from ccc_mcp.core import delivery_runtime as runtime
+
+    attempts = []
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: 6789)
+    monkeypatch.setattr(runtime.shutil, "which", lambda name, path: attempts.append(name))
+    runtime._locate.cache_clear()
+    runtime.runtime_hint(["slides"], external=True)
+    assert "soffice" not in attempts
+    runtime.runtime_hint(["slides"])
+    runtime.runtime_hint(["slides"])
+    assert attempts.count("soffice") == 1
+    monkeypatch.setenv("PATH", str(runtime.Path.cwd() / "different"))
+    runtime.runtime_hint(["slides"])
+    assert attempts.count("soffice") == 2
+    runtime._locate.cache_clear()
+
+
+def test_series_reconciliation_also_applies_to_delegated_previews():
+    from ccc_mcp.core.visual_delivery import brief
+
+    for external in (True, False):
+        assert "enumerated data" in brief(["slides"], external=external)
+        assert "slide geometry" in brief(["slides"], external=external)
+        assert "enumerated data" not in brief(["ui"], external=external)
+
+
+def test_pptx_source_check_distinguishes_background_and_foreground(tmp_path):
+    from zipfile import ZipFile
+
+    from ccc_mcp.core.delivery_runtime import runtime_hint
+    from ccc_mcp.core.slide_geometry import suspect_boxes
+
+    deck = tmp_path / "editable.pptx"
+    position = '<xfrm><off x="0" y="0"/><ext cx="25400" cy="25400"/></xfrm>'
+    label = f'<sp><spPr>{position}</spPr><t>標題</t></sp>'
+    panel = f'<sp><spPr>{position}<solidFill/></spPr></sp>'
+    with ZipFile(deck, "w") as z:
+        z.writestr("ppt/presentation.xml", '<presentation><sldSz cx="30000" cy="30000"/></presentation>')
+        for i, body in enumerate((panel+label, label+panel, label+label), 1):
+            z.writestr(f"ppt/slides/slide{i}.xml", f"<sld><cSld><spTree>{body}</spTree></cSld></sld>")
+    assert list(suspect_boxes(deck)) == [
+        {"page": "ppt/slides/slide2.xml", "possible_overlay": "標題"},
+        {"page": "ppt/slides/slide3.xml", "pair": ["標題", "標題"], "overlap_pt": [2, 2]},
+    ]
+    assert "slide_geometry.py" in runtime_hint(["slides"], external=True)
+    assert "slide_geometry.py" not in runtime_hint(["word"])
+
+
+def test_login_shell_hint_checks_local_module_files_without_importing(tmp_path, monkeypatch):
+    from ccc_mcp.core import delivery_runtime as runtime
+
+    env = tmp_path / "local tools"
+    binary = env / "bin" / "python3"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("do not launch", encoding="utf-8")
+    monkeypatch.setattr(runtime.shutil, "which", lambda name, path: str(binary) if name == "python3" else None)
+    site = env / "lib" / "python3.13" / "site-packages"
+    for module in ("docx", "openpyxl"):
+        (site / module).mkdir(parents=True)
+        (site / module / "__init__.py").write_text("raise AssertionError()", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(binary.parent))
+    assert str(binary) in runtime.runtime_hint(["word", "sheet"], provider="codex")
+    assert str(binary) not in runtime.runtime_hint(["slides"], provider="codex")
+    assert str(binary) not in runtime.runtime_hint(["word"], provider="claude")
+    assert str(binary) not in runtime.runtime_hint(["ui"], provider="codex")

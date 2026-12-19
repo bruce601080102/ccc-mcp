@@ -102,3 +102,17 @@ def test_quick_skills_shrink_the_package_but_preserve_explicit_guidance(bridge, 
     assert pinned["content"]["available_skills"][0]["content"]
     limited = bridge.build_handoff("demo", "RD", token_budget=1, required_skill=skill["id"])
     assert limited["budget_exceeded"] and limited["content"]["available_skills"][0]["content"]
+
+
+def test_optional_intent_yields_to_task_evidence_in_a_tight_handoff(bridge):
+    from ccc_mcp.infra.security import canonical
+
+    task = bridge.create_task("demo", "製作觀測表", ["逐筆核實時區"])["id"]
+    full = bridge.build_handoff("demo", "SA", task)
+    short = bridge.build_handoff("demo", "SA", task, token_budget=full["estimated_tokens"] - 1)
+    assert not short["budget_exceeded"]
+    assert "observable acceptance" in short["content"]["delivery_intent"]
+    evidence = {k: v for k, v in full["content"].items() if k != "delivery_intent"}
+    tight = bridge.build_handoff("demo", "SA", task, token_budget=len(canonical(evidence)) // 3)
+    assert not tight["budget_exceeded"] and tight["content"] == evidence
+    assert "逐筆核實時區" in tight["content"]["task"]["acceptance"]

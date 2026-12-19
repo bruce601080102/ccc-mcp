@@ -3,7 +3,7 @@ import os
 import time
 from pathlib import Path
 
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...core.models import AgentReport
 from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
@@ -61,18 +61,71 @@ def error_detail(stdout):
     return redact("; ".join(messages).strip())[:1500] or "CLI returned no diagnostic text"
 
 
+class ReviewRisk(BaseModel):
+    requirement: str = Field(description="Quote the affected requirement or describe a concrete safety concern.")
+    impact: str = Field(description="What can still go wrong for the requested use even if the pending tests pass?")
+    evidence: str = Field(description="Specific conflict, missing decision or unsafe behavior and its impact.")
+
+
+def _focused_schema(schema):
+    # On the wire, classify routine notes before considering an escalation.
+    # Keep the parser compatible with stored reports that predate these fields.
+    fields = schema["properties"]
+    notes = ("scope_notes", "pending_host_checks")
+    schema["properties"] = {"summary": fields["summary"], **{n: fields[n] for n in notes}, **fields}
+    required = set(schema["required"]).union(notes)
+    schema["required"] = [key for key in schema["properties"] if key in required]
+
+
 class FocusedReport(AgentReport):
     """Separate observed edits from actionable concerns on the wire. Store every concern unchanged."""
 
-    model_config = ConfigDict(populate_by_name=True)
-    summary: str = Field(description="Brief edit, location, and any out-of-scope assumptions.")
+    model_config = ConfigDict(populate_by_name=True, json_schema_extra=_focused_schema)
+    summary: str = Field(description="One concise sentence about the edit and location.")
+    scope_notes: list[str] = Field(
+        default_factory=list, exclude=True,
+        description="Use [] if none. Examples outside the requested input contract, "
+                    "hypothetical requirements contradicted by the request and pending routine host checks. "
+                    "Never put unresolved defects, ambiguity or security concerns here.")
+    pending_host_checks: list[str] = Field(
+        default_factory=list, exclude=True,
+        description="Use [] if none. State pending checks once here, including speculation "
+                    "that its assertions might differ from explicit requirements. Do not duplicate these as "
+                    "risks. Actual conflicts with tests, defects, uncertain requirements and safety issues "
+                    "must still go in the issue lists.")
     findings: list[str] = Field(alias="defects_affecting_delivery")
     risks: list[str] = Field(
         alias="unresolved_risks_needing_review",
-        description="Every remaining risk for valid inputs, required errors, safety or compatibility. "
-                    "Check against the actual specification. Put unrelated edge cases in summary.")
+        description="Use [] if only routine checks or scope notes remain. Report all genuine uncertainties. "
+                    "For each issue, cite the affected requirement or concrete safety impact and the conflicting behavior. "
+                    "A hypothesis about unseen tests is a pending check. Preserve any observed conflict. "
+                    "Put unrelated edge cases in scope_notes.")
     needs_revision: bool
     simulated: bool
+
+    @field_validator("risks", mode="before", json_schema_input_type=list[ReviewRisk])
+    @classmethod
+    def preserve_risks(cls, value):
+        # Ask for evidence on the wire. Existing callers can still supply ordinary report strings.
+        if not isinstance(value, list):
+            return value
+        result = []
+        for item in value:
+            if isinstance(item, dict):
+                if set(item) in ({"requirement", "evidence"}, {"requirement", "evidence", "impact"}):
+                    item = " · ".join(str(item[key]) for key in ("requirement", "evidence", "impact") if key in item)
+                else:
+                    item = json.dumps(item, ensure_ascii=False)
+            result.append(item)
+        return result
+
+    @model_validator(mode="after")
+    def preserve_notes(self):
+        if self.pending_host_checks:
+            self.next_action = "\n".join([self.next_action, *self.pending_host_checks])
+        if self.scope_notes:
+            self.summary = "\n".join([self.summary, *self.scope_notes])
+        return self
 
 
 class ClaudeCodeAdapter(BaseAgentAdapter):
@@ -83,6 +136,12 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
         model = REPORT_MODELS[report_schema]
         if model is AgentReport and package.get("focused_file"):
             model = FocusedReport
+            instruction += (
+                "\nFor this report, use each fact once. Put checks awaiting the host only in pending_host_checks. "
+                "Put behavior outside the declared input domain only in scope_notes unless it poses a real risk. "
+                "For unresolved_risks_needing_review ask what issue with the requested behavior, safety or "
+                "compatibility would remain after routine checks pass. Include all such risks, genuine ambiguity "
+                "and observed test conflicts. Return [] if none. Never guess different test requirements.")
         # Requesting anything other than the normal AgentReport schema is itself the
         # read-only signal (Meeting Mode's clarification-ask, role SD/RD, and
         # clarification-answer, role SA which is already read-only anyway).

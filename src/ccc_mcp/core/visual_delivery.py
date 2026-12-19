@@ -10,13 +10,13 @@ from ..infra.security import safe_path
 # spreadsheets and PDF need different guides, but both require inspecting every page/sheet.
 _FORMATS = {
     "ui": r"ui[ /-]*ux|ui|ux|landing page|dashboard|web ?page|website|user interface|design system|"
-          r"介面|界面|首頁|首页|網頁|网页|網站|儀表板|仪表盘|操作畫面|登入頁|設計系統",
+          r"網頁遊戲|(?:單檔|單一)\s*index\.html|browser game|介面|界面|首頁|首页|網頁|网页|網站|儀表板|仪表盘|操作畫面|登入頁|設計系統",
     "slides": r"pptx?|powerpoint|slide decks?|slides?|presentations?|簡報|简报|投影片|幻灯片",
     "sheet": r"xlsx?|excel|spreadsheet|workbook|試算表|电子表格|工作表",
     "pdf": r"pdf",
     "word": r"docx|word documents?|word\s*文件|文件排版|文件設計|報告排版",
     "banner": r"banner|橫幅|横幅",
-    "graphic": r"infographics?|posters?|logo|標誌設計|商標|charts?|海報|海报|圖表|图表|資訊圖|視覺設計",
+    "graphic": r"draw\.io|infographics?|posters?|logo|標誌設計|商標|charts?|海報|海报|圖表|图表|資訊圖|視覺設計",
 }
 _SKILLS = {
     "ui": ("ui-ux-pro-max", "impeccable", "ui-styling", "design-system", "design"),
@@ -94,8 +94,10 @@ DESIGN = (
     "Use the supplied guide only for the matching deliverable, within role permissions. Resolve references "
     "from its path. If no guide is available, work directly with the project's tools and these criteria. "
     "For a new design or requested redesign, consider two different compositions silently and implement "
-    "only the stronger one. Derive the structure and voice from the subject. If swapping the brand and "
+    "only the stronger one. Choose your own composition, imagery, motion and palette from the subject and user constraints. If swapping the brand and "
     "palette would fit any business, rethink the hierarchy, imagery and copy. Never invent facts. "
+    "Check claims against the exact subject, materials, steps and outcomes. Omit uncertain details "
+    "rather than borrowing them from a similar process. "
     "Do not control an active desktop window. "
 )
 INSPECTION = (
@@ -125,6 +127,14 @@ def guidance(types):
     return DESIGN + INSPECTION + " " + " ".join(CHECK[k] for k in types) if types else ""
 
 
+def external_inspection(text):
+    """Only delegate a preview when explicitly assigned. A second reviewer alone is insufficient."""
+    return bool(re.search(
+        r"(?<!不)(?<!勿)(?<!無須)(?:只由外部|交由外部|全由外部)(?:驗收|檢查)|"
+        r"外部驗收程式會統一檢查實際畫面|external verifier (?:only|alone)|"
+        r"do not (?:render|preview)|不要(?:渲染|預覽)", text, re.I))
+
+
 def brief(targets, request="", *, external=False):
     if not targets:
         return ""
@@ -132,30 +142,32 @@ def brief(targets, request="", *, external=False):
         # Never send both a command to render and a command to delegate the same renders.
         text = DESIGN + (
             "Rendering and visual inspection have been assigned externally. Do not launch a browser, "
-            "take screenshots, render or preview. Inspect source, data, accessibility and output structure. "
+            "take screenshots, render or preview. Check source, data, accessibility and output structure together without printing entire files. "
             "Report visual inspection pending without evidence tags. ")
         if "slides" in targets:
             text += ("Check native charts and embedded workbook values for editable charts. Allow font fallback "
                      "and keep numbers with units. ")
     else:
         text = guidance(_kinds(targets))
+    if external:
+        text += ("For self-contained files, write directly, share repeated structures and run permitted "
+                 "source checks in the same operation when possible. Avoid unrequested scaffolding. ")
     if "ui" in targets:
         text += (" Keep the main action easy to reach on mobile. Preserve keyboard access, visible focus, "
                  "contrast, readable labels and space for wrapping. ")
-        if re.search(r"預約|場次|報名|訂位|booking|reservations?", request, re.I):
-            text += (" For a new booking design, make the schedule itself the opening composition. No separate "
-                     "hero or slogan. Aim for at least one usable choice in the first mobile viewport. Put the "
-                     "dates, availability, price and action together. Build the page around a physical artifact "
-                     "from this activity. Show a distinct original specimen for each choice at meaningful scale, "
-                     "using the material's own colors and texture. Do not default to a dark theme or stock icons. "
-                     "Write like the organizer helping someone decide. Respect requested and existing styles.")
     if "slides" in targets:
         text += (" Open with the specific decision or insight. Use the source material itself as the visual "
-                 "anchor. Give each slide a distinct job and a concrete headline, with a coherent type system.")
+                 "anchor. Give each slide a distinct job and a concrete headline, with a coherent type system. "
+                 "Reconcile every category, time period, value and unit with the supplied series. "
+                 "Resolve shorthand from the enumerated data. Never add an unrequested period or blank category. "
+                 "Verify saved slide geometry once per revision using the supplied tool where available. Check against "
+                 "other text boxes and page bounds, allowing for margins, line spacing and fallback fonts. "
+                 "Keep short headlines on one line with room to spare. Put shared units in the axis or caption "
+                 "so chart labels stay numeric. Fix collisions by moving or shortening text, then recheck.")
     if "sheet" in targets:
         text += " Separate inputs and results. Use consistent number formats and inspect formulas and print areas."
     if "graphic" in targets or "banner" in targets:
-        text += (" Compose around a single focal point. Check the crop, typography and legibility at actual placement "
+        text += (" Check the visual hierarchy, crop, typography and legibility at actual placement "
                  "size. Count each standalone image as a page.")
     return text
 

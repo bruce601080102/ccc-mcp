@@ -1451,9 +1451,10 @@ class GoalHub:
         if self._run_mode(project_id, goal["id"]) == "quick":
             content["planning_preference"] = (
                 "Use one focused phase when safe. Keep all acceptance checks and the selected team.")
+        from .delivery_intent import intent
         from .visual_delivery import brief, formats
 
-        preferences = [content.get("planning_preference", "")]
+        preferences = [content.get("planning_preference", ""), intent("PM")]
         saved = json.loads(goal.get("role_settings") or "{}")
         if saved.get("automatic_team") and saved.get("workflow") == "full":
             content["automatic_full"] = True

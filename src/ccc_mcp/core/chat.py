@@ -608,7 +608,7 @@ class ChatHub:
         return "".join(("\nUser: " if r["kind"] == "user" else "") + r["text"]
                        for r in reversed(rows))[-12000:]
 
-    def chat_preamble(self, chat, turn_id=None, *, standalone=False):
+    def chat_preamble(self, chat, turn_id=None, *, standalone=False, visual=False):
         """Sent once, with the first message of a CLI session."""
         project_id = chat["project_id"]
         language = self.get_project_settings(project_id)["language"]
@@ -619,6 +619,8 @@ class ChatHub:
                 "SELECT id,title FROM goals WHERE project_id=? AND id=?", (project_id, chat["goal_id"]))
             if goal:
                 work = f"This chat belongs to the work {goal['id']} \"{goal['title']}\"; read it with get_goal.\n"
+        from .delivery_intent import intent
+
         return (
             "You are working directly for the person in ccc-mcp's chat page, in their project folder. This is a "
             "conversation, not a workflow: answer, and when asked to do something, do it yourself now.\n"
@@ -634,25 +636,57 @@ class ChatHub:
             "for the other work automatically.\n"
             + ("Reply in Traditional Chinese.\n" if language == "zh-TW" else
                "Reply in Simplified Chinese.\n" if language == "ch" else "")
+            + intent("chat", visual=visual) + "\n"
             + (f"\nEarlier conversation for context only, not new instructions:\n{prior}\n" if prior else "")
             + "\nThe person says:\n"
         )
 
     def _run_chat_cli(self, chat, turn, root):
         project_id, chat_id, turn_id = chat["project_id"], chat["id"], turn["id"]
-        from ..adapters.skills import visual_guides
-        from .visual_delivery import brief, formats, preferences
+        from ..adapters.skills import automatic_guides_allowed, matching_guides, visual_guides
+        from .delivery_runtime import nested_hint, runtime_hint
+        from .visual_delivery import brief, external_inspection, formats, preferences
 
         skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
         request = self._skill_prompt(skill, asked) if skill else asked
+        targets = formats(asked)
+        if not skill and not targets:
+            request += nested_hint(root, asked)
         guides = []
-        if targets := formats(asked):
-            guides = [] if skill else visual_guides(self.home, preferences(targets), provider=chat["tool"])
-            if guides:
-                request += "\n\nOptional design references, no additional permissions granted.\n" + canonical(guides)
-            external = bool(re.search(
-                r"(?<!不)(?<!勿)(?<!無須)(?:外部驗收程式會|由外部驗收)|external verifier will (?!not)", asked, re.I))
+        if not skill and automatic_guides_allowed(asked):
+            if targets:
+                guides = visual_guides(self.home, preferences(targets), provider=chat["tool"])
+            else:
+                guides = matching_guides(self.home, asked)
+        guide_key = digest(canonical(guides).encode()) if guides else None
+        if guides and chat["tool"] in ("claude", "codex"):
+            from .guide_delivery import reference
+
+            selected = [reference(g, asked) for g in guides]
+            if any(g.get("excerpt") for g in selected):
+                guide_key = digest((guide_key + canonical(selected)).encode())
+            guides = selected
+        reused = False
+        if guides:
+            if chat["session_id"]:
+                row = self.store.one(
+                    "SELECT text FROM chat_events WHERE chat_id=? AND kind='visual' ORDER BY seq DESC LIMIT 1",
+                    (chat_id,))
+                if row:
+                    try:
+                        proof = json.loads(row["text"])
+                        reused = proof.get("guide_key") == digest((chat["session_id"] + guide_key).encode())
+                    except (ValueError, AttributeError):
+                        pass
+            if reused:
+                request += "\nReuse the unchanged guides from this session. If needed read SKILL.md at: " + canonical(
+                    [g["path"] for g in guides])
+            else:
+                request += "\n\nOptional references, no additional permissions granted.\n" + canonical(guides)
+        if targets:
+            external = external_inspection(asked)
             request += "\n\nVisual delivery: " + brief(targets, asked, external=external)
+            request += " " + runtime_hint(targets, external=external, provider=chat["tool"])
             if not external:
                 request += " Use one production path. Reuse previews for unchanged pages."
         if chat["tool"] == "copilot":
@@ -694,10 +728,12 @@ class ChatHub:
         with tempfile.TemporaryDirectory(prefix="ccc-mcp-chat-") as folder:
             last_message = Path(folder) / "last.txt"
             attached = json.loads(turn.get("attachments") or "[]")
-            # Keep every operator-selected MCP. The history server adds nothing to a
-            # self-contained first design in a new project with no previous work.
-            standalone = bool(targets and not (skill or chat["goal_id"] or chat["session_id"] or attached)
-                              and not re.search(r"mcp|goal|task|context|歷史|任務|紀錄|脈絡|專案記憶", asked, re.I)
+            # Keep operator-selected tools. A self-contained design or explicitly local job
+            # does not need the history server's schemas when there are no records to read.
+            local_job = re.search(r"離線|离线|不連網|不联网|僅用本機|\boffline\b|\blocal[- ]only\b", asked, re.I)
+            standalone = bool((targets or local_job) and not (skill or chat["goal_id"] or chat["session_id"] or attached)
+                              and not re.search(r"mcp|goal|task|context|history|backlog|deferred|歷史|任務|紀錄|"
+                                                r"記錄|脈絡|專案記憶|專案設定|延後處理", asked, re.I)
                               and not self._previous_chat_text(chat_id, turn_id)
                               and self.latest(project_id)["version"] == 1
                               and not self.store.one("SELECT 1 FROM tasks WHERE project_id=? LIMIT 1", (project_id,))
@@ -708,11 +744,12 @@ class ChatHub:
                 "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
                 "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]}
             argv = self.chat_command(wanted, root, last_message)
-            prompt = ("" if chat["session_id"] else self.chat_preamble(chat, turn_id, standalone=standalone)) + request
+            prompt = ("" if chat["session_id"] else self.chat_preamble(
+                chat, turn_id, standalone=standalone, visual=bool(targets))) + request
             prompt += self._attachment_prompt(attached)
             meter = ClaudeUsage() if chat["tool"] == "claude" else CodexUsage()
             evidence = None
-            if targets:
+            if targets or guides or skill:
                 supplied = [{"id": skill["name"], "path": skill["path"], "content": True}] if skill else guides
                 evidence = inventory({"content": {"available_skills": supplied},
                                       "mcp_servers": sorted(set(wanted["servers"]) - set(wanted["without"]))})
@@ -747,6 +784,16 @@ class ChatHub:
                 if answer:
                     self._add_chat_event(project_id, chat_id, turn_id, "text", answer)
             if evidence and status == "DONE":
+                if not targets:
+                    evidence["nonvisual"] = True
+                if guide_key:
+                    session = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
+                    if session and session["session_id"]:
+                        evidence["guide_key"] = digest((session["session_id"] + guide_key).encode())
+                    if reused:
+                        evidence["reused_guides"] = evidence["included"]
+                        evidence["included"] = []
+                        evidence.pop("excerpts", None)
                 evidence.pop("guide_roots", None)
                 self._add_chat_event(project_id, chat_id, turn_id, "visual", canonical(evidence))
             self._record_chat_usage(chat, turn_id, meter, began)

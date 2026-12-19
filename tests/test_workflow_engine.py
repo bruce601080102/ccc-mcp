@@ -85,6 +85,9 @@ def test_full_workflow_runs_every_step_in_order_and_completes(full_flow):
     drive(bridge, task_id, "success")
 
     assert roles_run(bridge, task_id) == FULL
+    review = bridge.store.one("SELECT instruction FROM agent_executions WHERE task_id=? AND role='REVIEW'",
+                              (task_id,))["instruction"]
+    assert "Host-executed test command passed" in review and "previous round was sent back" not in review
     assert bridge.task("demo", task_id)["state"] == "COMPLETED"
     assert [g["verdict"] for g in bridge.flow_gate_history("demo", task_id)] == ["PASS"] * 6
 

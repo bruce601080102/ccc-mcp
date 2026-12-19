@@ -93,14 +93,41 @@ def compare(rows, *, same_prompt=False, originals=None):
     return result
 
 
+def compare_four_way(rows, *, originals, same_prompt=False):
+    """Require a complete direct/ccc × off/on matrix before separating Skill variants."""
+    if not originals:
+        raise ValueError("Four-way comparison needs original prompts")
+    variants = {"off": [], "on": []}
+    requests = {}
+    trials = defaultdict(set)
+    for row in rows:
+        skill = row.get("skill")
+        if skill not in variants:
+            raise ValueError("Expected skill off or on")
+        task = row["task"].strip()
+        digest = row.get("request_sha256", "").strip()
+        if requests.setdefault(task, digest) != digest:
+            raise ValueError(f"Different user requests for {task}")
+        key = tuple(row[k].strip() for k in ("task", "revision", "model", "checks", "environment", "trial"))
+        trials[key].add(skill)
+        variants[skill].append(row)
+    if any(len(seen) != 2 for seen in trials.values()):
+        raise ValueError("Each trial needs both Skill variants")
+    return {skill: compare(data, same_prompt=same_prompt, originals=originals)
+            for skill, data in variants.items()}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_file")
     parser.add_argument("--same-prompt", action="store_true",
                         help="Require matching SHA-256 for the request and first CLI input.")
+    parser.add_argument("--four-way", action="store_true", help="Validate Skill off/on pairs together.")
     parser.add_argument("--prompts", help="Include verified benchmark text from a SHA-256 to text JSON object.")
     options = parser.parse_args()
     originals = None
+    if options.four_way and not options.prompts:
+        parser.error("--four-way requires --prompts with all original inputs")
     if options.same_prompt and not options.prompts:
         parser.error("--same-prompt requires --prompts with all original inputs")
     if options.prompts:
@@ -109,5 +136,6 @@ if __name__ == "__main__":
         if not isinstance(originals, dict):
             parser.error("--prompts requires a JSON object")
     with open(options.csv_file, encoding="utf-8-sig", newline="") as source:
-        print(json.dumps(compare(csv.DictReader(source), same_prompt=options.same_prompt, originals=originals),
+        report = compare_four_way if options.four_way else compare
+        print(json.dumps(report(csv.DictReader(source), same_prompt=options.same_prompt, originals=originals),
                          ensure_ascii=False, indent=2))

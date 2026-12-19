@@ -11,7 +11,12 @@ import portalocker
 from pydantic import ValidationError
 
 from ..adapters.git import git
-from ..adapters.skills import available_skills, visual_guides
+from ..adapters.skills import (
+    automatic_guides_allowed,
+    available_skills,
+    matching_guides,
+    visual_guides,
+)
 from ..adapters.storage import (
     HOST_TEST_NO_DELETE_TRIGGERS,
     HOST_TEST_TABLES,
@@ -1766,6 +1771,7 @@ class ContextHub:
             content["working_directory"] = workspace.relative_to(root).as_posix()
             content["path_policy"] = "Already in the selected repository. All file and test paths are relative to it."
         budget_omitted = []
+        from .delivery_intent import compact_intent, intent
         from .visual_delivery import VISUAL_IDS, brief, formats, phase_formats, preferences
 
         requirement = content.get("task", {}).get("requirement", "")
@@ -1774,20 +1780,40 @@ class ContextHub:
         if phase:
             goal, _, spec, _ = self._bound_phase(phase)
             targets = phase_formats(spec, goal["requirement"])
+            scope = "\n".join([spec.get("title", ""), spec.get("scope", ""), *(spec.get("outputs") or [])])
         else:
             targets = formats(requirement)
+            scope = requirement
         agent = "chatgpt" if role == "PM" else self.get_project_settings(project_id)["roles"][role]["provider"]
+        automatic = automatic_guides_allowed(scope) and (not phase or automatic_guides_allowed(goal["requirement"]))
         preferred = []
         if targets:
             # Planning and review use the built-in criteria. Only makers need the playbook.
-            groups = preferences(targets) if role in ("RD", "SD/RD", "SW", "WR", "ED") else ()
+            groups = preferences(targets) if automatic and role in ("RD", "SD/RD", "SW", "WR", "ED") else ()
             guides = visual_guides(self.home, groups, required_skill, provider=skill_provider or agent)
             preferred = [g["id"] for g in guides]
             content["visual_formats"] = targets
             if not phase or "Visual delivery:" not in requirement:
                 content["visual_brief"] = brief(targets, requirement)
+            if groups:
+                from .delivery_runtime import runtime_hint
+
+                content["runtime_hint"] = runtime_hint(targets, provider=skill_provider or agent)
+        elif required_skill:
+            guides = visual_guides(self.home, (), required_skill)
+        elif not automatic:
+            guides = []
+        elif scope:
+            guides = matching_guides(self.home, scope, exclude=VISUAL_IDS, legacy=True)
         else:
-            guides = available_skills(self.home, exclude=VISUAL_IDS - {required_skill})
+            guides = available_skills(self.home, exclude=VISUAL_IDS)
+        if requirement:
+            content["delivery_intent"] = intent(role, visual=bool(targets),
+                                                has_acceptance=bool(content["task"].get("acceptance")))
+        if not required_skill and scope and (skill_provider or agent) in ("claude", "codex"):
+            from .guide_delivery import reference
+
+            guides = [reference(g, scope) for g in guides]
         content["available_skills"] = guides
         if compact_skills:
             for skill in content["available_skills"]:
@@ -1798,11 +1824,20 @@ class ContextHub:
                     skill["content_omitted"] = True
                     budget_omitted.append(f"Quick mode: {skill['id']} available by path")
         if token_budget and len(canonical(content)) // 3 > token_budget:
-            if content.pop("code_locations", None):
+            # Optional guidance must not crowd out evidence or block an otherwise valid handoff.
+            if content.pop("runtime_hint", None):
+                budget_omitted.append("Omitted optional runtime hints")
+            if "delivery_intent" in content:
+                content["delivery_intent"] = compact_intent(role)
+                budget_omitted.append("Shortened delivery guidance to fit context")
+            if len(canonical(content)) // 3 > token_budget and content.pop("code_locations", None):
                 budget_omitted.append("Optional index locations omitted")
             budget_omitted += _trim_skills_to_budget(content, token_budget, required_skill)
             if len(canonical(content)) // 3 > token_budget:
                 budget_omitted += _trim_to_budget(content, token_budget)
+            if "delivery_intent" in content and len(canonical(content)) // 3 > token_budget:
+                del content["delivery_intent"]
+                budget_omitted.append("Omitted optional delivery guidance")
         if preferred:
             included = [g["id"] for g in guides if g.get("content")]
             if included:
