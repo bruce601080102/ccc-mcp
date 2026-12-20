@@ -18,7 +18,7 @@ window.cccTasks = function (ctx) {
     REVIEW: "Code reviewer", SR: "Specification reviewer", AR: "Adversarial reviewer", SEC: "Security reviewer",
     QA: "Tester", SW: "Writer",
   };
-  const AGENT = { codex: "Codex", claude: "Claude", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
+  const AGENT = { codex: "Codex", claude: "Claude", gemini: "Gemini CLI (Beta)", chatgpt: "ChatGPT" };
   const GOAL_STATE = {
     DRAFT: ["neutral", "Not planned yet"], PLANNING: ["accent", "Planning"],
     AWAITING_APPROVAL: ["warning", "Needs your approval"], READY: ["positive", "Approved"],
@@ -222,7 +222,7 @@ window.cccTasks = function (ctx) {
   const since = (stamp) => (Date.now() - Date.parse(stamp)) / 1000;
   function runsHtml(project, runs) {
     return (runs || []).map((run) => {
-      const tool = { claude: "Claude Code", gemini: "Gemini CLI", codex: "Codex" }[run.tool] || run.tool;
+      const tool = { claude: "Claude Code", gemini: "Gemini CLI (Beta)", codex: "Codex" }[run.tool] || run.tool;
       const working = run.status === "RUNNING";
       const state = working ? ["accent", "Working"] : run.status === "DONE" ? ["positive", "Finished"] : ["negative", "Did not finish"];
       return `<div class="work-single skill-run" data-key="run:${esc(run.chat_id)}">

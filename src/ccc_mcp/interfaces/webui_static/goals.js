@@ -40,7 +40,7 @@ window.cccGoals = function (ctx) {
     ERROR: "Planning failed.",
   };
   const base = (project) => `/projects/${encodeURIComponent(project)}/goals`;
-  const TOOLS = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+  const TOOLS = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
   const localTool = (provider) => provider === "codex" || provider === "claude" || provider === "gemini";
   // A stage stopped because an AI tool did not run (goal_orchestrator.TOOL_STOPS).
   const TOOL_STOPS = ["PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED", "PROVIDER_UNAVAILABLE"];
@@ -512,7 +512,7 @@ window.cccGoals = function (ctx) {
   function spendingHtml(data) {
     if (!data) return "";
     const { short, fill, quotaHtml } = window.cccUsage(esc, UI);
-    const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+    const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
     const limits = (data.tools || []).map((tool) => `<div class="goal-usage-tool"><strong data-no-i18n>${esc(names[tool] || tool)}</strong>
       ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Waiting for Claude Code to report limits during a task or chat." : "No limit figures yet.")}</div>`).join("");
     const spent = data.spent;
@@ -1389,7 +1389,7 @@ window.cccGoals = function (ctx) {
         text = pm
           ? "The Delivery PM has to read the result before the team can go on, and its tool failed. A common reason is that its usage ran out. Change its tool, or wait and try again. Nothing is lost."
           : "A step did not run because its tool failed. A common reason is that its usage ran out. Change the tool, or wait and try again. Nothing is lost.";
-        const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
+        const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)", chatgpt: "ChatGPT" };
         extra = (pm && run.pm_tool?.provider ? `<p class="goal-next-fact">${esc(UI.translate("The Delivery PM now uses {tool}.").replace("{tool}", names[run.pm_tool.provider] || run.pm_tool.provider))}</p>` : "")
           + (d.error ? `<p class="muted mono" data-no-i18n>${esc(d.error)}</p>` : "");
         const saved = d.tools_changed || !has("switch_tools");
@@ -1666,7 +1666,7 @@ window.cccGoals = function (ctx) {
     const picker = goal.role_settings?.workflows?.some(flow => flow.roles.some(role => role.id === "SEC")) ? "" :
       `<label class="goal-tool-field"><span>${T("Security reviewer")}</span>
        <select id="goal-security-provider">${[["", "Automatic · native CLI"], ["codex", "Codex"],
-         ["claude", "Claude Code"], ["gemini", "Gemini CLI"], ["chatgpt", "ChatGPT (manual handoff)"]].map(([value, label]) =>
+         ["claude", "Claude Code"], ["gemini", "Gemini CLI (Beta)"], ["chatgpt", "ChatGPT (manual handoff)"]].map(([value, label]) =>
          `<option value="${value}"${value === selected ? " selected" : ""}>${T(label)}</option>`).join("")}</select></label>`;
     return `${picker}<label class="goal-confirm-each"><input type="checkbox" id="goal-security-review"${goal.security_review ? " checked" : ""}>
       <span>${T("Add a security review when everything is done")}</span>

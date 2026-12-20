@@ -97,7 +97,7 @@ Under **Projects**, create an empty project called `hello-demo` or add an existi
 
 ### 2. Choose one connection
 
-**Codex, Claude Code or Gemini CLI** — Install and sign in to one tool under **Settings → Local CLI**. In **Chat**, pick `hello-demo`, start a chat and choose the tool and model. Gemini CLI manages its own thinking level. [Chat guide](docs/en/18-chat.md)
+**Codex, Claude Code or Gemini CLI (optional beta)** — Install and sign in to one tool under **Settings → Local CLI**. In **Chat**, pick `hello-demo`, start a chat and choose the tool and model. Gemini CLI manages its own thinking level. [Chat guide](docs/en/18-chat.md)
 
 **Only using ChatGPT?** You can skip installing a local CLI. Check that your account supports Tunnels and custom MCP connections.
 

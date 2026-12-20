@@ -86,7 +86,7 @@ window.cccChat = function (ctx) {
   const { api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen, livePoll, morphContent, loadingView,
     errorView, rememberedProject, promptAuthorize, showModal } = ctx;
   const T = (text) => esc(UI.translate(text));
-  const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+  const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
   const modes = new Map();
   const attached = new Map();            // the same key -> files waiting to go with the next message

@@ -50,7 +50,7 @@ window.cccGoalRun = function (ctx) {
     DEVIATION_ACKNOWLEDGED: "A phase was continued after protected files were changed.",
   };
 
-  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "gemini" ? "Gemini CLI" : agent === "claude" ? "Claude Code" : agent || "");
+  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "gemini" ? "Gemini CLI (Beta)" : agent === "claude" ? "Claude Code" : agent || "");
   const pill = (tone, label) => `<span class="pill ${tone}">${T(label)}</span>`;
   const statePill = (map, status) => { const [tone, label] = map[status] || ["neutral", status]; return pill(tone, label); };
 
@@ -442,7 +442,7 @@ window.cccGoalRun = function (ctx) {
           });
         } else if (act === "automate") {
           const tool = button.dataset.tool;
-          const name = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", mixed: UI.translate("Choose a CLI for each role") }[tool];
+          const name = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)", mixed: UI.translate("Choose a CLI for each role") }[tool];
           const documents = (goal.plan?.plan?.phases || []).every((phase) => phase.workflow === "spec");
           const lines = [
             UI.translate("The roles ChatGPT plays are run by {tool} on this computer instead, so there is nothing to copy and paste. It uses your quota there and changes the project's files.").replace("{tool}", name),

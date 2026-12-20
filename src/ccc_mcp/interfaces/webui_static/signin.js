@@ -4,7 +4,7 @@
 //   not signed in -> "Go to sign in" (the Settings page)      signed in -> the button that carries on.
 window.cccSignIn = (function () {
   "use strict";
-  const NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+  const NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
   const COMMANDS = { codex: "codex login", claude: "claude auth login", gemini: "gemini" };
   const known = {};            // tool -> true (signed in) | false | undefined (not asked yet, or could not tell)
   const EVERY = 8000;          // how often to look while a card waits for the person to sign in

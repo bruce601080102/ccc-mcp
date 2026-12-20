@@ -27,7 +27,7 @@ When a newer ccc-mcp is on PyPI, the console shows **New version** under its nam
 
 ## Route B · Local CLI
 
-Open **Settings → Local CLI**, choose Codex, Claude Code or Gemini CLI, then install and sign in. Skip this for a ChatGPT-only setup.
+Open **Settings → Local CLI**, choose Codex, Claude Code or Gemini CLI (optional beta), then install and sign in. Skip this for a ChatGPT-only setup.
 
 **Gemini CLI** requires Node.js 20 or later. Select **Sign in** and finish Google sign-in in the browser on this computer. If no browser opens, run `gemini` in a terminal and follow [Google’s instructions](https://geminicli.com/docs/get-started/authentication/). For API keys or Vertex AI, start the console from a terminal with the required environment variables set. **Login configured** indicates that local settings were detected. Use `/auth` in Gemini CLI to renew an expired login.
 

@@ -1,6 +1,6 @@
 # 19. 設定頁
 
-要在控制台直接使用 Gemini CLI，開啟 **設定 → 本機 CLI**，選 **Gemini CLI**，安裝後按 **登入**，在瀏覽器完成 Google 登入。接著就能到 **對話** 選模型。詳見[安裝與登入](1-install-and-sign-in.md)。
+要在控制台直接使用 Gemini CLI（選用 Beta），開啟 **設定 → 本機 CLI**，選 **Gemini CLI**，安裝後按 **登入**，在瀏覽器完成 Google 登入。接著就能到 **對話** 選模型。詳見[安裝與登入](1-install-and-sign-in.md)。
 
 ## 選哪個分頁？
 

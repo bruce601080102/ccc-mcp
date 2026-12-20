@@ -97,7 +97,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 ### 2. 選一種連線方式
 
-**用 Codex、Claude Code 或 Gemini CLI**　到「設定 → 本機 CLI」安裝並登入其中一個。開啟「對話」，選 `hello-demo`、建立新對話、選工具與模型。Gemini CLI 自行決定思考等級。[對話指南](docs/ch/18-chat.md)
+**用 Codex、Claude Code 或 Gemini CLI（選用 Beta）**　到「設定 → 本機 CLI」安裝並登入其中一個。開啟「對話」，選 `hello-demo`、建立新對話、選工具與模型。Gemini CLI 自行決定思考等級。[對話指南](docs/ch/18-chat.md)
 
 **只用 ChatGPT**　不需要安裝本機 CLI。請先確認帳號可以建立 Tunnel 和自訂 MCP 連線。
 

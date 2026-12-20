@@ -185,7 +185,7 @@ window.cccSkills = function (ctx) {
   const baseName = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   // a skill's name on this page: its folder, or the name a GitHub Copilot prompt file becomes
   const skillKey = (item) => item.key || baseName(item.path);
-  const TOOL_NAMES = { gemini: "Gemini CLI", "claude-code": "Claude Code", codex: "Codex", copilot: "GitHub Copilot" };
+  const TOOL_NAMES = { gemini: "Gemini CLI (Beta)", "claude-code": "Claude Code", codex: "Codex", copilot: "GitHub Copilot" };
 
   // Copy a skill found for one AI tool to the others; a Copilot prompt file is converted to a SKILL.md on the way.
   function copyButtons(item) {
@@ -213,7 +213,7 @@ window.cccSkills = function (ctx) {
   }
   function chatgptSwitch(name, access) {
     return `<label class="chatgpt-allow checkbox-row"><input type="checkbox" data-chatgpt-skill="${esc(name)}" ${access ? "checked" : ""} />
-      <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", gemini: "Gemini CLI", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;
+      <span>${T("ChatGPT may have this run on this computer")}</span>${access ? ` <span class="pill positive">${T("Run by")} <span data-no-i18n>${esc({ claude: "Claude Code", gemini: "Gemini CLI (Beta)", codex: "Codex" }[access.tool] || access.tool)}</span></span>` : ""}</label>`;
   }
 
   // A skill that is only writing can be read by ChatGPT itself; one with programs has to be run here.
@@ -264,7 +264,7 @@ window.cccSkills = function (ctx) {
           title: "Let ChatGPT have this skill run?",
           body: `${name}\n\n${UI.translate("From then on ChatGPT can ask the AI on this computer to run this skill, without asking you each time. The AI runs commands in a project folder that has write access; Claude Code has no sandbox. What it is asked to do is decided by ChatGPT and may come from web pages or documents nobody checked. Each run appears on the Chat page, where you can watch and stop it.")}`,
           fields: [{ type: "select", label: UI.translate("Which AI runs it"), value: "claude",
-            options: [["claude", "Claude Code"], ["gemini", "Gemini CLI"], ["codex", `Codex (${UI.translate("no network")})`]] }],
+            options: [["claude", "Claude Code"], ["gemini", "Gemini CLI (Beta)"], ["codex", `Codex (${UI.translate("no network")})`]] }],
           confirmLabel: "Allow",
           onSubmit: async ([tool]) => {
             await api(`/skills/access/${encodeURIComponent(name)}`, { method: "POST", body: { allowed: true, tool } });

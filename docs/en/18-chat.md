@@ -4,7 +4,7 @@ In **Chat**, type your request and check the suggested mode beside the message b
 
 ## Using it
 
-1. Pick the project, start a chat, choose **Codex**, **Claude Code** or **Gemini CLI**, then pick a model. Gemini CLI manages its own thinking level.
+1. Pick the project, start a chat, choose **Codex**, **Claude Code** or **Gemini CLI (optional beta)**, then pick a model. Gemini CLI manages its own thinking level.
 2. The project needs write access turned on.
 3. Typing `/` at the start lists the skills (installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and global skills on this computer); `/name your request` gives the AI that skill's instructions to follow.
 4. Check the send button. Starting a task hands the work to the team. Starting planning drafts a GOAL. In project chat, replies, commands and edits appear live. **Stop** leaves existing changes in place.

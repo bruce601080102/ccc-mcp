@@ -2057,7 +2057,7 @@
     })[waitingOn] || "";
     const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), UI.translate(text));
     // Who is doing the running step, and whether the one after it needs the person back in ChatGPT.
-    const toolName = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" }[runningExecution?.agent];
+    const toolName = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" }[runningExecution?.agent];
     const nextStep = flowSteps && upcomingIndex >= 0 ? flowSteps[upcomingIndex + 1] : "";
     // The tools were fixed when the task started: the team setting of today does not say what this task uses.
     const stepTool = (index) => workflow.steps_detail?.[index]?.provider || settings?.editable?.roles?.[flowSteps?.[index]]?.provider || "";
@@ -2143,7 +2143,7 @@
     const fixerTool = gateDecision && fixer >= 0 ? stepTool(fixer) : "";
     const fixerNote = !fixerTool ? "" : fixerTool === "chatgpt"
       ? fill("{role} is done by ChatGPT in this task: after pressing, go back to your ChatGPT conversation and type “continue”.", { role: roleTitle(flowSteps[fixer]) })
-      : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" }[fixerTool] || fixerTool });
+      : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" }[fixerTool] || fixerTool });
     const gateCard = gateDecision ? `<div class="task-next waiting gate-decision"><strong>${esc(UI.translate("{role} did not pass the work: you decide").replace("{role}", gateRole))}</strong>
       <p>${esc(UI.system(gateDecision.reason, "Gate decision needed"))}</p>
       <div class="gate-decision-actions">${gateChoices.map(([decision, style, label]) => `<button class="${style}" type="button" data-gate-decision="${decision}">${esc(UI.translate(label))}</button>`).join("")}</div>
@@ -2171,7 +2171,7 @@
       : flowSteps && canCompose ? window.cccSignIn.only(signInTool, "in", `<button class="btn small primary" type="button" id="task-signin-redo" data-step="${restartDefault}">${esc(fillRole("Redo the {role} step"))}</button>`) : "";
     const signInCard = signInTool ? `<div class="task-next waiting sign-in" role="alert"><strong>${esc(fillRole("{tool} needs you to sign in again"))}</strong><p>${esc(fillRole("The {role} step did not run because {tool} could not sign in. Nothing is wrong with your request or your code."))}</p>${window.cccSignIn.box(signInTool, UI, esc)}<div class="signin-actions">${signInGo}${signInOn}</div><p class="note-muted">${esc(UI.translate(ofGoal ? "The goal page carries on from the step that did not run. Files already changed stay as they are." : "That step runs again and the steps after it follow. Files already changed stay as they are."))}</p></div>` : "";
     const badRole = badModel ? lastExecution.role_ref || lastExecution.role : "";
-    const fillBad = (text) => UI.translate(text).replace("{tool}", badModel.tool === "gemini" ? "Gemini CLI" : badModel.tool === "codex" ? "Codex" : "Claude Code").replace("{model}", badModel.model).replace("{role}", roleTitle(badRole));
+    const fillBad = (text) => UI.translate(text).replace("{tool}", badModel.tool === "gemini" ? "Gemini CLI (Beta)" : badModel.tool === "codex" ? "Codex" : "Claude Code").replace("{model}", badModel.model).replace("{role}", roleTitle(badRole));
     const badGo = !badModel ? "" : ofGoal
       ? `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go to the goal page to change the model"))}</a>`
       : flowSteps && canCompose ? `<button class="btn small primary" type="button" data-change-tool data-role="${esc(badRole)}" data-tool="${esc(badModel.tool)}" data-avoid="${esc(badModel.model)}" data-redo-step="${restartDefault}">${esc(UI.translate("Choose another model"))}</button>
@@ -2197,7 +2197,7 @@
       : `<p>${esc(UI.translate("Which lines matched was not recorded. Look at the step's changes again (nothing is run); if that finds nothing, run the step once more."))}</p>
         <button class="btn small primary" type="button" id="task-secret-find" data-execution="${esc(lastExecution.id)}">${esc(UI.translate("Show which lines stopped it"))}</button>
         ${!ofGoal && flowSteps && canCompose ? `<button class="btn small" type="button" id="task-secret-rerun" data-step="${restartDefault}">${esc(fillSecret("Run the {role} step again to see the lines"))}</button>` : ""}`}</div>` : "";
-    const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
+    const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)", chatgpt: "ChatGPT" };
     const canSwitch = Boolean(flowSteps) && !terminal && !control.stop_requested && !/^GOAL-\d+-/.test(taskId);
     const toolsLine = canSwitch && flowSteps.some((_, index) => stepTool(index))
       ? `<p class="task-tools"><span>${esc(UI.translate("This task's AI tools (fixed when it started)"))}：</span>${[...new Set(flowSteps)].map((step) => `<span class="task-tool"><span data-no-i18n>${esc(roleTitle(step))}</span> · <strong data-no-i18n>${esc(TOOL_NAMES[stepTool(flowSteps.indexOf(step))] || "")}</strong></span>`).join("")}<button class="btn small" type="button" id="task-change-tool">${esc(UI.translate("Change AI tool"))}</button></p>` : "";
@@ -2916,7 +2916,7 @@
       <div class="settings-guide-grid">
         ${[["set-chatgpt", "chatgpt", "I want to work through ChatGPT", "Link this computer to ChatGPT once."],
            ["set-chat", "", "I use Claude or Gemini chat", "Connect a chat app through MCP."],
-           ["set-cli", "cli", "I want to use a CLI", "Install Codex, Claude Code or Gemini CLI and sign in."],
+           ["set-cli", "cli", "I want to use a CLI", "Install one tool and sign in. Gemini CLI is an optional beta."],
            ["set-assistant", "assistant", "I use Copilot or an API", "Use the built-in assistant with a Copilot or API model."]].map(([id, key, title, text]) =>
           `<button type="button" class="guide-choice" data-jump="${id}">${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}<strong>${title}</strong><span class="muted">${text}</span><em data-guide-text="${key}"></em></button>`).join("")}
       </div></section>`;
@@ -3013,7 +3013,7 @@
       </div>
       </section>
       <section ${panel("set-cli")}>
-        ${pageCard("test", "Native CLI login", "Sign in to Codex, Claude Code or Gemini CLI to run work on this computer. Their credentials stay with each tool.",
+        ${pageCard("test", "Native CLI login", "Choose one tool. Codex or Claude Code is enough. Gemini CLI is an optional beta. Each tool manages its own sign-in.",
           `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>
            <div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>
            <div id="provider-login-gemini" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`,
@@ -3250,7 +3250,7 @@
       settingsDots();
       renderProviderLogin(gen, "codex", "Codex");
       renderProviderLogin(gen, "claude", "Claude Code");
-      renderProviderLogin(gen, "gemini", "Gemini CLI");
+      renderProviderLogin(gen, "gemini", "Gemini CLI (Beta)");
     }).catch(() => {
       for (const provider of ["codex", "claude", "gemini"]) {
         const el = document.getElementById(`provider-login-${provider}`);

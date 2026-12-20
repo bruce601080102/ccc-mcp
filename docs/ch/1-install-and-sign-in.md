@@ -27,7 +27,7 @@ PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本
 
 ## 路線 B　使用本機 CLI
 
-到「設定 → 本機 CLI」選擇 Codex、Claude Code 或 Gemini CLI。安裝後按「登入」，照畫面指示完成。若只使用 ChatGPT，可以略過。
+到「設定 → 本機 CLI」選擇 Codex、Claude Code 或 Gemini CLI（選用 Beta）。安裝後按「登入」，照畫面指示完成。若只使用 ChatGPT，可以略過。
 
 **Gemini CLI** 需要 Node.js 20 以上。按「登入」後，在這台電腦的瀏覽器完成 Google 登入。若瀏覽器沒有開啟，請在終端機執行 `gemini` 完成[官方登入流程](https://geminicli.com/docs/get-started/authentication/)。若已使用 API 金鑰或 Vertex AI，請從設好環境變數的終端機啟動控制台。「已設定登入」只表示偵測到本機設定。若帳號失效，在 Gemini CLI 輸入 `/auth` 重新登入。
 

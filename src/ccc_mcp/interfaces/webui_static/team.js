@@ -20,7 +20,7 @@ window.cccTeam = function (ctx) {
     RS: "Researcher", AN: "Data analyst", PL: "Planner", CS: "Consultant", WR: "Writer", ED: "Editor",
     VC: "Fact checker", RV: "Reviewer",
   };
-  const PROVIDER_LABEL = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+  const PROVIDER_LABEL = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
   const SOFTWARE = new Set(["classic", "standard", "full"]);
 
   // What each role does, in plain words, so nobody has to guess from an abbreviation.

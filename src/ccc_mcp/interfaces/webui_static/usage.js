@@ -93,7 +93,7 @@ SOFTWARE.
       if (summary !== previous) details.firstChild.innerHTML = previous = summary;
       if (details.open) {
         details.lastChild.innerHTML = `<strong>${t("Quota remaining")}</strong>
-          ${["codex", "claude", "gemini"].filter(tool => tool !== "gemini" || tool in data).map(tool => `<h3>${tool === "gemini" ? "Gemini CLI" : tool === "codex" ? "Codex" : "Claude Code"}</h3>${quotaHtml(failed ? null : data[tool], tool, failed ? "Local usage unavailable" : tool === "claude" ? "No report yet. Updates when Claude Code reports limits during a chat or task here." : "No report yet")}`).join("")}
+          ${["codex", "claude", "gemini"].filter(tool => tool !== "gemini" || tool in data).map(tool => `<h3>${tool === "gemini" ? "Gemini CLI (Beta)" : tool === "codex" ? "Codex" : "Claude Code"}</h3>${quotaHtml(failed ? null : data[tool], tool, failed ? "Local usage unavailable" : tool === "claude" ? "No report yet. Updates when Claude Code reports limits during a chat or task here." : "No report yet")}`).join("")}
           ${esc(space)}`;
       }
     }

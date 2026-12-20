@@ -1,6 +1,6 @@
 # 19. Settings
 
-To use Gemini CLI in the console, open **Settings → Local CLI**, select **Gemini CLI**, install it and choose **Sign in**. Finish Google sign-in in your browser, then pick a model in **Chat**. See [Install and sign in](1-install-and-sign-in.md).
+To use Gemini CLI (optional beta) in the console, open **Settings → Local CLI**, select **Gemini CLI**, install it and choose **Sign in**. Finish Google sign-in in your browser, then pick a model in **Chat**. See [Install and sign in](1-install-and-sign-in.md).
 
 ## Which tab do I need?
 
