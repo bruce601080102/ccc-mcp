@@ -1,6 +1,6 @@
 // Tasks: the one place work is listed. A piece of work that has several steps is shown as a group
 // (a Goal and the tasks its steps run); a one-off task stands alone. ChatGPT and this page read and
-// change the same rows (GET /work, POST /work/goals), so what ChatGPT started is here, and what is
+// change the same project records, so what ChatGPT started is here, and what is
 // started here is visible to ChatGPT.
 //
 // Nothing on this page reloads. The list asks the server whether its revision changed, and morphs
@@ -77,6 +77,35 @@ window.cccTasks = function (ctx) {
     try { return "ui-" + crypto.randomUUID().replace(/-/g, ""); }
     catch (e) { return "ui-" + Math.random().toString(16).slice(2) + Date.now().toString(16); }
   };
+
+  // Classify only the draft in the browser. No project content is sent until Start.
+  const routes = {
+    chat: ["Project chat", "Discuss it directly with the project AI. No task or acceptance run is created.", "Start chat"],
+    task: ["Single task", "The project team works on one request and checks the result.", "Start task"],
+    goal: ["Full GOAL", "Review a plan first, then track and verify each stage.", "Start planning"],
+  };
+  function recommend(text, implementing = false) {
+    const advice = (route, why, signal = "") => ({ route, why, signal });
+    if (!text) return advice("", "Describe the result you want. You can change the suggestion before starting.");
+    // Ignore code examples and narrow exclusions when looking for the user's main intent.
+    const intent = text.replace(/```[\s\S]*?```/g, " ").trim();
+    const onlyTalk = /只(?:要|需|想)?(?:問|討論|分析|說明|解釋|建議|評估|比較|聊)|(?:先|暫時)?(?:不要|不必|不用|別)(?:動手|修改|改動?|實作|寫入|執行|動檔)(?:任何|程式碼?|檔案|代碼|專案|內容|東西|作業)*(?=[，,。！？!?.\s]|$)|\b(?:read.only|just (?:explain|discuss|advise)|(?:do not|don't|without) (?:change|modify|edit|implement|touch)(?: (?:any |the )?(?:files?|code|anything))?(?=[,.!?]|$)|no (?:file |code )?changes)\b/i;
+    const question = /為什麼|為何|怎麼回事|原因是什麼|(?:先|請|幫我)(?:幫我)?(?:分析|評估|解釋|說明|比較|討論)|^(?:(?:請問|請|幫我|想請問|我想知道)\s*)?(?:為什麼|為何|怎麼|如何|什麼|是否|哪[個些]|說明|解釋|分析|比較|評估|建議|討論|聊聊|(?:what|why|how|when|where|should|explain|discuss|compare|analy[sz]e|review)\b)|[?？]$|嗎[。！]?$/i;
+    const action = /(?:^|[，。！？,!?]\s*|直接|分析後|請)(?:修好|修復|修正|修改|實作|建立|新增|製作|產出|改成|改為)|幫我(?:做|製作|改|修|寫|建|加|新增|實作|處理|完成)|(?:並|然後|順便|請|直接|再)(?:且|直接)?(?:產出|產生|生成|匯出|輸出|交付)|(?:並|然後|順便|請你|請直接|接著|請再|再幫我|接下來|直接)(?:且|直接|幫我)?(?:改|修|寫|做|實作|新增|完成|建立|產出|交付|製作)|(?:^|\b(?:please|and|then|can you|could you|would you)\s+)(?:fix|make|create|write|build|implement|update|add|ship|deliver|migrate)\b/i;
+    const discussion = intent.match(onlyTalk) || (!action.test(intent) && intent.match(question));
+    if (discussion && !implementing)
+      return advice("chat", "You asked for an explanation or advice, so you can follow up in the same conversation.", discussion[0].length > 1 ? discussion[0] : "");
+    const scope = intent.replace(/(?:不需要|不要|不用|無需|不必)分階段|(?:no|without) (?:phases|stages)\b/gi, " ");
+    const steps = scope.match(/分(?:成)?[一二三四五六七八九十多\d]*階段|第[一二三四五六七八九十\d]+階段|跨(?:模組|專案|服務|系統)|多(?:模組|階段|服務)|逐(?:項|步|階段)驗收|持續開發|整套系統|整個專案|全專案|完整的?(?:[\u3400-\u9fff]{0,10})(?:系統|平台)|多個(?:模組|服務)|分步驟|里程碑|從零(?:開始)?(?:建立|打造|開發)|前後端|前端.{0,25}後端|後端.{0,25}前端|\b(?:multi[- ]?(?:stage|phase|module|service)|phases? \d+|in (?:stages|phases)|across (?:modules|services|repositories)|full[- ]stack|end.to.end rollout|milestones|entire (?:project|application)|frontend.{0,32}backend|backend.{0,32}frontend)\b/i);
+    if (steps || /先[^。\n]{1,100}(?:完成後|通過後|接著|然後|再)[^。\n]{0,15}(?:開發|交付|實作|建立|改造|部署|新增|整合|建置)|\bfirst\b.{1,120}\bthen (?:build|implement|deploy|create|integrate|add)\b/i.test(scope))
+      return advice("goal", "Parts of this work depend on each other. Check each part before continuing.", steps?.[0]);
+    const change = scope.match(/遷移資料庫|資料庫遷移|資料遷移|搬遷資料|權限控管|身分驗證|身份驗證|金流|正式環境|部署上線|變更權限|刪除資料|重構整個|大規模|全面(?:重構|改版|重寫)|系統架構|\b(?:migrat(?:e|ion|ing)|production|authentication|authorization|payments?|architecture|rollout)\b/i);
+    if (change) return advice("goal", "This change can affect existing data or services. Check the scope before making changes.", change[0]);
+    const output = scope.match(/簡報|投影片|試算表|報表|文件|網頁|網站|遊戲|海報|文案|文章|圖表|腳本|程式|函式|按鈕|錯字|模組|圖檔|圖像|文稿|執行測試|測試套件|\b(?:slides?|presentation|spreadsheet|report|game|website|script|bug|function|page|tests?|generate|design|implement|refactor|rename|update|export|pptx|xlsx|docx|pdf|html)\b/i);
+    if (output || action.test(scope) || /修復|修正|修好|修改|新增|建立|製作|整理成|寫一|實作|交付|生成|美化|優化|調整|補上|重構|設計|更新|開發|撰寫|匯出|轉換|改成|改為/.test(scope))
+      return advice("task", "There is a concrete result to check in one round. No separate plan is needed.", output?.[0]);
+    return advice("chat", "The result is still open. Clarify it in conversation before starting a task.");
+  }
 
   // ---- markup -----------------------------------------------------------------------------------
 
@@ -256,27 +285,40 @@ window.cccTasks = function (ctx) {
         <div class="title-actions"><a class="btn" id="open-backlog" href="#/backlog/${esc(encodeURIComponent(project))}">${T("Problems to be solved later")}<span id="backlog-count"></span></a>
           <button type="button" class="btn primary" id="work-new-toggle" aria-controls="work-panel" aria-expanded="${formOpen()}">${T("New task")}</button></div></div>
       <div id="work-panel"${formOpen() ? "" : " hidden"}>
-      <details class="work-intro"${nothing ? " open" : ""}>
+      <details class="work-intro">
         <summary>${T("What is this page for?")}</summary>
-        <p>${T("Hand over a piece of work that takes several steps: a feature, a bug fix or a specification. A team of AI roles plans it, does it, tests it on your computer and asks you to confirm after each stage.")}</p>
-        <ol class="work-flow" aria-label="${esc(UI.translate("How it goes"))}">
-          <li>${T("You describe what you want")}</li><li>${T("The team plans it in stages")}</li>
-          <li>${T("You approve the plan once")}</li><li>${T("It works; you confirm each stage")}</li>
-        </ol>
-        <p class="muted">${T("Already have a specification? Write: build what docs/your-file.md describes. The planner reads the file, and the language it names is set up for you.")}</p>
-        <p class="muted">${T("For a quick question or a one-line change you do not need this page: just ask ChatGPT.")}</p>
+        <p>${T("Ask a question in chat, hand over a single result as a task, or use a GOAL to track each stage. You can change the suggested route before starting.")}</p>
       </details>
       <section class="work-new">
-        <label for="work-text">${T("What do you want done?")}</label>
-        <textarea id="work-text" required aria-describedby="work-text-error" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Describe it the way you would to a colleague. ChatGPT can start work too, and it shows up here."))}"></textarea>
+        <div class="work-draft-row">
+          <label for="work-text">${T("What do you want done?")}</label>
+          <span id="work-draft-status" class="hint" role="status"></span>
+        </div>
+        <textarea id="work-text" required aria-describedby="work-text-error" rows="3" maxlength="100000" placeholder="${esc(UI.translate("Ask a question or describe what you want to receive."))}"></textarea>
         <div role="alert" id="work-text-error"></div>
-        <div class="work-team">
-          ${data.repositories?.length ? `<label for="work-repository">${T("Working directory")}</label>
+        <div class="work-routing">
+          <label for="work-route">${T("How to handle this request")}</label>
+          <div class="work-route-picker"><select id="work-route" aria-describedby="work-reason work-local-note">
+            <option value="auto">${T("Choose automatically")}</option>
+            ${Object.entries(routes).map(([id, info]) => `<option value="${id}">${T(info[0])}</option>`).join("")}
+          </select>
+          <span id="work-local-note" class="hint">${T("Choosing a mode happens on this device and uses no AI quota.")}</span></div>
+          <div role="status" aria-atomic="true" data-no-i18n>
+            <strong id="work-suggestion"></strong>
+            <div id="work-reason" class="hint"></div>
+          </div>
+        </div>
+        ${data.repositories?.length ? `<div class="work-directory"><label for="work-repository">${T("Working directory")}</label>
           <select id="work-repository">
             <option value="">${T("Detect from the request, otherwise use the project folder")}</option>
             <option value=".">${T("Use the project folder")}</option>
             ${data.repositories.map(path => `<option value="${esc(path)}" data-no-i18n>${esc(path)}</option>`).join("")}
-          </select>` : ""}
+          </select></div>` : ""}
+        <label class="work-security" hidden><input type="checkbox" id="work-local-tools" checked>
+          <span>${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</span></label>
+        <details id="work-goal-settings">
+          <summary>${T("Full GOAL settings")}</summary>
+          <div class="work-team">
           <label for="work-team">${T("Which team should do it?")}</label>
           <select id="work-team" aria-describedby="work-team-help"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
@@ -304,11 +346,12 @@ window.cccTasks = function (ctx) {
           </details>
           <label class="work-security"><input type="checkbox" id="work-security"> <span>${T("Add a security review when everything is done")}</span></label>
           <p class="hint">${T("After the last stage, a security reviewer checks what this goal changed and gives a score out of 100. You choose which problems to fix.")}</p>
-        </div>
+          </div>
+          <button class="btn small" id="work-save" type="button">${T("Create GOAL now, plan later")}</button>
+        </details>
         <div class="work-new-actions">
           <button class="btn primary" id="work-start" type="button">${T("Start")}</button>
-          <button class="btn" id="work-save" type="button">${T("Save without AI")}</button>
-          <span class="hint">${T("Starting a plan uses AI quota. Review the limits before approving file changes.")}</span>
+          <span class="hint" id="work-cost"></span>
         </div>
         <div id="work-progress" role="status"></div>
         <div id="work-error" role="alert" tabindex="-1"></div>
@@ -441,24 +484,16 @@ window.cccTasks = function (ctx) {
         const label = `${flow.builtin ? UI.translate(flow.name) : flow.name}${help && flow.builtin ? ` — ${UI.translate(help.tag)}` : ""}`;
         return `<option value="${esc(flow.id)}" data-no-i18n>${esc(label)}</option>`;
       }).join("");
-      teamSelect.value = teams.some((flow) => flow.id === keep) ? keep : "auto";
+      if (keep !== "auto" && !teams.some(flow => flow.id === keep)) teamSelect.add(new Option(keep, keep));
+      teamSelect.value = keep;
+      teamSelect.onchange();
     }).catch(() => { /* the default choice still works */ });
     teamSelect.onchange = () => {
       const flow = teams.find((item) => item.id === teamSelect.value);
       teamHelp.textContent = flow ? describe(flow) : defaultHelp;
     };
 
-    // "Build from this document" on a finished specification arrives here with the request already typed.
-    try {
-      const prefill = sessionStorage.getItem("ccc-work-prefill");
-      if (prefill) {
-        sessionStorage.removeItem("ccc-work-prefill");
-        const box = document.getElementById("work-text");
-        if (box && !box.value) { showForm(true); box.value = prefill; box.focus(); }
-      }
-    } catch (err) { /* storage can be blocked; nothing is lost */ }
-
-    // ---- a new request: the same call ChatGPT's start_goal makes ----------------------------------
+    // ---- a new request: decide before dispatching any work ----------------------------------
     let requestKey = newKey();
     const choice = document.getElementById("work-choice");
     const startButton = document.getElementById("work-start");
@@ -498,8 +533,8 @@ window.cccTasks = function (ctx) {
       mcp.disabled = skill.disabled = true;
       try {
         const [servers, skills] = await Promise.all([api(`${base}/mcp`), api("/skills")]);
-        for (const name of Object.keys(servers.installed || {})) mcp.add(new Option(name, name));
-        for (const item of skills) skill.add(new Option(item.id, item.id));
+        for (const name of Object.keys(servers.installed || {})) if (name !== mcp.value) mcp.add(new Option(name, name));
+        for (const item of skills) if (item.id !== skill.value) skill.add(new Option(item.id, item.id));
         mcp.disabled = mcp.length === 1;
         skill.disabled = skill.length === 1;
         toolsStatus.textContent = [
@@ -510,6 +545,146 @@ window.cccTasks = function (ctx) {
         delete requiredBox.dataset.loaded;
         toolsStatus.textContent = UI.translate("Could not load installed tools. Reopen the list to retry.");
       }
+    };
+    const routing = document.getElementById("work-route");
+    const recommendation = document.getElementById("work-suggestion");
+    const why = document.getElementById("work-reason");
+    const settings = document.getElementById("work-goal-settings");
+    const directory = document.getElementById("work-repository");
+    const securityBox = document.getElementById("work-security");
+    const localTools = document.getElementById("work-local-tools");
+    const advise = () => {
+      const text = request.value.trim();
+      const configured = (securityBox.checked && "The security review runs after all stages pass.") ||
+        ((mcp.value || skill.value) && "A GOAL checks whether the required MCP or Skill was used.") ||
+        (teamSelect.value !== "auto" && "A GOAL uses your selected team for the stages.") ||
+        ((limitInput.value !== String(data.defaults?.token_limit || "") || mode.value !== (data.defaults?.mode || "standard"))
+          && "Your execution mode or token budget applies to a full GOAL.");
+      const suggestion = configured ? { route: "goal", why: configured } : recommend(text);
+      const manual = routing.value !== "auto";
+      const route = manual ? routing.value : suggestion.route;
+      const info = routes[route];
+      const label = (r) => UI.translate(routes[r][0]);
+      const detail = (suggestion.signal ? UI.translate("Matched “{term}”.").replace("{term}", () => suggestion.signal) + " " : "") +
+        UI.translate(suggestion.why);
+      recommendation.textContent = info ? UI.translate(manual ? "Your choice" : "Recommended") + " · " + label(route) : "";
+      why.textContent = manual
+        ? UI.translate(info[1]) + (suggestion.route && suggestion.route !== route
+          ? " " + UI.translate("Suggested instead") + " · " + label(suggestion.route) + " — " + detail : "")
+        : detail + (info ? " " + UI.translate(info[1]) : "");
+      if (manual && configured && route !== "goal") why.textContent += " " + UI.translate("GOAL settings do not apply to this choice.");
+      settings.hidden = manual && route !== "goal";
+      saveButton.hidden = route !== "goal";
+      document.getElementById("work-local-note").hidden = manual;
+      if (directory) directory.closest(".work-directory").hidden = route === "chat";
+      localTools.closest("label").hidden = route !== "task";
+      startButton.textContent = UI.translate(info ? info[2] : "Start");
+      document.getElementById("work-cost").textContent = !route ? "" : UI.translate(route === "chat"
+        ? "Uses AI quota. Chat works in the project folder and can edit files."
+        : route === "task" ? "Uses AI quota and can change files immediately."
+        : "Starting a plan uses AI quota. Review the limits before approving file changes.");
+      return route;
+    };
+    // Unsent requests stay in this browser. Only an explicit start creates a project record.
+    const draftKey = "ccc-work-draft:" + JSON.stringify([project, projects.find(p => p.id === project)?.root]);
+    const status = document.getElementById("work-draft-status");
+    const fields = [routing, mode, teamSelect, securityBox, localTools, mcp, skill, directory, limitInput].filter(Boolean);
+    const notice = (message) => {
+      const value = message ? UI.translate(message) : "";
+      if (status.textContent !== value) status.textContent = value;
+    };
+    const storageError = () => notice("Draft storage unavailable. Copy your request before leaving.");
+    let saved = null;
+    const saveDraft = () => {
+      if (request.readOnly) return;
+      try {
+        if (request.value.trim()) {
+          const values = Object.fromEntries(fields.map(f => [f.id, f.type === "checkbox" ? f.checked : f.value]));
+          const draft = JSON.stringify({ text: request.value, values });
+          localStorage.setItem(draftKey, draft);
+          saved = draft;
+          notice("Draft saved in this browser");
+        } else {
+          if (saved && localStorage.getItem(draftKey) === saved) localStorage.removeItem(draftKey);
+          saved = null;
+          notice("");
+        }
+      } catch { storageError(); }
+    };
+    const submitted = () => {
+      try {
+        // Another tab may have started a different draft while this request was in flight.
+        if (saved && localStorage.getItem(draftKey) === saved) localStorage.removeItem(draftKey);
+      } catch { toast("Could not clear the draft in this browser."); }
+    };
+    const prefillKey = "ccc-work-prefill:" + project;
+    let prefill;
+    try {
+      prefill = sessionStorage.getItem(prefillKey);
+      if (prefill) sessionStorage.removeItem(prefillKey);
+    } catch { /* The form still works without browser storage. */ }
+    try {
+      saved = localStorage.getItem(draftKey);
+      const draft = JSON.parse(saved);
+      if (typeof draft?.text === "string" && draft.text.trim()) {
+        request.value = draft.text;
+        for (const field of fields) {
+          const value = draft.values?.[field.id];
+          if (field.type === "checkbox") {
+            if (typeof value === "boolean") field.checked = value;
+          } else if (typeof value === "string") {
+            if (field.options && !Array.from(field.options).some(o => o.value === value)) {
+              // Keep explicit requirements visible for validation, never silently substitute defaults.
+              if (!value || ![mcp, skill, teamSelect, directory].includes(field)) continue;
+              field.add(new Option(value, value));
+            }
+            field.value = value;
+          }
+        }
+        if (mcp.value || skill.value) requiredBox.open = true;
+        if (teamSelect.value !== "auto" || mcp.value || skill.value || securityBox.checked) settings.open = true;
+        checkMode();
+        showForm(true);
+        notice("Draft restored from this browser");
+      }
+    } catch { storageError(); }
+    if (prefill) {
+      if (request.value) {
+        // Keep the existing request unless the person explicitly replaces it.
+        const useSpec = document.createElement("button");
+        useSpec.className = "btn small";
+        useSpec.textContent = UI.translate("Replace this draft with the specification request");
+        useSpec.onclick = () => {
+          request.value = prefill;
+          request.dispatchEvent(new Event("input"));
+          useSpec.remove();
+          request.focus();
+        };
+        request.after(useSpec);
+      } else {
+        showForm(true);
+        request.value = prefill;
+        saveDraft();
+        request.focus();
+      }
+    }
+    const changed = () => { choice.innerHTML = ""; advise(); saveDraft(); };
+    for (const field of fields) field.addEventListener(field === limitInput ? "input" : "change", changed);
+    request.addEventListener("input", changed);
+    advise();
+
+    let pendingChat = "";
+    const chatStart = async (text) => {
+      const options = await api(`${base}/chat-options`);
+      if (stale(gen)) return;
+      if (!options.writable) throw new Error("Turn on write access for this project first");
+      if (options.busy) throw new Error(options.busy);
+      const defaults = window.cccChatDefaults(options);
+      if (!options.tools[defaults.tool]) throw new Error("Set up an AI tool on the Chat page first.");
+      if (!pendingChat) pendingChat = (await api(`${base}/chats`, { method: "POST", body: defaults })).id;
+      await api(`${base}/chats/${encodeURIComponent(pendingChat)}/messages`, { method: "POST", body: { text } });
+      submitted();
+      if (!stale(gen)) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(pendingChat)}`);
     };
     let planNow = true;
     const start = async (confirmNew, autoPlan = planNow) => {
@@ -523,11 +698,19 @@ window.cccTasks = function (ctx) {
         request.focus();
         return;
       }
-      if (!checkMode()) { mode.focus(); return; }
-      if (!limitInput.reportValidity()) return;
+      const route = autoPlan ? advise() : "goal";
+      if (route === "goal" && (!checkMode() || !limitInput.checkValidity())) {
+        routing.value = "goal";
+        advise();
+        settings.open = true;
+        if (!checkMode()) mode.focus();
+        else limitInput.reportValidity();
+        return;
+      }
       choice.innerHTML = "";
-      startButton.disabled = saveButton.disabled = true;
-      progress.textContent = UI.translate(autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
+      request.readOnly = routing.disabled = startButton.disabled = saveButton.disabled = true;
+      progress.textContent = UI.translate(route === "chat" ? "Sending your question…" :
+        route === "task" ? "Starting your task…" : autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
       try {
         const team = document.getElementById("work-team")?.value || "auto";
         const security = Boolean(document.getElementById("work-security")?.checked);
@@ -536,10 +719,20 @@ window.cccTasks = function (ctx) {
         if (skill.value) required.skill = skill.value;
         const token_limit = limitInput.value ? limitInput.valueAsNumber : null;
         const working_directory = document.getElementById("work-repository")?.value || undefined;
+        if (route === "chat") { await chatStart(text); return; }
+        if (route === "task") {
+          const task = await api(`${base}/work/tasks`, { method: "POST", body: {
+            requirement: text, working_directory, local_tools: localTools.checked
+          } });
+          submitted();
+          if (!stale(gen)) open(task);
+          return;
+        }
         const result = await api(`${base}/work/goals`, { method: "POST", body: {
           requirement: text, working_directory, required, token_limit, mode: mode.value, auto_plan: autoPlan,
           request_key: requestKey, confirm_new: confirmNew || undefined, workflow: team, security_review: security
         } });
+        if (result.status !== "needs_choice" && result.id) submitted();
         if (stale(gen)) return;
         if (result.status === "needs_choice") { showChoice(result); choice.focus(); return; }
         requestKey = newKey();
@@ -550,7 +743,7 @@ window.cccTasks = function (ctx) {
         failure.focus();
       } finally {
         progress.textContent = "";
-        startButton.disabled = saveButton.disabled = false;
+        request.readOnly = routing.disabled = startButton.disabled = saveButton.disabled = false;
       }
     };
     const describePolicy = (policy) => [
@@ -581,5 +774,5 @@ window.cccTasks = function (ctx) {
     return poll;
   }
 
-  return { renderHome, renderList };
+  return { renderHome, renderList, recommend, routes, workerText };
 };

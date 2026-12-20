@@ -2533,7 +2533,7 @@ window.cccGoals = function (ctx) {
       sheet.querySelectorAll("[data-next-build]").forEach((button) => {
         button.onclick = () => {
           const text = UI.translate("Build what the specification written by {goal} describes. It is in this project's docs/ folder. Read it first and follow the language and tools it names.").replace("{goal}", button.dataset.nextBuild);
-          try { sessionStorage.setItem("ccc-work-prefill", text); } catch (err) { /* the person can type it */ }
+          try { sessionStorage.setItem("ccc-work-prefill:" + project, text); } catch (err) { /* the person can type it */ }
           navTo(`/p/${encodeURIComponent(project)}/tasks`);
         };
       });

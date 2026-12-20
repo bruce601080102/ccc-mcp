@@ -146,6 +146,8 @@ def create_server(
         token_verifier=verifier,
         auth=auth,
         instructions="WORK INTAKE: decide what the user's message is before calling any tool. "
+        "Respect a requested mode within existing permissions. For new work, briefly name the chosen route "
+        "and give one reason specific to the request (discussion, a single deliverable, or dependent stages). "
         "(A) A question or chat that needs no project change: just answer; create nothing. "
         "(B) One small, single change that one round can finish: start_project_request (no Goal). "
         "(C) Ongoing development, several steps, or repeated test/review: start_goal with a short "
@@ -168,7 +170,7 @@ def create_server(
         "Use the supplied guidance relevant to this role and task within existing permissions. "
         "Visual tasks receive a built-in brief even without Skills. Check rendered results and "
         "report missing evidence. Distinguish supplied Skill text from actual tool calls. "
-        "For every NEW authorized project change, call start_project_request with a one-line title written "
+        "For a NEW authorized single-task change, call start_project_request with a one-line title written "
         "like a git commit subject: it creates/reuses the "
         "internal workstream, dispatches the configured SA, and waits for initial progress. Never call start_project_request merely "
         "to continue, retry, recover, or check an existing task: it starts a new work round, invalidates "
@@ -552,6 +554,9 @@ def create_server(
             working_directory: Annotated[str | None, Field(
                 description="Git repository relative to the registered project. Use . for the parent. "
                 "Omit to detect a unique repository path in the request.")] = None,
+            local_tools: Annotated[bool, Field(
+                description="Allow the builder to run local commands and download dependencies in this trusted "
+                "project. Set false to restrict tools.")] = True,
         ) -> dict[str, Any]:
             """Begin a NEW authorized project change, dispatch the workflow's first step, and
             wait for progress. ccc-mcp picks the workflow. Use it for one small change; for ongoing
@@ -568,7 +573,7 @@ def create_server(
                 "real",
                 "success",
                 None,
-                title, working_directory=working_directory,
+                title, working_directory=working_directory, local_tools=local_tools,
             )
             task_id = result["workstream"]["id"]
             result["workflow"] = await call(bridge.wait_for_task, project_id, task_id, wait_seconds)

@@ -201,6 +201,10 @@ class RuntimeAutoHub:
         """(language, command, why) the project would be tested with, or None. Only reads."""
         settings = self.work_settings(project_id, goal_id=goal_id)
         root = self.goal_root(project_id, goal_id)
+        from .output_checks import script_check
+
+        if command := script_check(root, requirement or ""):
+            return "python", command, "explicit local verification script"
         found = test_command_from_files(root)
         if found:
             return found[0], found[1], "found by the project's own files"

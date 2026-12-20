@@ -197,6 +197,11 @@ def run_execution(bridge, execution_id):
                         "WHERE id=?", (canonical(child), execution_id))
 
             package.pop("local_tools", None)
+            standalone = (implementation and not phase and row["adapter"] == "real"
+                          and row["role"] in ("RD", "SD/RD") and not row["role_ref"]
+                          and delivery.task_enabled(bridge, project_id, task_id))
+            if standalone:
+                package.update(local_tools=True, tools_on_path=delivery.environment())
             local = implementation and granted
             observer = PROCESS_OBSERVER.set(remember_child)
             try:
@@ -219,6 +224,15 @@ def run_execution(bridge, execution_id):
                     package.update(local_tools=True, tools_on_path=delivery.environment(),
                                    previous_outputs=previous, baseline_failures=baseline.get("lines", []))
                 instruction = row["instruction"]
+                if local or standalone:
+                    instruction += (
+                        "\nHonor explicit offline, no-download and no-preview constraints. Complete every requested "
+                        "step in scope now. Execute builds and verify actual output files before reporting. "
+                        "A generator alone is insufficient. Do not defer a required prerequisite check to the "
+                        "host when subsequent work depends on it. Preserve creative freedom and user intent. "
+                        "Report simulated work honestly. A real file awaiting external inspection is not a simulation. "
+                        "List unverified checks in risks and include next_action even when finished."
+                    )
                 if implementation and not phase and package.get("focused_file") and not row["role_ref"]:
                     from .core.focused import current_source
 

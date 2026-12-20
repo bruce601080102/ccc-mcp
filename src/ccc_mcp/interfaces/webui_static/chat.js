@@ -73,6 +73,14 @@ window.cccMarkdown = function (text, esc) {
   return out.join("");
 };
 
+// Both the chat page and the unified request box use the same local provider defaults.
+window.cccChatDefaults = function (options) {
+  const enabled = options.tools;
+  const primary = enabled.copilot && options.builtin_models.find(m => m.default);
+  const tool = primary ? "copilot" : enabled.codex ? "codex" : enabled.claude ? "claude" : enabled.copilot ? "copilot" : "codex";
+  return { tool, model: tool === "copilot" ? (primary || options.builtin_models[0]).id : "", effort: "", goal_id: "" };
+};
+
 window.cccChat = function (ctx) {
   "use strict";
   const { api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen, livePoll, morphContent, loadingView,
@@ -80,6 +88,7 @@ window.cccChat = function (ctx) {
   const T = (text) => esc(UI.translate(text));
   const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code" };
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
+  const modes = new Map();
   const attached = new Map();            // the same key -> files waiting to go with the next message
   const sizeText = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
@@ -107,20 +116,16 @@ window.cccChat = function (ctx) {
     const base = `/projects/${encodeURIComponent(project)}`;
     layout(loadingView());
     let projects, options, chats, models = null, modelsError = "", chat = null, events = [];
-    const picked = { tool: "codex", model: "", effort: "", goal_id: "" };
+
     try {
       [projects, options, chats] = await Promise.all([api("/projects"), api(`${base}/chat-options`), api(`${base}/chats`)]);
       if (chatId) chat = await api(`${base}/chats/${encodeURIComponent(chatId)}`);
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
+    const picked = window.cccChatDefaults(options);
     if (chat) {
       events = chat.events;
       Object.assign(picked, { tool: chat.tool, model: chat.model || "", effort: chat.effort || "", goal_id: chat.goal_id || "" });
-    } else if (options.tools.copilot && options.builtin_models.some(m => m.default)) {
-      picked.tool = "copilot"; picked.model = options.builtin_models.find(m => m.default).id;
-    } else if (!options.tools.codex && options.tools.claude) picked.tool = "claude";
-    else if (!options.tools.codex && options.tools.copilot) {
-      picked.tool = "copilot"; picked.model = options.builtin_models[0].id;
     }
 
     const key = chatId || `new:${project}`;
@@ -142,9 +147,75 @@ window.cccChat = function (ctx) {
           <code data-no-i18n>/${esc(skill.name)}</code><span class="muted" data-no-i18n>${esc(skill.source)}</span>
           <small data-no-i18n>${esc(skill.description)}</small></li>`).join("")}</ul>` : "";
     };
+    const { recommend, routes, workerText } = ctx.intake;
+    let sending = false, pendingId = chatId, duplicate = null, allowTools = true;
+    function workCard(id) {
+      const item = chat?.work?.[id];
+      if (!item) return `<span class="muted">${T("Work no longer available")}</span>`;
+      const href = `#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`;
+      const action = item.state === "AWAITING_APPROVAL" ? "Review plan" : item.issues.length ? "View issues" : "View progress";
+      return `<article class="chat-work">
+        <div><strong>${esc(id)} · ${T(item.state)}</strong> <a href="${href}">${T(action)} →</a></div>
+        ${item.title ? `<div data-no-i18n>${esc(item.title)}</div>` : ""}
+        ${item.total ? `<div>${T("Stages passed")} ${item.done} / ${item.total}</div><progress max="${item.total}" value="${item.done}"></progress>` : ""}
+        ${item.worker ? `<div>${esc(workerText(item.worker))}</div>` : ""}
+        ${item.current ? `<div data-no-i18n>${esc(item.current)}</div>` : ""}
+        ${item.issues.map(issue => `<div class="chat-todo"><strong>${T("To do")}</strong> · ${T(issue)}</div>`).join("")}
+        ${item.resolved ? `<small>${T("Resolved")} · ${item.resolved}</small>` : ""}
+      </article>`;
+    }
+
+    function decide(text) {
+      const manual = modes.get(key) || "auto";
+      const direct = waiting().length || text.startsWith("/");
+      if (direct) return {route:"chat", why:T("Attachments and slash commands run in project chat."), direct:true};
+      let suggestion = recommend(text);
+      const follows = /^(?:好[，,。 ]*|那就|請|就|直接|麻煩|幫我)*(?:照|按|依|用剛才|用上面|開始做|動手|做吧|改好|實作吧|執行吧)|^(?:go ahead|do it|implement (?:it|that)|apply (?:it|that)|proceed)\b/i;
+      let followsPlan = false;
+      if (events.length && follows.test(text) && !/[?？]|不要動手|先別|只討論|只分析|先不要|先解釋|說明一下|先討論/.test(text)) {
+        const prior = [];
+        for (let i = events.length - 1; i >= 0 && prior.length < 3; i--) {
+          const row = events[i];
+          if (!["user","text"].includes(row.kind)) continue;
+          if (prior.at(-1)?.id !== row.turn_id) prior.push({id: row.turn_id, text:""});
+          const part = prior.at(-1);
+          part.text = (row.text + " " + part.text).slice(-3200);
+        }
+        const proposal = recommend("幫我完成 " + prior.reverse().map(p => p.text).join(" ") + " " + text, true);
+        if (suggestion.route !== "goal") suggestion = proposal;
+        followsPlan = true;
+      }
+      const mode = manual === "auto" ? suggestion.route || "chat" : manual;
+      const why = manual !== "auto" ? T(routes[mode][1]) :
+        (followsPlan ? T("Based on the preceding discussion.") + " " : "") +
+        (suggestion.signal ? esc(UI.translate("Matched “{term}”.").replace("{term}", () => suggestion.signal)) + " " : "") +
+        T(suggestion.why);
+      return {route:mode, why};
+    }
+    function advise() {
+      const manual = modes.get(key) || "auto";
+      const text = (drafts.get(key) || "").trim();
+      const decision = decide(text);
+      const picker = document.getElementById("chat-route");
+      picker.value = decision.direct ? "chat" : manual;
+      picker.disabled = !!decision.direct || sending;
+      const label = routes[decision.route][0];
+      const handoff = (events.length || picked.goal_id) && !/^(?:另開|新話題|換個話題|忽略前文|new topic|ignore (?:the )?previous)/i.test(text);
+      document.getElementById("chat-permission").hidden = decision.route !== "task";
+      const part = document.getElementById("chat-advice");
+      part.innerHTML = !text && !decision.direct ? T("Choosing a mode happens on this device and uses no AI quota.") :
+        `<strong>${T(manual === "auto" || decision.direct ? "Recommended" : "Your choice")} · ${T(label)}</strong> ${decision.why}` +
+        (decision.route === "chat" ? "" : `<div>${handoff ? T("Relevant context will follow.") + " " : ""}${T("Project team settings apply. Extra checks and fixes can improve quality but may take more time and tokens.")}</div>`);
+      const send = document.getElementById("chat-send");
+      if (send) {
+        send.textContent = UI.translate(decision.route === "chat" ? "Send" : routes[decision.route][2]);
+        if (sending) send.disabled = true;
+      }
+    }
     const eventHtml = (item) => {
       const wrap = (cls, body) => `<div class="chat-item ${cls}" data-key="ev-${item.seq}">${body}</div>`;
       const first = item.text.split("\n")[0];
+      if (item.kind === "work") return wrap("is-work", workCard(item.text));
       if (item.kind === "user") return wrap("is-user", `<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
       if (item.kind === "attachment") {
         let file = {};
@@ -246,7 +317,8 @@ window.cccChat = function (ctx) {
           <section class="chat-main">
             ${controls()}
             <div class="chat-log" id="chat-log" aria-live="polite">
-              ${events.length ? transcript() : `<p class="muted">${T("Ask anything about this project, or tell it what to do. It works right away; there is no plan to approve.")}</p>`}
+              ${events.length ? transcript() : `<p class="muted">${T("Describe what you need. Check the suggested mode below before sending.")}</p>`}
+              ${picked.goal_id && chat?.work?.[picked.goal_id] && !events.some(e => e.kind === "work" && e.text === picked.goal_id) ? workCard(picked.goal_id) : ""}
               ${running ? `<div class="chat-item is-working" data-key="working">${T("Working…")}</div>` : ""}
               ${turn?.status === "STOPPED" ? `<p class="muted" data-key="stopped">${T("Stopped. What was already changed stays.")}</p>` : ""}
             </div>
@@ -254,6 +326,16 @@ window.cccChat = function (ctx) {
               <ul class="mono" data-no-i18n>${[...new Set(changed)].slice(0, 50).map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>` : ""}
             ${menuHtml()}
             ${chipsHtml()}
+            <div class="chat-route" data-key="chat-routing">
+              <select id="chat-route" aria-label="${T("How to handle this request")}" aria-describedby="chat-advice">
+                <option value="auto">${T("Choose automatically")}</option>
+                ${Object.entries(routes).map(([mode, info]) => `<option value="${mode}">${T(info[0])}</option>`).join("")}
+              </select>
+              <div id="chat-advice" role="status" class="hint" data-no-i18n></div>
+            </div>
+            <label id="chat-permission" class="hint" hidden><input type="checkbox" id="chat-local-tools"${allowTools ? " checked" : ""}>
+              ${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</label>
+            <div id="chat-choice" data-morph-skip></div>
             <form class="chat-composer" id="chat-form">
               <button type="button" class="btn chat-clip" id="chat-attach" title="${T("Attach files (you can also drop or paste them)")}" aria-label="${T("Attach files")}"${why ? " disabled" : ""}>📎</button>
               <input type="file" id="chat-files" multiple hidden />
@@ -274,6 +356,7 @@ window.cccChat = function (ctx) {
       const follow = !painted || atEnd();
       if (painted) morphContent(html()); else { layout(html()); painted = true; }
       bind();
+      advise();
       if (follow) toEnd();
     };
 
@@ -282,9 +365,10 @@ window.cccChat = function (ctx) {
         const after = events.length ? events.at(-1).seq : 0;
         const next = await api(`${base}/chats/${encodeURIComponent(chatId)}?after=${after}`);
         const wasRunning = chat?.running;
+        if (after < (events.at(-1)?.seq || 0)) return;
         chat = next;
         events = events.concat(next.events.filter((item) => !events.some((had) => had.seq === item.seq)));
-        if (wasRunning && !next.running) { options = await api(`${base}/chat-options`); chats = await api(`${base}/chats`); }
+        if ((wasRunning && !next.running) || (options.busy && !next.running) || (next.events.some(e => e.kind === "work"))) { options = await api(`${base}/chat-options`); chats = await api(`${base}/chats`); }
       } else {
         options = await api(`${base}/chat-options`);
       }
@@ -298,7 +382,7 @@ window.cccChat = function (ctx) {
       draw();
       try {
         const next = await api(`${base}/chats/${encodeURIComponent(chatId)}`, { method: "POST", body: picked });
-        chat = next; toast("Saved.");
+        chat = next; await refresh(); toast("Saved.");
       } catch (err) { toast(err.message, true); }
       Object.assign(picked, {tool:chat.tool, model:chat.model || "", effort:chat.effort || "", goal_id:chat.goal_id || ""});
       saving = false;
@@ -325,8 +409,8 @@ window.cccChat = function (ctx) {
       }
     };
 
-    const send = async () => {
-      if (saving) return;
+    const send = async (confirmNew = false) => {
+      if (saving || sending) return;
       if (picked.tool === "copilot" && waiting().length) return toast("Remove attachments before switching models", true);
       const text = (drafts.get(key) || "").trim();
       const files = waiting();
@@ -334,18 +418,49 @@ window.cccChat = function (ctx) {
       if (files.some((file) => !file.id && !file.error)) { toast("Wait until the files have finished uploading.", true); return; }
       const button = document.getElementById("chat-send");
       if (!button || button.disabled) return;
-      button.disabled = true;
+      const mode = decide(text).route;
+      const local_tools = document.getElementById("chat-local-tools").checked;
+      const after = events.at(-1)?.seq || 0;
+      const choice = document.getElementById("chat-choice");
+      choice.replaceChildren();
+      sending = button.disabled = true;
+      document.getElementById("chat-route").disabled = true;
+      button.textContent = UI.translate(mode === "chat" ? "Sending your question…" : mode === "task" ? "Starting your task…" : "Start planning");
       try {
-        let id = chatId;
-        if (!id) id = (await api(`${base}/chats`, { method: "POST", body: picked })).id;
-        await api(`${base}/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: { text, attachments: files.filter((file) => file.id).map((file) => file.id) } });
-        drafts.delete(key);
+        if (!pendingId) pendingId = (await api(`${base}/chats`, { method: "POST", body: picked })).id;
+        const url = `${base}/chats/${encodeURIComponent(pendingId)}`;
+        if (mode === "chat") {
+          await api(`${url}/messages`, { method: "POST", body: { text, attachments: files.filter((file) => file.id).map((file) => file.id) } });
+        } else {
+          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text, mode, after, local_tools, confirm_new:confirmNew}});
+          if (result.status === "needs_choice") {
+            duplicate = text;
+            choice.innerHTML = `<p>${T("This looks like work you already have. Continue one of these?")}</p>` +
+              result.choices.filter(c => c.goal_id).map(c => `<a class="btn small" href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(c.goal_id)}">${esc(c.title || c.goal_id)}</a>`).join("") +
+              `<button class="btn small" type="button">${T("No, this is separate work")}</button>`;
+            choice.querySelector("button").onclick = () => { if (duplicate === drafts.get(key)?.trim()) send(true); };
+            return;
+          }
+        }
+        const more = drafts.get(key);
+        if ((more || "").trim() === text) drafts.delete(key);
+        else if (!chatId) { drafts.set(pendingId, more); drafts.delete(key); }
         attached.delete(key);
+        modes.delete(key);
+        if (stale(gen)) return;
         const box = document.getElementById("chat-text");
-        if (box) box.value = "";
-        if (!chatId) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(id)}`);
+        if (box && !drafts.has(key)) box.value = "";
+        if (!chatId) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(pendingId)}`);
         else await refresh();
-      } catch (err) { toast(err.message, true); button.disabled = false; }
+      } catch (err) { toast(err.message, true); }
+      finally {
+        sending = false;
+        if (!stale(gen)) {
+          const current = document.getElementById("chat-send");
+          if (current) current.disabled = !!options.busy || !options.writable;
+          advise();
+        }
+      }
     };
 
     function bind() {
@@ -366,6 +481,12 @@ window.cccChat = function (ctx) {
       el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
       el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(); };
       const box = el("chat-text");
+      el("chat-local-tools").onchange = event => { allowTools = event.target.checked; };
+      el("chat-route").onchange = () => {
+        modes.set(key, el("chat-route").value);
+        el("chat-choice").replaceChildren();
+        advise();
+      };
       const choose = (name) => {
         drafts.set(key, `/${name} `);
         box.value = drafts.get(key);
@@ -378,6 +499,8 @@ window.cccChat = function (ctx) {
       box.oninput = () => {
         const was = matches().length;
         drafts.set(key, box.value);
+        el("chat-choice").replaceChildren();
+        advise();
         menu.index = 0;
         if (was || matches().length) draw();
       };
@@ -449,7 +572,15 @@ window.cccChat = function (ctx) {
       .then((answer) => { models = answer.providers; })
       .catch((err) => { modelsError = err.message || String(err); })
       .finally(() => { if (!stale(gen)) draw(); });
-    livePoll(gen, async () => { if (chat?.running || (!chatId && options.busy)) await refresh(); }, 1200);
+    let nextCheck = 0;
+    livePoll(gen, async () => {
+      if (sending) return;
+      if (chat?.running || (!chatId && options.busy)) await refresh();
+      else if (Date.now() >= nextCheck && (options.busy || Object.values(chat?.work || {}).some(w => w?.active))) {
+        nextCheck = Date.now() + 3500;
+        await refresh();
+      }
+    }, 1200);
   }
 
   return { render, renderHome };

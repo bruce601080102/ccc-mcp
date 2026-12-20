@@ -341,3 +341,28 @@ def phase_rows(model):
         (index + 1, phase.id, phase.title, list(phase.depends_on), phase.model_dump())
         for index, phase in enumerate(model.phases)
     ]
+
+
+def normalize_proposal_ids(plan):
+    """Canonicalize localized labels only on a fresh provider proposal, before approval."""
+    phases = plan["phases"]
+    criteria = [c for phase in phases for c in phase["acceptance"]] + plan["final_acceptance"]
+    known = {p["id"] for p in phases}
+    if any(dep not in known for p in phases for dep in p["depends_on"]):
+        return  # Never turn an unknown dependency into a real one.
+    for items, prefix in ((phases, "P"), (criteria, "C")):
+        reserved = {item["id"].casefold() for item in items}
+        if len(reserved) != len(items):
+            continue  # Keep duplicates for validation.
+        mapped = {}
+        for index, item in enumerate(items, 1):
+            label = item["id"]
+            if ID_PATTERN.fullmatch(label) or not re.fullmatch(r"[\w-]{1,80}", label) or label.isascii():
+                continue
+            while f"{prefix}{index}".casefold() in reserved:
+                index += 1
+            mapped[label] = item["id"] = f"{prefix}{index}"
+            reserved.add(item["id"].casefold())
+        if items is phases:
+            for phase in phases:
+                phase["depends_on"] = [mapped.get(dep, dep) for dep in phase["depends_on"]]

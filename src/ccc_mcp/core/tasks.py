@@ -291,6 +291,8 @@ def verification_summary(report, test_result, reverted, language):
         host_verification = "not_executed"
     elif test_result.get("no_tests_collected"):
         host_verification = "no_tests_collected"
+    elif test_result.get("structural_only"):
+        host_verification = "file_checked" if test_result.get("passed") else "file_invalid"
     elif test_result.get("passed"):
         host_verification = "passed"
     else:
@@ -310,6 +312,8 @@ def verification_summary(report, test_result, reverted, language):
             + ((test_result or {}).get("reason") or "no test evidence yet")
             + ") — not verified"
         ),
+        "file_checked": "已檢查交付檔案，畫面與功能未驗證" if zh else "File checked. Appearance and behavior not verified.",
+        "file_invalid": "交付檔案缺漏或格式有誤" if zh else "A required file is missing or invalid.",
         "no_tests_collected": (
             "主機執行了測試指令，但沒收集到任何測試案例——不算已驗證"
             if zh
@@ -662,7 +666,7 @@ class TaskHub:
 
     def create_task(
         self, project_id, requirement, acceptance=None, task_id=None, workflow=None, *,
-        frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None,
+        frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None, new_stream=False,
     ):
         reject_secrets([requirement, acceptance])
         given = self._clean_title(title) if title and str(title).strip() else None
@@ -675,7 +679,7 @@ class TaskHub:
             existing = self.list_tasks(project_id)
             continuous = self.get_project_access(project_id)["mode"] == "read-write"
             reuse = (
-                continuous and task_id is None and bool(existing)
+                continuous and not new_stream and task_id is None and bool(existing)
                 and self.repository_path(project_id, "task", existing[-1]["id"]) == repository
                 and existing[-1]["state"] not in TERMINAL_TASK_STATES
                 and not self.task_control(project_id, existing[-1]["id"])["stop_requested"]
@@ -785,7 +789,7 @@ class TaskHub:
 
     def start_project_request(
         self, project_id, requirement, acceptance=None, adapter="real", fake_scenario="success",
-        workflow=None, title=None, working_directory=None,
+        workflow=None, title=None, working_directory=None, *, local_tools=True, new_stream=False,
     ):
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
@@ -793,8 +797,13 @@ class TaskHub:
                 f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
             )
         task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title,
-                                working_directory=working_directory)
+                                working_directory=working_directory, new_stream=new_stream)
         self._require_task_runnable(project_id, task["id"])
+        if adapter == "real" and local_tools is True:
+            from .delivery import task_permission
+
+            self.store.execute("INSERT OR IGNORE INTO operator_settings(key,value) VALUES (?,?)",
+                               task_permission(self, project_id, task["id"]))
         if self._task_flow(project_id, task["id"]):
             first = self._flow_start(project_id, task, adapter, fake_scenario)
             return {
@@ -959,6 +968,7 @@ class TaskHub:
             test_evidence = self.run_configured_test_command(project_id, task_id)
             result["test_evidence"] = test_evidence
             instruction = "Review the implementation and verify reported evidence. " + (
+                self._test_note(test_evidence) if test_evidence.get("structural_only") else
                 f"Host-executed test command {'passed' if test_evidence.get('passed') else 'FAILED'}: "
                 f"{' '.join(test_evidence['command'])}."
                 if test_evidence["executed_by_host"]
@@ -2206,6 +2216,7 @@ class TaskHub:
                     ),
                     "dependencies": _dependency_summary(test_result),
                     "no_tests_collected": bool((test_result or {}).get("no_tests_collected")),
+                    **({"structural_only": True} if (test_result or {}).get("structural_only") else {}),
                     **({"documents_only": True} if (test_result or {}).get("documents_only") else {}),
                     **({"selection": test_result["selection"]} if test_result and "selection" in test_result else {}),
                 },
@@ -3118,6 +3129,36 @@ class TaskHub:
                 phase = self._phase_run_of_task(project_id, task_id)
                 command = (phase_check(self, phase) if phase else
                            self.work_settings(project_id, task_id=task_id).get("test_command"))
+                # Discovery needs a builder workspace. Before the first build the normal runner
+                # owns startup, cancellation and the missing-workspace diagnostic.
+                if not phase and not command and self.store.one(
+                    "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? AND worktree IS NOT NULL",
+                    (project_id, task_id),
+                ):
+                    from ..adapters.test_runner import _implementation_workspace
+                    from .output_checks import (
+                        expected,
+                        has_python_tests,
+                        inspect_outputs,
+                        script_check,
+                    )
+                    from .runtime_auto import test_command_from_files
+
+                    root = _implementation_workspace(self, project_id, task_id)
+                    command = script_check(root, self.task(project_id, task_id)["requirement"])
+                    if command:
+                        command[0] = sys.executable
+                    elif (found := test_command_from_files(root)) and found[0] != "python":
+                        command = found[1]
+                    elif (not requested and not found and (paths := expected(self, project_id, task_id))
+                          and not has_python_tests(root)):
+                        failures = inspect_outputs(root, paths)
+                        result = record_test_evidence(self, project_id, task_id, {
+                            "executed_by_host": True, "passed": not failures, "command": ["artifact-check", *paths],
+                            "structural_only": True, "problems": failures,
+                            "reason": "File checks only. Visual and interaction review remains separate."})
+                        outcome[0] = outcome_of(result)
+                        return result
                 if phase and not command:
                     result = record_test_evidence(self, project_id, task_id, {
                         "executed_by_host": False, "reason": "This phase calls for review only."})
@@ -3733,7 +3774,11 @@ class TaskHub:
                 result = json.loads(row["content"].split("\n\n", 1)[1])
             except (IndexError, ValueError, TypeError):
                 result = {"executed_by_host": False, "reason": "Test evidence could not be parsed"}
-            if result.get("executed_by_host"):
+            if result.get("structural_only"):
+                summary = "File check only" if result.get("passed") else "File check failed"
+            elif result.get("no_tests_collected"):
+                summary = "No tests collected"
+            elif result.get("executed_by_host"):
                 summary = "Host tests passed" if result.get("passed") else "Host tests failed"
             elif result.get("documents_only"):
                 summary = "Only documents changed, so no code test was run"

@@ -164,6 +164,7 @@ def test_tasks_page_updates_in_place_and_keeps_what_the_person_is_doing(env):
     assert caret(page, "#work-text") == ["half a request", 2, 6, True]
     assert page.eval("return document.querySelector('[data-key=\"goal:%s\"] .work-steps').hidden;"
                      % first["id"]) is True           # the group stays collapsed
+    page.eval("const input = document.getElementById('work-text'); input.value = ''; input.dispatchEvent(new Event('input'));")
     page.close()
 
 
@@ -1950,6 +1951,7 @@ def test_the_chat_page_works_on_a_message_at_once_and_shows_what_it_did(env, tmp
         assert options == [["", "預設 · m-mine"], ["m-one", "Model One"]], options
         page.eval("const m = document.getElementById('chat-model'); m.value = 'm-one'; m.onchange({ target: m });")
         page.eval("document.getElementById('chat-text').focus();")
+        page.eval("const mode = document.getElementById('chat-route'); mode.value = 'chat'; mode.onchange();")
         page.key("write the file")
         page.eval("document.getElementById('chat-send').click();")
         page.wait_for("document.querySelector('.chat-answer')?.textContent === 'Done: write the file'", 30)
@@ -4320,5 +4322,185 @@ def test_unseen_ui_is_identified_before_manual_acceptance(env, tmp_path, monkeyp
         page.eval("document.querySelector('.goal-next .btn.primary').click()")
         page.wait_for("document.getElementById('modal-confirm')")
         assert bg.get_goal_run("demo", run["id"])["status"] == "WAITING_USER"
+    finally:
+        page.close()
+
+
+def test_unified_intake_suggests_without_dispatch_and_respects_manual_choice(env, monkeypatch, tmp_path):
+    from test_chat import install_chat_cli
+
+    install_chat_cli(tmp_path, monkeypatch)
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    before = len(bg.list_goals("demo")), len(bg.list_tasks("demo")), len(bg.list_chats("demo"))
+    page = open_page(env, "#/p/demo/tasks")
+    try:
+        page.wait_for("document.getElementById('work-route')")
+        page.eval("if (document.querySelector('#work-panel').hidden) document.querySelector('#work-new-toggle').click();")
+        assert page.eval("return document.getElementById('work-route').value") == "auto"
+
+        def choose(text, mode="auto"):
+            return page.eval(f"""
+                const input = document.querySelector('#work-text');
+                input.value = {json.dumps(text)};
+                input.dispatchEvent(new Event('input'));
+                const select = document.querySelector('#work-route');
+                select.value = {json.dumps(mode)};
+                select.dispatchEvent(new Event('change'));
+                return [document.querySelector('#work-suggestion').textContent,
+                        document.querySelector('#work-reason').textContent, input.value];
+            """)
+
+        for text, label in [
+            ("如何安排資料庫遷移？只討論，不要動手", "專案對話"),
+            ("Explain how to split this into phases", "專案對話"),
+            ("這個程式為什麼變慢了？先幫我分析原因。", "專案對話"),
+            ("這個程式為什麼變慢了？分析後直接修好。", "單次任務"),
+            ("幫我製作一份週報簡報", "單次任務"),
+            ("幫我改成深色，不要修改其他檔案", "單次任務"),
+            ("修正錯字，不需要分階段", "單次任務"),
+            ("分析報表並匯出試算表", "單次任務"),
+            ("完成前端與後端整合", "完整 GOAL"),
+            ("Can you fix the search button?", "單次任務"),
+            ("先建立資料模型，通過後再新增通知服務", "完整 GOAL"),
+            ("跨模組重構並分階段驗收", "完整 GOAL"),
+            ("Migrate production data", "完整 GOAL"),
+        ]:
+            suggestion, reason, original = choose(text)
+            assert label in suggestion and original == text and reason, (suggestion, reason)
+        assert "為什麼" in choose("搜尋為什麼變慢了？先幫我分析原因。")[1]
+        assert "跨模組" in choose("跨模組整合")[1]
+        assert "GOAL" in choose("為什麼慢？", "goal")[0]
+        assert "單次任務" in choose("為什麼慢？", "task")[0]
+        assert page.eval("return document.getElementById('work-local-tools').checked")
+        page.eval("document.getElementById('work-security').click()")
+        suggestion, reason, _ = choose("修正錯字")
+        assert "GOAL" in suggestion and "資安審查" in reason
+        page.eval("document.getElementById('work-security').click()")
+        assert "單次任務" in choose("修正錯字")[0]
+        assert before == (len(bg.list_goals("demo")), len(bg.list_tasks("demo")), len(bg.list_chats("demo")))
+        choose("幫我做一份週末市集招商簡報，讓店家一眼看懂費用和報名流程。")
+        if folder := os.environ.get("INTAKE_SHOTS"):
+            for width, height in [(1440, 900), (390, 844)]:
+                page.send("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                          deviceScaleFactor=1, mobile=width < 500)
+                page.eval("window.scrollTo(0,0);")
+                Path(folder, f"{width}.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        assert "專案對話" in choose("Explain why this page is slow")[0]
+        page.eval("document.getElementById('work-start').click();document.getElementById('work-start').click()")
+        page.wait_for("location.hash.startsWith('#/p/demo/chat/CHAT-') && document.querySelector('.chat-answer')", 25)
+        assert page.eval("return document.querySelector('.chat-bubble').textContent") == "Explain why this page is slow"
+        assert len(bg.list_chats("demo")) == before[2] + 1
+        assert page.eval("return !Object.keys(localStorage).some(k => k.startsWith('ccc-work-draft:') && k.includes('demo'))")
+        assert (len(bg.list_goals("demo")), len(bg.list_tasks("demo"))) == before[:2]
+    finally:
+        page.close()
+
+
+def test_unified_intake_starts_one_task_not_a_goal(env, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    before = len(bg.list_tasks("demo")), len(bg.list_goals("demo"))
+    page = open_page(env, "#/p/demo/tasks")
+    try:
+        page.wait_for("document.getElementById('work-route')")
+        page.eval("""
+            if (document.querySelector('#work-panel').hidden) document.querySelector('#work-new-toggle').click();
+            const input = document.getElementById('work-text');
+            input.value = 'Create a report about the library';
+            input.dispatchEvent(new Event('input'));
+            document.getElementById('work-start').click();
+            document.getElementById('work-start').click();
+        """)
+        page.wait_for("location.hash.startsWith('#/p/demo/tasks/TASK-')")
+        task = page.eval("return location.hash.split('/').pop()")
+        assert bg.task("demo", task)["requirement"] == "Create a report about the library"
+        assert page.eval("return !Object.keys(localStorage).some(k => k.startsWith('ccc-work-draft:') && k.includes('demo'))")
+        assert (len(bg.list_tasks("demo")), len(bg.list_goals("demo"))) == (before[0] + 1, before[1])
+    finally:
+        page.close()
+
+
+def test_browser_draft_survives_navigation_and_failure_without_creating_work(env, tmp_path, _template_repository):
+    bg = env["bg"]
+    for name in ("draft-first", "draft-second"):
+        bg.register_project(shutil.copytree(_template_repository, tmp_path / name), name)
+    page = open_page(env, "#/p/draft-first/tasks")
+    try:
+        page.wait_for("document.querySelector('#work-text')")
+        page.eval("""
+            const input = document.querySelector('#work-text');
+            input.value = '修正首頁錯字';
+            input.dispatchEvent(new Event('input'));
+            const route = document.getElementById('work-route');
+            route.value = 'task';
+            route.dispatchEvent(new Event('change'));
+            document.getElementById('work-local-tools').click();
+        """)
+        assert page.eval("return document.getElementById('work-draft-status').innerText.includes('自動保存')")
+        assert page.eval("return document.getElementById('work-local-note').hidden")
+        page.eval("location.hash = '#/p/draft-second/tasks';")
+        page.wait_for("document.getElementById('project-picker')?.value === 'draft-second'")
+        assert page.eval("return document.getElementById('work-text').value === '' && !document.getElementById('work-local-note').hidden")
+        page.eval("location.hash = '#/p/draft-first/tasks';")
+        page.wait_for("document.getElementById('work-text')?.value === '修正首頁錯字'")
+        assert page.eval("return document.getElementById('work-route').value === 'task' && !document.getElementById('work-local-tools').checked")
+        page.eval("document.getElementById('work-start').click();")
+        page.wait_for("document.getElementById('work-error')?.textContent")
+        page.eval("location.hash = '#/p/draft-second/tasks';")
+        page.wait_for("document.getElementById('project-picker')?.value === 'draft-second'")
+        page.eval("location.hash = '#/p/draft-first/tasks';")
+        page.wait_for("document.getElementById('work-text')?.value === '修正首頁錯字'")
+        assert not bg.list_tasks("draft-first") and not bg.list_goals("draft-first") and not bg.list_chats("draft-first")
+        page.eval("""
+            const input = document.querySelector('#work-text');
+            input.value = '';
+            input.dispatchEvent(new Event('input'));
+        """)
+        assert page.eval("return !Object.keys(localStorage).some(k => k.startsWith('ccc-work-draft:') && k.includes('draft-first'))")
+    finally:
+        page.close()
+
+
+def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monkeypatch, _template_repository):
+    from test_chat import install_chat_cli
+
+    install_chat_cli(tmp_path, monkeypatch)
+    bg = env["bg"]
+    project = "chat-intake"
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    bg.save_workflow(project, ["RD"], name="One", select=True)
+    monkeypatch.setattr(CCCMCP, "_flow_start", lambda *args: None)
+    page = open_page(env, f"#/p/{project}/chat")
+    try:
+        page.wait_for("document.getElementById('chat-route')")
+        assert page.eval("return document.getElementById('chat-route').value") == "auto"
+
+        def type_request(text):
+            return page.eval(f"""
+                const input = document.getElementById('chat-text');
+                input.value = {json.dumps(text)};
+                input.dispatchEvent(new Event('input'));
+                return document.getElementById('chat-advice').textContent;
+            """)
+
+        assert "專案對話" in type_request("如何整合前後端並保留舊資料？")
+        page.eval("document.getElementById('chat-send').click()")
+        page.wait_for("document.querySelector('.chat-answer') && document.getElementById('chat-send')", 25)
+        advice = type_request("那就照你說的改好")
+        assert "完整 GOAL" in advice and "Token" in advice
+        page.eval("const mode = document.getElementById('chat-route'); mode.value = 'task'; mode.onchange()")
+        assert "單次任務" in type_request("照上面的決定先修正匯出按鈕")
+        assert not bg.list_tasks(project) and not bg.list_goals(project)
+        page.eval("document.getElementById('chat-send').click();document.getElementById('chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work')", 15)
+        assert len(bg.list_tasks(project)) == 1
+        assert "保留舊資料" in bg.task(project, bg.list_tasks(project)[0]["id"])["requirement"]
+        assert page.eval("return location.hash.includes('/chat/') && document.getElementById('chat-route').value === 'auto'")
+        monkeypatch.setattr(env["app"].state.bridge, "pending_flow_decision",
+                            lambda *_: {"findings": [{"text": "確認匯出的欄位"}]})
+        page.wait_for("document.querySelector('.chat-todo')?.textContent.includes('確認匯出的欄位')", 20)
     finally:
         page.close()

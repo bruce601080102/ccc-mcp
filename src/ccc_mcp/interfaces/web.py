@@ -1747,6 +1747,23 @@ async def work_get(request: Request):
 
 
 @endpoint
+async def work_task(request: Request):
+    """A new standalone task must never replace another unfinished task's requirements."""
+    bridge = bridge_of(request)
+    project = request.path_params["project_id"]
+    body = _only(await _body(request), "requirement", "working_directory", "local_tools")
+    text = body.get("requirement")
+    local = body.get("local_tools", True)
+    if not isinstance(text, str) or not text.strip() or len(text) > 100000 or not isinstance(local, bool):
+        raise BridgeError("Describe what you want first.")
+    if reason := await run(bridge._chat_blocker, project):
+        raise BridgeError(reason)
+    result = await run(bridge.start_project_request, project, text.strip(), new_stream=True,
+                       local_tools=local, working_directory=body.get("working_directory"))
+    return JSONResponse({"id": result["workstream"]["id"]})
+
+
+@endpoint
 async def work_start(request: Request):
     """Start a work group from the console: the same call ChatGPT's start_goal makes."""
     bridge = bridge_of(request)
@@ -2274,8 +2291,22 @@ async def chat_get(request: Request):
     after = request.query_params.get("after", "0")
     if not after.isdigit():
         raise BridgeError("after must be a number")
-    return JSONResponse(await run(
-        bridge_of(request).get_chat, request.path_params["project_id"], request.path_params["chat_id"], int(after)))
+    from ..core.chat_work import linked
+
+    bridge = bridge_of(request)
+    project = request.path_params["project_id"]
+    chat = await run(bridge.get_chat, project, request.path_params["chat_id"], int(after))
+    chat["work"] = await run(linked, bridge, project, chat)
+    return JSONResponse(chat)
+
+
+@endpoint
+async def chat_work(request: Request):
+    from ..core.chat_work import dispatch
+
+    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools")
+    return JSONResponse(await run(dispatch, bridge_of(request), request.path_params["project_id"],
+                                  request.path_params["chat_id"], body))
 
 
 @endpoint
@@ -2482,6 +2513,7 @@ ROUTES = [
         methods=["POST"],
     ),
     Route("/api/projects/{project_id}/work", work_get, methods=["GET"]),
+    Route("/api/projects/{project_id}/work/tasks", work_task, methods=["POST"]),
     Route("/api/projects/{project_id}/work/goals", work_start, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/rename", goal_rename, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/delete", goal_delete, methods=["POST"]),
@@ -2528,6 +2560,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/chats", chats_create, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_get, methods=["GET"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_settings_update, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/work", chat_work, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/messages", chat_send, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/stop", chat_stop, methods=["POST"]),
     Route("/api/projects/{project_id}/chat-attachments", chat_attach, methods=["POST"]),

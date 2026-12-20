@@ -1527,6 +1527,7 @@
     if (!tests) return "";
     if (tests.documents_only) return `<span class="pill">${esc(UI.translate("Only documents changed: no code test is needed"))}</span>`;
     if (!tests.executed_by_host) return `<span class="pill warning">${esc(UI.translate("host tests not run"))}</span>`;
+    if (tests.structural_only) return statusPill(tests.passed ? "warning" : "negative", tests.passed ? "File check only" : "File check failed");
     if (tests.no_tests_collected) return `<span class="pill warning">${esc(UI.translate("no tests collected"))}</span>`;
     return tests.passed ? `<span class="pill positive">${esc(UI.translate("host tests passed"))}</span>` : `<span class="pill negative">${esc(UI.translate("host tests failed"))}</span>`;
   }
@@ -1607,6 +1608,7 @@
       return facts;
     }
     if (!detail.executed_by_host) facts.push(["Result", statusPill("warning", "Not verified"), "status"]);
+    else if (detail.structural_only) facts.push(["Result", verificationLine(detail), "status"]);
     else if (detail.no_tests_collected) facts.push(["Result", statusPill("warning", "No tests collected"), "status"]);
     else facts.push(["Result", detail.passed ? statusPill("positive", "Host tests passed") : statusPill("negative", "Host tests failed"), "status"]);
     if (Array.isArray(detail.command) && detail.command.length) {
@@ -1702,7 +1704,8 @@
     if (type === "task_created" && event.event_id !== latestCreate) summary = "A work round was started.";
     if (type === "host_test_completed") {
       summary = event.detail?.documents_only ? "Only documents changed, so no code test was run" : event.detail?.executed_by_host ?
-        (event.detail.no_tests_collected ? "The host ran the test command but collected no tests, so nothing was verified." :
+        (event.detail.structural_only ? (event.detail.passed ? "File check only" : "File check failed") :
+          event.detail.no_tests_collected ? "The host ran the test command but collected no tests, so nothing was verified." :
           event.detail.passed ? "The host ran the test command and it passed." :
             setupFailed(event.detail) ? "The test environment could not be set up, so no test was run." : "The host ran the test command and it failed.") :
         `${UI.translate("Host verification is not complete:")} ${event.detail?.reason || UI.translate("no test was run")}`;
@@ -3516,6 +3519,7 @@
     getGen: () => renderGen, loadingView, errorView, rememberedProject, pageCard,
   });
   const chatUi = window.cccChat({
+    intake: tasksUi,
     api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen: () => renderGen, livePoll, morphContent,
     loadingView, errorView, rememberedProject, promptAuthorize, showModal,
     // a picked, dropped or pasted file goes up as it is, named in the address

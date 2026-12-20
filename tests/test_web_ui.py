@@ -1581,3 +1581,26 @@ def test_updates_from_different_tabs_wait_for_the_other_cli_but_reject_duplicate
             release.set()
         assert codex.result()["result"] == claude.result()["result"] == "updated"
         assert calls == ["codex", "claude"]
+
+
+def test_console_standalone_task_is_new_and_respects_permissions(tmp_path, client, human, monkeypatch):
+    from ccc_mcp.core.delivery import task_enabled
+
+    repo = mkrepo(tmp_path, "singles")
+    assert client.post("/api/projects/add", json={"path": str(repo), "id": "singles"}).status_code == 200
+    app = client.app.state.bridge
+    url = "/api/projects/singles/work/tasks"
+    assert TestClient(client.app).post(url, json={"requirement": "Make a report"}).status_code == 401
+    assert client.post(url, json={"requirement": "Make a report", "adapter": "fake"}).status_code == 400
+    assert client.post(url, json={"requirement": "Make a report", "local_tools": "yes"}).status_code == 400
+    app.authorize_project_local("singles")
+    app.save_workflow("singles", ["RD"], name="One", select=True)
+    unfinished = app.create_task("singles", "Prior draft")
+    launched = []
+    monkeypatch.setattr(app, "_flow_start", lambda project, task, *_: launched.append(task["id"]))
+    first = client.post(url, json={"requirement": "Make a report"}).json()["id"]
+    second = client.post(url, json={"requirement": "修正說明文件", "local_tools": False}).json()["id"]
+    assert launched == [first, second] and len(set([first, second, unfinished["id"]])) == 3
+    assert app.task("singles", unfinished["id"])["requirement"] == "Prior draft"
+    assert task_enabled(app, "singles", first) and not task_enabled(app, "singles", second)
+    assert app.list_goals("singles") == []

@@ -534,3 +534,42 @@ def test_project_skill_path_keeps_the_brief_without_a_second_manual(client, tmp_
         assert "Visual delivery:" in sent and "Local executable hints" in sent
     say(client, new_chat(client), "Create a slide deck using ppt-master")
     assert "GLOBAL-METHOD" in calls()[-1]["prompt"]
+
+
+def test_chat_to_task_to_goal_keeps_decisions_and_blocks_duplicate_dispatch(client, monkeypatch, tmp_path):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.save_workflow("demo", ["RD"], name="One", select=True)
+    monkeypatch.setattr(hub, "_flow_start", lambda *args: None)
+    chat = new_chat(client)
+    first = say(client, chat, "Keep existing data and make a CSV report")
+    url = f"{BASE}/{chat}"
+    body = {"mode": "task", "text": "Do it", "after": first["events"][-1]["seq"]}
+    sent = client.post(url + "/work", json=body)
+    assert sent.status_code == 200, sent.text
+    task = sent.json()["id"]
+    assert "Keep existing data" in hub.task("demo", task)["requirement"]
+    assert client.post(url + "/work", json=body).status_code == 400
+    assert len(hub.list_tasks("demo")) == 1
+    assert not client.get(f"{BASE}/{new_chat(client)}").json()["work"]
+    current = client.get(url).json()
+    assert current["events"][-1]["kind"] == "work" and current["work"][task]["state"]
+    assert len([c for c in calls() if c["prompt"]]) == 1
+    old = hub.start_goal_work
+
+    def no_provider(*args, **kwargs):
+        assert kwargs["auto_plan"]
+        return old(*args, **{**kwargs, "auto_plan": False})
+
+    monkeypatch.setattr(hub, "start_goal_work", no_provider)
+    result = client.post(url + "/work", json={"mode": "goal", "text": "Extend it in stages",
+                                             "after": current["events"][-1]["seq"]})
+    assert result.status_code == 200, result.text
+    goal = result.json()["id"]
+    requirement = hub.get_goal("demo", goal)["requirement"]
+    assert task in requirement and "Keep existing data" in requirement
+    assert client.get(url).json()["work"][goal]["state"] == "DRAFT"
+    say(client, chat, "What is the status?")
+    prompts = [call["prompt"] for call in calls() if call["argv"] != ["debug", "models"]]
+    assert goal in prompts[-1] and len(prompts) == 2

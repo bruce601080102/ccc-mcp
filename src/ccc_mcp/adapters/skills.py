@@ -540,3 +540,29 @@ def matching_guides(home, request, *, exclude=(), legacy=False):
                 break
     # Existing operator-installed, unscoped workflow instructions still apply when nothing matches.
     return matches or [guide for folder in unscoped if (guide := _read_guide(folder))]
+
+
+def nested_guides(root, request):
+    """Match only local, explicitly named manuals at the registered parent, never arbitrary prompt paths."""
+    from ..infra.security import reject_secrets
+
+    for provider in (".agents", ".claude"):
+        try:
+            folder = safe_path(Path(root), provider + "/skills")
+            if not folder.is_dir():
+                continue
+            for item in folder.iterdir():
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", item.name):
+                    continue
+                relative = f"{provider}/skills/{item.name}/SKILL.md"
+                if relative not in request or item.is_symlink():
+                    continue
+                path = safe_path(Path(root), relative)
+                if not path.is_file() or path.stat().st_size > 64000:
+                    continue
+                guide = _read_guide(item)
+                if guide:
+                    reject_secrets(json.dumps(guide, ensure_ascii=False))
+                    yield {**guide, "project_reference": True}
+        except (BridgeError, OSError, ValueError):
+            continue

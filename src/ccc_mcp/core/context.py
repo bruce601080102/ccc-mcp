@@ -1816,6 +1816,12 @@ class ContextHub:
             from .guide_delivery import reference
 
             guides = [reference(g, scope) for g in guides]
+        original = goal["requirement"] if phase else requirement
+        if (workspace != root and role in ("RD", "SD/RD") and not required_skill
+                and has_skill_path(original) and (skill_provider or agent) == "claude"):
+            from ..adapters.skills import nested_guides
+
+            guides = list(nested_guides(root, original))
         content["available_skills"] = guides
         if compact_skills:
             for skill in content["available_skills"]:

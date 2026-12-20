@@ -114,6 +114,10 @@ Open the project folder and check for `hello.py` and the expected output. If you
 
 ## Web console
 
+Select **Tasks → New task** and describe the work. The console suggests project chat, a single task or a full GOAL and explains why. You can switch before starting without retyping. The suggestion runs locally and uses no AI quota.
+
+Project chat also suggests a mode as you type. “Go ahead with that plan” uses the recent discussion. Tasks and GOALs carry over relevant decisions and show progress and open issues in the conversation. Extra checks can take more time and tokens. Unsent drafts on the Tasks page stay in this browser.
+
 ![Local console with a demo membership project and a separate search task](docs/assets/readme/tasks-en.png)
 
 - **One quick edit** · Use Chat to follow commands and file changes. Type `/` to pick a [Skill](docs/en/6-skills.md). Chat skips the multi-role review process.

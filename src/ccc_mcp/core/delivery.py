@@ -300,3 +300,16 @@ def archive_problems(root, plan, outputs):
                 or not archive_ok(path)):
             return [{"code": "CHECK_ARCHIVE", "detail": "Check the ZIP before accepting this goal."}]
     return []
+
+
+def task_permission(bridge, project, task):
+    """A local grant belongs to one task, creation time and repository, never its exported settings."""
+    row = bridge.store.one("SELECT created FROM tasks WHERE project_id=? AND id=?", (project, task))
+    key = "task_" + grant_key(project, task, row["created"])
+    return key, str(bridge.task_root(project, task))
+
+
+def task_enabled(bridge, project, task):
+    key, root = task_permission(bridge, project, task)
+    row = bridge.store.one("SELECT value FROM operator_settings WHERE key=?", (key,))
+    return bool(row and row["value"] == root and bridge.get_project_access(project)["mode"] == "read-write")

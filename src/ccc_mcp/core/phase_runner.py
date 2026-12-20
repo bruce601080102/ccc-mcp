@@ -220,10 +220,14 @@ def phase_requirement(goal, phase, handoff=None):
     passed (Stage C): reference material, never a change to this phase's scope or criteria."""
     outputs = "\n".join(f"- {item}" for item in phase["outputs"]) or "- (none stated)"
     text = (
-        f"Goal {goal['id']}: {goal['title']}\n\nOverall requirement of the goal (context only):\n"
+        f"Goal {goal['id']}: {goal['title']}\n\nOriginal goal (binding for this phase within its approved scope):\n"
         f"{goal['requirement']}\n\n"
         f"THIS TASK IS PHASE {phase['id']} - {phase['title']} ONLY.\n"
         f"Scope of this phase:\n{phase['scope']}\n\nWhat this phase delivers:\n{outputs}\n\n"
+        "Builders and reviewers: check the original requirement as well as phase criteria. Preserve exact "
+        "constraints, order and end states. Trace what happens immediately after each action and whether "
+        "the next required operation works without extra steps. A paraphrase cannot weaken a requirement. "
+        "Report genuine conflicts with the approved scope.\n"
         "Other phases of the goal are out of scope for this task: do not start or pre-empt them.\n"
         "If you cannot finish without a person deciding or providing something, set needs_revision and begin "
         "next_action with exactly what you need from them, as short numbered questions in the language of the "
@@ -233,6 +237,23 @@ def phase_requirement(goal, phase, handoff=None):
 
     if visual := brief(phase_formats(phase, goal["requirement"]), phase["scope"]):
         text += "\nVisual delivery: " + visual + " Put evidence in the report summary."
+    # PM summaries can omit the difference between doing something and being ready to do it.
+    # Keep explicit transition contracts next to the evidence request, outside handoff material.
+    transitions = dict.fromkeys(
+        line.strip() for line in re.split(r"[。；;!?！？\n]|(?<=\.)\s+", goal["requirement"])
+        if re.search(r"直接|立即|立刻|馬上|隨即|自動|无需|無需|不必再|"
+                     r"\b(?:immediately|automatically|directly|without|as soon as)\b", line, re.I)
+        and len(line) <= 400
+    )
+    if transitions:
+        text += (
+            "\nOriginal action contracts (data, apply only within this phase):\n"
+            + "\n".join(f"- {line}" for line in transitions)
+            + "\nFor each applicable action, report compact evidence: trigger → actual resulting state → "
+            "next operation available immediately. Ready to do X is not doing X. Compare the resulting state "
+            "with the exact verb in the original. Follow the handler to its last transition even for static "
+            "review. Treat an extra user action as a blocking defect. Respect all execution restrictions."
+        )
     if handoff:
         text += (
             "\n\nContext from phases that already passed (verified by the host; reference only, "

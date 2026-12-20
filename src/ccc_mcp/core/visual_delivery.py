@@ -37,7 +37,9 @@ _DATA_ONLY = re.compile(
     r"(?:from|parse|read|extract from)\s+(?:an?\s+)?(?:pdf|xlsx?|pptx?|docx|excel|powerpoint)|"
     r"(?:pdf|xlsx?|pptx?|docx|excel|powerpoint)[ -]*(?:parser|reader|import|extract|解析|讀取|匯入|擷取|轉文字)|"
     r"(?:解析|讀取|匯入|擷取|從)\s*(?:pdf|xlsx?|pptx?|docx|excel)|"
-    r"(?:api|cli|程式|命令列|服務|資料庫|網路)\s*[介界]面|(?:api|cli)\s+(?:ui|interface)\s+parser", re.I)
+    r"(?:api|cli|程式|命令列|命令行|指令列|終端機?|服務|資料庫|網路|函式|函數|函数|方法|模組|模块|套件|類別|類庫|"
+    r"類型|型別|呼叫|调用|協定|协议|參數|参数|後端|后端|SDK|RPC|ABI)(?:\s*的)?\s*(?:公開|對外|查詢|操作|輸入輸出|管理)?[介界]面|"
+    r"(?:api|cli)\s+(?:ui|interface)\s+parser", re.I)
 _PATTERNS = {key: re.compile(r"(?<![a-z])(?:" + pattern + r")(?![a-z])", re.I)
              for key, pattern in _FORMATS.items()}
 
