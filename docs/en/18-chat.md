@@ -1,13 +1,13 @@
 # 18. The Chat page
 
-**Chat** in the console sidebar is a direct conversation, like Codex or Claude Code: you say something and it does it in the project folder right away. It is not a workflow: no plan, roles or review gates.
+In **Chat**, type your request and check the suggested mode beside the message box. You can switch before sending. **Project chat** answers questions or edits directly. A **single task** uses the project team and its checks for one deliverable. A **full GOAL** starts with a plan you approve before work proceeds in stages. Extra checks can take more time and tokens.
 
 ## Using it
 
 1. Pick the project, start a chat, choose **Codex** or **Claude Code**, a model and thinking level ("Default" is the value in your settings file).
 2. The project needs write access turned on.
 3. Typing `/` at the start lists the skills (installed in ccc-mcp, the project's `.claude/skills`, and this computer's global Claude Code and Codex skills); `/name your request` gives the AI that skill's instructions to follow.
-4. Type and press Enter. Answers, commands run and files edited appear as they happen. **Stop** ends the turn; what was already changed stays.
+4. Check the send button. Starting a task hands the work to the team. Starting planning drafts a GOAL. In project chat, replies, commands and edits appear live. **Stop** leaves existing changes in place.
 5. A chat continues one CLI session. Changing the tool starts a new one.
 
 ## What it can do
@@ -27,9 +27,19 @@ When a turn changed files, ccc-mcp:
 
 A chat may report a put-off problem as handled. That is its report; nothing verifies it.
 
+## Across chats, tools and tasks
+
+Records belong to a registered project. If you previously asked to keep the old columns in `invoice_export.py`, a new request to speed up that file can find the earlier constraint by filename. Project chat shows the source IDs it received. A different project with an identical filename stays separate.
+
+At handoff, a local keyword and filename search looks for related decisions, requests and issue history. It adds at most four references within 1,800 bytes including source IDs and guidance. Current conversation context, project rules, task requirements and required verification evidence have separate budgets. Rewording a topic without any shared terms can miss a match.
+
+Superseded decisions are excluded. Earlier requests, chat reports and passed checks are background only. They grant no permissions and cannot validate a new change. Include “no history” to skip this lookup without clearing the current chat. Other clients can use the same search [over MCP](mcp-clients.md).
+
 ## Usage and limits
 
-Under each reply the page shows what it used: tokens read (and how many came from cache), tokens written, and how much room the conversation has left. Above the conversation it shows the limits of the chosen tool as the tool itself last reported them, with the time of the figure. Codex gives the share left of its 5-hour and weekly windows and when each resets; the figure comes from Codex's own session records, so use of Codex outside ccc-mcp counts. Claude Code reports only whether it can be used and when the window resets, and only after a chat message. Neither tool says how many tokens a plan has left. Nothing is asked of a provider to show this.
+The bottom bar shows the latest account limits reported by Codex and Claude Code. Expand it for individual windows, timestamps and resets. A status-only report shows a status. After a reset the next figure comes from a fresh report. Reading local records uses no model call.
+
+Chat space measures tokens remaining in the current context window, separate from account limits. It appears only when the tool reports both capacity and usage. Each reply can also show input, cached input and output counts.
 
 ## Attaching files
 

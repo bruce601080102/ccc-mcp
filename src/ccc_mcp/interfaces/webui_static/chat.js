@@ -237,6 +237,7 @@ window.cccChat = function (ctx) {
           + (proof.visual_views ? `<div>${T("Distinct previews opened")} · ${esc(proof.visual_views)}</div>` : "")
           + (proof.nonvisual ? "" : `<div>${T("Visual acceptance still needs a check of the actual output.")}</div>`));
       }
+      if (item.kind === "memory") return wrap("is-step", `${T("Related project records provided")} <code data-no-i18n>${esc(item.text)}</code>`);
       if (item.kind === "usage") return wrap("is-usage", usageHtml(item.text));
       if (item.kind === "output") return wrap("is-step", `<details><summary>${T("Command output")}</summary><pre data-no-i18n>${esc(item.text)}</pre></details>`);
       if (item.kind === "file") return wrap("is-step is-file", `<span>${T("Edited")}</span> <code data-no-i18n>${esc(item.text)}</code>`);
@@ -302,6 +303,8 @@ window.cccChat = function (ctx) {
     const html = () => {
       const running = Boolean(chat?.running);
       const turn = chat?.turns?.at(-1);
+      const usage = events.findLast(e => e.kind === "usage" && (!turn || e.turn_id === turn.id));
+      window.cccMeter?.context(chat?.tool, usage?.text, options.usage, chat?.model);
       const changed = (chat?.turns || []).flatMap((t) => t.files);
       const why = !options.writable ? "Turn on write access for this project first"
         : !running && options.busy ? options.busy : "";

@@ -146,6 +146,7 @@ def create_server(
         token_verifier=verifier,
         auth=auth,
         instructions="WORK INTAKE: decide what the user's message is before calling any tool. "
+        "In a fresh conversation needing prior decisions or solutions, use get_context(project_id, query=topic). "
         "Respect a requested mode within existing permissions. For new work, briefly name the chosen route "
         "and give one reason specific to the request (discussion, a single deliverable, or dependent stages). "
         "(A) A question or chat that needs no project change: just answer; create nothing. "
@@ -287,6 +288,9 @@ def create_server(
                 "Omit for the full package."
             ),
         ] = None,
+        query: Annotated[str | None, Field(max_length=4000, description=(
+            "Optional topic for compact project rules and relevant decisions or resolved issues only. "
+            "Use without task_id or scope."))] = None,
     ) -> dict[str, Any]:
         """Read the project's shared Context as a role-specific handoff package: purpose,
         invariants, architecture, progress and next action, pinned to the current
@@ -295,7 +299,7 @@ def create_server(
         context_version to tools that need it (review_changes, propose_context_patch).
         To recover everything after a fresh chat use bootstrap_project; for a token-budgeted
         package use build_handoff."""
-        return await call(bridge.get_context, project_id, role, task_id, scope)
+        return await call(bridge.get_context, project_id, role, task_id, scope, query)
 
     @server.tool(annotations=readonly)
     async def build_handoff(

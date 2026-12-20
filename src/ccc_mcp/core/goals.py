@@ -1472,6 +1472,9 @@ class GoalHub:
             preferences.append("Name each visual deliverable in its phase outputs and plan rendered acceptance checks. " + visual)
         if any(preferences):
             content["planning_preference"] = " ".join(preferences).strip()
+        from .recall import attach
+
+        attach(self, project_id, goal["requirement"] + "\n" + (run["request"] or ""), content)
         return content, language
 
     def _goal_workflow_choice(self, project_id, goal):

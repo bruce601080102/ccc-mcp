@@ -2522,3 +2522,37 @@ details[open] > summary > .assistant-chevron { transform: rotate(180deg); }
 .chat-main textarea { scroll-margin-bottom: 22px; }
 .chat-work > div + div { margin-top: 5px; }
 #chat-permission:not([hidden]) { display: flex; align-items: center; gap: 6px; }
+
+/* Keep the account strip outside page morphs and reserve room for the last action. */
+#agent-meter { position: fixed; inset: auto 0 0 var(--sidebar-w); z-index: 32; font-size: 13px;
+  background: var(--surface); border-top: 1px solid var(--border); color: var(--muted);
+  padding-bottom: env(safe-area-inset-bottom); font-variant-numeric: tabular-nums; }
+#agent-meter summary { display: flex; gap: clamp(14px, 2vw, 36px); align-items: center; cursor: pointer;
+  padding: 10px clamp(16px, 4vw, 72px); min-height: 44px; list-style: none; }
+#agent-meter summary::-webkit-details-marker { display: none; }
+#agent-meter summary::after { content: ""; height: 7px; width: 7px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(-45deg); margin: 4px 0 0 auto; }
+#agent-meter [open] summary::after { transform: rotate(135deg); }
+.meter-tool { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.meter-tool b, .meter-tool svg { color: var(--text); }
+.meter-tool svg { width: 18px; height: 18px; }
+.meter-tool svg.claude { color: #d47450; }
+.meter-track { border-radius: 3px; width: clamp(36px, 5vw, 78px); height: 5px; background: var(--active); overflow: hidden; }
+.meter-track i { display: block; height: 100%; background: var(--accent); }
+.meter-track i.low { background: var(--negative); }
+.meter-panel { position: absolute; bottom: 100%; right: 12px; width: min(480px, 100% - 24px); max-height: 65vh; overflow: auto;
+  background: var(--surface); border: 1px solid var(--border); padding: 20px; border-radius: 16px; box-shadow: 0 8px 34px #0002; }
+.meter-panel h3 { margin-top: 14px; font-size: 15px; }
+#chat-clients pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#chat-clients h3 { margin: 18px 0 6px; }
+#chat-clients summary { cursor: pointer; color: var(--accent); }
+html { scroll-padding-bottom: 64px; }
+@media (max-width: 1180px) { .meter-space { display: none; } }
+@media (max-width: 860px) { #agent-meter { left: 0; } }
+@media (max-width: 640px) {
+  .meter-label { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  .meter-track { display: none; }
+  #agent-meter summary { font-size: 12px; padding-inline: 10px; gap: 12px; flex-wrap: wrap; }
+  .meter-tool { gap: 5px; }
+  .sheet { padding-bottom: calc(94px + env(safe-area-inset-bottom)); }
+}
+@media print { #agent-meter { display: none; } }

@@ -547,7 +547,10 @@
           <div class="sidebar-foot">LOCAL CONSOLE <span class="status-dot on"></span></div>
         </nav>
         <div class="frame"><main class="sheet" id="sheet" tabindex="-1"><div class="content"></div></main></div>
+        <footer id="agent-meter" data-no-i18n></footer>
       `;
+      window.cccMeter?.dispose();
+      window.cccMeter = window.cccUsage(esc, UI).meter(document.getElementById("agent-meter"), api);
       document.getElementById("skip-link").addEventListener("click", () => document.getElementById("sheet").focus());
       const localeSelect = document.getElementById("ui-locale");
       localeSelect.value = UI.getLocale();
@@ -650,6 +653,7 @@
     const key = routeKey(r);
     stopPolling();
     ensureShell();
+    livePoll(renderGen, window.cccMeter.refresh, 60000);
     const sheet = document.getElementById("sheet");
     const content = sheet.querySelector(".content");
     const showingThisPage = content.dataset.route === key && !content.querySelector(".loading-skeleton");
@@ -2894,7 +2898,7 @@
 
   // The Settings page is four short parts. Each has a heading that says what it is for, and the guide and the jump bar
   // at the top lead to them, so a first-time user never has to read the whole page to find their way.
-  const SETTINGS_SECTIONS = [["set-chatgpt", "ChatGPT", "chatgpt"], ["set-cli", "Codex & Claude", "cli"], ["set-assistant", "Built-in assistant", "assistant"], ["set-backup", "Backup", ""]];
+  const SETTINGS_SECTIONS = [["set-chatgpt", "ChatGPT · Claude · Gemini", "chatgpt"], ["set-cli", "Codex & Claude", "cli"], ["set-assistant", "Built-in assistant", "assistant"], ["set-backup", "Backup", ""]];
   const settingsSectionHead = (number, title, text) => `<header class="settings-section-head"><span class="settings-section-num" aria-hidden="true">${number}</span><div><h2>${title}</h2><p>${text}</p></div></header>`;
   const settingsGuideHtml = () => `<section class="settings-guide" aria-labelledby="guide-title">
       <div class="settings-guide-head"><div><h2 id="guide-title">Where do I start?</h2><p>Pick the line that sounds like you. It takes you to the right part below.</p></div>
@@ -2932,6 +2936,20 @@
         `<button type="button" class="settings-nav-item" data-jump="${id}"${activeSection === id ? ' aria-current="true"' : ""}>${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}${label}</button>`).join("")}</nav>
       <div class="settings-sections">
       <section class="settings-section" id="set-chatgpt">
+        ${pageCard("link", "Claude & Gemini chat", "Use the same projects, decisions and tasks from a connected chat.", `
+          <details id="chat-clients">
+            <summary>Set up a chat connection</summary>
+            <h3>Claude Desktop</h3>
+            <p>In Settings → Developer → Edit Config, merge this entry under mcpServers, then restart Claude Desktop. Only connect trusted apps. This gives access to local project tools, including writes.</p>
+            <pre data-no-i18n id="desktop-config">${esc(JSON.stringify(status.chat_clients?.desktop, null, 2))}</pre>
+            <button class="btn small" data-copy-config="desktop-config">Copy local configuration</button>
+            <h3>Claude.ai · Gemini</h3>
+            <p>Use your HTTPS MCP address with OAuth. In Claude, open Settings → Connectors. In Gemini, open Settings → Connected Apps → Custom apps.</p>
+            ${status.chat_clients?.remote ? `<code data-no-i18n id="remote-address">${esc(status.chat_clients.remote)}</code> <button class="btn small" data-copy-config="remote-address">Copy configured address</button>` : `<p class="hint">No remote address configured here. The ChatGPT tunnel is separate. Use an existing HTTPS MCP server or set one up first.</p>`}
+            <p class="hint">Gemini personal accounts currently require US access, English, age 18+ and activity history enabled.</p>
+            <a class="link" target="_blank" rel="noopener noreferrer" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude.ai ↗</a> ·
+            <a class="link" target="_blank" rel="noopener noreferrer" href="https://support.google.com/gemini/answer/17209137">Gemini ↗</a>
+          </details>`)}
         ${settingsSectionHead(1, "Connect to ChatGPT", "Link this computer to ChatGPT once, and you can ask for work from a ChatGPT chat. Skip this part if you only use this console.")}
       <div class="settings-stack">
         ${pageCard("link", "Connection status", "", `
@@ -3101,6 +3119,13 @@
       };
       const hideGuide = document.getElementById("guide-hide");
       if (hideGuide) hideGuide.onclick = () => setGuide(true);
+      for (const button of document.querySelectorAll("[data-copy-config]")) {
+        button.onclick = async () => {
+          const node = document.getElementById(button.dataset.copyConfig);
+          try { await navigator.clipboard.writeText(node.textContent); toast("Copied."); }
+          catch (_) { toast("Select and copy the text above.", true); }
+        };
+      }
       const showGuide = document.getElementById("guide-show");
       if (showGuide) showGuide.onclick = () => setGuide(false);
       settingsDots();
@@ -3589,6 +3614,7 @@
   }
 
   function route() {
+    window.cccMeter?.context(null);
     const shown = routeView();
     updateLanguageNotice();
     return shown;

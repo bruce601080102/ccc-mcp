@@ -3621,7 +3621,7 @@ def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, m
     chat = bg.create_chat("demo", "codex")["id"]
     with bg.store.transaction() as conn:
         bg._chat_event(conn, "demo", chat, "turn-1", "usage", json.dumps({
-            "turn": {"input": 303954, "cached": 261632, "output": 1313},
+            "tool": "codex", "turn": {"input": 303954, "cached": 261632, "output": 1313},
             "context": {"used": 54700, "window": 475000}, "quota": None}))
     page = open_page(env, f"#/p/demo/chat/{chat}")
     try:
@@ -3631,6 +3631,14 @@ def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, m
         assert "重置" in quota and "沒有剩餘 token 數" in quota, quota
         assert page.eval("return document.querySelectorAll('.chat-quota-bar.is-low').length;") == 1
         line = page.eval("return document.querySelector('.chat-item.is-usage').textContent;")
+        meter = page.eval("return document.querySelector('#agent-meter summary').textContent;")
+        assert "99%" in meter and "420.3k" in meter
+        page.eval("document.querySelector('#agent-meter summary').click();")
+        page.wait_for("document.querySelector('#agent-meter .meter-panel').textContent.includes('8%')")
+        page.eval("window.cccMeter.context('claude',JSON.stringify({tool:'codex',context:{used:2,window:400}}));")
+        assert "398" not in page.eval("return document.querySelector('#agent-meter summary').textContent;")
+        page.eval("location.hash='#/tasks';")
+        page.wait_for("!document.querySelector('#agent-meter summary').textContent.includes('420.3k')")
         assert "304.0k" in line and "1.3k" in line and "475.0k" in line and "12%" in line, line
         assert not page.eval("return !!document.querySelector('.chat-item.is-error');")
     finally:

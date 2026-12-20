@@ -1622,3 +1622,19 @@ def test_legacy_pass_needs_matching_interrupted_launch_and_no_later_failure():
     launch["command"] = command
     previous.insert(0, dict(status="FAILED", evidence=dict(ledger_count=1)))
     assert not candidate()
+
+
+def test_only_closed_goal_answers_are_hints_for_the_next_project_request(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+    run = start(env, goal)
+    item = {"phase_id": "P1", "target": "P1", "role": "RD", "urgency": 2, "rated": True}
+    env._event_now({**run, "project_id": "demo"}, "goal_issues_sent", {
+        "goal_run_id": run["id"], "sent": "stage", "answers": [], "items": [
+            {**item, "id": "one", "text": "Invoice export encoding", "answer": "Add UTF-8 BOM"},
+            {**item, "id": "two", "text": "Invoice export pending Windows", "environment": True}]})
+    query = "Invoice export"
+    assert "project_references" not in env.get_context("demo", query=query)["content"]
+    assert drive_goal(env, run["id"])["status"] == "PASSED"
+    refs = env.get_context("demo", query=query)["content"]["project_references"]
+    assert "UTF-8 BOM" in str(refs) and "Windows" not in str(refs)

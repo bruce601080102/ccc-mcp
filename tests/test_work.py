@@ -317,3 +317,28 @@ async def test_the_tunnel_launches_this_exact_server_and_ships_the_goal_tools_wi
     assert set(tools["control_goal"].input_schema["required"]) == {"project_id", "goal_id", "action"}
     # nothing offered can approve a plan
     assert not [n for n in tools if "approve" in n and n not in reads]
+
+
+def test_planning_retrieves_current_relevant_decisions_within_budget(work):
+    from ccc_mcp.core.recall import MAX_BYTES
+    from ccc_mcp.infra.security import canonical
+
+    task = work.create_task("demo", "Document payout currency")["id"]
+    first = work.record_decision_local("demo", task, "Payout currency EUR", "initial")
+    work.record_decision_local("demo", task, "Payout currency TWD", "new contract",
+                               supersedes=first["decision_id"])
+    work.record_decision_local("demo", task, "Payout currency USD", "declined", status="Rejected")
+    work.record_decision_local("demo", task, "Use black backgrounds", "accessibility")
+    for n in range(6):
+        work.record_decision_local("demo", task, f"Payout {n} " + "同" * 180, "policy")
+    question = "Payout currency on invoices"
+    goal = work.start_goal_work("demo", question, title="Invoices")
+    content, _ = work._planning_input("demo", work.get_goal("demo", goal["id"]), {"base_version": 0, "request": ""})
+    refs = content["project_references"]
+    assert refs == work.get_context("demo", query=question)["content"]["project_references"]
+    text = canonical({"project_references": refs})
+    assert len(text.encode()) <= MAX_BYTES and 1 <= len(refs["matches"]) <= 4
+    assert "TWD" in text and not any(word in text for word in ("EUR", "USD", "backgrounds"))
+    assert "project_references" not in work.get_context("demo", query="不要參考歷史 " + question)["content"]
+    work.store.execute("INSERT INTO task_deletions VALUES('test','demo',?,'operator','today')", (task,))
+    assert "project_references" not in work.get_context("demo", query=question)["content"]

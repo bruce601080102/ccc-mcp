@@ -255,9 +255,10 @@ async def test_mcp_tool_schemas_and_no_fake_human_approval(bridge):
 
 
 async def test_stdio_protocol_initialize_list_and_call(bridge):
+    from ccc_mcp.interfaces.web import _chat_clients
+
     parameters = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "ccc_mcp", "--home", str(bridge.home), "serve"],
+        **_chat_clients(bridge.home)["desktop"]["mcpServers"]["ccc-mcp"],
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
     async with stdio_client(parameters) as (reader, writer):
@@ -774,3 +775,43 @@ def test_skill_install_from_url_warns_about_trust(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert "信任的來源" in result.output
+
+
+@pytest.mark.parametrize("client_name", ["Claude", "Gemini"])
+def test_remote_chat_clients_use_authenticated_mcp_and_cannot_approve(bridge, client_name):
+    """Exercise the real Streamable HTTP transport with a local stand-in for the issuer."""
+    from mcp.server.auth.provider import AccessToken
+    from starlette.testclient import TestClient
+
+    resource = "https://bridge.invalid/mcp"
+
+    class Issuer:
+        async def verify_token(self, token):
+            if token == "demo":
+                return AccessToken(token=token, client_id="example", scopes=["ccc-mcp"], resource=resource)
+
+    server = create_server(bridge.home, http=True, enable_writes=True, verifier=Issuer(),
+                           issuer="https://issuer.invalid", audience=resource)
+    app = server.streamable_http_app(json_response=True)
+    headers = {"Accept": "application/json, text/event-stream"}
+    with TestClient(app, base_url="http://127.0.0.1:8765", headers=headers) as client:
+        assert client.post("/mcp", json={}).status_code == 401
+        client.headers["Authorization"] = "Bearer demo"
+
+        def call(method, params):
+            response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+            response.raise_for_status()
+            if "mcp-session-id" in response.headers:
+                client.headers["mcp-session-id"] = response.headers["mcp-session-id"]
+            return response.json()["result"]
+
+        hello = call("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                    "clientInfo": {"name": client_name, "version": "test"}})
+        assert "WORK INTAKE" in hello["instructions"]
+        client.headers["MCP-Protocol-Version"] = hello["protocolVersion"]
+        client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+        names = {tool["name"] for tool in call("tools/list", {})["tools"]}
+        assert {"start_goal", "start_project_request", "get_context"} <= names
+        assert "approve_goal" not in names
+        result = call("tools/call", {"name": "get_context", "arguments": {"project_id": "demo", "query": "invoice"}})
+        assert "progress" not in result["structuredContent"]["content"]

@@ -1604,3 +1604,18 @@ def test_console_standalone_task_is_new_and_respects_permissions(tmp_path, clien
     assert app.task("singles", unfinished["id"])["requirement"] == "Prior draft"
     assert task_enabled(app, "singles", first) and not task_enabled(app, "singles", second)
     assert app.list_goals("singles") == []
+
+
+def test_chat_clients_present_only_the_mcp_resource_and_the_local_server(client, tmp_path, monkeypatch):
+    for key, url in {"ISSUER": "https://identity.example/", "JWKS_URL": "https://identity.example/keys",
+                     "AUDIENCE": "https://bridge.example/mcp"}.items():
+        monkeypatch.setenv("CCC_MCP_OAUTH_" + key, url)
+    setup = client.get("/api/connect/status").json()["chat_clients"]
+    assert setup["remote"] == "https://bridge.example/mcp" and "identity" not in str(setup)
+    assert setup["desktop"]["mcpServers"]["ccc-mcp"] == {
+        "command": sys.executable, "args": ["-m", "ccc_mcp", "--home", str((tmp_path / "home").resolve()), "serve"]}
+    for value in ("http://bridge.example/mcp", "https://name:key@bridge.example/mcp", "https://bridge.example/mcp?key=x"):
+        monkeypatch.setenv("CCC_MCP_OAUTH_AUDIENCE", value)
+        assert client.get("/api/connect/status").json()["chat_clients"]["remote"] is None
+    assert set(client.get("/api/agent-usage").json()) == {"claude", "codex"}
+    assert TestClient(client.app).get("/api/agent-usage").status_code in (401, 403)

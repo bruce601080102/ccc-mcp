@@ -1525,6 +1525,30 @@ async def version_update(request: Request):
 # --- Connect (ChatGPT Tunnel) ----------------------------------------------------
 
 
+def _chat_clients(home):
+    import sys
+    from urllib.parse import urlsplit
+
+    from ..infra.config import setting_env
+
+    urls = [setting_env("OAUTH_" + key, "") for key in ("ISSUER", "AUDIENCE", "JWKS_URL")]
+    remote = None
+    try:
+        parsed = [urlsplit(url) for url in urls]
+        if all(p.scheme == "https" and p.hostname and not (p.username or p.password or p.query or p.fragment)
+               for p in parsed) and parsed[1].path.rstrip("/").endswith("/mcp"):
+            remote = urls[1]
+    except ValueError:
+        pass
+    server = {"command": sys.executable, "args": ["-m", "ccc_mcp", "--home", str(home), "serve"]}
+    return {"remote": remote, "desktop": {"mcpServers": {"ccc-mcp": server}}}
+
+
+@endpoint
+async def agent_usage(request: Request):
+    return JSONResponse(await run(bridge_of(request).agent_usage))
+
+
 @endpoint
 async def connect_status(request: Request):
     """Everything cheap and local — no subprocess spawn — so the Connect page can
@@ -1540,6 +1564,7 @@ async def connect_status(request: Request):
     return JSONResponse(
         {
             **manager.status(),
+            "chat_clients": _chat_clients(bridge.home),
             "remembered_tunnels": remembered,
             "saved_connections": await run(connection_profiles, bridge.home),
             "latest_connection": await run(latest_connection, bridge.home),
@@ -2384,6 +2409,7 @@ ROUTES = [
     Route("/api/session", session_info),
     Route("/api/version", version_status, methods=["GET"]),
     Route("/api/version/update", version_update, methods=["POST"]),
+    Route("/api/agent-usage", agent_usage, methods=["GET"]),
     Route("/api/connect/status", connect_status, methods=["GET"]),
     Route("/api/connect/providers", connect_providers, methods=["GET"]),
     Route("/api/provider-models", provider_model_catalog, methods=["GET"]),

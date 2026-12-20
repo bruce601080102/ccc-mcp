@@ -56,6 +56,8 @@ All four passed 16 desktop and mobile checks. On this brief, ccc-mcp took the lo
 
 ## How it works
 
+[![ccc-mcp architecture. Requests enter through the console or MCP. Project chat, single tasks and multi-stage GOALs share relevant decisions, fixes and tools. The console tracks progress and verification results.](docs/assets/readme/architecture-en.svg)](docs/assets/readme/architecture-en.svg)
+
 - **Find the working directory.** When nested Git repositories share a filename, the requested path tells development and verification which repository to use.
 - **Load relevant instructions.** Long Skills can start with a section index. Point to a project guide and ccc-mcp avoids adding another copy from your global library.
 - **Reuse evidence.** The host checks files, working directory, commands, environment and dependencies before reusing a passing test result.
@@ -103,6 +105,8 @@ Under **Projects**, create an empty project called `hello-demo` or add an existi
 2. In local **Settings**, choose `chatgpt-only`, enter the Tunnel ID and key, and press **Connect**. Keep the key out of chats and repositories.
 3. In [ChatGPT Plugins](https://chatgpt.com/plugins), add a custom MCP server named `ccc-mcp`. Select **Tunnel**, choose the same ID, set authentication to none, then create and install it.
 4. Start a new chat and select `@ccc-mcp`. Your providers' plan limits apply. [Connection and troubleshooting](docs/en/2-connect-chatgpt.md)
+
+**Claude Desktop, Claude.ai, Gemini or another MCP client?** [Connect to the same projects](docs/en/mcp-clients.md) locally or through HTTPS and OAuth. Web access depends on your account and region.
 
 ### 3. Make your first file
 

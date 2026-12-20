@@ -573,3 +573,23 @@ def test_chat_to_task_to_goal_keeps_decisions_and_blocks_duplicate_dispatch(clie
     say(client, chat, "What is the status?")
     prompts = [call["prompt"] for call in calls() if call["argv"] != ["debug", "models"]]
     assert goal in prompts[-1] and len(prompts) == 2
+
+
+def test_related_history_follows_new_chats_and_tasks_only_in_project(client, tmp_path, monkeypatch):
+    log = install_chat_cli(tmp_path, monkeypatch)
+    b = client.app.state.bridge
+    b.authorize_project_local("demo")
+    first = new_chat(client)
+    say(client, first, "保留 invoice_export.py 的舊欄位")
+    say(client, first, "不要修改影片配樂")
+    second = new_chat(client, "claude")
+    chat = say(client, second, "檢查 invoice_export.py")
+    assert any(e["kind"] == "memory" and first in e["text"] for e in chat["events"])
+    assert "舊欄位" in log()[-1]["prompt"] and "配樂" not in log()[-1]["prompt"]
+    task = b.create_task("demo", "改善 invoice_export.py 效能")["id"]
+    matches = b.build_handoff("demo", "SA", task)["content"]["project_references"]["matches"]
+    assert [m["source"] for m in matches] == [first]
+    assert "project_references" not in b.get_context("demo", query="render landscape")["content"]
+    git_repo(tmp_path / "other")
+    assert client.post("/api/projects/add", json={"path": str(tmp_path / "other"), "id": "other"}).is_success
+    assert "project_references" not in b.get_context("other", query="invoice_export.py")["content"]

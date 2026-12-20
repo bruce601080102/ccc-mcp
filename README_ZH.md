@@ -56,6 +56,8 @@
 
 ## 運作原理
 
+[![ccc-mcp 架構圖。從控制台或 MCP 提出需求，分流到專案對話、單次任務或完整 GOAL。各模式共用相關決策、解法和工具，控制台顯示進度與驗收結果。](docs/assets/readme/architecture-zh.svg)](docs/assets/readme/architecture-zh.svg)
+
 - **找對工作目錄。** 父子專案都有同名檔時，依指定路徑辨識 Git 根目錄，讓開發和驗收對準同一份程式。
 - **只帶需要的指引。** 長篇 Skill 可以先讀章節索引。指定專案內的手冊時，避免再附一份全域同名手冊。
 - **有證據才沿用。** 主機會核對檔案、工作目錄、指令、環境和依賴。條件相符，才能沿用先前通過的測試。
@@ -103,6 +105,8 @@ py -3 -m venv "$HOME\ccc-env"
 2. 在本機「設定」選 `chatgpt-only`，填入 Tunnel ID 與金鑰，按「連線」。金鑰只填在本機設定，請勿貼進對話。
 3. 到 [ChatGPT Plugins](https://chatgpt.com/plugins) 新增自訂 MCP 伺服器 `ccc-mcp`，連線選 **Tunnel**，選同一個 ID，驗證選無，建立並安裝。
 4. 開新對話，用 `@ccc-mcp` 選取連線。各服務依帳號方案計算用量。[連線與排錯](docs/ch/2-connect-chatgpt.md)
+
+**用 Claude Desktop、Claude.ai、Gemini 或其他 MCP 工具**　[連到同一份專案](docs/ch/mcp-clients.md)。桌面版可在本機串接，網頁版需要 HTTPS 與 OAuth，並受帳號及地區限制。
 
 ### 3. 做出第一個檔案
 

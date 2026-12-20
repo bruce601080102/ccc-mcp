@@ -1602,17 +1602,19 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         return self.get_goal_run(project_id, run_id)
 
     @reads
-    def deferred_issues(self):
-        """Everything put off, in every project: still waiting, being solved by a goal made for it, or solved."""
+    def deferred_issues(self, project_id=None):
+        """Items put off, optionally scoped to the project making a request."""
         found, written = {}, set()
         rows = self.store.all(
             "SELECT e.project_id,e.goal_id,e.kind,e.detail,e.created,g.title FROM goal_events e JOIN goals g "
             "ON g.project_id=e.project_id AND g.id=e.goal_id WHERE e.kind IN "
             "('goal_issues_deferred','goal_issues_taken_up','goal_issues_dismissed','goal_issues_solved_in_chat',"
-            "'goal_issue_added','goal_issue_removed','goal_issues_sent') ORDER BY e.seq")
+            "'goal_issue_added','goal_issue_removed','goal_issues_sent') "
+            "AND (? IS NULL OR e.project_id=?) ORDER BY e.seq", (project_id, project_id))
         # the last run of each goal: a card written on work that is over has nowhere else to be
         status = {(r["project_id"], r["goal_id"]): r["status"] for r in self.store.all(
-            "SELECT project_id,goal_id,status FROM goal_runs ORDER BY rowid")}
+            "SELECT project_id,goal_id,status FROM goal_runs WHERE (? IS NULL OR project_id=?) ORDER BY rowid",
+            (project_id, project_id))}
         for row in rows:
             detail = _json(row["detail"], {})
             if row["kind"] == "goal_issue_added":

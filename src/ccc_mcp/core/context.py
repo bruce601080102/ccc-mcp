@@ -1822,6 +1822,10 @@ class ContextHub:
             from ..adapters.skills import nested_guides
 
             guides = list(nested_guides(root, original))
+        if task_id:
+            from .recall import attach
+
+            attach(self, project_id, scope, content, omit_task=task_id)
         content["available_skills"] = guides
         if compact_skills:
             for skill in content["available_skills"]:
@@ -1831,6 +1835,9 @@ class ContextHub:
                     skill["content"] = ""
                     skill["content_omitted"] = True
                     budget_omitted.append(f"Quick mode: {skill['id']} available by path")
+        if token_budget and "project_references" in content and len(canonical(content)) // 3 > token_budget:
+            del content["project_references"]
+            budget_omitted.append("Optional related history omitted")
         if token_budget and len(canonical(content)) // 3 > token_budget:
             # Optional guidance must not crowd out evidence or block an otherwise valid handoff.
             if content.pop("runtime_hint", None):
@@ -2301,7 +2308,17 @@ class ContextHub:
         ]
         return "\n".join(prompt) + "\n" + body
 
-    def get_context(self, project_id, role="PM", task_id=None, scope=None):
+    def get_context(self, project_id, role="PM", task_id=None, scope=None, query=None):
+        if query:
+            from .recall import attach
+
+            if scope or task_id or role not in {"PM", *AGENT_ROLES}:
+                raise BridgeError("Use query with a project and role only")
+            latest = self.latest(project_id)
+            content = {key: latest["snapshot"][key] for key in ("purpose", "invariants")}
+            attach(self, project_id, query, content)
+            return {"project_id": project_id, "context_version": latest["version"], "role": role,
+                    "content": content, "estimated_tokens": len(canonical(content)) // 3}
         if scope is not None and scope not in {"project", "architecture", "constraints", "state"}:
             raise BridgeError("Unsupported context scope")
         package = self.build_handoff(project_id, role, task_id, skill_provider="chatgpt")
