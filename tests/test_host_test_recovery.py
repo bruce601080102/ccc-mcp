@@ -807,7 +807,6 @@ def test_a_run_that_someone_else_already_closed_does_not_clear_the_flag(ready):
     assert [row["status"] for row in ledger(ready)] == ["INTERRUPTED"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the output is read while the test runs only on POSIX (os.pread)")
 def test_a_running_test_shows_its_last_lines_and_how_many_passed_and_failed(tmp_path):
     from ccc_mcp.adapters.agents.base import run_process
     from ccc_mcp.core.host_test_live import LiveTestLog, read_live
@@ -939,6 +938,38 @@ def test_go_timeout_does_not_mask_unrelated_failures():
     assert not go_timeout(cmd, "--- FAIL: TestBroken (0.01s)\n" + panic, "")
     assert not go_timeout(cmd, panic + "FAIL\tother\t3s\n", "")
     assert not go_timeout(["pytest"], panic, "")
+
+
+def test_live_output_without_pread_keeps_writer_position(tmp_path, monkeypatch):
+    from ccc_mcp.adapters.agents import base
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    monkeypatch.setattr(base, "_pread", None)
+    chunks = [bytearray(), bytearray()]
+    ready = tmp_path / "observed"
+
+    def observe(index, data):
+        chunks[index].extend(data)
+        if all(chunks):
+            ready.touch()
+
+    # The child cannot finish until the parent has read both streams live.
+    script = """import sys, time, pathlib
+sys.stdout.write("start")
+sys.stdout.flush()
+sys.stderr.write("warning")
+sys.stderr.flush()
+while not pathlib.Path("observed").exists():
+    time.sleep(.05)
+sys.stdout.write("end")
+"""
+    token = LIVE_OUTPUT.set(observe)
+    try:
+        result = base.run_process([sys.executable, "-c", script], tmp_path, "", 30, lambda: False)
+    finally:
+        LIVE_OUTPUT.reset(token)
+    assert result == ("startend", "warning")
+    assert chunks == [b"startend", b"warning"]
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])

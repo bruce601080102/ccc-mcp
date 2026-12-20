@@ -48,12 +48,29 @@ def terminate_tree(process):
     process.wait(timeout=10)
 
 
+_pread = getattr(os, "pread", None)
+
+
+def _read_chunk(handle, offset):
+    """Never seek the writer's shared file position while a child is running."""
+    if _pread is not None:
+        return _pread(handle.fileno(), 262_144, offset)
+    # Windows needs an independent file position (dup would still share it).
+    # O_TEMPORARY shares the original handle's delete-on-close access.
+    def reopen(path, flags):
+        return os.open(path, flags | getattr(os, "O_TEMPORARY", 0))
+
+    with open(handle.name, "rb", buffering=0, opener=reopen) as reader:
+        reader.seek(offset)
+        return reader.read(262_144)
+
+
 def _pass_on_new_output(live, files, read_to):
     """Hand what the child printed since the last look to `live`. pread leaves the shared file position alone, so
     the child keeps writing where it was. Never lets a fault here touch the run itself."""
     try:
         for index, handle in enumerate(files):
-            data = os.pread(handle.fileno(), 262_144, read_to[index])
+            data = _read_chunk(handle, read_to[index])
             read_to[index] += len(data)
             if data:
                 live(index, data)
@@ -96,10 +113,13 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
     without needing an absolute executable path in argv itself.
     """
     start = time.monotonic()
-    # Agent output can contain secrets. Spool only to anonymous temporary handles.
+    observer = LIVE_OUTPUT.get()
+    # Keep anonymous spools where possible. Only a live observer without pread
+    # needs reopenable temporary files, still private and deleted on close.
+    spool = tempfile.NamedTemporaryFile if observer and _pread is None else tempfile.TemporaryFile
     with (
-        tempfile.TemporaryFile() as out,
-        tempfile.TemporaryFile() as err,
+        spool() as out,
+        spool() as err,
         tempfile.TemporaryFile() as inp,
     ):
         inp.write(prompt.encode("utf-8"))
@@ -120,9 +140,7 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
         process_started(argv, cwd, process.pid)
         from ...core.host_test_live import LiveTestLog
 
-        observer = LIVE_OUTPUT.get()
         host_test = isinstance(observer, LiveTestLog)
-        live = LIVE_OUTPUT.get() if hasattr(os, "pread") else None
         read_to, looked = [0, 0], time.monotonic()
         job = None
         try:
@@ -135,9 +153,9 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
                     raise AgentTimeout("Agent execution timed out")
                 if not host_test and out.tell() + err.tell() > 8_000_000:
                     raise BridgeError("Agent output exceeded 8 MB safety limit")
-                if live and time.monotonic() - looked >= 2:
+                if observer and time.monotonic() - looked >= 2:
                     looked = time.monotonic()
-                    _pass_on_new_output(live, (out, err), read_to)
+                    _pass_on_new_output(observer, (out, err), read_to)
                 time.sleep(0.05)
             _drain_output((out, err), read_to)
             if cancelled():

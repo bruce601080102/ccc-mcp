@@ -4005,7 +4005,9 @@ def test_mcp_failed_install_preserves_selection_and_allows_retry(env):
         page.close()
 
 
-def test_save_goal_with_a_cap_and_no_planning_from_browser(env):
+def test_save_goal_with_a_cap_and_no_planning_from_browser(env, monkeypatch):
+    # The app shares a project with installation tests. Supply a known empty inventory.
+    monkeypatch.setattr(env["app"].state.bridge, "effective_mcp_servers", lambda project: {})
     bg = env["bg"]
     page = open_page(env, "#/p/demo/tasks")
     try:
@@ -4014,7 +4016,9 @@ def test_save_goal_with_a_cap_and_no_planning_from_browser(env):
         page.eval("if (document.querySelector('#work-panel').hidden) document.querySelector('#work-new-toggle').click();"
                   "document.querySelector('#work-save').click();")
         assert page.eval("return document.activeElement.id === 'work-text' && !!document.querySelector('#work-text-error').textContent;")
-        page.eval("document.querySelector('#work-required').open = true;")
+        page.eval("document.querySelector('#work-goal-settings > summary').click();")
+        page.wait_for("document.querySelector('#work-required > summary').getClientRects().length")
+        page.eval("document.querySelector('#work-required > summary').click();")
         page.wait_for("document.querySelector('#work-tools-status').textContent.includes('MCP 伺服器。')")
         page.eval("const mcp = document.querySelector('#work-mcp'); mcp.disabled = false;"
                   "mcp.add(new Option('demo', 'demo', true, true));"
@@ -4132,6 +4136,8 @@ def test_manual_evidence_only_needs_time_grant_for_more_development(env, tmp_pat
                           f"document.getElementById('mf-0').value = 'EXTEND {gid} 30';"
                           "document.getElementById('modal-confirm').click();")
                 page.wait_for("!document.getElementById('modal-overlay')")
+                # The dialog can close before the resumed run has been rendered.
+                page.wait_for("document.querySelector('.goal-next') && !document.getElementById('goal-extend-time')")
             done = drive_goal(bg, run["id"])
         assert done["status"] == "PASSED", done["detail"]
     finally:
