@@ -941,7 +941,8 @@ def test_go_timeout_does_not_mask_unrelated_failures():
     assert not go_timeout(["pytest"], panic, "")
 
 
-def test_large_host_output_keeps_summary_and_process_verdict(tmp_path):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_large_host_output_keeps_summary_and_process_verdict(tmp_path, newline):
     from ccc_mcp.adapters.agents.base import run_process
     from ccc_mcp.core.host_test_live import LiveTestLog
     from ccc_mcp.infra.telemetry import LIVE_OUTPUT
@@ -949,9 +950,12 @@ def test_large_host_output_keeps_summary_and_process_verdict(tmp_path):
     log = LiveTestLog(tmp_path, "volume")
     token = LIVE_OUTPUT.set(log)
     try:
-        argv = [sys.executable, "-c", "import time; print('x'*8100000); time.sleep(.2); print('... [100%]')"]
+        # run_process preserves the child’s line endings. Exercise both on every OS.
+        script = (f"import sys, time; sys.stdout.reconfigure(newline={newline!r}); "
+                  "print('x'*8100000, flush=True); time.sleep(.2); print('... [100%]')")
+        argv = [sys.executable, "-c", script]
         stdout, _ = run_process(argv, tmp_path, "", None, lambda: False)
-        assert "test output omitted" in stdout and stdout.endswith("... [100%]\n")
+        assert "test output omitted" in stdout and stdout.endswith("... [100%]" + newline)
         assert log.passed == 3
     finally:
         LIVE_OUTPUT.reset(token)
