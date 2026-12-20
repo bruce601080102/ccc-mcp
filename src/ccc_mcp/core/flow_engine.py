@@ -779,7 +779,7 @@ class FlowHub:
         With `redo_now`, a step of that role that is running or
         waiting is ended and done again with the new tool; otherwise the new tool is used the next time that
         role runs, and a step under way finishes with the old one. Console only: nothing an AI can call."""
-        if provider not in ("chatgpt", "codex", "claude", "copilot"):
+        if provider not in ("chatgpt", "codex", "claude", "gemini", "copilot"):
             raise BridgeError("Choose ChatGPT, Codex or Claude Code")
         flow = self._task_flow(project_id, task_id)
         if flow is None:

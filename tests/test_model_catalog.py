@@ -66,18 +66,21 @@ def test_the_catalog_comes_from_the_cli_and_is_kept_for_a_while(monkeypatch):
 
     def run(argv):
         calls.append(argv[1:])
+        if "--list-models" in argv:
+            return json.dumps([{"id": "gemini-test"}])
         return CODEX_CATALOG if argv[1] == "debug" else CLAUDE_HELP
 
     monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
     monkeypatch.setattr(model_catalog, "_run", run)
     first = model_catalog.provider_models()
+    assert first["gemini"]["source"] == "cli" and first["gemini"]["models"][0]["id"] == "gemini-test"
     assert first["codex"]["source"] == "cli"
     assert first["codex"]["efforts"] == ["low", "high", "medium"]
     assert [m["id"] for m in first["claude"]["models"]] == ["fable", "opus", "sonnet", "haiku", "claude-haiku-5-5"]
     model_catalog.provider_models()
-    assert len(calls) == 2                      # the second call used the cache
+    assert len(calls) == 3                      # the second call used the cache
     model_catalog.provider_models(refresh=True)
-    assert len(calls) == 4
+    assert len(calls) == 6
 
 
 def test_a_missing_or_unreadable_cli_falls_back_to_a_built_in_list_and_says_so(monkeypatch):
@@ -136,6 +139,8 @@ def test_an_old_list_is_shown_at_once_and_renewed_behind_it(monkeypatch):
     def run(argv):
         release.wait(5)
         calls.append(argv[1:])
+        if "--list-models" in argv:
+            return json.dumps([{"id": "gemini-test"}])
         return CODEX_CATALOG if argv[1] == "debug" else CLAUDE_HELP
 
     monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
@@ -146,10 +151,10 @@ def test_an_old_list_is_shown_at_once_and_renewed_behind_it(monkeypatch):
 
     again = model_catalog.provider_models()            # does not wait for them
 
-    assert again == first and len(calls) == 2
+    assert again == first and len(calls) == 3
     release.set()
     model_catalog.wait_for_renewal(5)
-    assert len(calls) == 4
+    assert len(calls) == 6
 
 
 def test_warming_at_start_and_a_page_asking_meanwhile_ask_each_cli_once(monkeypatch):
@@ -158,6 +163,8 @@ def test_warming_at_start_and_a_page_asking_meanwhile_ask_each_cli_once(monkeypa
     def run(argv):
         release.wait(5)
         calls.append(argv[1:])
+        if "--list-models" in argv:
+            return json.dumps([{"id": "gemini-test"}])
         return CODEX_CATALOG if argv[1] == "debug" else CLAUDE_HELP
 
     monkeypatch.setattr(model_catalog, "native_executable", lambda name: f"/bin/{name}")
@@ -171,7 +178,7 @@ def test_warming_at_start_and_a_page_asking_meanwhile_ask_each_cli_once(monkeypa
     model_catalog.wait_for_renewal(5)
 
     assert answers and answers[0]["codex"]["source"] == "cli"
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_models_on_this_computer_are_offered_under_codex_and_run_through_their_server(monkeypatch):
@@ -226,4 +233,4 @@ def test_replacing_cli_refreshes_only_its_models_immediately(tmp_path, monkeypat
     assert model_catalog.provider_models()["codex"]["models"][0]["id"] == "old"
     codex.write_text("new-model")
     assert model_catalog.provider_models()["codex"]["models"][0]["id"] == "new-model"
-    assert calls == [str(codex), str(tmp_path / "claude"), str(codex)]
+    assert calls == [str(codex), str(tmp_path / "claude"), str(tmp_path / "gemini"), str(codex)]

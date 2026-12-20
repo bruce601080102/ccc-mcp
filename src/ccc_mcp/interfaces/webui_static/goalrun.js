@@ -50,7 +50,7 @@ window.cccGoalRun = function (ctx) {
     DEVIATION_ACKNOWLEDGED: "A phase was continued after protected files were changed.",
   };
 
-  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "claude" ? "Claude Code" : agent || "");
+  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "gemini" ? "Gemini CLI" : agent === "claude" ? "Claude Code" : agent || "");
   const pill = (tone, label) => `<span class="pill ${tone}">${T(label)}</span>`;
   const statePill = (map, status) => { const [tone, label] = map[status] || ["neutral", status]; return pill(tone, label); };
 
@@ -271,7 +271,8 @@ window.cccGoalRun = function (ctx) {
       const installed = goal.role_settings.tools || {};
       for (const [tool, label, ready] of [["codex", "Full auto with Codex", installed.codex],
         ["claude", "Full auto with Claude Code", installed.claude],
-        ["mixed", "Full auto (mix Codex and Claude Code)", installed.codex && installed.claude]]) {
+        ["gemini", "Full auto with Gemini CLI", installed.gemini],
+        ["mixed", "Choose a CLI for each role", [installed.codex, installed.claude, installed.gemini].filter(Boolean).length > 1]]) {
         if (ready) buttons.push(`<button class="btn" data-grun-act="automate" data-tool="${tool}" type="button">${T(label)}</button>`);
       }
     }
@@ -441,7 +442,7 @@ window.cccGoalRun = function (ctx) {
           });
         } else if (act === "automate") {
           const tool = button.dataset.tool;
-          const name = { codex: "Codex", claude: "Claude Code", mixed: "Codex + Claude Code" }[tool];
+          const name = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", mixed: UI.translate("Choose a CLI for each role") }[tool];
           const documents = (goal.plan?.plan?.phases || []).every((phase) => phase.workflow === "spec");
           const lines = [
             UI.translate("The roles ChatGPT plays are run by {tool} on this computer instead, so there is nothing to copy and paste. It uses your quota there and changes the project's files.").replace("{tool}", name),
@@ -455,7 +456,7 @@ window.cccGoalRun = function (ctx) {
             title: UI.translate("Full auto with {tool}").replace("{tool}", name),
             intro: lines.map((line) => `<p>${esc(line)}</p>`).join(""),
             tool, roles, canStage: roles.some((role) => role.thisStage),
-            tools: ["codex", "claude"].filter((item) => goal.role_settings.tools?.[item]),
+            tools: ["codex", "claude", "gemini"].filter((item) => goal.role_settings.tools?.[item]),
             availableProviders: goal.role_settings.available_providers,
           }, async (choice) => {
             await api(url("automate"), { method: "POST", body: choice });
@@ -470,7 +471,7 @@ window.cccGoalRun = function (ctx) {
             .catch((error) => toast(error.message, true));
         } else if (act === "switch-tools") {
           const now = run.run_roles || [];
-          const local = ["codex", "claude"].filter((item) => goal.role_settings.tools?.[item]);
+          const local = ["codex", "claude", "gemini"].filter((item) => goal.role_settings.tools?.[item]);
           // The Delivery PM comes first. ChatGPT for it means no analysis: the findings go to the writer.
           // After its tool failed, another one is chosen to begin with.
           const failed = String(run.detail?.phase_reason || "").startsWith("PM_");
@@ -489,7 +490,7 @@ window.cccGoalRun = function (ctx) {
               UI.translate("Applies from the next step on, to the stages that are left. A role you leave as it is keeps its current settings. With ChatGPT you copy and paste each of its steps."),
               UI.translate("Saving only saves: nothing starts until you press the next step yourself."),
               UI.translate("Your choices are saved: they are shown here next time, and become this project's defaults for new work."),
-              UI.translate("The Delivery PM turns a failure into instructions. With ChatGPT it does no analysis: the reviewer's findings and the test output go straight to the writer. Writing a new plan still needs Codex or Claude Code."),
+              UI.translate("The Delivery PM turns a failure into instructions. With ChatGPT it does no analysis: the reviewer's findings and the test output go straight to the writer. Writing a new plan still needs Codex, Claude Code or Gemini CLI."),
             ].map((line) => `<p>${esc(line)}</p>`).join(""),
             tool: "mixed", roles, tools: local.concat(goal.role_settings.builtin_models?.length ? ["copilot", "chatgpt"] : ["chatgpt"]), scoped: false, confirmLabel: "Save",
             availableProviders: goal.role_settings.available_providers,

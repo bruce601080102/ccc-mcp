@@ -87,6 +87,25 @@ def observe(evidence, event, pending):
             evidence["calls"].append({"server": server, "tool": tool, "state": state, "count": 1})
 
     kind = event.get("type")
+    if kind == "tool_use" and isinstance(event.get("tool_id"), str):
+        tool = str(event.get("tool_name", ""))
+        if tool in ("write_file", "replace"):
+            edit()
+        params = event.get("parameters")
+        if tool == "run_shell_command" and isinstance(params, dict):
+            pending[event["tool_id"]] = (None, _skill_script(evidence, params.get("command")))
+        for server in evidence["servers"]:
+            prefix = f"mcp_{server}_"
+            if tool.startswith(prefix):
+                pending[event["tool_id"]] = (server, tool[len(prefix):])
+    if kind == "tool_result":
+        match = pending.pop(str(event.get("tool_id")), None)
+        if match:
+            ok = event.get("status") == "success" and not event.get("error")
+            if match[0]:
+                add(*match, "ok" if ok else "failed")
+            elif ok:
+                _record_script(evidence, match[1])
     item = event.get("item")
     if kind in ("item.started", "item.completed") and isinstance(item, dict) and item.get("type") == "file_change":
         edit()

@@ -28,6 +28,7 @@ DENIED = {
     ".ssh",
     ".codex",
     ".claude",
+    ".gemini",
     ".aws",
     ".azure",
     ".venv",

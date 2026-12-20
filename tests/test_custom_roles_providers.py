@@ -54,7 +54,11 @@ report = json.loads(queued.read_text()) if queued.exists() else DEFAULT
 if report.get("__fail__"):
     print(report["__fail__"], file=sys.stderr)
     sys.exit(1)
-if name == "claude":
+if name == "gemini":
+    print(json.dumps(dict(type="message", role="assistant", content=json.dumps(report))))
+    print(json.dumps(dict(type="result", status="success", stats=dict(
+        input_tokens=51, cached=7, output_tokens=5, total_tokens=56))))
+elif name == "claude":
     print(json.dumps({{"type": "result", "is_error": False, "structured_output": report,
                        "result": "", "usage": {{}}}}))
 else:
@@ -82,7 +86,7 @@ def cli(tmp_path, monkeypatch):
     bin_dir.mkdir()
     (state / "reports").mkdir(parents=True)
     script = FAKE.format(python=sys.executable)
-    for name in ("claude", "codex"):
+    for name in ("claude", "codex", "gemini"):
         (bin_dir / name).write_text(script)
         (bin_dir / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -313,3 +317,15 @@ def refine_first(bridge, task_id, plan):
     return bridge.advance_project("demo", patch, plan, adapter="real")
 
 
+
+
+def test_single_task_uses_gemini_with_separate_review_and_saved_model(bridge, human, cli):
+    builder = make_role(bridge, "Builder", "RD", HOSTILE, provider="gemini", model="gemini-test")
+    gate = make_role(bridge, "Gate", "REVIEW", HOSTILE, provider="gemini", model="gemini-test")
+    use_workflow(bridge, {"role_ref": builder["id"]}, {"role_ref": gate["id"]})
+    task_id = start_real(bridge)
+    run_all(bridge, task_id)
+    calls = cli.calls()
+    assert [flag(c["argv"], "--approval-mode") for c in calls] == ["auto_edit", "plan"]
+    assert all(c["tool"] == "gemini" and flag(c["argv"], "--model") == "gemini-test" for c in calls)
+    assert all(item["status"] == "SUCCEEDED" for item in executions(bridge, task_id))

@@ -25,9 +25,13 @@ PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本
 
 ---
 
-## 路線 B（進階）：Codex／Claude Code，選用
+## 路線 B　使用本機 CLI
 
-> 只有想把部分角色交給 Codex 或 Claude Code CLI（而不是 ChatGPT）執行時才需要讀這一節；`chatgpt-only` 完全不需要它。
+到「設定 → 本機 CLI」選擇 Codex、Claude Code 或 Gemini CLI。安裝後按「登入」，照畫面指示完成。若只使用 ChatGPT，可以略過。
+
+**Gemini CLI** 需要 Node.js 20 以上。按「登入」後，在這台電腦的瀏覽器完成 Google 登入。若瀏覽器沒有開啟，請在終端機執行 `gemini` 完成[官方登入流程](https://geminicli.com/docs/get-started/authentication/)。若已使用 API 金鑰或 Vertex AI，請從設好環境變數的終端機啟動控制台。「已設定登入」只表示偵測到本機設定。若帳號失效，在 Gemini CLI 輸入 `/auth` 重新登入。
+
+在「對話」選 Gemini CLI 就能交談。單次任務使用專案團隊，完整 GOAL 可分別設定規劃者及各角色。想讓智慧調配依工作選模型，請保留模型預設值。指定模型時會優先沿用。若專案的 `.gemini/settings.json` 含有可能覆寫權限的設定，請改用其他 CLI，原設定會保留。
 
 下列為這條路線預設的 Codex SA／Claude SD/RD 組合。角色現在可互換，或全部交給 ChatGPT；模型、思考等級、用量與路徑請看 [設定指南](5-configuration.md)。
 
@@ -57,14 +61,12 @@ ccc-mcp setup codex
 # 只準備 Claude Code
 ccc-mcp setup claude
 
-# 同時準備兩個 CLI
+# 只準備 Gemini CLI
+ccc-mcp setup gemini
+
+# 同時準備三個 CLI
 ccc-mcp setup all
 ```
-
-想用瀏覽器操作的話，`ccc-mcp ui` 的「設定」頁現在也能直接安裝、登入、解除安裝 Codex 與 Claude
-Code，不需要終端機。登入過程的輸出會即時顯示在頁面上；過程中印出的任何連結都可以點開——這台跑
-`ccc-mcp ui` 的電腦如果沒有瀏覽器（例如無頭的遠端主機），就在另一台裝置打開那個連結完成登入，
-再回到「設定」頁確認狀態即可。設定頁怎麼分段、新手引導怎麼用，請看[設定頁](19-settings-page.md)；沒有 Codex 和 Claude Code 時也可改用[內建 AI 助手](20-built-in-agent.md)。
 
 若要開發目前的原始碼版本，再改用 repository 內的設定腳本：
 

@@ -55,7 +55,7 @@ _TESTS = {
     "csharp": (["dotnet", "test"], ("*.sln", "*.csproj")),
 }
 
-_DENIED = {".git", ".ccc-mcp", ".ssh", ".codex", ".claude", ".venv", "node_modules"}
+_DENIED = {".git", ".ccc-mcp", ".ssh", ".codex", ".claude", ".gemini", ".venv", "node_modules"}
 _FILE_LIMIT = 5
 _FILE_BYTES = 200_000
 _DOC = re.compile(r"[\w./\-]+\.(?:md|markdown|txt)", re.IGNORECASE)

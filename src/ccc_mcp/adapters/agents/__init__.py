@@ -5,6 +5,7 @@ from .claude import ClaudeCodeAdapter
 from .codex import CodexAdapter
 from .copilot import CopilotAdapter
 from .fake import FakeAgentAdapter
+from .gemini import GeminiAdapter
 
 # Worker-dispatched providers only. "fake" is selected by adapter kind, not provider,
 # and "chatgpt" is interactive (handled by prepare_chatgpt_execution), never dispatched
@@ -13,6 +14,7 @@ ADAPTERS: dict[str, type[BaseAgentAdapter]] = {
     "copilot": CopilotAdapter,
     "codex": CodexAdapter,
     "claude": ClaudeCodeAdapter,
+    "gemini": GeminiAdapter,
 }
 
 class AgentRuntime(Protocol):
@@ -31,4 +33,4 @@ def create_adapter(provider, home):
     return ADAPTERS[provider](home) if provider == "copilot" else ADAPTERS[provider]()
 
 
-__all__ = ["ADAPTERS", "create_adapter", "CopilotAdapter", "BaseAgentAdapter", "ClaudeCodeAdapter", "CodexAdapter", "FakeAgentAdapter"]
+__all__ = ["ADAPTERS", "create_adapter", "CopilotAdapter", "BaseAgentAdapter", "ClaudeCodeAdapter", "CodexAdapter", "FakeAgentAdapter", "GeminiAdapter"]

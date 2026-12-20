@@ -93,13 +93,13 @@ py -3 -m venv "$HOME\ccc-env"
 
 ### 1. 建立練習專案
 
-在「專案」建立空白專案 `hello-demo`，或加入現有資料夾。要讓 AI 寫檔與執行指令，按「啟用寫入」，核對路徑後輸入畫面指定的確認文字。只在信任的專案開啟。Claude Code 的工具限制無法提供完整的系統隔離。[權限說明](docs/ch/7-reliability-and-security.md)
+在「專案」建立空白專案 `hello-demo`，或加入現有資料夾。要讓 AI 寫檔與執行指令，按「啟用寫入」，核對路徑後輸入畫面指定的確認文字。只在信任的專案開啟。Claude Code 和 Gemini CLI 的工具限制無法提供完整的系統隔離。[權限說明](docs/ch/7-reliability-and-security.md)
 
 ### 2. 選一種連線方式
 
-**有 Codex 或 Claude Code**　到「設定」確認其中一個已安裝並登入。開啟「對話」，選 `hello-demo`、建立新對話、選工具與模型。可先用預設思考等級，直接進下一步。[對話指南](docs/ch/18-chat.md)
+**用 Codex、Claude Code 或 Gemini CLI**　到「設定 → 本機 CLI」安裝並登入其中一個。開啟「對話」，選 `hello-demo`、建立新對話、選工具與模型。Gemini CLI 自行決定思考等級。[對話指南](docs/ch/18-chat.md)
 
-**只用 ChatGPT**　不需要安裝上述兩個 CLI。請先確認帳號可以建立 Tunnel 和自訂 MCP 連線。
+**只用 ChatGPT**　不需要安裝本機 CLI。請先確認帳號可以建立 Tunnel 和自訂 MCP 連線。
 
 1. 到 [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels) 建立 Tunnel，複製 ID 並準備 [runtime API key](https://platform.openai.com/settings/organization/api-keys)。
 2. 在本機「設定」選 `chatgpt-only`，填入 Tunnel ID 與金鑰，按「連線」。金鑰只填在本機設定，請勿貼進對話。

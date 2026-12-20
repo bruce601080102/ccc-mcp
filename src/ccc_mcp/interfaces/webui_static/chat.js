@@ -1,4 +1,4 @@
-// "Chat": talk to Codex or Claude Code, which works in the project right away. Not a workflow: one
+// "Chat": talk to Codex, Claude Code or Gemini CLI, which works in the project right away. Not a workflow: one
 // message is one turn of the CLI, what it says and does appears as it happens, and what it changed is
 // written back to ccc-mcp's records.
 // The little of Markdown that AI answers actually use: bold, code, headings, lists and web links. The whole
@@ -77,7 +77,7 @@ window.cccMarkdown = function (text, esc) {
 window.cccChatDefaults = function (options) {
   const enabled = options.tools;
   const primary = enabled.copilot && options.builtin_models.find(m => m.default);
-  const tool = primary ? "copilot" : enabled.codex ? "codex" : enabled.claude ? "claude" : enabled.copilot ? "copilot" : "codex";
+  const tool = primary ? "copilot" : enabled.codex ? "codex" : enabled.claude ? "claude" : enabled.gemini ? "gemini" : enabled.copilot ? "copilot" : "codex";
   return { tool, model: tool === "copilot" ? (primary || options.builtin_models[0]).id : "", effort: "", goal_id: "" };
 };
 
@@ -86,7 +86,7 @@ window.cccChat = function (ctx) {
   const { api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen, livePoll, morphContent, loadingView,
     errorView, rememberedProject, promptAuthorize, showModal } = ctx;
   const T = (text) => esc(UI.translate(text));
-  const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code" };
+  const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
   const modes = new Map();
   const attached = new Map();            // the same key -> files waiting to go with the next message
@@ -271,19 +271,19 @@ window.cccChat = function (ctx) {
       const known = list.some((m) => m.id === picked.model);
       // a model that lists no levels of its own (the Claude CLI does not) offers the tool's levels, not none
       const own = list.find((m) => m.id === picked.model)?.efforts;
-      const efforts = picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
+      const efforts = picked.tool === "gemini" ? [] : picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running || saving ? " disabled" : "";
       return `<div class="chat-controls">
-        <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
+        <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "gemini", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
         <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
-        <label>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
+        <label${picked.tool === "gemini" ? " hidden" : ""}>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
         <label>${T("Record to work")}<select id="chat-goal"${locked}><option value="">${T("None")}</option>${options.goals.map((g) => option(g.id, `${g.id} ${g.title}`.slice(0, 60), picked.goal_id)).join("")}</select></label>
       </div>
       ${picked.tool === "copilot" ? `<button class="btn small" type="button" id="chat-test"${locked}>${T("Test chat")}</button>
         <span role="status">${esc(checks.get(picked.model) || UI.translate("Connection not tested"))}</span>` : ""}
       ${modelsError ? `<p class="hint" role="alert">${esc(UI.translate("The model list could not be read ({reason}).").replace("{reason}", modelsError))}</p>`
         : models ? "" : `<p class="hint">${T("Reading the model list…")}</p>`}
-      <p class="hint">${T(picked.tool === "copilot" ? "Built-in agent · settings and permissions apply to the next message." : picked.tool === "claude"
+      <p class="hint">${T(picked.tool === "copilot" ? "Built-in agent · settings and permissions apply to the next message." : picked.tool === "gemini" ? "Gemini CLI chooses its thinking level. It can edit files and run commands with your account permissions." : picked.tool === "claude"
         ? "Claude Code can change files and run commands directly on this computer: there is no sandbox."
         : "Codex can change files and run commands inside the project folder (sandbox, no network).")}</p>
       ${picked.tool === "copilot" ? "" : limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;

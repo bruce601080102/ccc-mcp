@@ -45,8 +45,8 @@ window.cccRuntime = (() => {
   const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
   async function mount(el, api, UI, esc, opts = {}) {
-    if (!el || el.dataset.ready) return;
-    el.dataset.ready = "yes";
+    if (!el || el.cccRuntimeReady) return;
+    el.cccRuntimeReady = true;
     const { pageIcon = () => "", onState = () => {} } = opts;
     const t = s => esc(UI.translate(s));
     const call = data => post(api, data);
@@ -85,7 +85,16 @@ window.cccRuntime = (() => {
         say(UI.translate("Choose a readable JSON file under 1 MB."), "error");
       }
     });
-    let state;
+    let state, currentStep;
+    function showStep(id) {
+      currentStep = id;
+      for (const button of el.querySelectorAll(".assistant-stepbtn")) {
+        const step = el.querySelector("#" + button.dataset.jump);
+        const selected = step.id === id;
+        button.setAttribute("aria-expanded", String(selected));
+        (step.closest("form.assistant-settings") || step).hidden = !selected;
+      }
+    }
 
     function editor(kind, id) {
       const p = state.profiles.find(row => row.id === id) || {};
@@ -257,10 +266,10 @@ window.cccRuntime = (() => {
           "Leave empty to use the program that comes with the SDK. Offline installations need the full path of a local copy.")}`)}`;
       el.innerHTML = `
         <section class="settings-card assistant-card"><header class="settings-card-head"><span class="settings-card-icon">${pageIcon("check")}</span>
-          <div><h2>${t("Setup checklist")}</h2><p>${t("Three short steps. Skip this whole section if you already use Codex or Claude Code above.")}</p></div>
+          <div><h2>${t("Setup checklist")}</h2><p>${t("Select a step to configure the assistant. You can skip this if you use Codex, Claude Code or Gemini CLI.")}</p></div>
           <div class="settings-card-actions">${ready ? pill("positive", "Ready to use") : pill("warning", "Needs setup")}</div></header>
           <div class="settings-card-body"><ol class="assistant-steps">${checklist.map(([target, done, title, state_], i) =>
-            `<li><button class="assistant-stepbtn${done ? " is-done" : ""}" type="button" data-jump="${target}"><span class="assistant-num${done ? " is-done" : ""}" aria-hidden="true">${done ? ICON.check : i + 1}</span>
+            `<li><button class="assistant-stepbtn${done ? " is-done" : ""}" type="button" aria-controls="${target}" data-jump="${target}"><span class="assistant-num${done ? " is-done" : ""}" aria-hidden="true">${done ? ICON.check : i + 1}</span>
               <span class="assistant-stepbtn-text"><strong>${t(title)}</strong><span class="muted" data-no-i18n>${esc(state_)}</span></span><span class="assistant-go" aria-hidden="true">${ICON.arrow}</span></button></li>`).join("")}</ol></div></section>
         ${step("agent-step-engine", 1, "Install the engine", "The engine is a small program (the Copilot SDK) that lets the assistant talk to AI models. It is installed once, into ccc-mcp's own Python.",
           engineBody + note("engine"), { done: installed })}
@@ -275,6 +284,7 @@ window.cccRuntime = (() => {
           <div class="settings-card-body">${networkBody}</div></details>
         <div class="assistant-next"><div><strong>${t("What next?")}</strong><p>${t("Choose the built-in assistant when you start a chat or a task. Slash commands and outside tools are managed on the Skills & MCP page.")}</p></div>
           <a class="btn small" href="#/skills">${t("Skills & MCP")}</a></div>`;
+      showStep(currentStep || (installed ? "agent-step-model" : "agent-step-engine"));
       if (sheet) sheet.scrollTop = top;
     }
     const say = (message, tone = "info", slot = "model") => {
@@ -332,8 +342,7 @@ window.cccRuntime = (() => {
     el.onclick = async event => {
       const jump = event.target.closest("[data-jump]");
       if (jump) {
-        const target = el.querySelector("#" + jump.dataset.jump);
-        target?.scrollIntoView({block: "start", behavior: reducedMotion() ? "auto" : "smooth"});
+        showStep(jump.dataset.jump);
         return;
       }
       const b = event.target.closest("[data-op]");

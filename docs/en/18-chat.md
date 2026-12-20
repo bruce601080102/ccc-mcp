@@ -4,15 +4,16 @@ In **Chat**, type your request and check the suggested mode beside the message b
 
 ## Using it
 
-1. Pick the project, start a chat, choose **Codex** or **Claude Code**, a model and thinking level ("Default" is the value in your settings file).
+1. Pick the project, start a chat, choose **Codex**, **Claude Code** or **Gemini CLI**, then pick a model. Gemini CLI manages its own thinking level.
 2. The project needs write access turned on.
-3. Typing `/` at the start lists the skills (installed in ccc-mcp, the project's `.claude/skills`, and this computer's global Claude Code and Codex skills); `/name your request` gives the AI that skill's instructions to follow.
+3. Typing `/` at the start lists the skills (installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and global skills on this computer); `/name your request` gives the AI that skill's instructions to follow.
 4. Check the send button. Starting a task hands the work to the team. Starting planning drafts a GOAL. In project chat, replies, commands and edits appear live. **Stop** leaves existing changes in place.
 5. A chat continues one CLI session. Changing the tool starts a new one.
 
 ## What it can do
 
 - **Codex** edits files and runs commands inside its workspace-write sandbox, without network.
+- **Gemini CLI** can edit files, run commands and access the network in project chat. Only enable writing for projects you trust.
 - **Claude Code** edits files and runs commands directly on this computer; there is **no sandbox**. The `ccc-mcp` command and `git push` are disallowed, which is not full isolation.
 - It reads ccc-mcp's records (shared context, work and stages, problems put off) and can use your installed MCP servers and skills. No tool that starts a workflow, approves or accepts is given to it.
 - One chat answers per project at a time, and nothing is sent while a task is working there. Do not start a task while a chat is answering: two writers overwrite each other.
@@ -37,10 +38,12 @@ Superseded decisions are excluded. Earlier requests, chat reports and passed che
 
 ## Usage and limits
 
-The bottom bar shows the latest account limits reported by Codex and Claude Code. Expand it for individual windows, timestamps and resets. A status-only report shows a status. After a reset the next figure comes from a fresh report. Reading local records uses no model call.
+For Gemini CLI, **Last run** shows tokens used in one run. A remaining percentage appears only when the CLI reports a valid fraction and reset time. Check [account limits](https://geminicli.com/docs/resources/quota-and-pricing/) with `/stats model` in Gemini CLI.
+
+The bottom bar shows the latest account limits reported by the CLIs. Expand it for individual windows, timestamps and resets. A status-only report shows a status. After a reset the next figure comes from a fresh report. Reading local records uses no model call.
 
 Chat space measures tokens remaining in the current context window, separate from account limits. It appears only when the tool reports both capacity and usage. Each reply can also show input, cached input and output counts.
 
 ## Attaching files
 
-The 📎 button next to the message box attaches files; you can also drop them on the box or paste a picture. Up to 10 files per message, 25 MB each. They are copies kept in the ccc-mcp home (`chat-files/`), **not** in your project folder, so they do not appear in Git. The message tells the AI where they are and that they are to be read, not run; Claude Code is allowed to read that folder, and Codex also gets pictures as pictures. Programs (`.exe`, `.app`, `.bat` and the like) are refused, and a file with no message of its own is sent with a short note. Files added but never sent are removed after a day, and deleting the chat deletes its copies. What you attach is sent to Codex or Claude Code like the rest of your message, so attach only what you are willing to share with them.
+The 📎 button next to the message box attaches files; you can also drop them on the box or paste a picture. Up to 10 files per message, 25 MB each. They are copies kept in the ccc-mcp home (`chat-files/`), **not** in your project folder, so they do not appear in Git. The message tells the AI where they are and that they are to be read, not run; Claude Code is allowed to read that folder, and Codex also gets pictures as pictures. Programs (`.exe`, `.app`, `.bat` and the like) are refused, and a file with no message of its own is sent with a short note. Files added but never sent are removed after a day, and deleting the chat deletes its copies. What you attach is sent to the selected AI tool like the rest of your message, so attach only what you are willing to share with them.

@@ -18,7 +18,7 @@ window.cccTasks = function (ctx) {
     REVIEW: "Code reviewer", SR: "Specification reviewer", AR: "Adversarial reviewer", SEC: "Security reviewer",
     QA: "Tester", SW: "Writer",
   };
-  const AGENT = { codex: "Codex", claude: "Claude", chatgpt: "ChatGPT" };
+  const AGENT = { codex: "Codex", claude: "Claude", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
   const GOAL_STATE = {
     DRAFT: ["neutral", "Not planned yet"], PLANNING: ["accent", "Planning"],
     AWAITING_APPROVAL: ["warning", "Needs your approval"], READY: ["positive", "Approved"],
@@ -222,7 +222,7 @@ window.cccTasks = function (ctx) {
   const since = (stamp) => (Date.now() - Date.parse(stamp)) / 1000;
   function runsHtml(project, runs) {
     return (runs || []).map((run) => {
-      const tool = { claude: "Claude Code", codex: "Codex" }[run.tool] || run.tool;
+      const tool = { claude: "Claude Code", gemini: "Gemini CLI", codex: "Codex" }[run.tool] || run.tool;
       const working = run.status === "RUNNING";
       const state = working ? ["accent", "Working"] : run.status === "DONE" ? ["positive", "Finished"] : ["negative", "Did not finish"];
       return `<div class="work-single skill-run" data-key="run:${esc(run.chat_id)}">
@@ -339,7 +339,7 @@ window.cccTasks = function (ctx) {
           <div role="alert" id="work-conflict"></div>
           <details id="work-required" data-morph-skip>
             <summary>${T("Require MCP or Skill for local development")}</summary>
-            <p class="hint">${T("In Quick or Standard, each local Codex or Claude developer step must include the selected Skill text and show a successful MCP call. Missing proof pauses the step. Files may already have changed.")}</p>
+            <p class="hint">${T("In Quick or Standard, each local CLI developer step must include the selected Skill text and show a successful MCP call. Missing proof pauses the step. Files may already have changed.")}</p>
             <div id="work-tools-status" role="status" class="hint"></div>
             <label for="work-mcp">MCP</label><select id="work-mcp"><option value="">${T("Optional")}</option></select>
             <label for="work-skill">Skill</label><select id="work-skill"><option value="">${T("Optional")}</option></select>

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -35,6 +36,7 @@ NORMALIZATION_VERSION = 1
 # The one OBSERVED item comes from benchmarks/toy-agents/smoke-test-evidence/
 # 2026-11-10-clamp-raw-codex-stream.jsonl, where cached_input_tokens (61696) <= input_tokens (66628).
 SEMANTIC_STATUS = {
+    "gemini": {"cached_input_inside_input_tokens": "OBSERVED"},
     "codex": {
         "cached_input_inside_input_tokens": "OBSERVED",
         "cache_write_inside_input_tokens": "UNKNOWN",
@@ -131,6 +133,25 @@ def usage_from_output(provider, stdout, resources=None):
             result["last_turn"] = _valid_ints(usages[-1], _CODEX_KEYS)
         if tokens:
             result.update(available=True, tokens=tokens)
+    elif provider == "gemini":
+        from ..adapters.usage import GeminiUsage
+        meter, pending = GeminiUsage(), {}
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                meter.feed(event)
+                observe(resources, event, pending)
+        used = meter.result(None)
+        if used:
+            result["quota"] = used["quota"]
+        tokens = _valid_ints(meter.stats, ("input_tokens", "output_tokens", "cached", "total_tokens"))
+        if tokens:
+            result.update(available=True, tokens=tokens, turns=1)
+        if isinstance(meter.stats.get("models"), dict):
+            result["reported_models"] = list(meter.stats["models"])
     elif provider == "claude":
         try:
             envelope = json.loads(stdout)
@@ -350,6 +371,23 @@ def canonical_usage(provider, tokens, turns=1, last_turn=None):
         return _canonical_empty(provider, ["NO_USAGE_RECORDED"])
     if provider == "codex":
         return _canonical_codex(tokens, turns, last_turn or {})
+    if provider == "gemini":
+        raw = _valid_ints(tokens, ("input_tokens", "output_tokens", "cached", "total_tokens"))
+        incoming, outgoing, cached, total = (raw.get(k) for k in ("input_tokens", "output_tokens", "cached", "total_tokens"))
+        fields = _canonical_empty(provider, [])["fields"]
+        fields.update(cache_read=cached, output_visible=outgoing)
+        flags = []
+        if incoming is not None and cached is not None:
+            if cached <= incoming:
+                fields["input_uncached"] = incoming - cached
+            else:
+                flags.append("CONFLICT_CACHE")
+        if None not in (incoming, outgoing, total) and total < incoming + outgoing:
+            flags.append("CONFLICT_TOTAL")
+        return _finish(provider, fields, ("input_uncached", "cache_read", "output_visible"),
+                       total, [total, total] if total is not None else None,
+                       "DETERMINED" if total is not None else "UNAVAILABLE",
+                       flags, [], ["cached_input_inside_input_tokens"], 1)
     return _canonical_claude(tokens)
 
 
@@ -479,6 +517,7 @@ def build_usage_event(provider, requested_model, stdout, usage, canonical, ident
             "kind": "cli_stdout",
             "shape": "none"
             if not usage.get("available")
+            else "gemini.result.stats" if provider == "gemini"
             else ("codex.turn_completed.sum" if provider == "codex" else "claude.result.usage"),
         },
         "turns": usage.get("turns", 0),
@@ -555,6 +594,8 @@ def record_output(provider, stdout, stderr=""):
             audit["stderr_sha256"] = hashlib.sha256(stderr.encode()).hexdigest()
             return
         usage = usage_from_output(provider, stdout, audit.get("resources"))
+        if provider == "gemini" and usage.get("quota"):
+            audit["quota"] = {**usage.pop("quota"), "captured_at": time.time()}
         requested = (audit.get("requested") or {}).get("model")
         usage["canonical"] = canonical_usage(
             provider,
@@ -594,11 +635,13 @@ def token_counts(usage):
     written = add(fields.get("cache_write"))
     incoming = add(fields.get("input_uncached"), cached, written)
     outgoing = add(fields.get("output_visible"), fields.get("reasoning"))
-    if provider == "codex":
+    if provider in ("codex", "gemini"):
         if _valid_int(raw.get("input_tokens")):
             incoming = raw["input_tokens"]
         if _valid_int(raw.get("output_tokens")):
             outgoing = raw["output_tokens"]
+    if provider == "gemini" and _valid_int(raw.get("total_tokens")) and incoming is not None:
+        outgoing = max(outgoing or 0, raw["total_tokens"] - incoming)
     total = add(incoming, outgoing)
     assumed = normalized.get("total_assumed")
     if total is None and not _valid_int(assumed):
@@ -673,7 +716,7 @@ def process_finished(returncode):
 
 # What Codex and Claude Code say when the person's sign-in has expired or was never made.
 _SIGN_IN = re.compile(
-    r"failed to authenticate|not logged in|please run /login|authentication_error|invalid api key|"
+    r"please set an auth method|invalid auth method selected|failed to authenticate|not logged in|please run /login|authentication_error|invalid api key|"
     r"(?:log|sign)[ -]?in again|401 unauthorized|"
     r"oauth (?:session|token)\b[^\n]{0,40}expired|"
     r"(?:access|refresh) token\b[^\n]{0,80}(?:expired|could not be refreshed|already used|reused|revoked)",
@@ -688,9 +731,9 @@ def sign_in_tool(error, agent=None):
     text = str(error or "")
     if not _SIGN_IN.search(text):
         return None
-    if agent in ("codex", "claude"):
+    if agent in ("codex", "claude", "gemini"):
         return agent
-    named = re.search(r"\b(claude|codex)\b", text, re.IGNORECASE)
+    named = re.search(r"\b(claude|codex|gemini)\b", text, re.IGNORECASE)
     return named.group(1).lower() if named else None
 
 
@@ -701,7 +744,7 @@ def unusable_model(error, agent=None):
     """{"tool", "model"} when this error says the AI tool cannot use the model it was given (an old Codex
     program meeting a newer model, or an account without it), else None."""
     found = _BAD_MODEL.search(str(error or ""))
-    if not found or agent not in ("codex", "claude"):
+    if not found or agent not in ("codex", "claude", "gemini"):
         return None
     return {"tool": agent, "model": found[1]}
 
@@ -711,6 +754,7 @@ def is_quota_error(message):
     return any(
         marker in message
         for marker in (
+            "resource_exhausted",
             "insufficient_quota",
             "usage_limit_reached",
             "quota_exceeded",

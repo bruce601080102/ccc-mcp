@@ -5,7 +5,7 @@ window.cccHarness = function (ctx) {
   const { api, request, esc, UI, toast, showModal, pageCard } = ctx;
   const T = (text) => esc(UI.translate(text));
   const tr = (text, values = {}) => Object.entries(values).reduce((out, [key, value]) => out.replace(`{${key}}`, value), UI.translate(text));
-  const TOOL = { ccc: "ccc-mcp", "claude-code": "Claude Code", codex: "Codex" };
+  const TOOL = { ccc: "ccc-mcp", "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini CLI" };
 
   const box = () => document.getElementById("harness-card");
 

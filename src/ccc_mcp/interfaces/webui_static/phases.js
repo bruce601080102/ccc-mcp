@@ -24,7 +24,7 @@ window.cccPhases = function (ctx) {
   const ACTIVE = ["STARTING", "RUNNING"];
   const GATE = { PASS: "positive", NEEDS_REVISION: "negative", REJECT: "negative" };
 
-  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "claude" ? "Claude Code" : agent || "");
+  const agentName = (agent) => (agent === "codex" ? "Codex" : agent === "gemini" ? "Gemini CLI" : agent === "claude" ? "Claude Code" : agent || "");
   const roleName = (role) => UI.translate({ SA: "System Analyst", SD: "System Designer", RD: "Developer",
     "SD/RD": "Developer", AR: "Adversarial Reviewer", SR: "Specification Reviewer",
     SEC: "Security Reviewer", REVIEW: "Code Reviewer", QA: "Quality Assurance" }[role] || role);

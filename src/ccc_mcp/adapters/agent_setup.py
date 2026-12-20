@@ -14,8 +14,8 @@ from pathlib import Path
 from ..infra.errors import BridgeError
 from .agents.base import native_executable
 
-NPM_PACKAGE = {"codex": "@openai/codex@latest", "claude": "@anthropic-ai/claude-code"}
-LOGIN_ARGS = {"codex": ["login"], "claude": ["auth", "login"]}
+NPM_PACKAGE = {"gemini": "@google/gemini-cli@latest", "codex": "@openai/codex@latest", "claude": "@anthropic-ai/claude-code"}
+LOGIN_ARGS = {"gemini": ["--acp"], "codex": ["login"], "claude": ["auth", "login"]}
 STATUS_ARGS = {"codex": ["login", "status"], "claude": ["auth", "status", "--text"]}
 
 
@@ -27,6 +27,9 @@ def _resolve_or_none(provider):
 
 
 def _logged_in(path, provider):
+    if provider == "gemini":
+        from .gemini_cli import configured
+        return configured()
     result = subprocess.run(
         [path, *STATUS_ARGS[provider]],
         capture_output=True,
@@ -124,6 +127,8 @@ def ensure_installed(provider: str) -> str:
     # chance to run — a one-line Node install would have fixed it, but the
     # error told the user to do it manually instead.
     _ensure_npm()
+    if provider == "gemini" and (_node_major_version() or 0) < 20:
+        raise BridgeError("Gemini CLI requires Node.js 20 or newer")
     if provider == "claude":
         node_major = _node_major_version()
         if node_major is None or node_major < 22:
@@ -140,7 +145,11 @@ def setup_provider(provider: str) -> dict:
     """Resolve, install via npm if missing, and log in to one CLI provider."""
     path = ensure_installed(provider)
     if not _logged_in(path, provider):
-        subprocess.run([path, *LOGIN_ARGS[provider]], shell=False, check=False)
+        if provider == "gemini":
+            from .gemini_cli import command
+            subprocess.run(command(path), cwd=Path.home(), shell=False, check=False)
+        else:
+            subprocess.run([path, *LOGIN_ARGS[provider]], shell=False, check=False)
     if not _logged_in(path, provider):
         raise BridgeError(f"{provider} login is still incomplete")
     return {"provider": provider, "path": path, "logged_in": True}

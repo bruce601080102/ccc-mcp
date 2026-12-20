@@ -43,6 +43,7 @@ def client_config_files(project_root=None):
     """(client, path, format) for every place a client may keep MCP server definitions."""
     home = Path.home()
     files = [
+        ("Gemini CLI", home / ".gemini" / "settings.json", "mcpServers"),
         ("Claude Code", home / ".claude.json", "claude"),
         ("Claude Desktop", _app_support("Claude") / "claude_desktop_config.json", "mcpServers"),
         ("Cursor", home / ".cursor" / "mcp.json", "mcpServers"),

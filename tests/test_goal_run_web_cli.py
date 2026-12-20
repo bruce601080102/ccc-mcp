@@ -625,7 +625,7 @@ def test_start_problems_name_what_would_stop_the_run_before_the_button_is_presse
         return settings["tools"], settings["start_problems"]
 
     tools, found = problems()
-    assert tools == {"codex": False, "claude": True}
+    assert tools == {"codex": False, "claude": True, "gemini": True}
     assert all(item["code"] != "planner_chatgpt" for item in found)   # ChatGPT may be the Delivery PM
 
     # the planner fix is one call; a role that still uses the missing tool is named by its id
@@ -670,7 +670,7 @@ def test_a_fake_adapter_reports_no_start_problems_and_every_tool_as_installed(cl
     client.app.state.bridge.goal_adapter_default = "fake"
     goal = ready(client)
     settings = client.get(f"/api/projects/demo/goals/{goal}").json()["role_settings"]
-    assert settings["tools"] == {"codex": True, "claude": True} and settings["start_problems"] == []
+    assert settings["tools"] == {"codex": True, "claude": True, "gemini": True} and settings["start_problems"] == []
 
 
 @pytest.mark.parametrize("stop_at", ["SA", "RD", "REVIEW"])
@@ -1819,3 +1819,23 @@ def test_local_delivery_one_builder_and_ignored_products(client, tmp_path, monke
     assert seen["status"] == "PASSED", (seen["reason"], seen["detail"])
     assert "bundle.zip" in client.get(path).json()["role_settings"]["outputs"]
     assert client.post(settings, json={"local_tools": False}).status_code == 400
+
+
+def test_smart_goal_runs_on_gemini_only_and_verifies_changes(client, tmp_path, monkeypatch):
+    _, log = install_fake_cli(tmp_path, monkeypatch, initial=[{"file": "app.py", "content": FIXED}])
+    folder = tmp_path / "bin"
+    (folder / "claude").rename(folder / "gemini")
+    (folder / "codex").unlink()
+    goal = ready(client, phases=1)
+    path = f"/api/projects/demo/goals/{goal}"
+    settings = {"planner": "gemini", "delivery": "smart",
+                "roles": dict.fromkeys(["SA", "SD", "RD", "REVIEW"], "gemini")}
+    saved = client.post(path + "/role-settings", json=settings)
+    assert saved.status_code == 200, saved.text
+    started = client.post(path + "/run", json={})
+    assert started.status_code == 200, started.text
+    done = wait_for(client, started.json()["id"], lambda r: r["status"] not in ("RUNNING", "VERIFYING"))
+    assert done["status"] == "PASSED", (done["status"], done["reason"], log.read_text()[:500])
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(c["role"] == "RD" and "auto_edit" in c["argv"] for c in calls)
+    assert all("--effort" not in c["argv"] and "--output-format" in c["argv"] for c in calls)

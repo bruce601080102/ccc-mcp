@@ -59,8 +59,12 @@ def _release(provider, refresh):
 def _installation(provider, path):
     resolved = path.resolve()
     package = NPM_PACKAGE[provider].removesuffix("@latest")
+    if provider == "gemini" and "Cellar" in resolved.parts and "gemini-cli" in resolved.parts:
+        return "brew"
     if f"/node_modules/{package}/" in resolved.as_posix():
         return "npm"
+    if provider == "gemini":
+        return "external"
     if "Caskroom" in resolved.parts:
         return "brew"
     if resolved.is_relative_to(Path.home() / ".local" / "share" / provider) or (
@@ -78,6 +82,9 @@ def _command(provider, path, kind):
         if npm and path.resolve().is_relative_to(Path(_run([npm, "root", "-g"])).resolve() / package):
             return [npm, "install", "-g", package + "@latest"]
     if kind == "brew":
+        if provider == "gemini":
+            brew = shutil.which("brew")
+            return [brew, "upgrade", "gemini-cli"] if brew else None
         cask = "codex" if provider == "codex" else "claude-code"
         if cask + "@latest" in path.resolve().parts:
             cask += "@latest"
@@ -110,7 +117,9 @@ def status(bridge, provider, refresh=False):
     try:
         result["kind"] = _installation(provider, path)
         result["file_time"] = datetime.fromtimestamp(max(path.stat().st_mtime, path.lstat().st_mtime), UTC).isoformat()
-        match = _VERSION.search(_run([str(path), "--version"]))
+        from .gemini_cli import command
+        argv = command(path) if provider == "gemini" else [str(path)]
+        match = _VERSION.search(_run([*argv, "--version"]))
         result["current"] = match[0] if match else None
     except (OSError, subprocess.SubprocessError):
         result["current"] = None

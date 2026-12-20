@@ -35,7 +35,17 @@ if "write" in said:
     open("made_by_chat.py", "w").write("VALUE = 1\n")
 if "rewrite" in said:
     open("made_by_chat.py", "w").write("VALUE = 2\n")
-if os.path.basename(sys.argv[0]) == "codex":
+if os.path.basename(sys.argv[0]) == "gemini":
+    cfg=json.load(open(os.path.join(os.environ["GEMINI_CLI_HOME"],".gemini","settings.json")))
+    assert "mcp_ccc-mcp_mark_deferred_solved" in cfg["tools"]["core"]
+    assert "mcp_ccc-mcp_dispatch_agent" not in cfg["tools"]["core"]
+    assert "mark_deferred_solved" in cfg["mcpServers"]["ccc-mcp"]["includeTools"]
+    assert "dispatch_agent" not in cfg["mcpServers"]["ccc-mcp"]["includeTools"]
+    say(dict(type="init",session_id="gemini-9"))
+    say(dict(type="tool_use",tool_name="run_shell_command",parameters=dict(command="ls")))
+    say(dict(type="message",role="assistant",content="Gemini did: "+said,delta=True))
+    say(dict(type="result",status="success",stats=dict(input_tokens=51,output_tokens=5,cached=7,total_tokens=56)))
+elif os.path.basename(sys.argv[0]) == "codex":
     if said.startswith("helper") and any(a.startswith("mcp_servers.broken.") for a in argv):
         print("Error: required MCP servers failed to initialize: broken: connection closed", file=sys.stderr)
         sys.exit(1)
@@ -58,12 +68,12 @@ else:
 '''
 
 
-def install_chat_cli(tmp_path, monkeypatch):
+def install_chat_cli(tmp_path, monkeypatch, *, gemini=False):
     if os.name == "nt":
         pytest.skip("the scripted CLIs are POSIX scripts")
     folder = tmp_path / "chat-bin"
     folder.mkdir()
-    for name in ("codex", "claude"):
+    for name in (("gemini",) if gemini else ("codex", "claude")):
         script = folder / name
         script.write_text(CHAT_CLI.format(python=sys.executable), encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -118,10 +128,11 @@ def kinds(chat, turn=None):
 
 
 @pytest.mark.parametrize("tool, session, answer", [
+    ("gemini", "gemini-9", "Gemini did: write the file"),
     ("codex", "thread-1", "Done: write the file"), ("claude", "session-9", "Claude did: write the file")])
 def test_a_message_is_worked_on_at_once_and_the_next_one_continues_the_same_session(
         client, tmp_path, monkeypatch, tool, session, answer):
-    calls = install_chat_cli(tmp_path, monkeypatch)
+    calls = install_chat_cli(tmp_path, monkeypatch, gemini=tool == "gemini")
     client.app.state.bridge.authorize_project_local("demo")
     chat = new_chat(client, tool)
     first = say(client, chat, "write the file")
@@ -139,6 +150,10 @@ def test_a_message_is_worked_on_at_once_and_the_next_one_continues_the_same_sess
     assert two["prompt"].strip() == "and now?"                              # told once per session
     assert session in two["argv"] and ("resume" in two["argv"] if tool == "codex" else "--resume" in two["argv"])
     joined = " ".join(one["argv"])
+    if tool == "gemini":
+        assert "ccc-mcp" in joined and "--effort" not in joined
+        assert client.get("/api/agent-usage").json()["gemini"]["last_tokens"] == 56
+        return
     assert "ccc-mcp" in joined and "mark_deferred_solved" in joined and "dispatch_agent" not in joined
     if tool == "codex":
         assert "--sandbox workspace-write" in joined and 'sandbox_mode="workspace-write"' in " ".join(two["argv"])

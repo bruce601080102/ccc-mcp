@@ -144,6 +144,8 @@ if "--version" in argv:
 if "--help" in argv:
     print(HELP); sys.exit(0)
 
+if "--list-models" in argv:
+    print(json.dumps([dict(id="auto"), dict(id="gemini-2.5-pro")])); sys.exit(0)
 config = json.load(open(os.environ["FAKE_CLI_CONFIG"]))
 prompt = sys.stdin.read()
 payload, _ = json.JSONDecoder().raw_decode(prompt, prompt.index('{{"context_package"'))
@@ -185,7 +187,11 @@ if schema == "goal_repair" and os.path.basename(sys.argv[0]) in config.get("pm_o
     sys.exit(1)
 
 def write_report(report):
-    if "--output-last-message" in argv:
+    if "--approval-mode" in argv:
+        print(json.dumps(dict(type="message", role="assistant", content=json.dumps(report))))
+        print(json.dumps(dict(type="result", status="success", stats=dict(
+            input_tokens=51, output_tokens=5, cached=7, total_tokens=56))))
+    elif "--output-last-message" in argv:
         open(argv[argv.index("--output-last-message") + 1], "w").write(json.dumps(report))
     else:
         print(json.dumps({{"structured_output": report, "is_error": False}}))

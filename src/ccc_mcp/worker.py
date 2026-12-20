@@ -280,7 +280,7 @@ def run_execution(bridge, execution_id):
                 required = bridge._required_tools(project_id, phase["goal_id"]) if phase and implementation else {}
                 if required:
                     resources["required"] = required
-                    if (row["agent"] not in ("codex", "claude")
+                    if (row["agent"] not in ("codex", "claude", "gemini")
                             or ("skill" in required and required["skill"] not in resources["included"])
                             or ("mcp" in required and required["mcp"] not in resources["servers"])):
                         resources["blocked"] = "missing"
@@ -295,7 +295,7 @@ def run_execution(bridge, execution_id):
                         bridge.check_token_limit(project_id, task_id.removesuffix("-SECURITY"), pending=pending)
 
                 with ExitStack() as stack, audit_scope(audit, retry_check=check_retry):
-                    if local and row["agent"] in ("codex", "claude") and hasattr(os, "pread"):
+                    if local and row["agent"] in ("codex", "claude", "gemini") and hasattr(os, "pread"):
                         from .core.host_test_live import DeveloperChecks
 
                         handle = stack.enter_context(tempfile.NamedTemporaryFile(prefix="ccc-checks-"))

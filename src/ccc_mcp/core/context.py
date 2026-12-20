@@ -57,7 +57,7 @@ DOCUMENTS = {
     "constraints": "context/CONSTRAINTS.md",
     "handoff": "handoffs/SESSION-HANDOFF.md",
 }
-CONTINUATION_TARGETS = {"claude": "Claude Code", "codex": "Codex CLI", "chatgpt": "ChatGPT"}
+CONTINUATION_TARGETS = {"gemini": "Gemini CLI", "claude": "Claude Code", "codex": "Codex CLI", "chatgpt": "ChatGPT"}
 CONTINUATION_PLAN_EXCERPT_CHARS = 3000
 # ccc-mcp state -> (zh, en) wording for work that is still pending.
 CONTINUATION_WAITING = {
@@ -1812,7 +1812,7 @@ class ContextHub:
         if requirement:
             content["delivery_intent"] = intent(role, visual=bool(targets),
                                                 has_acceptance=bool(content["task"].get("acceptance")))
-        if not required_skill and scope and (skill_provider or agent) in ("claude", "codex"):
+        if not required_skill and scope and (skill_provider or agent) in ("claude", "codex", "gemini"):
             from .guide_delivery import reference
 
             guides = [reference(g, scope) for g in guides]

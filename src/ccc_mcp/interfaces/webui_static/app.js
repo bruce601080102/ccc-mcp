@@ -405,7 +405,7 @@
     if (parts[0] === "tasks") return { view: "tasks-home" };
     if (parts[0] === "skills") return { view: "skills" };
     if (parts[0] === "backlog") return { view: "backlog", project: parts[1] ? decodeURIComponent(parts[1]) : undefined };
-    if (parts[0] === "settings" || parts[0] === "connect") return { view: "settings" };
+    if (parts[0] === "settings" || parts[0] === "connect") return { view: "settings", sub: parts[1] };
     return { view: "projects" };
   }
   const routeKey = (r) => [r.view, r.project || "", r.sub || ""].join("|");
@@ -835,7 +835,7 @@
   function openCreateProjectModal() {
     const overlay = showModal({
       title: "Create a new project",
-      body: "Creates a new directory with a Git baseline. It never overwrites an existing folder. Starts on the chatgpt-only profile — no Codex or Claude Code install needed; change this later in Settings if you want.",
+      body: "Creates a new directory with a Git baseline. It never overwrites an existing folder. Starts on the chatgpt-only profile — no Codex, Claude Code or Gemini CLI install needed; change this later in Settings if you want.",
       fields: [
         { label: "Project ID", placeholder: "hello-demo" },
         { label: "New project folder", placeholder: "leave empty to use the default projects directory" },
@@ -1906,6 +1906,7 @@
   const HANDOFF_TARGETS = [
     ["claude", "Hand off to Claude Code"],
     ["codex", "Hand off to Codex CLI"],
+    ["gemini", "Hand off to Gemini CLI"],
     ["chatgpt", "Hand off to ChatGPT"],
   ];
   const HANDOFF_TAG = /^\[([^\]]*)\]\s*/;
@@ -2056,7 +2057,7 @@
     })[waitingOn] || "";
     const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), UI.translate(text));
     // Who is doing the running step, and whether the one after it needs the person back in ChatGPT.
-    const toolName = { codex: "Codex", claude: "Claude Code" }[runningExecution?.agent];
+    const toolName = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" }[runningExecution?.agent];
     const nextStep = flowSteps && upcomingIndex >= 0 ? flowSteps[upcomingIndex + 1] : "";
     // The tools were fixed when the task started: the team setting of today does not say what this task uses.
     const stepTool = (index) => workflow.steps_detail?.[index]?.provider || settings?.editable?.roles?.[flowSteps?.[index]]?.provider || "";
@@ -2142,7 +2143,7 @@
     const fixerTool = gateDecision && fixer >= 0 ? stepTool(fixer) : "";
     const fixerNote = !fixerTool ? "" : fixerTool === "chatgpt"
       ? fill("{role} is done by ChatGPT in this task: after pressing, go back to your ChatGPT conversation and type “continue”.", { role: roleTitle(flowSteps[fixer]) })
-      : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code" }[fixerTool] || fixerTool });
+      : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" }[fixerTool] || fixerTool });
     const gateCard = gateDecision ? `<div class="task-next waiting gate-decision"><strong>${esc(UI.translate("{role} did not pass the work: you decide").replace("{role}", gateRole))}</strong>
       <p>${esc(UI.system(gateDecision.reason, "Gate decision needed"))}</p>
       <div class="gate-decision-actions">${gateChoices.map(([decision, style, label]) => `<button class="${style}" type="button" data-gate-decision="${decision}">${esc(UI.translate(label))}</button>`).join("")}</div>
@@ -2164,13 +2165,13 @@
     const signInName = signInTool ? window.cccSignIn.name(signInTool) : "";
     const signInRole = lastExecution ? roleTitle(lastExecution.role_ref || lastExecution.role) : "";
     const fillRole = (text) => UI.translate(text).replace("{tool}", signInName).replace("{role}", signInRole);
-    const signInGo = signInTool ? window.cccSignIn.only(signInTool, "out", `<a class="btn small primary" href="#/settings">${esc(UI.translate("Go to sign in"))}</a>`) : "";
+    const signInGo = signInTool ? window.cccSignIn.only(signInTool, "out", `<a class="btn small primary" href="#/settings/cli">${esc(UI.translate("Go to sign in"))}</a>`) : "";
     const signInOn = !signInTool ? "" : ofGoal
       ? window.cccSignIn.only(signInTool, "in", `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go on from the goal page"))}</a>`)
       : flowSteps && canCompose ? window.cccSignIn.only(signInTool, "in", `<button class="btn small primary" type="button" id="task-signin-redo" data-step="${restartDefault}">${esc(fillRole("Redo the {role} step"))}</button>`) : "";
     const signInCard = signInTool ? `<div class="task-next waiting sign-in" role="alert"><strong>${esc(fillRole("{tool} needs you to sign in again"))}</strong><p>${esc(fillRole("The {role} step did not run because {tool} could not sign in. Nothing is wrong with your request or your code."))}</p>${window.cccSignIn.box(signInTool, UI, esc)}<div class="signin-actions">${signInGo}${signInOn}</div><p class="note-muted">${esc(UI.translate(ofGoal ? "The goal page carries on from the step that did not run. Files already changed stay as they are." : "That step runs again and the steps after it follow. Files already changed stay as they are."))}</p></div>` : "";
     const badRole = badModel ? lastExecution.role_ref || lastExecution.role : "";
-    const fillBad = (text) => UI.translate(text).replace("{tool}", badModel.tool === "codex" ? "Codex" : "Claude Code").replace("{model}", badModel.model).replace("{role}", roleTitle(badRole));
+    const fillBad = (text) => UI.translate(text).replace("{tool}", badModel.tool === "gemini" ? "Gemini CLI" : badModel.tool === "codex" ? "Codex" : "Claude Code").replace("{model}", badModel.model).replace("{role}", roleTitle(badRole));
     const badGo = !badModel ? "" : ofGoal
       ? `<a class="btn small primary" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Go to the goal page to change the model"))}</a>`
       : flowSteps && canCompose ? `<button class="btn small primary" type="button" data-change-tool data-role="${esc(badRole)}" data-tool="${esc(badModel.tool)}" data-avoid="${esc(badModel.model)}" data-redo-step="${restartDefault}">${esc(UI.translate("Choose another model"))}</button>
@@ -2196,7 +2197,7 @@
       : `<p>${esc(UI.translate("Which lines matched was not recorded. Look at the step's changes again (nothing is run); if that finds nothing, run the step once more."))}</p>
         <button class="btn small primary" type="button" id="task-secret-find" data-execution="${esc(lastExecution.id)}">${esc(UI.translate("Show which lines stopped it"))}</button>
         ${!ofGoal && flowSteps && canCompose ? `<button class="btn small" type="button" id="task-secret-rerun" data-step="${restartDefault}">${esc(fillSecret("Run the {role} step again to see the lines"))}</button>` : ""}`}</div>` : "";
-    const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
+    const TOOL_NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
     const canSwitch = Boolean(flowSteps) && !terminal && !control.stop_requested && !/^GOAL-\d+-/.test(taskId);
     const toolsLine = canSwitch && flowSteps.some((_, index) => stepTool(index))
       ? `<p class="task-tools"><span>${esc(UI.translate("This task's AI tools (fixed when it started)"))}：</span>${[...new Set(flowSteps)].map((step) => `<span class="task-tool"><span data-no-i18n>${esc(roleTitle(step))}</span> · <strong data-no-i18n>${esc(TOOL_NAMES[stepTool(flowSteps.indexOf(step))] || "")}</strong></span>`).join("")}<button class="btn small" type="button" id="task-change-tool">${esc(UI.translate("Change AI tool"))}</button></p>` : "";
@@ -2672,20 +2673,20 @@
       : !installed
         ? `<span class="pill neutral">${esc(UI.translate("Not installed"))}</span>`
         : loggedIn
-          ? `<span class="pill positive">${esc(UI.translate("Signed in"))}</span>`
+          ? `<span class="pill positive">${esc(UI.translate(provider === "gemini" ? "Login configured" : "Signed in"))}</span>`
           : `<span class="pill warning">${esc(UI.translate("Not signed in"))}</span>`;
     const actions = running
       ? `<button class="btn small ghost" data-provider-action="cancel">${esc(UI.translate("Cancel sign-in"))}</button>`
       : !installed
         ? `<button class="btn small primary" data-provider-action="install">${esc(UI.translate("Install"))}</button>`
-        : `${loggedIn ? "" : `<button class="btn small primary" data-provider-action="login">${esc(UI.translate("Sign in"))}</button>`}<button class="btn small danger" data-provider-action="uninstall">${esc(UI.translate("Uninstall"))}</button>`;
+        : loggedIn ? "" : `<button class="btn small primary" data-provider-action="login">${esc(UI.translate("Sign in"))}</button>`;
     const hint = login.error
-      ? `<div class="hint" style="color:var(--negative)">${esc(UI.error(login.error))}</div>`
+      ? `<div class="hint" style="color:var(--negative)">${esc(provider === "gemini" ? UI.translate(login.error) : UI.error(login.error))}</div>`
       : info.hint ? `<div class="hint">${esc(info.hint)}</div>` : "";
-    const log = running
+    const log = running && provider !== "gemini"
       ? `<div class="provider-login-log log-panel">${login.log && login.log.length ? linkify(login.log) : `<span class="muted-line">${esc(UI.translate("Waiting for output…"))}</span>`}</div>`
       : "";
-    const inputRow = running
+    const inputRow = running && provider !== "gemini"
       ? `<div class="provider-login-input">
            <input type="text" class="mono" data-provider-input placeholder="${esc(UI.translate("If sign-in asked you to paste something back, type it here and press Enter"))}" autocomplete="off" />
            <button class="btn small" data-provider-action="send">${esc(UI.translate("Send"))}</button>
@@ -2693,10 +2694,14 @@
       : "";
     return `
       <div class="provider-login" data-provider="${esc(provider)}">
-        <div class="provider-login-head"><strong>${esc(label)}</strong>${pill}</div>
+        <div class="provider-login-head"><strong>${esc(label)}</strong>${pill}${actions}</div>
         ${hint}
         ${installed && !running ? `<div data-cli-version>${esc(UI.translate("Checking…"))}</div>` : ""}
-        <div class="provider-login-actions">${actions}</div>
+        ${installed && !running ? `<details class="cli-more"><summary>${esc(UI.translate("Installation details and removal"))}</summary>
+          <div data-cli-times class="cli-versions hint"></div>
+          <button class="btn small danger" data-provider-action="uninstall">${esc(UI.translate("Uninstall"))}</button>
+        </details>` : ""}
+        ${running ? `<p class="hint">${esc(UI.translate(provider === "gemini" ? "Finish Google sign-in in the browser on this computer. If no browser opens, run gemini in a terminal." : "If this computer has no browser, open the sign-in link on another device."))}</p>` : ""}
         ${log}
         ${inputRow}
       </div>
@@ -2754,21 +2759,22 @@
           : !info.latest ? "Could not check for a newer release. You can still use the installed version."
           : info.newer ? "An update is available." : "No newer release found.");
         const external = info.kind === "external";
+        el.querySelector("[data-cli-times]").innerHTML = `
+          <span>${T("CLI file updated")} <time data-no-i18n>${time(info.file_time)}</time></span>
+          <span>${T("Last checked")} <time data-no-i18n>${time(info.checked_at)}</time></span>`;
         box.innerHTML = `
-          <div class="cli-versions">
-            <span>${T("Installed version")} <strong data-no-i18n>${esc(info.current || "—")}</strong></span>
-            <span>${T("Latest release")} <strong data-no-i18n>${esc(info.latest || "—")}</strong></span>
-          </div>
-          <div class="cli-versions hint">
-            <span>${T("CLI file updated")} <time data-no-i18n>${time(info.file_time)}</time></span>
-            <span>${T("Last checked")} <time data-no-i18n>${time(info.checked_at)}</time></span>
+          <div class="cli-summary">
+            <div class="cli-versions">
+              <span>${T("Installed version")} <strong data-no-i18n>${esc(info.current || "—")}</strong></span>
+              ${info.latest && info.current !== info.latest ? `<span>${T("Latest release")} <strong data-no-i18n>${esc(info.latest)}</strong></span>` : ""}
+            </div>
+            <div class="provider-login-actions">
+              ${!external && info.current && (info.newer || !info.latest) ? `<button class="btn small primary" data-cli-update>${T("Update CLI")}</button>` : ""}
+              <button class="btn small" data-cli-check>${T("Check again")}</button>
+            </div>
           </div>
           <div role="status" class="hint">${T(notice)}</div>
-          ${external ? `<div class="hint">${T(results.external)}</div>` : `<label class="checkbox-row"><input type="checkbox" data-cli-auto ${info.auto ? "checked" : ""} />${T("Automatically update when idle")}</label>`}
-          <div class="provider-login-actions">
-            ${!external && info.current && (info.newer || !info.latest) ? `<button class="btn small primary" data-cli-update>${T("Update CLI")}</button>` : ""}
-            <button class="btn small" data-cli-check>${T("Check again")}</button>
-          </div>`;
+          ${external ? `<div class="hint">${T(results.external)}</div>` : `<label class="checkbox-row"><input type="checkbox" data-cli-auto ${info.auto ? "checked" : ""} />${T("Automatically update when idle")}</label>`}`;
         box.querySelector("[data-cli-update]")?.addEventListener("click", () => load("update"));
         box.querySelector("[data-cli-auto]")?.addEventListener("change", (e) => load("auto", e.target.checked));
       } catch (_) {
@@ -2896,21 +2902,26 @@
   const SECRET_FIELD = window.CSS?.supports?.("-webkit-text-security", "disc")
     ? 'type="text" class="mono secret-text" autocomplete="off"' : 'type="password" autocomplete="new-password"';
 
-  // The Settings page is four short parts. Each has a heading that says what it is for, and the guide and the jump bar
-  // at the top lead to them, so a first-time user never has to read the whole page to find their way.
-  const SETTINGS_SECTIONS = [["set-chatgpt", "ChatGPT · Claude · Gemini", "chatgpt"], ["set-cli", "Codex & Claude", "cli"], ["set-assistant", "Built-in assistant", "assistant"], ["set-backup", "Backup", ""]];
-  const settingsSectionHead = (number, title, text) => `<header class="settings-section-head"><span class="settings-section-num" aria-hidden="true">${number}</span><div><h2>${title}</h2><p>${text}</p></div></header>`;
+  // Keep the forms mounted while switching sections so drafts and sign-in sessions survive.
+  const SETTINGS_SECTIONS = [
+    ["set-chatgpt", "ChatGPT", "chatgpt"],
+    ["set-chat", "Claude · Gemini", ""],
+    ["set-cli", "Local CLI", "cli"],
+    ["set-assistant", "Built-in assistant", "assistant"],
+    ["set-backup", "Backup", ""],
+  ];
   const settingsGuideHtml = () => `<section class="settings-guide" aria-labelledby="guide-title">
-      <div class="settings-guide-head"><div><h2 id="guide-title">Where do I start?</h2><p>Pick the line that sounds like you. It takes you to the right part below.</p></div>
+      <div class="settings-guide-head"><div><h2 id="guide-title">Where do I start?</h2><p>Choose what you want to set up.</p></div>
         <button class="btn small ghost" type="button" id="guide-hide">Hide this guide</button></div>
       <div class="settings-guide-grid">
         ${[["set-chatgpt", "chatgpt", "I want to work through ChatGPT", "Link this computer to ChatGPT once."],
-           ["set-cli", "cli", "I already have Codex or Claude Code", "Install them if needed, and sign in."],
-           ["set-assistant", "assistant", "I have neither of them", "Use the built-in assistant with a Copilot or API model."]].map(([id, key, title, text]) =>
-          `<button type="button" class="guide-choice" data-jump="${id}"><span class="guide-dot" data-guide="${key}"></span><strong>${title}</strong><span class="muted">${text}</span><em data-guide-text="${key}"></em></button>`).join("")}
+           ["set-chat", "", "I use Claude or Gemini chat", "Connect a chat app through MCP."],
+           ["set-cli", "cli", "I want to use a CLI", "Install Codex, Claude Code or Gemini CLI and sign in."],
+           ["set-assistant", "assistant", "I use Copilot or an API", "Use the built-in assistant with a Copilot or API model."]].map(([id, key, title, text]) =>
+          `<button type="button" class="guide-choice" data-jump="${id}">${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}<strong>${title}</strong><span class="muted">${text}</span><em data-guide-text="${key}"></em></button>`).join("")}
       </div></section>`;
 
-  async function renderConnect() {
+  async function renderConnect(section) {
     const gen = renderGen;
     layout(loadingView());
     let status;
@@ -2918,41 +2929,42 @@
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     lastConnectStatus = status;
-    let guideHidden = false;
-    try { guideHidden = localStorage.getItem("ccc_settings_guide_hidden") === "yes"; } catch (e) {}
-    let activeSection = "set-chatgpt";
+    let guideHidden = true;
+    try { guideHidden = localStorage.getItem("ccc_settings_guide_hidden") !== "no"; } catch (e) {}
+    let activeSection = SETTINGS_SECTIONS.find(([id]) => id === `set-${section}`)?.[0] || "set-chatgpt";
     let assistantNow = null;       // what the built-in assistant section last reported about itself
+    const panel = id => `class="settings-section" id="${id}"${activeSection === id ? "" : " hidden"}`;
     const pageHtml = () => {
     const live = status.state === "connected" || status.state === "starting" || status.state === "stopping";
     const dotCls = status.state === "connected" ? "on" : status.state === "error" ? "err" : status.state === "starting" || status.state === "stopping" ? "pending" : "";
     const savedConnections = status.saved_connections || [];
       return `
       <div class="title-row">
-        <div><h1>Settings</h1><div class="sub">Connect ccc-mcp to ChatGPT, sign in to the AI tools on this computer, and set up the built-in assistant.</div></div>
+        <div><h1>Settings</h1><div class="sub">Connect a chat app or choose which tools run your tasks.</div></div>
         <div class="title-actions">${guideHidden ? `<button class="btn small" type="button" id="guide-show">Show the guide</button>` : ""}</div>
       </div>
       <div id="settings-guide-slot">${guideHidden ? "" : settingsGuideHtml()}</div>
       <nav class="settings-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label, key]) =>
-        `<button type="button" class="settings-nav-item" data-jump="${id}"${activeSection === id ? ' aria-current="true"' : ""}>${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}${label}</button>`).join("")}</nav>
+        `<button type="button" class="settings-nav-item" aria-controls="${id}" data-jump="${id}"${activeSection === id ? ' aria-current="true"' : ""}>${key ? `<span class="guide-dot" data-guide="${key}"></span>` : ""}${label}</button>`).join("")}</nav>
       <div class="settings-sections">
-      <section class="settings-section" id="set-chatgpt">
+      <section ${panel("set-chat")}>
         ${pageCard("link", "Claude & Gemini chat", "Use the same projects, decisions and tasks from a connected chat.", `
-          <details id="chat-clients">
-            <summary>Set up a chat connection</summary>
-            <h3>Claude Desktop</h3>
+          <div id="chat-clients">
+            <details><summary>Claude Desktop</summary>
             <p>In Settings → Developer → Edit Config, merge this entry under mcpServers, then restart Claude Desktop. Only connect trusted apps. This gives access to local project tools, including writes.</p>
             <pre data-no-i18n id="desktop-config">${esc(JSON.stringify(status.chat_clients?.desktop, null, 2))}</pre>
             <button class="btn small" data-copy-config="desktop-config">Copy local configuration</button>
-            <h3>Claude.ai · Gemini</h3>
+            </details><details id="remote-chat"><summary>Claude.ai · Gemini</summary>
             <p>Use your HTTPS MCP address with OAuth. In Claude, open Settings → Connectors. In Gemini, open Settings → Connected Apps → Custom apps.</p>
             ${status.chat_clients?.remote ? `<code data-no-i18n id="remote-address">${esc(status.chat_clients.remote)}</code> <button class="btn small" data-copy-config="remote-address">Copy configured address</button>` : `<p class="hint">No remote address configured here. The ChatGPT tunnel is separate. Use an existing HTTPS MCP server or set one up first.</p>`}
             <p class="hint">Gemini personal accounts currently require US access, English, age 18+ and activity history enabled.</p>
             <a class="link" target="_blank" rel="noopener noreferrer" href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp">Claude.ai ↗</a> ·
             <a class="link" target="_blank" rel="noopener noreferrer" href="https://support.google.com/gemini/answer/17209137">Gemini ↗</a>
-          </details>`)}
-        ${settingsSectionHead(1, "Connect to ChatGPT", "Link this computer to ChatGPT once, and you can ask for work from a ChatGPT chat. Skip this part if you only use this console.")}
+          </details></div>`)}
+      </section>
+      <section ${panel("set-chatgpt")}>
       <div class="settings-stack">
-        ${pageCard("link", "Connection status", "", `
+        ${pageCard("link", "Connect to ChatGPT", "Only needed to send work from ChatGPT.", `
           <div class="status-row connect-state is-${dotCls || "off"}"><span class="status-dot ${dotCls}"></span><strong>${esc(UI.translate(status.state))}</strong>${status.tunnel_id ? ` <span class="mono muted">${esc(status.tunnel_id)}</span>` : ""}</div>
           ${status.error ? `<div class="kv-row"><span class="k">Error</span><span class="v" style="color:var(--negative)">${esc(UI.error(status.error))}</span></div>` : ""}
           ${!status.tunnel_client_installed ? `<div class="hint">tunnel-client is not installed yet — it downloads and verifies automatically on first connect.</div>` : ""}
@@ -3000,49 +3012,34 @@
           `<button class="btn small ghost" id="btn-clear-connection">New profile</button><button class="btn small" id="btn-save-connection">Save profile</button><button class="btn small primary" id="btn-connect">Connect</button>`) : ""}
       </div>
       </section>
-      <section class="settings-section" id="set-cli">
-        ${settingsSectionHead(2, "AI tools on this computer", "Codex and Claude Code do the actual coding on this computer. Install them and sign in here.")}
-      <div class="settings-stack">
-        ${pageCard("test", "Native CLI login", "Install, sign in to, and uninstall Codex and Claude Code from here; ccc-mcp never stores their credentials. If this computer has no browser of its own, open any link that shows up below on another device and finish signing in there.",
-          `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div><div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`)}
-      </div>
+      <section ${panel("set-cli")}>
+        ${pageCard("test", "Native CLI login", "Sign in to Codex, Claude Code or Gemini CLI to run work on this computer. Their credentials stay with each tool.",
+          `<div id="provider-login-codex" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>
+           <div id="provider-login-claude" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>
+           <div id="provider-login-gemini" data-morph-skip><span class="spinner small"></span> ${esc(UI.translate("Checking…"))}</div>`,
+          `<span class="hint">Use Gemini CLI here to run tasks. To connect the Gemini chat app instead, use MCP.</span>
+           <button class="btn small" type="button" data-jump="set-chat">Connect Gemini chat</button>`)}
       </section>
-      <section class="settings-section" id="set-assistant">
-        ${settingsSectionHead(3, "Built-in assistant (optional)", "No Codex or Claude Code? ccc-mcp can run its own assistant with a GitHub Copilot model or any other model you have access to.")}
+      <section ${panel("set-assistant")}>
         <div id="runtime-settings" class="settings-stack assistant" data-morph-skip></div>
       </section>
-      <section class="settings-section" id="set-backup">
-        ${settingsSectionHead(4, "Backup and sharing", "Save your personal setup to a file, or load one made on another computer.")}
+      <section ${panel("set-backup")}>
         <div class="settings-stack"><div id="harness-card" data-morph-skip></div></div>
       </section>
       </div>
     `;
     };
     layout(pageHtml(), { narrow: true, contentClass: "settings-wide" });
-    // Which part of the page is on screen, shown in the jump bar. It stops itself once the page has been left.
-    const markSection = (id) => {
+    function showSection(id) {
       activeSection = id;
-      document.querySelectorAll(".settings-nav-item").forEach((button) => {
-        if (button.dataset.jump === id) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
+      document.querySelectorAll(".settings-section").forEach(panel => { panel.hidden = panel.id !== id; });
+      document.querySelectorAll(".settings-nav-item").forEach(button => {
+        if (button.dataset.jump === id) button.setAttribute("aria-current", "true");
+        else button.removeAttribute("aria-current");
       });
-    };
-    // Which part is being read follows the scroll: the last part whose top has passed the upper third of the window, or
-    // the last part once the page is at its end. It looks at the page as it is now, so a repaint cannot leave it stale.
-    let spying = false;
-    const followScroll = () => {
-      if (stale(gen) || !document.querySelector(".settings-nav")) { window.removeEventListener("scroll", followScroll); return; }
-      if (spying) return;
-      spying = true;
-      requestAnimationFrame(() => {
-        spying = false;
-        const sections = [...document.querySelectorAll(".settings-section")];
-        const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-        const current = atEnd ? sections[sections.length - 1]
-          : sections.filter((section) => section.getBoundingClientRect().top <= window.innerHeight * 0.3).pop() || sections[0];
-        if (current && current.id !== activeSection) markSection(current.id);
-      });
-    };
-    window.addEventListener("scroll", followScroll, { passive: true });
+      // Keep a direct link for reloads without routing away from any in-progress edits.
+      history.replaceState(history.state, "", "#/settings/" + id.slice(4));
+    }
     // The coloured dots and short words beside each part: whether it is already set up.
     const settingsDots = () => {
       const tools = Object.values(providerInfoCache || {});
@@ -3103,13 +3100,14 @@
         pageIcon,
         onState: (now) => { assistantNow = now; settingsDots(); },
       });
-      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      document.querySelectorAll(".settings-guide [data-jump], .settings-nav [data-jump]").forEach((button) => {
+      document.querySelectorAll(".settings-nav [data-jump], .guide-choice, #set-cli [data-jump]").forEach(button => {
         button.onclick = () => {
-          const target = document.getElementById(button.dataset.jump);
-          if (!target) return;
-          markSection(button.dataset.jump);
-          target.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+          showSection(button.dataset.jump);
+          if (button.closest("#set-cli")) document.getElementById("remote-chat").open = true;
+          if (button.classList.contains("guide-choice")) setGuide(true);
+          if (!button.closest(".settings-nav")) {
+            document.querySelector(".settings-nav-item[aria-current]")?.focus();
+          }
         };
       });
       const setGuide = (hidden) => {
@@ -3252,8 +3250,9 @@
       settingsDots();
       renderProviderLogin(gen, "codex", "Codex");
       renderProviderLogin(gen, "claude", "Claude Code");
+      renderProviderLogin(gen, "gemini", "Gemini CLI");
     }).catch(() => {
-      for (const provider of ["codex", "claude"]) {
+      for (const provider of ["codex", "claude", "gemini"]) {
         const el = document.getElementById(`provider-login-${provider}`);
         if (el) el.innerHTML = `<div class="kv-row"><span class="k muted">${esc(UI.translate("Could not check native CLI login status."))}</span></div>`;
       }
@@ -3628,7 +3627,7 @@
     if (["tasks", "task", "goal", "chat", "settings"].includes(r.view)) {
       livePoll(renderGen, () => window.cccRuntime.approvals(api, UI, esc), 2500);
     }
-    if (r.view === "settings") return renderConnect();
+    if (r.view === "settings") return renderConnect(r.sub);
     if (r.view === "projects") return renderProjects();
     if (r.view === "skills") return skillsUi.render();
     if (r.view === "memory") return memoryUi.render();

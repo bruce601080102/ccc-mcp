@@ -32,6 +32,7 @@ COMMAND_TIMEOUT = 25
 # Used when a CLI cannot be asked. Aliases are accepted by `claude --model`; effort names are the
 # ones core/configuration.py accepts for the provider.
 FALLBACK = {
+    "gemini": {"models": [], "efforts": []},
     "claude": {
         "models": ["opus", "sonnet", "haiku", "claude-haiku-5-5"],
         "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -42,7 +43,7 @@ FALLBACK = {
 _cache: dict[str, tuple[float, dict, tuple | None]] = {}
 _lock = threading.Lock()
 # One question at a time per CLI: whoever arrives while it is being asked takes the same answer.
-_asking = {"codex": threading.Lock(), "claude": threading.Lock()}
+_asking = {p: threading.Lock() for p in FALLBACK}
 _renewals: list[threading.Thread] = []
 
 
@@ -131,7 +132,12 @@ def _discover(provider):
     except BridgeError:
         return _fallback(provider, "not_installed")
     try:
-        models, efforts = (_codex if provider == "codex" else _claude)(executable)
+        if provider == "gemini":
+            from .gemini_cli import command, model_choices
+            models = model_choices(_run([*command(executable), "--list-models", "--output-format", "json"]))
+            efforts = []
+        else:
+            models, efforts = (_codex if provider == "codex" else _claude)(executable)
     except (BridgeError, OSError, subprocess.SubprocessError) as exc:
         return _fallback(provider, str(exc))
     return {"source": "cli", "models": models, "efforts": efforts, "reason": ""}
@@ -153,6 +159,9 @@ def configured_defaults(provider):
     """
     home = Path.home()
     try:
+        if provider == "gemini":
+            from .gemini_cli import default_model
+            return {"model": default_model(), "effort": ""}
         if provider == "codex":
             data = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
             own_provider = _text(data.get("model_provider")) in ("", "openai")
@@ -268,7 +277,7 @@ def wait_for_renewal(timeout=None):
 def warm():
     """Ask both CLIs now, without waiting: called when the console starts, so the first dialog that offers
     models already has them."""
-    for provider in ("codex", "claude"):
+    for provider in ("codex", "claude", "gemini"):
         _in_background(provider)
 
 
@@ -280,7 +289,7 @@ def provider_models(refresh=False):
     """
     now = time.monotonic()
     result = {}
-    for provider in ("codex", "claude"):
+    for provider in ("codex", "claude", "gemini"):
         with _lock:
             hit = _cache.get(provider)
         if hit and not refresh and hit[2] == _identity(provider):

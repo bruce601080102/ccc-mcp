@@ -20,7 +20,7 @@ window.cccTeam = function (ctx) {
     RS: "Researcher", AN: "Data analyst", PL: "Planner", CS: "Consultant", WR: "Writer", ED: "Editor",
     VC: "Fact checker", RV: "Reviewer",
   };
-  const PROVIDER_LABEL = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
+  const PROVIDER_LABEL = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
   const SOFTWARE = new Set(["classic", "standard", "full"]);
 
   // What each role does, in plain words, so nobody has to guess from an abbreviation.
@@ -235,9 +235,9 @@ window.cccTeam = function (ctx) {
       </span>
       ${custom ? "" : `<div class="team-step-more" id="team-role-options-${index}" data-more-panel="${index}" hidden>
         <label>${T("Model")}<span class="team-model-field">${modelField(overview, entry.provider, entry.model)}</span></label>
-        <label>${T("Thinking level")}<select data-field="effort"${entry.provider === "chatgpt" ? " disabled" : ""}>${effortOptions(overview, entry.provider, entry.model, entry.effort)}</select></label>
+        <label>${T("Thinking level")}<select data-field="effort"${["chatgpt", "gemini"].includes(entry.provider) ? " disabled" : ""}>${effortOptions(overview, entry.provider, entry.model, entry.effort)}</select></label>
         <label>${T("If quota runs out")}<select data-field="quota_fallback"${entry.provider === "copilot" ? " disabled" : ""}><option value="">${esc(UI.translate("No fallback"))}</option>${Object.entries(PROVIDER_LABEL).filter(([id]) => id !== "copilot").map(([id, l]) => `<option value="${id}"${id === entry.quota_fallback ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
-        <small><a href="#/settings">${T("CLI installation and sign-in")}</a></small>
+        <small><a href="#/settings/cli">${T("CLI installation and sign-in")}</a></small>
       </div>`}
     </li>`;
   }
@@ -293,7 +293,7 @@ window.cccTeam = function (ctx) {
             <span class="team-presets-label">${T("Set the AI tool for every built-in role at once")}</span>
             ${Object.entries(overview.profile_presets || {}).filter(([, value]) => value).map(([id]) => `<button type="button" class="btn small" data-team-preset="${id}">${T(id === "chatgpt-only" ? "Use ChatGPT for all built-in roles" : "Use installed CLI providers")}</button>`).join("")}
           </div>
-          <p class="hint">${T("ChatGPT needs no extra install. Installed CLI providers uses Codex and Claude Code where they are installed, so the work runs on this computer.")}</p>
+          <p class="hint">${T("ChatGPT needs no extra install. This option uses installed CLI tools, so the work runs on this computer.")}</p>
           <h3>${T("Review gates")}</h3>
           <div class="settings-grid">
             <div class="field"><label for="gate-ar">${T("Adversarial review strictness")}</label><select id="gate-ar" aria-describedby="gate-ar-help">${opt("normal", "Normal: only clear faults", gate.ar_strictness)}${opt("strict", "Strict: minor issues too", gate.ar_strictness)}${opt("extreme", "Extreme: includes assumptions", gate.ar_strictness)}</select><small class="hint" id="gate-ar-help">${T("How serious a problem must be before the adversarial reviewer sends the work back.")}</small></div>
@@ -438,7 +438,7 @@ window.cccTeam = function (ctx) {
         // all, and saving one for it is refused.
         const kept = effortsFor(overview, target.value, model).includes(effort.value) ? effort.value : "";
         effort.innerHTML = effortOptions(overview, target.value, model, kept);
-        effort.disabled = target.value === "chatgpt";
+        effort.disabled = ["chatgpt", "gemini"].includes(target.value);
         UI.localize(effort);
         readFields();
         paintState();
@@ -619,7 +619,7 @@ window.cccTeam = function (ctx) {
       fields.dataset.tool = tool;
       fields.innerHTML = `<div class="field"><label>${T("Model")}</label><div class="team-model-field">${modelField(overview, tool, model)}</div></div>
         <label class="field">${T("Thinking level")}<select data-field="effort"${tool === "chatgpt" ? " disabled" : ""}>${tool === "chatgpt" ? `<option value="">${T("Chosen in ChatGPT")}</option>` : effortOptions(overview, tool, model, effort)}</select></label>
-        ${tool === "chatgpt" ? `<p class="hint">${T("ChatGPT's model and thinking level are chosen in your ChatGPT conversation. Pick Codex or Claude Code to choose them here.")}</p>` : ""}`;
+        ${tool === "chatgpt" ? `<p class="hint">${T("ChatGPT's model and thinking level are chosen in your ChatGPT conversation. Pick Codex, Claude Code or Gemini CLI to choose them here.")}</p>` : ""}`;
       const modelInput = fields.querySelector("[data-field=model]");
       const custom = fields.querySelector("[data-field=model_custom]");
       const effortInput = fields.querySelector("[data-field=effort]");
@@ -704,7 +704,7 @@ window.cccTeam = function (ctx) {
   }
 
   // Switching a running goal's ChatGPT roles to tools on this computer: for which stages, and which tool,
-  // model and thinking level. `tool` is "codex", "claude" or "mixed" (each role picks); `roles` is
+  // model and thinking level. `tool` is "codex", "claude", "gemini" or "mixed" (each role picks); `roles` is
   // [{id, name, thisStage}]; `intro` is markup. onSave gets what the console sends to the run.
   const REVIEWING = new Set(["REVIEW", "SR", "AR", "SEC", "QA"]);
   // `scoped` false: a plain change of tools for the rest of the run, each role starting from what it uses now.
@@ -926,7 +926,7 @@ window.cccTeam = function (ctx) {
         <label class="field">${T("If quota runs out")}<select id="custom-fallback"><option value="">${T("No fallback")}</option>
           ${Object.entries(PROVIDER_LABEL).filter(([id])=>id!=="copilot").map(([id, label]) => `<option value="${id}"${id === initial.quota_fallback ? " selected" : ""}>${label}</option>`).join("")}
         </select></label>
-        <a href="#/settings">${T("CLI installation and sign-in")}</a>
+        <a href="#/settings/cli">${T("CLI installation and sign-in")}</a>
       </details>`}`, async (modal) => {
       const name = modal.querySelector("#role-name").value.trim();
       const instructions = modal.querySelector("#role-text").value;

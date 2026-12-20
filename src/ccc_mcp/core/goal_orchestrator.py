@@ -50,7 +50,6 @@ from pathlib import Path
 import portalocker
 
 from ..adapters.storage import decode, now, reads
-from ..adapters.usage import codex_quota
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
@@ -510,7 +509,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             raise BridgeError("Choose at least one role and the tool it should use")
         if pm:
             pm = self._validated_goal_tool(
-                {"model": None, "effort": None, **pm}, {"chatgpt", "codex", "claude", "copilot"},
+                {"model": None, "effort": None, **pm}, {"chatgpt", "codex", "claude", "gemini", "copilot"},
                 "Choose ChatGPT, Codex or Claude Code for the Delivery PM")
             if (run["adapter"] != "fake" and pm["provider"] != "chatgpt"
                     and not self._tool_installed(pm["provider"])):
@@ -531,7 +530,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         switched = {}
         for key, value in roles.items():
             checked = self._validated_goal_tool(
-                {"model": None, "effort": None, **value}, {"chatgpt", "codex", "claude", "copilot"},
+                {"model": None, "effort": None, **value}, {"chatgpt", "codex", "claude", "gemini", "copilot"},
                 "Choose ChatGPT, Codex or Claude Code")
             # A model or level sent as null means "back to the default"; left out, only the tool was chosen.
             explicit = checked["model"] or checked["effort"] or {"model", "effort"} & value.keys()
@@ -666,7 +665,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         stop after each passed stage and cannot be taken back. What only a person can judge (a stage's
         criteria, a failure, a file that needs a look) still stops the run either way."""
         run = self._owned(project_id, run_id)
-        if provider not in ("codex", "claude", "mixed"):
+        if provider not in ("codex", "claude", "gemini", "mixed"):
             raise BridgeError("Choose Codex, Claude Code, or a mix of the two")
         if scope not in ("stage", "all"):
             raise BridgeError("Choose this stage or all remaining stages")
@@ -687,7 +686,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
         def choice(value):
             # Validated like any other per-role choice (a known tool and effort, a plain model identifier).
-            checked = self._validated_goal_tool(value, {"codex", "claude"}, "Choose Codex or Claude Code")
+            checked = self._validated_goal_tool(value, {"codex", "claude", "gemini"}, "Choose Codex, Claude Code or Gemini CLI")
             return checked if checked["model"] or checked["effort"] else checked["provider"]
 
         if provider == "mixed":
@@ -2540,8 +2539,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "('phase_step_continued','phase_step_given_more_time','phase_step_decided','phase_auto_resumed') "
             "GROUP BY kind", (project_id, goal_id))}
         pm = self.goal_pm_settings(project_id, goal_id, row["id"], _json(row["pm_settings"], {}) or {}) if row else {}
-        tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude")}
-                       | ({pm.get("provider")} & {"codex", "claude"}))
+        tools = sorted({item["agent"] for item in found if item["agent"] in ("codex", "claude", "gemini")}
+                       | ({pm.get("provider")} & {"codex", "claude", "gemini"}))
         history = []
         fewest = {}
         previous_checks = {}
@@ -2579,7 +2578,7 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 "project_id": project_id, "history": history, **run_policy.insights(self.store, project_id, goal_id, ledger),
                 "spent": ledger["spent"], "costs": ledger["costs"], "cli_starts": ledger["cli_starts"],
                 "tools": tools, "evidence": evidence, "automatic": actions,
-                "quota": {"codex": codex_quota(), "claude": self._claude_quota()} if row else {}}
+                "quota": self.agent_usage() if row else {}}
 
     @reads
     def get_goal_run(self, project_id, run_id):

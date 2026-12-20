@@ -32,10 +32,10 @@ def history(bridge, project):
     for row in rows:
         audit = json.loads(row["audit"] or "{}") or {}
         asked = audit.get("requested") or {}
-        if not asked.get("model") or not asked.get("effort"):
+        if not asked.get("model") or (not asked.get("effort") and row["agent"] != "gemini"):
             continue
         counts = invocation_counts(audit)
-        key = (row["agent"], row["role"], row["risk"], asked["model"], asked["effort"])
+        key = (row["agent"], row["role"], row["risk"], asked["model"], asked.get("effort"))
         item = stats[key]
         # A launch without metering still affects reliability. Its cost is unknown, never free.
         if not counts or any(not c or c.get("incomplete") or c.get("estimated") for c in counts):
@@ -58,7 +58,7 @@ def detect(bridge, project, refresh=False):
     catalog = model_catalog.provider_models(refresh=refresh)
     choices = {}
     for provider, found in catalog.items():
-        if found["source"] != "cli" or provider not in ("claude", "codex"):
+        if found["source"] != "cli" or provider not in ("claude", "codex", "gemini"):
             continue
         models = {m["id"]: sorted(set(m.get("efforts") or (found["efforts"] if provider == "claude" else [])) & EFFORTS[provider])
                   for m in found["models"] if not m.get("local") and m.get("advertised", True)
@@ -83,8 +83,9 @@ def pick(runtime, role, risk, profile):
     levels = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
     samples = [item for item in profile.get("history", [])
                if item["provider"] == provider and item["role"] == role and item["risk"] == risk
-               and item["effort"] in levels[levels.index(level):]
-               and item["effort"] in models.get(item["model"], [])]
+               and ((provider == "gemini" and item["model"] in models)
+                    or (item["effort"] in levels[levels.index(level):]
+                        and item["effort"] in models.get(item["model"], [])))]
     # Only prefer measured results after three distinct accepted phases and >=80% success.
     good = [i for i in samples if i.get("tokens") is not None and i["passed"] >= 3 and i["passed"] * 5 >= i["launches"] * 4]
     if good and level != "high":
@@ -99,6 +100,14 @@ def pick(runtime, role, risk, profile):
             winner = min(peers, key=cost)
             return dict(runtime, model=winner["model"], effort=winner["effort"]), "history"
     avoid = {i["model"] for i in samples if i["launches"] >= 2 and i["passed"] * 5 < i["launches"] * 4}
+    if provider == "gemini":
+        # The CLI controls thinking. Prefer its router until there is accepted evidence.
+        # For high-risk work, use the latest listed Pro, never promote a cheap model on cost alone.
+        pro = [name for name in models if re.fullmatch(r"gemini-[0-9.]+-pro", name) and name not in avoid]
+        selected = max(pro, key=lambda name: tuple(map(int, re.findall(r"\d+", name)))) if level == "high" and pro else "auto"
+        if selected not in models or selected in avoid:
+            return runtime, "configured"
+        return dict(runtime, model=selected, effort=None), "catalog"
     names = [name for name in models if level in models[name] and name not in avoid]
     if provider == "claude":
         alias = {"low": "haiku", "medium": "sonnet", "high": "opus"}[level]
@@ -113,8 +122,8 @@ def pick(runtime, role, risk, profile):
 
 def probe(bridge, project, goal, provider):
     """One explicit, metered CLI request. Never execute generated code or send project data."""
-    if provider not in ("codex", "claude"):
-        raise BridgeError("Choose Codex or Claude Code")
+    if provider not in ("codex", "claude", "gemini"):
+        raise BridgeError("Choose Codex, Claude Code or Gemini CLI")
     with bridge.store.connect() as conn:
         row = bridge._goal(conn, project, goal)
     if row["cancelled"]:

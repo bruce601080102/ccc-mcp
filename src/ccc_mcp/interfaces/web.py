@@ -225,6 +225,13 @@ class ProviderLoginManager:
         self.state = "running"
         self.error = None
         self.log.clear()
+        if self.provider == "gemini":
+            from ..adapters.gemini_cli import sign_in
+            try:
+                return await sign_in(self, path)
+            except OSError:
+                self.state = "failed"
+                raise BridgeError("Gemini CLI could not start. Check the installation.") from None
         self.process = await asyncio.create_subprocess_exec(
             path,
             *LOGIN_ARGS[self.provider],
@@ -250,6 +257,8 @@ class ProviderLoginManager:
                 self.error = f"{self.provider} login exited with code {returncode}"
 
     async def send_input(self, text):
+        if self.provider == "gemini":
+            raise BridgeError("Finish Gemini sign-in in the browser")
         if self.process is None or self.process.returncode is not None or self.process.stdin is None:
             raise BridgeError("No sign-in is waiting for input")
         self.process.stdin.write(f"{text}\n".encode())
@@ -1595,7 +1604,7 @@ def _provider_login_manager(request: Request) -> ProviderLoginManager:
     provider = request.path_params["provider"]
     managers = request.app.state.provider_login_managers
     if provider not in managers:
-        raise BridgeError("Unsupported provider: use codex or claude")
+        raise BridgeError("Unsupported provider: use codex, claude or gemini")
     return managers[provider]
 
 
@@ -1887,8 +1896,8 @@ async def goal_git_baseline(request: Request):
 async def goal_plan(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "change_request", "base_version", "provider")
-    if body.get("provider") not in (None, "codex", "claude", "copilot"):
-        raise BridgeError("provider must be codex or claude")
+    if body.get("provider") not in (None, "codex", "claude", "gemini", "copilot"):
+        raise BridgeError("provider must be codex, claude, gemini or copilot")
     return JSONResponse(await run(
         bridge.request_goal_plan, request.path_params["project_id"],
         request.path_params["goal_id"], body.get("change_request"), body.get("base_version"),
@@ -2037,8 +2046,8 @@ async def phase_runs_recover(request: Request):
 async def goal_run_start(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "pm_provider", "allow_chatgpt", "confirm_each_phase", "security_review")
-    if body.get("pm_provider") not in (None, "codex", "claude", "copilot"):
-        raise BridgeError("pm_provider must be codex or claude")
+    if body.get("pm_provider") not in (None, "codex", "claude", "gemini", "copilot"):
+        raise BridgeError("pm_provider must be codex, claude, gemini or copilot")
     allow_chatgpt = body.get("allow_chatgpt", False)
     if not isinstance(allow_chatgpt, bool):
         raise BridgeError("allow_chatgpt must be a boolean")
@@ -2147,8 +2156,8 @@ async def goal_run_accept_preview(request: Request):
 async def goal_run_revise(request: Request):
     bridge = bridge_of(request)
     body = _only(await _body(request), "change_request", "provider")
-    if body.get("provider") not in (None, "codex", "claude", "copilot"):
-        raise BridgeError("provider must be codex or claude")
+    if body.get("provider") not in (None, "codex", "claude", "gemini", "copilot"):
+        raise BridgeError("provider must be codex, claude, gemini or copilot")
     return JSONResponse(await run(
         bridge.draft_goal_revision, request.path_params["project_id"], request.path_params["run_id"],
         body.get("change_request"), provider=body.get("provider"),
@@ -2712,6 +2721,7 @@ def create_app(home=None, token=None, goal_watchdog=False):
     app.state.provider_login_managers = {
         "codex": ProviderLoginManager("codex"),
         "claude": ProviderLoginManager("claude"),
+        "gemini": ProviderLoginManager("gemini"),
     }
     if goal_watchdog:
         threading.Thread(target=cli_updates.watch, args=(app.state.bridge, app.state.provider_login_managers, stop),

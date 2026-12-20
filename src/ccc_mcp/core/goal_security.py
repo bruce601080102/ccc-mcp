@@ -336,8 +336,8 @@ class GoalSecurityMixin:
             choices.append(self.goal_tool_provider(roles.get(role)) or project.get(role, {}).get("provider"))
         if "copilot" in choices:
             return "copilot"
-        for tool in dict.fromkeys([*choices, "codex", "claude"]):
-            if tool in ("codex", "claude") and (run["adapter"] == "fake" or self._tool_installed(tool)):
+        for tool in dict.fromkeys([*choices, "codex", "claude", "gemini"]):
+            if tool in ("codex", "claude", "gemini") and (run["adapter"] == "fake" or self._tool_installed(tool)):
                 return tool
         raise BridgeError("No native CLI available for the security review")
 

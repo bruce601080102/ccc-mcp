@@ -742,9 +742,15 @@ tr:last-child td { border-bottom: none; }
 .log-panel a { color: #7fb4ff; }
 
 /* --- Provider install/sign-in card --- */
-.provider-login { padding: 14px 0; border-bottom: 1px solid var(--rule); }
-.provider-login:last-child { border-bottom: none; }
-.provider-login-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.provider-login { padding: 10px 0; }
+#provider-login-codex + #provider-login-claude { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.provider-login-head .btn { margin-left: auto; }
+.cli-summary { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.cli-summary .provider-login-actions, .cli-summary .cli-versions { margin: 0; }
+.cli-more { color: var(--muted); font-size: var(--fs-small); }
+.cli-more summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+.cli-more .cli-versions { margin: 8px 0; }
+.provider-login-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .provider-login-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .provider-login-log { margin-bottom: 10px; }
 .provider-login-input { display: flex; gap: 8px; }
@@ -1434,7 +1440,10 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .chat-delete { flex: none; min-width: 44px; height: 32px; padding: 0 8px; font: inherit; font-size: var(--fs-small); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted); cursor: pointer; }
 .chat-delete:hover, .chat-delete:focus-visible { background: var(--hover); color: var(--negative); }
 .chat-main { min-width: 0; }
+.chat-controls select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.chat-controls label:has(#chat-model) { flex-basis: 200px; }
 .chat-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.chat-controls label[hidden] { display: none; }
 .chat-controls label { display: grid; gap: 4px; font-size: var(--fs-small); color: var(--muted); min-width: 140px; flex: 1 1 140px; }
 .chat-log { height: 52vh; overflow-y: auto; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
 .chat-item.is-user { display: flex; justify-content: flex-end; }
@@ -2296,27 +2305,34 @@ time, .chat-avatar.goal-avatar { font-size: 12px; }
 [data-cli-version] .checkbox-row { margin: 12px 0; font-weight: 400; }
 [data-cli-version][aria-busy="true"] { opacity: .75; }
 
-/* =====================================================================================================
-   Settings page: four short parts, a guide and a jump bar at the top, and the built-in assistant as a guided path.
-   Everything uses the tokens above (colour, glass, radius, motion), so it follows light and dark by itself.
-   ===================================================================================================== */
-.settings-sections { display: grid; gap: 52px; margin-top: 26px; }
-.settings-section, .assistant-card { scroll-margin-top: 76px; }
-.settings-section-head { display: flex; align-items: flex-start; gap: 14px; }
-.settings-section-num { display: grid; place-items: center; flex: none; width: 30px; height: 30px; margin-top: 1px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 14px; font-weight: 700; box-shadow: var(--g-hi), 0 8px 16px -8px var(--g-glow); }
-.settings-section-head h2 { margin: 0 0 4px; font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
-.settings-section-head p { max-width: 660px; margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
-.settings-section > .settings-stack { margin-top: 18px; }
-
-.settings-nav { position: sticky; top: 12px; z-index: 30; display: flex; gap: 4px; width: fit-content; max-width: 100%; margin: 20px 0 0; padding: 5px; overflow-x: auto; scrollbar-width: none;
+/* One settings category at a time, with in-place navigation to preserve form state. */
+.settings-sections { margin-top: 20px; }
+.settings-section { min-width: 0; overflow-wrap: anywhere; }
+.settings-section > .settings-stack { margin-top: 0; }
+.assistant-card { scroll-margin-top: 76px; }
+#set-cli .settings-card-foot { justify-content: space-between; }
+#set-cli .settings-card-body { padding-block: 10px; }
+#set-cli .hint { margin-top: 4px; }
+#chat-clients details + details { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
+#chat-clients summary { padding: 6px 0; }
+.settings-nav { display: flex; flex-wrap: wrap; gap: 4px; width: fit-content; max-width: 100%; margin: 20px 0 0; padding: 5px;
   border: 1px solid var(--g-hair); border-radius: 999px; background: var(--g-sheen), var(--g-base-2); box-shadow: var(--g-hi), var(--elev-1);
   -webkit-backdrop-filter: blur(var(--g-blur-1)) saturate(var(--g-sat)); backdrop-filter: blur(var(--g-blur-1)) saturate(var(--g-sat)); }
-.settings-nav::-webkit-scrollbar { display: none; }
+
 .settings-nav-item { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 15px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background-color var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease; }
 .settings-nav-item:hover { background: var(--hover); color: var(--text); }
 .settings-nav-item[aria-current="true"] { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent); }
 .settings-nav-item:focus-visible, .guide-choice:focus-visible, .assistant-stepbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+@media (max-width: 1060px) {
+  .settings-nav { border-radius: var(--r-md); }
+  .settings-nav-item { padding: 0 10px; min-height: 40px; }
+}
+@media (max-width: 540px) {
+  .settings-nav { width: 100%; }
+  .settings-nav-item { flex: 1 0 auto; justify-content: center; }
+  .cli-summary .provider-login-actions { width: 100%; }
+}
 /* the small dot that says whether a part is already set up; the words beside it say the same, so colour is never alone */
 .guide-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--control); }
 .guide-dot[data-state="on"] { background: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb, var(--positive) 22%, transparent); }
@@ -2328,7 +2344,7 @@ time, .chat-avatar.goal-avatar { font-size: 12px; }
 .settings-guide-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
 .settings-guide-head h2 { margin: 0 0 4px; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
 .settings-guide-head p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
-.settings-guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.settings-guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 .guide-choice { position: relative; display: grid; align-content: start; gap: 4px; padding: 15px 38px 15px 16px; border: 1px solid var(--g-hair); border-radius: var(--r-md); color: var(--text); font: inherit; text-align: left; cursor: pointer;
   background: linear-gradient(135deg, rgba(255, 255, 255, .7), rgba(255, 255, 255, .25)); box-shadow: var(--g-hi); transition: transform var(--t-mid) var(--ease), border-color var(--t-fast) ease, box-shadow var(--t-mid) var(--ease); }
 :root[data-theme="dark"] .guide-choice { background: linear-gradient(135deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .015)), var(--g-field); }
@@ -2351,6 +2367,9 @@ time, .chat-avatar.goal-avatar { font-size: 12px; }
 .assistant-stepbtn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 1px solid var(--g-hair); border-radius: var(--r-md); color: var(--text); font: inherit; text-align: left; cursor: pointer;
   background: linear-gradient(135deg, rgba(255, 255, 255, .7), rgba(255, 255, 255, .25)); box-shadow: var(--g-hi); transition: transform var(--t-mid) var(--ease), border-color var(--t-fast) ease; }
 :root[data-theme="dark"] .assistant-stepbtn { background: linear-gradient(135deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .015)), var(--g-field); }
+.assistant-stepbtn[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.assistant-stepbtn[aria-expanded="true"] .assistant-go { transform: rotate(90deg); }
+.assistant-card[hidden], .assistant-settings[hidden] { display: none; }
 .assistant-stepbtn:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 38%, var(--g-hair)); }
 .assistant-stepbtn-text { display: grid; gap: 2px; min-width: 0; }
 .assistant-stepbtn-text strong { font-size: 13.5px; font-weight: 650; }
@@ -2536,11 +2555,14 @@ details[open] > summary > .assistant-chevron { transform: rotate(180deg); }
 .meter-tool b, .meter-tool svg { color: var(--text); }
 .meter-tool svg { width: 18px; height: 18px; }
 .meter-tool svg.claude { color: #d47450; }
+.meter-tool svg.gemini { color: #5486e4; }
+#agent-meter summary:has(.gemini) { flex-wrap: wrap; row-gap: 4px; }
 .meter-track { border-radius: 3px; width: clamp(36px, 5vw, 78px); height: 5px; background: var(--active); overflow: hidden; }
 .meter-track i { display: block; height: 100%; background: var(--accent); }
 .meter-track i.low { background: var(--negative); }
 .meter-panel { position: absolute; bottom: 100%; right: 12px; width: min(480px, 100% - 24px); max-height: 65vh; overflow: auto;
   background: var(--surface); border: 1px solid var(--border); padding: 20px; border-radius: 16px; box-shadow: 0 8px 34px #0002; }
+.chat-quota > small { display: block; margin-top: 4px; }
 .meter-panel h3 { margin-top: 14px; font-size: 15px; }
 #chat-clients pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #chat-clients h3 { margin: 18px 0 6px; }

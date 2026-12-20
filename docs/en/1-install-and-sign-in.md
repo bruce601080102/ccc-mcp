@@ -25,11 +25,13 @@ When a newer ccc-mcp is on PyPI, the console shows **New version** under its nam
 
 ---
 
-## Route B (advanced): Codex / Claude Code, optional
+## Route B · Local CLI
 
-> Skip this section unless you want to assign some roles to the native Codex or Claude Code CLI instead of ChatGPT. It is never required for `chatgpt-only`.
+Open **Settings → Local CLI**, choose Codex, Claude Code or Gemini CLI, then install and sign in. Skip this for a ChatGPT-only setup.
 
-Requirements: Git, Python 3.11 or later, and a Codex and/or Claude Code account.
+**Gemini CLI** requires Node.js 20 or later. Select **Sign in** and finish Google sign-in in the browser on this computer. If no browser opens, run `gemini` in a terminal and follow [Google’s instructions](https://geminicli.com/docs/get-started/authentication/). For API keys or Vertex AI, start the console from a terminal with the required environment variables set. **Login configured** indicates that local settings were detected. Use `/auth` in Gemini CLI to renew an expired login.
+
+Pick Gemini CLI in Chat. Single tasks use the project team. A full GOAL lets you assign the planner and individual roles. Keep the default model to allow smart allocation. Explicit model choices take precedence. If project settings in `.gemini/settings.json` can override role permissions, use another CLI. Your settings stay intact.
 
 ### Install ccc-mcp
 
@@ -38,7 +40,7 @@ pip install ccc-mcp
 ccc-mcp setup all
 ```
 
-`ccc-mcp setup all` then checks, installs when necessary, and signs in to Codex and Claude Code. Use PowerShell or Git Bash on Windows, or bash/zsh on macOS and Linux.
+`ccc-mcp setup all` then checks, installs when necessary, and starts sign-in for all three CLIs. Use PowerShell or Git Bash on Windows, or bash/zsh on macOS and Linux.
 
 If a Node.js installation asks you to reopen the terminal, reopen it and run `ccc-mcp setup all` again.
 
@@ -55,18 +57,13 @@ source scripts/setup-real-agents.sh
 ```bash
 ccc-mcp setup codex
 ccc-mcp setup claude
+ccc-mcp setup gemini
 ccc-mcp setup all
 ```
 
 The default role assignment for this route uses Codex for SA and REVIEW, and Claude Code for SD/RD. You can later assign all roles to one of them, or switch back to ChatGPT interactively; see [configuration](5-configuration.md).
 
 Models on your own computer: when [Ollama](https://ollama.com) or LM Studio is running, its models appear in every Codex model list as `<name> · Ollama` (stored as `ollama:<name>` or `lmstudio:<name>`). Codex then runs them through that server instead of OpenAI. They are slower than online models, and Codex needs a context length of at least 32k, which you set in Ollama's or LM Studio's settings.
-
-Prefer a browser? The Settings page in `ccc-mcp ui` can install, sign in to, and uninstall Codex
-and Claude Code too — no terminal needed. The sign-in flow's own output streams into the page,
-and any link it prints is a clickable link: open it in a browser on another device when the
-computer running `ccc-mcp ui` has no browser of its own (a remote or headless host, for
-example), finish signing in there, and come back to the Settings page to confirm it worked. How the page is laid out and how its start guide works is in [The Settings page](19-settings-page.md); with neither Codex nor Claude Code, use [the built-in assistant](20-built-in-agent.md) instead.
 
 ## Real-agent test suite
 

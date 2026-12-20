@@ -305,9 +305,9 @@ class PlainHub:
         wanted = settings.get("provider")
         if wanted == "copilot":
             return create_adapter(wanted, self.home), self._bind_builtin_model(settings)
-        providers = [wanted] if wanted in ("codex", "claude") else []
+        providers = [wanted] if wanted in ("codex", "claude", "gemini") else []
         if view.get("environment_fix") or self.reading_settings(run["project_id"])["fallback"]:
-            providers.extend(p for p in ("codex", "claude") if p not in providers)
+            providers.extend(p for p in ("codex", "claude", "gemini") if p not in providers)
         for provider in providers:
             try:
                 native_executable(provider)

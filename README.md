@@ -93,13 +93,13 @@ Keep the terminal open and visit the local URL it prints. Look for **Projects** 
 
 ### 1. Create a practice project
 
-Under **Projects**, create an empty project called `hello-demo` or add an existing folder. To let AI edit files and run commands, select **Enable write**, check the path and type the confirmation shown. Only grant access to trusted projects. Claude Code's tool restrictions do not fully isolate it from your system. [Security boundaries](docs/en/7-reliability-and-security.md)
+Under **Projects**, create an empty project called `hello-demo` or add an existing folder. To let AI edit files and run commands, select **Enable write**, check the path and type the confirmation shown. Only grant access to trusted projects. Tool restrictions in Claude Code and Gemini CLI do not fully isolate it from your system. [Security boundaries](docs/en/7-reliability-and-security.md)
 
 ### 2. Choose one connection
 
-**Already use Codex or Claude Code?** Open **Settings** and check that one is installed and signed in. In **Chat**, pick `hello-demo`, start a chat and choose the tool and model. Leave reasoning at its default and move to step 3. [Chat guide](docs/en/18-chat.md)
+**Codex, Claude Code or Gemini CLI** — Install and sign in to one tool under **Settings → Local CLI**. In **Chat**, pick `hello-demo`, start a chat and choose the tool and model. Gemini CLI manages its own thinking level. [Chat guide](docs/en/18-chat.md)
 
-**Only using ChatGPT?** You can skip both CLIs. Check that your account supports Tunnels and custom MCP connections.
+**Only using ChatGPT?** You can skip installing a local CLI. Check that your account supports Tunnels and custom MCP connections.
 
 1. Create a Tunnel on [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels). Copy its ID and prepare a [runtime API key](https://platform.openai.com/settings/organization/api-keys).
 2. In local **Settings**, choose `chatgpt-only`, enter the Tunnel ID and key, and press **Connect**. Keep the key out of chats and repositories.

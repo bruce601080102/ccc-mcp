@@ -469,7 +469,7 @@ def test_connect_providers_is_a_separate_fast_path_endpoint(tmp_path, client):
     resp = client.get("/api/connect/providers")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body["providers"]) == {"codex", "claude"}
+    assert set(body["providers"]) == {"codex", "claude", "gemini"}
     for info in body["providers"].values():
         assert set(info) == {"installed", "logged_in", "hint"}
 
@@ -1532,7 +1532,7 @@ def test_cli_watch_checks_both_but_only_updates_opted_in_cli_and_defers_when_bus
     monkeypatch.setattr(cli_updates, "status", check)
     monkeypatch.setattr(cli_updates, "update", upgrade)
     cli_updates.watch(None, {}, stop)
-    assert sorted(checked) == ["claude", "codex"]
+    assert sorted(checked) == ["claude", "codex", "gemini"]
     assert attempts == [("claude", True)]
     assert delays == [600]
 

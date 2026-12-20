@@ -39,7 +39,11 @@ CATALOG = {
     },
 }
 # tool id (as `npx skills -a` names it) -> (what people call it, where its global skills live under the user folder)
-TOOLS = {"claude-code": ("Claude Code", Path(".claude") / "skills"), "codex": ("Codex", Path(".agents") / "skills")}
+TOOLS = {
+    "claude-code": ("Claude Code", Path(".claude") / "skills"),
+    "codex": ("Codex", Path(".agents") / "skills"),
+    "gemini": ("Gemini CLI", Path(".gemini") / "skills"),
+}
 NPX_NODE = (22, 20)
 _MARK = "<!-- ccc-mcp: python environment -->"
 INSTALL_TIMEOUT = 900

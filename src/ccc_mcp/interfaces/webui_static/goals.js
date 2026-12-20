@@ -40,8 +40,8 @@ window.cccGoals = function (ctx) {
     ERROR: "Planning failed.",
   };
   const base = (project) => `/projects/${encodeURIComponent(project)}/goals`;
-  const TOOLS = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code" };
-  const localTool = (provider) => provider === "codex" || provider === "claude";
+  const TOOLS = { copilot: "Copilot SDK", chatgpt: "ChatGPT", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
+  const localTool = (provider) => provider === "codex" || provider === "claude" || provider === "gemini";
   // A stage stopped because an AI tool did not run (goal_orchestrator.TOOL_STOPS).
   const TOOL_STOPS = ["PM_QUOTA", "PM_UNAVAILABLE", "PM_TIMEOUT", "PM_INVALID_OUTPUT", "QUOTA_EXHAUSTED", "PROVIDER_UNAVAILABLE"];
   const selectedTool = (value) => (typeof value === "object" && value ? value.provider : value) || "";
@@ -76,7 +76,7 @@ window.cccGoals = function (ctx) {
   const toolMissing = (settings, tool) => Boolean(settings && settings.tools && settings.tools[tool] === false);
 
   function toolOptions(value, defaultLabel, includeChatGPT = false, settings = null, chatgptLabel = null) {
-    const tools = includeChatGPT ? ["codex", "claude", "chatgpt"] : ["codex", "claude"];
+    const tools = includeChatGPT ? ["codex", "claude", "gemini", "chatgpt"] : ["codex", "claude", "gemini"];
     return `<option value="">${esc(defaultLabel)}</option>${tools.map((tool) => {
       const missing = toolMissing(settings, tool);
       const name = tool === "chatgpt" && chatgptLabel ? UI.translate(chatgptLabel) : toolLabel(tool);
@@ -86,7 +86,7 @@ window.cccGoals = function (ctx) {
   }
 
   const startProblems = (goal) => goal.role_settings.start_problems || [];
-  const installedTools = (settings) => ["codex", "claude"].filter((tool) => !toolMissing(settings, tool));
+  const installedTools = (settings) => ["codex", "claude", "gemini"].filter((tool) => !toolMissing(settings, tool));
 
   // What stops "Start execution", in plain words, each with the button that fixes it.
   function problemsHtml(goal, busy) {
@@ -97,8 +97,8 @@ window.cccGoals = function (ctx) {
     const disabled = busy ? " disabled" : "";
     const installed = installedTools(settings);
     const items = [];
-    const noTool = `<p class="muted">${T("Neither Codex nor Claude Code is installed on this computer.")}
-      <a href="#/settings">${T("Install one in Settings")}</a></p>`;
+    const noTool = `<p class="muted">${T("No native CLI is installed on this computer.")}
+      <a href="#/settings/cli">${T("Install one in Settings")}</a></p>`;
     problems.filter((p) => p.code === "planner_tool_missing").forEach((p) => {
       const choices = [...installed.filter((tool) => tool !== p.tool), "chatgpt"];
       items.push(`<li class="goal-problem"><strong>${T("The Delivery PM cannot run")}</strong>
@@ -107,7 +107,7 @@ window.cccGoals = function (ctx) {
           `<button class="btn ${tool === "chatgpt" ? "" : "primary"}" type="button" data-goal-fix-planner="${tool}"${disabled}>${esc(UI.translate("Use {tool} for the Delivery PM").replace("{tool}", TOOLS[tool]))}</button>`).join("")}</div>
         ${installed.length ? "" : noTool}</li>`);
     });
-    ["codex", "claude"].forEach((tool) => {
+    ["codex", "claude", "gemini"].forEach((tool) => {
       const ids = problems.filter((p) => p.code === "role_tool_missing" && p.tool === tool).map((p) => p.role);
       if (!ids.length) return;
       const names = [...new Set(ids.map((id) => roleById.get(id)).filter(Boolean).map(roleName))].join(UI.getLocale() === "zh-TW" ? "、" : ", ");
@@ -223,7 +223,7 @@ window.cccGoals = function (ctx) {
         <details><summary>${T("Advanced diagnostics")}</summary>
         <p>${T("Samples use quota and do not affect selection.")}</p>
         <button class="btn small" type="button" data-smart-refresh${disabled}>${T("Check again")}</button>
-        ${["codex", "claude"].filter(key => settings.tools?.[key] && settings.detected?.[key]).map(key =>
+        ${["codex", "claude", "gemini"].filter(key => settings.tools?.[key] && settings.detected?.[key]).map(key =>
           `<button class="btn small" type="button" data-model-check="${key}"${disabled}>${T("Try a sample")} · ${esc(TOOLS[key])}</button>`).join(" ")}
         <p role="status" id="model-result"></p></details></div>` : `<p class="muted">${T("Smart keeps a reviewer for medium risk. Quick skips planning roles on ordinary development phases. High-risk and custom teams stay intact.")}</p>`}
       ${goal.plan ? `<p class="muted">${T("Mode changes apply to unstarted phases. Tool access changes apply to the next developer run. Saving will not restart or resume work.")}</p>` : ""}
@@ -247,7 +247,7 @@ window.cccGoals = function (ctx) {
     const byChatgpt = (selectedTool(settings.planner) || settings.planner_default) === "chatgpt";
     const defaultLabel = settings.planner_default
       ? UI.translate("Use project tool ({tool})").replace("{tool}", TOOLS[settings.planner_default])
-      : UI.translate("Choose Codex or Claude Code");
+      : UI.translate("Choose Codex, Claude Code or Gemini CLI");
     const last = goal.last_run;
     return `<section class="goal-actions goal-tools goal-planner" aria-labelledby="goal-planner-heading">
       <h2 id="goal-planner-heading" tabindex="-1">${T("Goal planning")}</h2>
@@ -375,6 +375,7 @@ window.cccGoals = function (ctx) {
               <div class="goal-buttons">
                 <button class="btn" type="button" data-goal-fill-tool="codex"${busy ? " disabled" : ""}>${T("Use Codex for these roles")}</button>
                 <button class="btn" type="button" data-goal-fill-tool="claude"${busy ? " disabled" : ""}>${T("Use Claude Code for these roles")}</button>
+                <button class="btn" type="button" data-goal-fill-tool="gemini"${busy ? " disabled" : ""}>${T("Use Gemini CLI for these roles")}</button>
               </div>
             </details>` : `<p>${T("The console will run the phases in order and verify their results with the project tests.")}</p>`}
         </div>`}
@@ -511,7 +512,7 @@ window.cccGoals = function (ctx) {
   function spendingHtml(data) {
     if (!data) return "";
     const { short, fill, quotaHtml } = window.cccUsage(esc, UI);
-    const names = { codex: "Codex", claude: "Claude Code" };
+    const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
     const limits = (data.tools || []).map((tool) => `<div class="goal-usage-tool"><strong data-no-i18n>${esc(names[tool] || tool)}</strong>
       ${quotaHtml(data.quota?.[tool], tool, tool === "claude" ? "Waiting for Claude Code to report limits during a task or chat." : "No limit figures yet.")}</div>`).join("");
     const spent = data.spent;
@@ -1224,7 +1225,7 @@ window.cccGoals = function (ctx) {
           button("Stop the whole goal", via('[data-grun-act="cancel"]'), false)];
         steps = 0;
       } else if (run.detail?.bad_model) {
-        const { tool, model } = run.detail.bad_model, name = tool === "codex" ? "Codex" : "Claude Code";
+        const { tool, model } = run.detail.bad_model, name = TOOLS[tool];
         const saved = Boolean(run.detail.tools_changed);
         title = UI.translate("{tool} cannot use the model {model}").replace("{tool}", name).replace("{model}", model);
         text = UI.translate("A step did not run. Usually the {tool} on this computer is too old for this model, or your account does not have it. Nothing is wrong with your request or your code.").replace("{tool}", name);
@@ -1239,7 +1240,7 @@ window.cccGoals = function (ctx) {
         text = UI.translate("A step did not run because {tool} could not sign in. Nothing is wrong with your request or your code.").replace("{tool}", name);
         extra = `<p class="muted">${T("Only the step that did not run is done again. Files already changed stay as they are.")}</p>${window.cccSignIn.box(tool, UI, esc)}`;
         buttons = [
-          window.cccSignIn.only(tool, "out", `<a class="btn primary" href="#/settings">${esc(UI.translate("Go to sign in"))}</a>`),
+          window.cccSignIn.only(tool, "out", `<a class="btn primary" href="#/settings/cli">${esc(UI.translate("Go to sign in"))}</a>`),
           window.cccSignIn.only(tool, "in", button("Do the step again", via('[data-grun-act="resume"]'), true)),
         ];
         shown = 2;
@@ -1388,7 +1389,7 @@ window.cccGoals = function (ctx) {
         text = pm
           ? "The Delivery PM has to read the result before the team can go on, and its tool failed. A common reason is that its usage ran out. Change its tool, or wait and try again. Nothing is lost."
           : "A step did not run because its tool failed. A common reason is that its usage ran out. Change the tool, or wait and try again. Nothing is lost.";
-        const names = { codex: "Codex", claude: "Claude Code", chatgpt: "ChatGPT" };
+        const names = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", chatgpt: "ChatGPT" };
         extra = (pm && run.pm_tool?.provider ? `<p class="goal-next-fact">${esc(UI.translate("The Delivery PM now uses {tool}.").replace("{tool}", names[run.pm_tool.provider] || run.pm_tool.provider))}</p>` : "")
           + (d.error ? `<p class="muted mono" data-no-i18n>${esc(d.error)}</p>` : "");
         const saved = d.tools_changed || !has("switch_tools");
@@ -1428,11 +1429,11 @@ window.cccGoals = function (ctx) {
         }
         extra += triesHtml(h?.tries);
         // Say why there is pasting at all, and what ends it.
-        const tools = ["codex", "claude"].filter((name) => goal.role_settings.tools?.[name]);
-        extra += `<p class="goal-next-fact">${T("Why you have to paste: ccc-mcp cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex or Claude Code on this computer.")}</p>`;
-        if (!tools.length) extra += `<p class="muted">${T("Neither Codex nor Claude Code was found on this computer. Install one on the Settings page to run automatically.")}</p>`;
-        const switches = [...tools.map((name) => [name, name === "codex" ? "Full auto with Codex" : "Full auto with Claude Code"]),
-          ...(tools.length > 1 ? [["mixed", "Full auto (mix Codex and Claude Code)"]] : [])];
+        const tools = ["codex", "claude", "gemini"].filter((name) => goal.role_settings.tools?.[name]);
+        extra += `<p class="goal-next-fact">${T("Why you have to paste: ccc-mcp cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex, Claude Code or Gemini CLI on this computer.")}</p>`;
+        if (!tools.length) extra += `<p class="muted">${T("No native CLI was found on this computer. Install one on the Settings page to run automatically.")}</p>`;
+        const switches = [...tools.map((name) => [name, name === "gemini" ? "Full auto with Gemini CLI" : name === "codex" ? "Full auto with Codex" : "Full auto with Claude Code"]),
+          ...(tools.length > 1 ? [["mixed", "Choose a CLI for each role"]] : [])];
         // A tool on this computer was saved for the waiting role: running it is a press of its own.
         const given = (run.run_roles || []).find((item) => item.id === h?.role);
         const rerun = has("switch_tools") && given && given.provider !== "chatgpt";
@@ -1665,7 +1666,7 @@ window.cccGoals = function (ctx) {
     const picker = goal.role_settings?.workflows?.some(flow => flow.roles.some(role => role.id === "SEC")) ? "" :
       `<label class="goal-tool-field"><span>${T("Security reviewer")}</span>
        <select id="goal-security-provider">${[["", "Automatic · native CLI"], ["codex", "Codex"],
-         ["claude", "Claude Code"], ["chatgpt", "ChatGPT (manual handoff)"]].map(([value, label]) =>
+         ["claude", "Claude Code"], ["gemini", "Gemini CLI"], ["chatgpt", "ChatGPT (manual handoff)"]].map(([value, label]) =>
          `<option value="${value}"${value === selected ? " selected" : ""}>${T(label)}</option>`).join("")}</select></label>`;
     return `${picker}<label class="goal-confirm-each"><input type="checkbox" id="goal-security-review"${goal.security_review ? " checked" : ""}>
       <span>${T("Add a security review when everything is done")}</span>

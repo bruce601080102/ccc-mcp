@@ -3,7 +3,7 @@
 // the answer with the time it was looked at, so a line that keeps getting a new time is proof it is being checked.
 window.cccAlive = (function () {
   "use strict";
-  const NAMES = { codex: "Codex", claude: "Claude Code" };
+  const NAMES = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI" };
   const EVERY = 5000;
   const cache = {};          // "project/task" -> the last answer, or { failed: true }
   let ask = null, ui = null, esc = null, timer = null;

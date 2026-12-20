@@ -63,7 +63,7 @@ def test_an_old_node_means_ccc_mcp_downloads_only_that_skill_into_both_places(ma
         assert str(catalog.env_python(home, "ppt-master")) in text and text.count("added by ccc-mcp") == 1
     assert catalog.env_python(home, "ppt-master").is_file(), "its own Python environment"
     assert any("sparse-checkout" in line for line in log)
-    assert catalog.status(home)["skills"][0]["installed"] == {"claude-code": True, "codex": True}
+    assert catalog.status(home)["skills"][0]["installed"] == {"claude-code": True, "codex": True, "gemini": False}
     assert {item["provider"] for item in discover_skills(home) if item["name"] == "ppt-master"} == {"Claude Code", "Codex"}
 
 
@@ -222,7 +222,7 @@ def test_a_search_asks_the_directory_for_the_words_only_and_lists_what_could_be_
     assert [(r["repo"], r["name"], r["installs"]) for r in got["results"]] == [
         ("anthropics/skills", "pptx", 100), ("o/r", "ok-name", 0)]
     assert got["results"][0]["page"] == "https://skills.sh/anthropics/skills/pptx" and got["results"][1]["page"] == ""
-    assert got["results"][0]["installed"] == {"claude-code": False, "codex": False}
+    assert got["results"][0]["installed"] == {"claude-code": False, "codex": False, "gemini": False}
 
 
 def test_a_search_that_cannot_be_done_says_so(machine):

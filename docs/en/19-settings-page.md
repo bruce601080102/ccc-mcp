@@ -1,28 +1,22 @@
-# 19. The Settings page
+# 19. Settings
 
-*Current source.* **Settings** in the console sidebar is where ccc-mcp is linked to the AIs it works with. It is one page in four short parts, so a first-time user can do them in order and an experienced one can jump straight to the part they want.
+To use Gemini CLI in the console, open **Settings → Local CLI**, select **Gemini CLI**, install it and choose **Sign in**. Finish Google sign-in in your browser, then pick a model in **Chat**. See [Install and sign in](1-install-and-sign-in.md).
 
-![The Settings page: the "Where do I start?" guide, the jump bar and the first part](../assets/readme/settings-en.png)
+## Which tab do I need?
 
-## Finding your way
-
-- **Where do I start?** A card at the top lists three situations: *I want to work through ChatGPT*, *I already have Codex or Claude Code*, and *I have neither of them*. Each one jumps to the right part and says whether that part is already set up (Connected, Signed in, Ready). **Hide this guide** removes it; **Show the guide** in the page header brings it back. The choice is remembered by this browser only.
-- **The jump bar** under the guide stays at the top while you scroll. It marks the part you are reading and has a coloured dot for each of the first three parts; the words beside the dots in the guide say the same thing, so colour is never the only signal.
-
-## The four parts
-
-| Part | What it is for | You need it when |
+| I want to… | Tab | What it does |
 | --- | --- | --- |
-| 1. Connect to ChatGPT | The Tunnel connection, your saved connections, and the steps still to do inside ChatGPT. [Connect ChatGPT](2-connect-chatgpt.md) | You want to ask for work from a ChatGPT conversation. Skip it if you only use the console. |
-| 2. AI tools on this computer | Install, sign in to, update and uninstall **Codex** and **Claude Code**. | You want them to write the code. ccc-mcp never stores their passwords; sign-in happens in the tool's own flow. |
-| 3. Built-in assistant (optional) | ccc-mcp's own assistant, with the models and permissions you choose. [The built-in assistant](20-built-in-agent.md) | You have neither Codex nor Claude Code, or you want a model they do not offer. |
-| 4. Backup and sharing | Export your Skills, MCP settings and a team template as a file, or import one from another computer. [Configuration guide](5-configuration.md#your-harness-export-and-import) | You move to a new computer or want the same setup elsewhere. |
+| Start work from ChatGPT | [ChatGPT](2-connect-chatgpt.md) | Set up the tunnel and check the connection. |
+| Start work from a Claude or Gemini chat app | Claude · Gemini | Find MCP connection instructions. |
+| Run work inside the console | Local CLI | Manage Codex, Claude Code and Gemini CLI. You can skip the first two tabs. |
+| Use a Copilot or API model | [Built-in assistant](20-built-in-agent.md) | Choose the model and permissions. |
+| Reuse settings on another computer | [Backup](5-configuration.md#your-harness-export-and-import) | Export or import skills, MCP settings and team templates. |
 
-### Part 2 in more detail
+## Manage a local CLI
 
-Each tool has a card showing whether it is installed and signed in, the installed version and the newest published version, when the tool's file was last changed and when ccc-mcp last checked. **Check again** looks now. A switch lets ccc-mcp update the tool by itself when the console is open and no task is running. **Uninstall** removes the tool; it does not touch your projects.
+Each tool lists its installation, version and sign-in details. Choose **Check again** to look for updates. Automatic updates wait until tasks are idle. Uninstalling a tool keeps your projects.
 
-If this computer has no browser of its own, open any link that appears during sign-in on another device and finish there.
+Gemini CLI reports a local sign-in configuration. If the session has expired, start `gemini` in a terminal and enter `/auth` to sign in again.
 
 ## Take a picture of this page
 

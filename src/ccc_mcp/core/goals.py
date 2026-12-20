@@ -375,7 +375,7 @@ class GoalHub:
                 orders[group] = order
         # A fake adapter (tests) never starts a real CLI, so nothing is "missing" there.
         fake = getattr(self, "goal_adapter_default", "real") == "fake"
-        tools = {provider: fake or self._tool_installed(provider) for provider in ("codex", "claude")}
+        tools = {provider: fake or self._tool_installed(provider) for provider in ("codex", "claude", "gemini")}
         if self.builtin_models():
             tools["copilot"] = fake or self._tool_installed("copilot")
         problems = []
@@ -478,8 +478,8 @@ class GoalHub:
     def save_goal_role_settings(self, project_id, goal_id, changes):
         self.project(project_id)
         planner = self._validated_goal_tool(
-            changes.get("planner"), ("codex", "claude", "chatgpt", "copilot"),
-            "The Delivery PM must be Codex, Claude Code or ChatGPT",
+            changes.get("planner"), ("codex", "claude", "gemini", "chatgpt", "copilot"),
+            "The Delivery PM must be Codex, Claude Code, Gemini CLI or ChatGPT",
         )
         roles = changes.get("roles", {})
         if not isinstance(roles, dict) or len(roles) > 144:
@@ -487,8 +487,8 @@ class GoalHub:
         overrides = {}
         for key, value in roles.items():
             overrides[key] = self._validated_goal_tool(
-                value, ("codex", "claude", "chatgpt", "copilot"),
-                "A goal role's tool must be Codex, Claude Code or ChatGPT",
+                value, ("codex", "claude", "gemini", "chatgpt", "copilot"),
+                "A goal role's tool must be Codex, Claude Code, Gemini CLI or ChatGPT",
             )
             if key not in AGENT_ROLES:
                 self.get_custom_role(project_id, identifier(key))
@@ -1629,7 +1629,7 @@ class GoalHub:
                 with audit_scope(audit, retry_check=self.retry_check(project_id, run["goal_id"])):
                     report = adapter.run(
                         package, instruction, self.goal_root(project_id, goal["id"]),
-                        None if run["timeout"] == TIMEOUT_DEFAULT and run["provider"] in ("codex", "claude")
+                        None if run["timeout"] == TIMEOUT_DEFAULT and run["provider"] in ("codex", "claude", "gemini")
                         else run["timeout"], cancelled,
                     )
             finally:

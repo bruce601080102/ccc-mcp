@@ -1008,7 +1008,7 @@ class PhaseRepairMixin:
             with audit_scope(audit, retry_check=self.retry_check(project_id, run["goal_id"])):
                 report = adapter.run(
                     package, self._repair_instruction_text(language), cwd,
-                    None if run["pm_timeout"] == 300 and package["target_agent"] in ("codex", "claude")
+                    None if run["pm_timeout"] == 300 and package["target_agent"] in ("codex", "claude", "gemini")
                     else run["pm_timeout"],
                     cancelled)
         except BudgetExhausted as exc:

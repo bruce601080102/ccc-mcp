@@ -24,14 +24,14 @@ import psutil
 
 from ..adapters.git import revision, working_snapshot
 from ..adapters.storage import artifact, now, reads
-from ..adapters.usage import ClaudeUsage, CodexUsage, codex_quota, codex_turn
+from ..adapters.usage import ClaudeUsage, CodexUsage, GeminiUsage, codex_quota, codex_turn
 from ..infra.config import LONG_TEXT, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, digest, redact, reject_secrets
 from ..infra.tool_evidence import inventory, observe
 from .context import identifier
 
-CHAT_TOOLS = ("codex", "claude")
+CHAT_TOOLS = ("codex", "claude", "gemini")
 MESSAGE_MAX = LONG_TEXT
 ATTACH_MAX_FILE = 25 * 1024 * 1024
 ATTACH_MAX_COUNT = 10
@@ -64,6 +64,9 @@ def parse_event(tool, line):
         return None, []
     if not isinstance(data, dict):
         return None, []
+    if tool == "gemini":
+        from ..adapters.agents.gemini import parse_event as gemini_event
+        return gemini_event(data)
     return (_codex_event if tool == "codex" else _claude_event)(data)
 
 
@@ -148,7 +151,10 @@ class ChatHub:
 
     @reads
     def agent_usage(self):
-        return {"codex": codex_quota(), "claude": self._claude_quota()}
+        result = {"codex": codex_quota(), "claude": self._claude_quota()}
+        if self._tool_installed("gemini"):
+            result["gemini"] = self._cli_quota("gemini")
+        return result
 
     def chat_options(self, project_id):
         """What the new-chat controls offer, and why sending is not possible right now (if it is not)."""
@@ -180,8 +186,11 @@ class ChatHub:
 
         for item in list_skills(self.home):
             add(item["id"], item.get("description"), "ccc-mcp", item["path"])
-        local = Path(self.project(project_id)["root"]) / ".claude" / "skills"
-        if local.is_dir() and not local.is_symlink():
+        root = Path(self.project(project_id)["root"])
+        for parent in (root / ".claude", root / ".gemini"):
+            local = parent / "skills"
+            if parent.is_symlink() or not local.is_dir() or local.is_symlink():
+                continue
             for folder in sorted(local.iterdir()):
                 skill = folder / "SKILL.md"
                 if skill.is_file() and not skill.is_symlink() and not folder.is_symlink():
@@ -278,7 +287,7 @@ class ChatHub:
             if effort and effort not in next(m["efforts"] for m in models if m["id"] == model):
                 raise BridgeError("Effort not supported by this provider")
         elif tool not in CHAT_TOOLS:
-            raise BridgeError("Choose Codex or Claude Code")
+            raise BridgeError("Choose Codex, Claude Code or Gemini CLI")
         checked = self._validated_role("SA", tool, model or None, effort or None)
         if goal_id and not self.store.one("SELECT 1 FROM goals WHERE project_id=? AND id=?", (project_id, goal_id)):
             raise BridgeError("Work not found")
@@ -570,6 +579,10 @@ class ChatHub:
             available = self._chat_servers(chat["project_id"], chat["id"])
         servers = {name: spec for name, spec in available.items()
                    if name not in chat.get("without", ())}
+        if tool == "gemini":
+            from ..adapters.agents.gemini import arguments
+            return arguments(model, session, servers=servers,
+                             directories=(chat.get("skill_dir"), chat.get("attach_dir")))
         if tool == "codex":
             argv = [native_executable("codex"), "-a", "never", "exec", *(["resume"] if session else []),
                     "--json", "--skip-git-repo-check", "--ignore-user-config",
@@ -688,7 +701,7 @@ class ChatHub:
             else:
                 guides = matching_guides(self.home, asked)
         reused, keys = [], {}
-        if guides and chat["tool"] in ("claude", "codex"):
+        if guides and chat["tool"] in ("claude", "codex", "gemini"):
             from .guide_delivery import reference, session_guides
 
             selected = [reference(g, asked) for g in guides]
@@ -772,7 +785,25 @@ class ChatHub:
             prompt = ("" if chat["session_id"] else self.chat_preamble(
                 chat, turn_id, standalone=standalone, visual=bool(targets))) + request
             prompt += self._attachment_prompt(attached)
-            meter = ClaudeUsage() if chat["tool"] == "claude" else CodexUsage()
+            meter = {"gemini": GeminiUsage, "claude": ClaudeUsage, "codex": CodexUsage}[chat["tool"]]()
+            env = None
+            if chat["tool"] == "gemini":
+                from ..adapters.agents.gemini import environment
+                servers = {k: dict(v) for k, v in wanted["servers"].items() if k not in wanted["without"]}
+                if "ccc-mcp" in servers:
+                    servers["ccc-mcp"]["env"] = {CHAT_ENV: chat_id}
+                env = environment(folder, root, local=True, servers=servers)
+                # The CLI owns session files. Preserve only its chat directory across launches.
+                from ..adapters.gemini_cli import profile
+                sessions = profile() / "tmp"
+                sessions.mkdir(exist_ok=True, parents=True)
+                try:
+                    (Path(folder) / ".gemini/tmp").symlink_to(sessions.resolve(), target_is_directory=True)
+                except OSError:
+                    # Windows may disallow symlinks. Continue with bounded conversation history.
+                    if chat["session_id"]:
+                        argv = self.chat_command({**wanted, "session_id": None}, root, last_message)
+                        prompt = self.chat_preamble(chat, turn_id) + request + self._attachment_prompt(attached)
             evidence = None
             if targets or guides or skill:
                 supplied = [{"id": skill["name"], "path": skill["path"], "content": True}] if skill else guides
@@ -784,7 +815,7 @@ class ChatHub:
                     given.write(prompt.encode("utf-8"))
                     given.seek(0)
                     process = subprocess.Popen(
-                        command, cwd=root, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
+                        command, cwd=root, env=env, stdin=given, stdout=subprocess.PIPE, stderr=errors, shell=False,
                         start_new_session=os.name != "nt",
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                     status, error, answer = self._follow_chat(process, chat, turn_id, meter, evidence)
@@ -836,7 +867,7 @@ class ChatHub:
         """One line after the reply with what it used. Never part of whether the turn succeeded."""
         project_id, chat_id = chat["project_id"], chat["id"]
         try:
-            if isinstance(meter, ClaudeUsage):
+            if isinstance(meter, (ClaudeUsage, GeminiUsage)):
                 used = meter.result(time.time())
             else:
                 session = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
@@ -851,30 +882,39 @@ class ChatHub:
 
     def _claude_quota(self):
         """What Claude Code last said about each of its limits, in any chat: the limit is the account's."""
+        return self._cli_quota("claude")
+
+    def _cli_quota(self, tool):
         windows = {}
+        latest = {}
         rows = self.store.all(
             "SELECT e.text FROM chat_events e JOIN chats c ON c.id=e.chat_id WHERE e.kind='usage' "
-            "AND COALESCE(CASE WHEN json_valid(e.text) THEN json_extract(e.text,'$.tool') END,c.tool)='claude' "
-            "ORDER BY e.seq DESC LIMIT 20")
+            "AND COALESCE(CASE WHEN json_valid(e.text) THEN json_extract(e.text,'$.tool') END,c.tool)=? "
+            "ORDER BY e.seq DESC LIMIT 20", (tool,))
         rows += self.store.all(
             "SELECT json_extract(result,'$.invocation') AS text FROM "
-            "(SELECT result FROM agent_executions WHERE agent='claude' AND result IS NOT NULL "
-            "ORDER BY created DESC LIMIT 30)")
+            "(SELECT result FROM agent_executions WHERE agent=? AND result IS NOT NULL "
+            "ORDER BY created DESC LIMIT 30)", (tool,))
         for row in rows:
             try:
                 quota = json.loads(row["text"]).get("quota") or {}
                 captured = float(quota.get("captured_at") or 0)
+                if captured > latest.get("captured_at", 0):
+                    latest = quota
                 for window in quota.get("windows") or []:
                     kind = window["kind"]
                     if captured > windows.get(kind, {}).get("captured_at", -1):
                         windows[kind] = {**window, "captured_at": captured}
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
+        if tool == "gemini":
+            return latest or None
         return {"captured_at": max(w["captured_at"] for w in windows.values()),
                 "plan": "", "windows": list(windows.values())} if windows else None
 
     def _follow_chat(self, process, chat, turn_id, meter=None, evidence=None):
         pending = {}
+        deltas = []
         from ..adapters.agents.base import terminate_tree
 
         project_id, chat_id = chat["project_id"], chat["id"]
@@ -915,6 +955,14 @@ class ChatHub:
                 if evidence:
                     observe(evidence, data, pending)
                 session, events = parse_event(chat["tool"], data)
+                if chat["tool"] == "gemini":
+                    # CLI deltas may split spaces, markdown or secrets across events.
+                    if events and events[0][0] == "text":
+                        deltas.append(events[0][1])
+                        continue
+                    if deltas and data.get("type") in ("tool_use", "error", "result"):
+                        events.insert(0, ("text", "".join(deltas)))
+                        deltas.clear()
                 if session:
                     self.store.execute("UPDATE chats SET session_id=? WHERE id=?", (str(session), chat_id))
                 for kind, text in events:
@@ -924,7 +972,7 @@ class ChatHub:
                             self._add_chat_event(project_id, chat_id, turn_id, "text", text)
                         continue
                     if kind == "text":
-                        answer = text
+                        answer = answer + text if chat["tool"] == "gemini" else text
                     elif kind == "error":
                         failure = text
                     if text.strip():
@@ -935,6 +983,8 @@ class ChatHub:
             raise
         if failure:
             return "FAILED", failure, answer
+        if isinstance(meter, GeminiUsage) and not process.returncode and (not meter.finished or not answer.strip()):
+            return "FAILED", "Gemini CLI did not finish the report", answer
         return "DONE", None, answer
 
     # ---- writing back -----------------------------------------------------------------------------

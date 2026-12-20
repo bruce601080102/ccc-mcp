@@ -35,7 +35,7 @@ PLAN_BYTES_MAX = 5_000_000
 TEXT_LIMITS = {"title": 120, "scope": LONG_TEXT, "statement": LONG_TEXT, "summary": LONG_TEXT, "item": LONG_TEXT,
                "question": LONG_TEXT, "message": LONG_TEXT, "arg": 500}
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
-PROVIDER_HINTS = ("codex", "claude")
+PROVIDER_HINTS = ("codex", "claude", "gemini")
 VERIFY_KINDS = ("host_test", "host_command", "reviewer_check", "manual")
 
 # Zero means no fixed ceiling. Repeated failures are handled by the progress checks.

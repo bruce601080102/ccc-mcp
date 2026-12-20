@@ -46,13 +46,14 @@ EFFORTS = {
     "codex": {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"},
     "claude": {"low", "medium", "high", "xhigh", "max", "ultracode"},
     "copilot": {"none", "minimal", "low", "medium", "high", "xhigh", "max"},
+    "gemini": set(),
     "chatgpt": set(),
 }
 
 PROFILE_NAMES = ("chatgpt-only", "best-model")
 
 def _detect_available_native_providers():
-    """Which native CLIs (codex/claude) are actually installed on this machine right
+    """Which native CLIs (codex/claude/gemini) are actually installed on this machine right
     now — a lightweight executable lookup (no subprocess spawn, no login check), so
     `config profile best-model` reflects what can actually run here, never a fixed
     assumption that both are installed. Someone with only Claude Code, only Codex, or
@@ -60,7 +61,7 @@ def _detect_available_native_providers():
     dispatch time with a confusing "CLI not installed" error.
     """
     available = set()
-    for provider in ("codex", "claude"):
+    for provider in ("codex", "claude", "gemini"):
         try:
             native_executable(provider)
             available.add(provider)
@@ -85,6 +86,8 @@ def best_model_roles(available=None):
         return dict.fromkeys(ROLES, "codex")
     if claude:
         return dict.fromkeys(ROLES, "claude")
+    if "gemini" in available:
+        return dict.fromkeys(ROLES, "gemini")
     return None
 
 
@@ -700,7 +703,7 @@ class ConfigurationHub:
                 "profile 是從目前所有角色（SA/SD/RD/SD-RD/REVIEW）的 provider 推算出來的唯讀標籤，"
                 "從不單獨保存；用 `config profile chatgpt-only` 或 `config profile best-model` "
                 "一次套用整組角色（包含不會被自動派工用到的 SD、RD），混合設定時顯示 \"custom\"。"
-                "best-model 會依本機實際安裝的 Codex／Claude Code CLI 動態決定：兩個都裝了維持原本 "
+                "best-model 會依本機實際安裝的 Codex、Claude Code、Gemini CLI 動態決定。Codex 與 Claude 都裝了維持原本 "
                 "SA/REVIEW=codex、SD/RD=claude 的組合；只裝一個就全部角色都用那一個；一個都沒裝則 "
                 "config profile best-model 會直接拒絕，請改裝其中一個或使用 chatgpt-only。",
             ],
@@ -729,7 +732,9 @@ class ConfigurationHub:
         def ui(zh, en):
             return en if cli_language() == "en" else zh
 
-        if provider == "claude":
+        if provider == "gemini":
+            tool_access = ui("Gemini CLI（唯讀）", "Gemini CLI (read-only)") if readonly else ui("Gemini CLI（可寫）", "Gemini CLI (read-write)")
+        elif provider == "claude":
             tool_access = (
                 ui("Read/Glob/Grep（唯讀）", "Read/Glob/Grep (read-only)")
                 if readonly
@@ -934,7 +939,7 @@ class ConfigurationHub:
                 settings["mcp_servers"] = {**settings.get("mcp_servers", {}), found["name"]: entry}
                 self._save_settings(project_id, settings)
             roles = {
-                role: {"claude": "live", "codex": "live"}.get(
+                role: {"claude": "live", "codex": "live", "gemini": "live"}.get(
                     values["provider"],
                     "live (through list_installed_mcp_tools / call_installed_mcp_tool)"
                     if values["provider"] == "chatgpt"

@@ -705,12 +705,12 @@ def test_setup_all_is_best_effort_per_provider(tmp_path, monkeypatch):
         calls.append(provider)
         if provider == "codex":
             raise BridgeError("npm install failed")
-        return {"provider": "claude", "path": "C:/claude.exe", "logged_in": True}
+        return {"provider": provider, "path": f"C:/{provider}.exe", "logged_in": True}
 
     monkeypatch.setattr(cli_module, "setup_provider", fake_setup_provider)
     result = CliRunner().invoke(app, ["--home", str(tmp_path / "home"), "setup", "all"])
 
-    assert calls == ["codex", "claude"]
+    assert calls == ["codex", "claude", "gemini"]
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["ready"][0] == {

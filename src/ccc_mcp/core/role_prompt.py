@@ -26,6 +26,7 @@ import json
 from ..adapters.agents.base import OPERATOR_ROLE_PREFIX, meeting_mode_policy, operator_policy
 from ..adapters.agents.claude import ClaudeCodeAdapter
 from ..adapters.agents.codex import CodexAdapter
+from ..adapters.agents.gemini import GeminiAdapter, report_instruction
 from ..infra.security import canonical, digest, redact
 from .flows import (
     BUILDER_ROLES,
@@ -44,7 +45,7 @@ SECTION_HEADINGS = {
     "collaboration": "Collaboration rules",
     "failure_handling": "If something fails",
 }
-PROVIDERS = ("claude", "codex", "chatgpt")
+PROVIDERS = ("claude", "codex", "gemini", "chatgpt")
 EDITABLE = "operator_editable"
 FIXED = "fixed_contract"
 DYNAMIC = "dynamic"
@@ -229,6 +230,7 @@ def enforced_by_code(base_role, provider):
     sandbox = {
         "codex": "Codex runs with an operating-system sandbox: "
         + ("read-only." if read_only else "workspace-write, confined to the task worktree."),
+        "gemini": "Gemini CLI uses a per-role tool allow-list, without an operating-system sandbox.",
         "claude": "Claude Code runs with a tool allow-list ("
         + ("Read, Glob, Grep" if read_only else "Read, Edit, Write, Glob, Grep")
         + ") and no shell or network tool. It has no operating-system sandbox, so run it under "
@@ -325,7 +327,7 @@ def assemble_preview(
             context = {"_redacted_package": redact(canonical(package))}
     wire_package = {"role": base_role, "language": language, "report_schema": report_schema,
                     **context}
-    adapter_class = {"claude": ClaudeCodeAdapter, "codex": CodexAdapter}.get(provider)
+    adapter_class = {"gemini": GeminiAdapter, "claude": ClaudeCodeAdapter, "codex": CodexAdapter}.get(provider)
     prompt_segments = [_segment(
         "operator_policy", "Operator policy", FIXED, operator_policy(language),
         component="operator_policy",
@@ -354,6 +356,10 @@ def assemble_preview(
             CodexAdapter.EXTRA_INSTRUCTION, component="codex_extra_instruction",
         ))
         prompt_text += CodexAdapter.EXTRA_INSTRUCTION
+    elif provider == "gemini":
+        tail = report_instruction(report_schema)
+        prompt_segments.append(_segment("gemini_report", "Gemini JSON report format", WRAPPER, tail))
+        prompt_text += tail
     elif provider == "chatgpt":
         placeholders.append("chatgpt_handoff_wrapper")
         notes_extra.append(
@@ -443,6 +449,8 @@ def describe_sent(provider, package, instruction, text):
     parts.append(("task_envelope", WRAPPER, envelope))
     if tail:
         parts.append(("codex_extra_instruction", WRAPPER, tail))
+    if provider == "gemini":
+        parts.append(("gemini_report", WRAPPER, report_instruction(schema)))
     if "".join(text_ for _, _, text_ in parts) != text:
         return [{"name": "unclassified", "layer": WRAPPER,
                  "sha256": digest(text.encode("utf-8")),

@@ -42,13 +42,13 @@ SKIPPED_DIRS = {"__pycache__", ".git", "node_modules", ".venv", "venv"}
 SKIPPED_FILES = (".DS_Store", "*.pyc")
 TEAM_KEYS = ("workflow", "workflow_selection", "workflows", "roles", "review_gate", "language",
              "context_token_budget")
-_AREAS = ("ccc", "claude-code", "codex")
+_AREAS = ("ccc", "claude-code", "codex", "gemini")
 
 
 def _hand_installed_roots():
     user = Path.home()
     return [("claude-code", user / ".claude" / "skills"), ("codex", user / ".agents" / "skills"),
-            ("codex", user / ".codex" / "skills")]
+            ("codex", user / ".codex" / "skills"), ("gemini", user / ".gemini" / "skills")]
 
 
 def _destination(home, area, name):

@@ -677,16 +677,16 @@ def config_providers(ctx: typer.Context):
     "profile",
     help=t(
         "套用一組角色 provider 組合（SA、SD、RD、SD/RD、REVIEW 全部一起設定）：chatgpt-only "
-        "全部設為 ChatGPT（清除任何 Codex／Claude 專屬 model/effort/quota-fallback）；"
-        "best-model 依本機實際安裝的 Codex／Claude Code CLI 動態決定（兩個都裝＝原本的 "
+        "全部設為 ChatGPT（清除任何 CLI 專屬 model/effort/quota-fallback）；"
+        "best-model 依本機實際安裝的 Codex／Claude Code／Gemini CLI 動態決定（Codex 與 Claude 都裝＝原本的 "
         "codex/claude 分工；只裝一個＝全部角色用那一個；一個都沒裝則拒絕）。"
         "例如：ccc-mcp config profile chatgpt-only",
         "Apply a bundled provider combination to every role (SA, SD, RD, SD/RD, REVIEW): "
-        "chatgpt-only sets all of them to ChatGPT (clearing any Codex/Claude-specific "
+        "chatgpt-only sets all of them to ChatGPT (clearing any CLI-specific "
         "model/effort/quota-fallback); best-model is resolved dynamically from whichever "
-        "native CLIs are actually installed on this machine (both installed keeps the "
+        "native CLIs are actually installed on this machine (Codex plus Claude keeps the "
         "original Codex/Claude split; only one installed assigns every role to it; "
-        "neither installed is rejected). Example: ccc-mcp config profile chatgpt-only",
+        "requires at least one CLI). Example: ccc-mcp config profile chatgpt-only",
     ),
 )
 def config_profile(
@@ -882,7 +882,7 @@ def config_role(
         )
     ],
     provider: Annotated[
-        str, typer.Argument(help=t("codex、claude 或 chatgpt", "codex, claude, or chatgpt"))
+        str, typer.Argument(help=t("codex、claude、gemini 或 chatgpt", "codex, claude, gemini, or chatgpt"))
     ],
     model: Annotated[
         str | None,
@@ -1390,8 +1390,8 @@ def task_continue(
         typer.Option(
             "--target",
             help=t(
-                "輸出成給指定 Agent 的 Continuation Prompt：claude／codex／chatgpt",
-                "Wrap the package as a Continuation Prompt for claude, codex or chatgpt",
+                "輸出成給指定 Agent 的 Continuation Prompt：claude／codex／gemini／chatgpt",
+                "Wrap the package as a Continuation Prompt for claude, codex, gemini or chatgpt",
             ),
         ),
     ] = None,
@@ -1626,7 +1626,7 @@ def goal_plan(
     ctx: typer.Context,
     goal_id: str,
     change: Annotated[str | None, typer.Option("--change", help="What to change in the plan")] = None,
-    provider: Annotated[str | None, typer.Option("--provider", help="codex or claude")] = None,
+    provider: Annotated[str | None, typer.Option("--provider", help="codex, claude or gemini")] = None,
     timeout: Annotated[int, typer.Option("--timeout")] = 300,
     wait: Annotated[bool, typer.Option("--wait/--no-wait")] = True,
 ):
@@ -1765,7 +1765,7 @@ def goal_phase_recover(
 def goal_run(
     ctx: typer.Context,
     goal_id: str,
-    pm_provider: Annotated[str | None, typer.Option("--pm-provider", help="codex or claude")] = None,
+    pm_provider: Annotated[str | None, typer.Option("--pm-provider", help="codex, claude or gemini")] = None,
     wait: Annotated[bool, typer.Option("--wait/--no-wait", help="Stay until it stops")] = False,
     timeout: Annotated[int, typer.Option("--timeout", help="Seconds to wait with --wait")] = 7200,
 ):
@@ -1842,7 +1842,7 @@ def goal_run_revise(
     ctx: typer.Context,
     run_id: str,
     change: Annotated[str | None, typer.Option("--change", help="What should change")] = None,
-    provider: Annotated[str | None, typer.Option("--provider", help="codex or claude")] = None,
+    provider: Annotated[str | None, typer.Option("--provider", help="codex, claude or gemini")] = None,
 ):
     output(bridge(ctx).draft_goal_revision(project_id(ctx), run_id, change, provider=provider))
 
@@ -1998,7 +1998,8 @@ def doctor(ctx: typer.Context):
                 "Not installed; Fake adapter and Context features still work",
             ),
         }
-    for executable in ["codex", "claude"]:
+    from ..adapters.gemini_cli import command
+    for executable in ["codex", "claude", "gemini"]:
         try:
             path = native_executable(executable)
         except BridgeError:
@@ -2014,7 +2015,7 @@ def doctor(ctx: typer.Context):
             continue
         try:
             result = subprocess.run(
-                [path, "--version"],
+                [*command(path), "--version"],
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=15,
@@ -2230,11 +2231,11 @@ def mcp_remove(ctx: typer.Context, name: str):
 @skill_app.command(
     "discover",
     help=t(
-        "列出本機 Claude Code（~/.claude/skills）與 Codex（~/.codex/skills）全域目錄中找得到的 "
+        "列出本機 Claude Code、Codex、Gemini CLI 與 Copilot 全域目錄中找得到的 "
         "Skill——例如由 `npx <工具> init --global` 這類第三方安裝器裝的。每筆標示是否可安裝"
         "（usable：SKILL.md 讀得到且有內容）以及是否已安裝到 ccc-mcp。可安裝的直接用 "
         "`skill install <path>` 安裝。",
-        "List skills found in Claude Code's (~/.claude/skills) and Codex's (~/.codex/skills) "
+        "List skills found in Claude Code, Codex, Gemini CLI and Copilot "
         "global directories on this machine — for example ones a third-party installer put "
         "there via `npx <tool> init --global`. Each entry marks whether it is usable (a "
         "readable SKILL.md with content) and whether it is already installed into ccc-mcp. "
@@ -2310,15 +2311,15 @@ def task_usage(ctx: typer.Context, task_id: Annotated[str | None, typer.Argument
 
 @app.command(
     help=t(
-        "安裝並登入本機 Codex／Claude Code CLI（codex、claude 或 all）。",
-        "Install and log in to the local Codex/Claude Code CLI (codex, claude, or all).",
-        "安装并登录本机 Codex／Claude Code CLI（codex、claude 或 all）。",
+        "安裝並登入本機 Codex／Claude Code／Gemini CLI（codex、claude、gemini 或 all）。",
+        "Install and log in to the local Codex/Claude Code/Gemini CLI (codex, claude, gemini, or all).",
+        "安装并登录本机 Codex／Claude Code／Gemini CLI（codex、claude、gemini 或 all）。",
     )
 )
 def setup(provider: Annotated[str, typer.Argument()] = "codex"):
-    if provider not in {"codex", "claude", "all"}:
-        raise BridgeError("Unsupported provider: use codex, claude, or all")
-    providers = ["codex", "claude"] if provider == "all" else [provider]
+    if provider not in {"codex", "claude", "gemini", "all"}:
+        raise BridgeError("Unsupported provider: use codex, claude, gemini, or all")
+    providers = ["codex", "claude", "gemini"] if provider == "all" else [provider]
     if len(providers) == 1:
         # A single explicit provider request fails loudly, as before.
         ready = [setup_provider(providers[0])]
@@ -2345,16 +2346,16 @@ def setup(provider: Annotated[str, typer.Argument()] = "codex"):
 
 @app.command(
     help=t(
-        "解除安裝本機 Codex／Claude Code CLI（codex、claude 或 all）。只移除 npm 安裝的版本。",
-        "Uninstall the local Codex/Claude Code CLI (codex, claude, or all). Only removes an "
+        "解除安裝本機 Codex／Claude Code／Gemini CLI（codex、claude、gemini 或 all）。只移除 npm 安裝的版本。",
+        "Uninstall the local Codex/Claude Code/Gemini CLI (codex, claude, gemini, or all). Only removes an "
         "npm-installed copy.",
-        "解除安装本机 Codex／Claude Code CLI（codex、claude 或 all）。只移除 npm 安装的版本。",
+        "解除安装本机 Codex／Claude Code／Gemini CLI（codex、claude、gemini 或 all）。只移除 npm 安装的版本。",
     )
 )
 def uninstall(provider: Annotated[str, typer.Argument()] = "codex"):
-    if provider not in {"codex", "claude", "all"}:
-        raise BridgeError("Unsupported provider: use codex, claude, or all")
-    providers = ["codex", "claude"] if provider == "all" else [provider]
+    if provider not in {"codex", "claude", "gemini", "all"}:
+        raise BridgeError("Unsupported provider: use codex, claude, gemini, or all")
+    providers = ["codex", "claude", "gemini"] if provider == "all" else [provider]
     removed = []
     for name in providers:
         try:

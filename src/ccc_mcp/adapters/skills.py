@@ -201,7 +201,7 @@ def selected_guides(home, groups, required=None, *, provider=None):
                 if name in chosen:
                     break
                 folder = root / name
-                if guide := _read_guide(folder, native=root != local and provider in ("codex", "claude")):
+                if guide := _read_guide(folder, native=root != local and provider in ("codex", "claude", "gemini")):
                     chosen[name] = guide
                     break
             else:
@@ -269,6 +269,7 @@ def share_skill(home: Path, source: str, shared: bool) -> dict:
 # Where each AI tool reads its own skills, as `<folder>/<id>/SKILL.md`. A skill found under one can be copied to
 # the others unchanged: all of them use the same Agent Skills layout. Codex reads ~/.agents/skills; so does Copilot.
 TOOL_FOLDERS = {
+    "gemini": ("Gemini CLI", Path(".gemini") / "skills"),
     "claude-code": ("Claude Code", Path(".claude") / "skills"),
     "codex": ("Codex", Path(".agents") / "skills"),
     "copilot": ("GitHub Copilot", Path(".copilot") / "skills"),
@@ -287,6 +288,7 @@ def _provider_skill_roots() -> list[tuple[str, Path]]:
     can be installed into ccc-mcp unchanged via `install_skill(home, <its directory>)`."""
     home = Path.home()
     return [
+        ("Gemini CLI", home / ".gemini" / "skills"),
         ("Claude Code", home / ".claude" / "skills"),
         ("Codex", home / ".codex" / "skills"),
         ("Codex", home / ".agents" / "skills"),
@@ -546,7 +548,7 @@ def nested_guides(root, request):
     """Match only local, explicitly named manuals at the registered parent, never arbitrary prompt paths."""
     from ..infra.security import reject_secrets
 
-    for provider in (".agents", ".claude"):
+    for provider in (".agents", ".claude", ".gemini"):
         try:
             folder = safe_path(Path(root), provider + "/skills")
             if not folder.is_dir():

@@ -390,8 +390,13 @@ def provider_login_status() -> dict:
     `connect` has always printed, without tying them to a terminal, so both the
     CLI and the web console can show the same information."""
     from .agents.base import native_executable
-
-    statuses = {}
+    from .gemini_cli import configured
+    installed = True
+    try:
+        native_executable("gemini")
+    except BridgeError:
+        installed = False
+    statuses = {"gemini": {"installed": installed, "logged_in": installed and configured(), "hint": None}}
     for executable, status_args, login_hint in [
         ("codex", ["login", "status"], "codex login"),
         ("claude", ["auth", "status", "--text"], "claude auth login"),

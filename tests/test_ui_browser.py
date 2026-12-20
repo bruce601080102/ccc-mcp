@@ -501,7 +501,8 @@ def test_a_delivery_pm_stop_shows_the_command_the_reason_and_asks_for_an_instruc
 
 
 def test_a_delivery_pm_whose_tool_failed_says_so_and_its_tool_can_be_changed_there(env, tmp_path, monkeypatch):
-    install_fake_cli(tmp_path, monkeypatch)                      # so Codex and Claude Code are "installed"
+    install_fake_cli(tmp_path, monkeypatch)
+    shutil.copy2(tmp_path / "bin/claude", tmp_path / "bin/gemini")
     bg = env["bg"]
     project = "demo"
     bg.authorize_project_web(project, project)
@@ -524,7 +525,7 @@ def test_a_delivery_pm_whose_tool_failed_says_so_and_its_tool_can_be_changed_the
         page.eval("document.querySelector('.goal-next .btn.primary').click();")
         page.wait_for("document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')")
         pm = "document.querySelector('.auto-row[data-role=\"__pm__\"] [data-field=tool]')"
-        assert page.eval(f"return [...{pm}.options].map((o) => o.value);") == ["codex", "claude", "chatgpt"]
+        assert page.eval(f"return [...{pm}.options].map((o) => o.value);") == ["codex", "claude", "gemini", "chatgpt"]
         assert page.eval(f"return {pm}.value;") == "claude"       # the tool that failed is not preselected
         page.eval(f"{pm}.value = 'codex'; {pm}.dispatchEvent(new Event('change', {{ bubbles: true }}));")
         # "Change every role to ChatGPT" moves the Delivery PM too, and says what that means.
@@ -1480,6 +1481,8 @@ def test_the_chatgpt_turn_card_explains_the_pasting_and_can_switch_to_full_auto(
     monkeypatch.setattr(web_module, "provider_models", lambda refresh=False: {"codex": {
         "source": "cli", "efforts": ["low", "medium", "high"], "defaults": {},
         "models": [{"id": "gpt-test-model", "label": "GPT Test", "efforts": ["low", "high"]}]},
+        "gemini": {"source": "cli", "efforts": [], "defaults": {},
+                   "models": [{"id": "gemini-test", "label": "Gemini Test", "efforts": []}]},
         "claude": {"source": "cli", "efforts": ["low", "high", "max"], "defaults": {},
                    "models": [{"id": "claude-test-model", "label": "Claude Test", "efforts": []}]}})
     bg = env["bg"]
@@ -1517,7 +1520,8 @@ def test_the_chatgpt_turn_card_explains_the_pasting_and_can_switch_to_full_auto(
         ready_dialog = ("document.querySelector('.auto-row [data-field=effort]') && "
                         "!document.getElementById('modal-confirm').disabled")
         # the mix: every role that ChatGPT plays gets its own tool, model and thinking level
-        press("混合")
+        assert "Gemini CLI" in card
+        press("為每個角色選擇 CLI")
         page.wait_for(ready_dialog)
         rows = page.eval("return [...document.querySelectorAll('.auto-row')].map((r) => "
                          "[r.dataset.role, r.querySelector('[data-field=tool]').value, r.hidden]);")
@@ -2284,14 +2288,14 @@ def test_a_step_stopped_by_an_expired_sign_in_says_so_and_offers_the_button_that
         card = "document.querySelector('.task-next.sign-in')"
         shown = lambda selector: page.eval(f"const e = {card}.querySelector({selector!r}); return !!e && !e.hidden;")  # noqa: E731
         page.wait_for(f"{card}.querySelector('[data-signin-when=no]') && !{card}.querySelector('[data-signin-when=no]').hidden", 20)
-        assert shown("a[href='#/settings']") is True        # not signed in: the way to sign in
+        assert shown("a[href='#/settings/cli']") is True        # not signed in: the way to sign in
         assert shown("#task-signin-redo") is False          # and nothing that would only fail again
         assert "claude auth login" in page.eval(f"return {card}.textContent;")
         assert "查看技術紀錄" not in page.eval("return document.querySelector('.task-next-slot').textContent;")
 
         signed_in["claude"] = True                           # the person signs in; the card notices by itself
         page.wait_for(f"{card}.querySelector('#task-signin-redo') && !{card}.querySelector('#task-signin-redo').hidden", 30)
-        assert shown("a[href='#/settings']") is False
+        assert shown("a[href='#/settings/cli']") is False
 
         before = bg.store.one("SELECT COUNT(*) AS n FROM agent_executions WHERE task_id=?", (task,))["n"]
         page.eval("document.getElementById('task-signin-redo').click(); return 1;")
@@ -2569,11 +2573,13 @@ def test_a_skill_can_be_searched_for_picked_and_installed(env, monkeypatch):
         assert page.eval("return document.querySelector('#skill-search-results img');") is None   # text, not markup
         assert page.eval("return document.querySelector('.skill-search button').textContent.trim();") == "搜尋"
         page.eval("document.querySelector('[data-found-install]').click(); return 1;")
-        page.wait_for("document.querySelector('#mf-2')")
+        page.wait_for("document.querySelector('#mf-3')")
         body = page.eval("return document.querySelector('.modal .body').textContent;")
         assert "github.com/someone/tools" in body and "~/.claude/skills/report-writer" in body
-        assert page.eval("return document.querySelector('#mf-2').checked;") is False   # packages only when asked
-        page.eval("document.getElementById('mf-1').checked = false; document.getElementById('modal-confirm').click(); return 1;")
+        assert "~/.gemini/skills/report-writer" in body
+        assert page.eval("return document.querySelector('#mf-3').checked;") is False   # packages only when asked
+        page.eval("document.getElementById('mf-1').checked = false; document.getElementById('mf-2').checked = false;"
+                  "document.getElementById('modal-confirm').click(); return 1;")
         deadline = time.time() + PATIENCE
         while time.time() < deadline and not asked:
             time.sleep(0.2)
@@ -2593,7 +2599,7 @@ def test_the_settings_page_exports_a_harness_and_imports_one_back(env, monkeypat
     env["bg"].export_harness({"global_skills": ["claude-code/ui-harness-demo"]}, pack)
     shutil.rmtree(mine)                                              # "another computer" without it
 
-    page = open_page(env, "#/settings")
+    page = open_page(env, "#/settings/backup")
     try:
         page.wait_for("document.getElementById('harness-export')", 20)
         card = page.eval("return document.getElementById('harness-card').textContent;")
@@ -2748,6 +2754,8 @@ def test_the_chat_page_offers_thinking_levels_for_a_model_that_lists_none_of_its
     # the Claude CLI lists no levels per model: the picker must then offer the tool's own levels, not just "default"
     monkeypatch.setattr(web_module, "provider_models", lambda refresh=False: {
         "codex": {"source": "cli", "efforts": ["low", "high"], "defaults": {}, "models": []},
+        "gemini": {"source": "cli", "efforts": [], "defaults": {},
+                   "models": [{"id": "gemini-test", "label": "Gemini Test", "efforts": []}]},
         "claude": {"source": "cli", "efforts": ["low", "high", "max"], "defaults": {},
                    "models": [{"id": "sonnet", "label": "Sonnet (latest)", "efforts": []}]}})
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
@@ -2759,6 +2767,10 @@ def test_the_chat_page_offers_thinking_levels_for_a_model_that_lists_none_of_its
         page.eval("const m = document.getElementById('chat-model'); m.value = 'sonnet'; m.dispatchEvent(new Event('change', {bubbles: true})); return 1;")
         page.wait_for("[...document.getElementById('chat-effort').options].length > 1", 20)
         assert page.eval("return [...document.getElementById('chat-effort').options].map((o) => o.value);") == ["", "low", "high", "max"]
+        page.eval("const t=document.querySelector('#chat-tool'); t.value='gemini';"
+                  "t.dispatchEvent(new Event('change', {bubbles:true}))")
+        page.wait_for("document.querySelector('#chat-model option[value=gemini-test]')")
+        assert page.eval("return document.querySelector('#chat-effort').disabled")
     finally:
         page.close()
 
@@ -3717,6 +3729,46 @@ def test_create_project_from_a_folder_and_reopen_at_its_siblings(env, tmp_path):
         bg.store.execute("DELETE FROM operator_settings WHERE key='last_project_parent'")
 
 
+def test_settings_switches_sections_without_losing_drafts_or_mixing_chat_with_cli(env):
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.querySelector('#connect-name')")
+        page.eval("document.querySelector('#connect-name').value='Draft';"
+                  "document.querySelector('.settings-nav [data-jump=set-cli]').click()")
+        assert page.eval("return location.hash") == "#/settings/cli"
+        assert page.eval("return [...document.querySelectorAll('.settings-section')].filter("
+                         "p => p.getClientRects().length).map(p => p.id)") == ["set-cli"]
+        page.eval("document.querySelector('#set-cli [data-jump=set-chat]').click()")
+        assert page.eval("return document.querySelector('#remote-chat').open && !document.querySelector('#set-chat').hidden")
+        page.eval("document.querySelector('.settings-nav [data-jump=set-chatgpt]').click()")
+        assert page.eval("return document.querySelector('#connect-name').value") == "Draft"
+        page.eval("document.querySelector('.settings-nav [data-jump=set-assistant]').click()")
+        page.wait_for("document.querySelector('.assistant-stepbtn')")
+        page.eval("document.querySelector('[data-jump=agent-step-permissions]').click()")
+        assert page.eval("return document.querySelector('#agent-step-model').hidden && "
+                         "document.querySelector('#agent-step-permissions').getClientRects().length > 0")
+    finally:
+        page.close()
+
+
+def test_meter_discards_expired_percentages_and_accepts_new_claude_reports(env, monkeypatch):
+    old = {"kind": "weekly", "used_percent": 91, "resets_at": 100, "captured_at": 80}
+    monkeypatch.setattr(env["app"].state.bridge, "agent_usage", lambda: {"claude": {"windows": [old]}})
+    page = open_page(env, "#/settings")
+    try:
+        page.wait_for("document.querySelector('#agent-meter summary')?.textContent.includes('尚未回報') && "
+                      "document.querySelector('#agent-meter summary').textContent.includes('已重設')")
+        page.eval("document.querySelector('#agent-meter summary').click()")
+        page.wait_for("document.querySelector('.meter-panel').textContent.includes('尚無新回報')")
+        assert "9%" not in page.eval("return document.querySelector('#agent-meter').textContent")
+        page.eval("window.cccMeter.context(null,null,{claude:{windows:[{kind:'five_hour',status:'allowed'}]}})")
+        assert page.eval("return !document.querySelector('#agent-meter .meter-track')")
+        page.eval("window.cccMeter.context(null,null,{claude:{windows:[{kind:'five_hour',used_percent:13}]}})")
+        assert "87%" in page.eval("return document.querySelector('#agent-meter summary').textContent")
+    finally:
+        page.close()
+
+
 def test_version_card_updates_the_active_cli_and_refreshes_the_model_picker(env, monkeypatch):
     from ccc_mcp.adapters import cli_updates, model_catalog
 
@@ -3737,10 +3789,10 @@ def test_version_card_updates_the_active_cli_and_refreshes_the_model_picker(env,
 
     monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", catalog)
     monkeypatch.setattr(cli_updates, "update", upgrade)
-    page = open_page(env, "#/settings")
+    page = open_page(env, "#/settings/cli")
     try:
         page.wait_for("document.querySelector('[data-cli-update]')")
-        assert page.eval("return document.querySelectorAll('[data-cli-version] time').length") == 2
+        assert page.eval("return document.querySelectorAll('[data-cli-times] time').length") == 2
         page.eval("document.querySelector('[data-cli-update]').click()")
         page.wait_for("document.querySelector('[data-cli-version]')?.dataset.version === '1.1.0'")
         page.wait_for("performance.getEntriesByType('resource').some(e => e.name.includes('provider-models?refresh'))")
@@ -3777,7 +3829,7 @@ def test_cli_updates_queue_both_cards_even_when_the_first_fails(env, monkeypatch
         return {"result": "updated", "info": info[provider]}
 
     monkeypatch.setattr(cli_updates, "update", upgrade)
-    page = open_page(env, "#/settings")
+    page = open_page(env, "#/settings/cli")
     try:
         page.wait_for("document.querySelectorAll('[data-cli-update]').length === 2")
         page.eval("document.querySelector('#provider-login-codex [data-cli-update]').click()")
@@ -3815,8 +3867,10 @@ def test_goal_delivery_settings_persist_only_for_this_goal(env):
 
 
 def test_builtin_model_can_be_saved_from_the_console(env):
-    page = open_page(env, "#/settings")
-    page.wait_for("document.querySelector('#runtime-settings [data-op=model]')")
+    page = open_page(env, "#/settings/assistant")
+    page.wait_for("document.querySelector('.assistant-stepbtn[data-jump=agent-step-model]')")
+    page.eval("document.querySelector('.assistant-stepbtn[data-jump=agent-step-model]').click()")
+    page.wait_for("document.querySelector('#runtime-settings [data-op=model]')?.getClientRects().length")
     page.eval("""document.querySelector('#runtime-settings [data-op=model]').click();
         const f = document.querySelector('#agent-edit form');
         f.elements.name.value='Test endpoint';
@@ -3892,9 +3946,11 @@ def test_saved_report_can_be_checked_without_dispatching_or_restarting(env, tmp_
 
 
 def test_import_copilot_model_and_edit_reasoning_level(env):
-    page = open_page(env, "#/settings")
+    page = open_page(env, "#/settings/assistant")
     try:
         page.wait_for("document.querySelector('#import-models')")
+        page.eval("document.querySelector('.assistant-stepbtn[data-jump=agent-step-model]').click();"
+                  "document.querySelector('details[data-keep=import]').open=true;")
         page.eval("""const f = document.querySelector('#import-models').form;
             f.elements.models.value=JSON.stringify({vendor:'customendpoint',models:[
               {id:'mini',url:'http://example.invalid/v1/chat/completions',supportsReasoningEffort:['low','high']}],

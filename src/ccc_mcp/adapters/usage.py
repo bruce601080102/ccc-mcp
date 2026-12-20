@@ -195,3 +195,55 @@ class CodexUsage:
             self.turn = dict(input=0, cached=0, output=0)
         for key, value in zip(self.turn, values):
             self.turn[key] += value
+
+
+class GeminiUsage:
+    """stream-json result is already aggregated. Cached reads are inside prompt tokens."""
+
+    def __init__(self):
+        self.stats = {}
+        self.finished = False
+        self.limited = False
+        self.buckets = {}
+
+    def feed(self, event):
+        if not isinstance(event, dict):
+            return
+        if event.get("type") == "result":
+            self.finished = event.get("status") == "success"
+            if isinstance(event.get("stats"), dict):
+                self.stats = event["stats"]
+        if event.get("type") not in ("quota", "result", "error"):
+            return
+        error = event.get("error") or (event.get("message") if event.get("type") == "error" else "")
+        if error and any(t in str(error).lower() for t in ("quota exceeded", "resource_exhausted", "429")):
+            self.limited = True
+        quota = event.get("quota") or self.stats.get("quota")
+        if isinstance(quota, dict) and isinstance(quota.get("buckets"), list):
+            from datetime import datetime
+            for bucket in quota["buckets"]:
+                if not isinstance(bucket, dict):
+                    continue
+                fraction, name = bucket.get("remainingFraction"), bucket.get("modelId")
+                if not isinstance(name, str) or type(fraction) not in (int, float) or not 0 <= fraction <= 1:
+                    continue
+                try:
+                    reset = datetime.fromisoformat(bucket["resetTime"]).timestamp()
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+                self.buckets[name] = dict(kind=name, used_percent=(1 - fraction) * 100, resets_at=reset)
+
+    def result(self, at):
+        total = self.stats.get("total_tokens")
+        good = type(total) is int and total >= 0
+        if not good and not self.limited and not self.buckets:
+            return None
+        turn = None
+        incoming = self.stats.get("input_tokens")
+        if good and type(incoming) is int and 0 <= incoming <= total:
+            cached = self.stats.get("cached")
+            turn = dict(input=incoming, cached=cached if type(cached) is int and 0 <= cached <= incoming else 0,
+                        output=total - incoming)
+        return {"turn": turn, "context": None, "quota": {
+            "windows": list(self.buckets.values()), "captured_at": at,
+            "last_tokens": total if good else None, "limited": self.limited and not self.finished}}

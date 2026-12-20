@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-TOOLS = ("codex", "claude")
+TOOLS = ("codex", "claude", "gemini")
 GITCONFIG = """[user]
 \tname = ci
 \temail = ci@example.invalid
@@ -74,7 +74,7 @@ def apply():
     os.environ["CCC_TEST_HOME"] = str(home)
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     for name in list(os.environ):
-        if name.startswith(("CCC_MCP_", "AGENTBRIDGE_", "XDG_")) or name in (
+        if name.startswith(("CCC_MCP_", "AGENTBRIDGE_", "GEMINI_", "GOOGLE_", "XDG_")) or name in (
                 "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CONTROL_PLANE_API_KEY"):
             del os.environ[name]
     os.environ["TZ"] = "UTC"

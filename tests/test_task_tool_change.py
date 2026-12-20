@@ -90,7 +90,9 @@ def test_nothing_new_starts_while_the_old_tool_still_holds_the_step(task, monkey
 
 def test_only_sensible_changes_are_accepted_and_only_from_the_console(task):
     bridge, task_id = task
-    for role, tool in (("RD", "gemini"), ("NOPE", "chatgpt")):
+    bridge.change_task_tool("demo", task_id, "RD", "gemini")
+    assert tool_of(bridge, task_id, "RD") == "gemini"
+    for role, tool in (("RD", "unknown-cli"), ("NOPE", "chatgpt")):
         with pytest.raises(BridgeError):
             bridge.change_task_tool("demo", task_id, role, tool)
     client = TestClient(create_app(bridge.home, token="t"))

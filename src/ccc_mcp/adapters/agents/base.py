@@ -218,8 +218,13 @@ def native_executable(executable):
             Path(found).parent / "node_modules" / "@anthropic-ai" / "claude-code"
             / "bin" / "claude.exe"
         )
+    if found and executable == "gemini" and os.name == "nt":
+        candidates.append(Path(found).parent / "node_modules/@google/gemini-cli/bundle/gemini.js")
     candidates.extend(installed_native_candidates(executable))
     for candidate in candidates:
+        if (executable == "gemini" and os.name == "nt" and candidate.name == "gemini.js"
+                and candidate.is_file() and shutil.which("node.exe")):
+            return str(candidate)
         if candidate.is_file() and (
             os.name != "nt" or candidate.suffix.lower() == ".exe"
         ) and candidate.suffix.lower() not in {".cmd", ".bat", ".ps1"}:
@@ -256,7 +261,9 @@ def installed_native_candidates(executable, *, windows=None, home=None, local_ap
         home / ".local" / "bin" / f"{executable}.exe",
         local / "Microsoft" / "WinGet" / "Links" / f"{executable}.exe",
     ]
-    if executable == "codex":
+    if executable == "gemini":
+        candidates.append(roaming / "npm/node_modules/@google/gemini-cli/bundle/gemini.js")
+    elif executable == "codex":
         candidates.extend((local / "OpenAI" / "Codex" / "bin").glob("*/codex.*"))
         candidates.extend(
             (home / ".vscode" / "extensions").glob(
