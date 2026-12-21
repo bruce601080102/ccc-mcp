@@ -4,7 +4,7 @@
 // The little of Markdown that AI answers actually use: bold, code, headings, lists and web links. The whole
 // text is escaped before anything is added, so an answer can never put its own element or handler on the
 // page; only links that start with http(s) become links.
-window.cccMarkdown = function (text, esc) {
+window.cccMarkdown = function (text, esc, codeButton) {
   "use strict";
   const inline = (raw) => {
     const codes = [];
@@ -45,7 +45,9 @@ window.cccMarkdown = function (text, esc) {
       endParagraph(); endList();
       const body = [];
       for (at += 1; at < lines.length && !lines[at].trim().startsWith(fence[1]); at += 1) body.push(lines[at]);
-      out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`);
+      const code = body.join("\n");
+      const pre = `<pre><code>${esc(code)}</code></pre>`;
+      out.push(codeButton ? `<div class="chat-code">${pre}${codeButton(code)}</div>` : pre);
       continue;
     }
     const heading = /^#{1,6}\s+(.*)$/.exec(line);
@@ -135,7 +137,7 @@ window.cccChat = function (ctx) {
       const typed = /^\/(\S*)$/.exec(drafts.get(key) || "");
       if (!typed || menu.closed === typed[0]) return [];
       const wanted = typed[1].toLowerCase();
-      return (options.skills || []).filter((skill) => skill.name.toLowerCase().includes(wanted))
+      return (options.skills || []).filter(skill => skill.name.toLowerCase().includes(wanted))
         .sort((a, b) => Number(!a.name.toLowerCase().startsWith(wanted)) - Number(!b.name.toLowerCase().startsWith(wanted)))
         .slice(0, 50);
     };
@@ -145,7 +147,7 @@ window.cccChat = function (ctx) {
       return found.length ? `<ul class="chat-skills" role="listbox" aria-label="${T("Skills")}">${found.map((skill, index) =>
         `<li role="option" aria-selected="${index === menu.index}" data-key="skill-${esc(skill.name)}" data-skill="${esc(skill.name)}">
           <code data-no-i18n>/${esc(skill.name)}</code><span class="muted" data-no-i18n>${esc(skill.source)}</span>
-          <small data-no-i18n>${esc(skill.description)}</small></li>`).join("")}</ul>` : "";
+          <small data-no-i18n>${esc(window.cccChatSkills.describe(skill, UI).summary)}</small></li>`).join("")}</ul>` : "";
     };
     const { recommend, routes, workerText } = ctx.intake;
     let sending = false, pendingId = chatId, duplicate = null, allowTools = true;
@@ -212,18 +214,29 @@ window.cccChat = function (ctx) {
         if (sending) send.disabled = true;
       }
     }
+    // Keep raw Markdown and command text out of attributes and copy only the selected item.
+    const copyValues = new Map();
+    function copyButton(id, label, text) {
+      copyValues.set(id, text);
+      return `<button type="button" class="chat-copy" data-chat-copy="${id}" title="${T(label)}" aria-label="${T(label)}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="13" height="13" rx="3"/><path d="M8 5a3 3 0 0 1 3-2h7a3 3 0 0 1 3 3v7a3 3 0 0 1-2 3"/></svg></button>`;
+    }
     const eventHtml = (item) => {
       const wrap = (cls, body) => `<div class="chat-item ${cls}" data-key="ev-${item.seq}">${body}</div>`;
+      const copy = (label, text = item.text) => copyButton(String(item.seq), label, text);
       const first = item.text.split("\n")[0];
       if (item.kind === "work") return wrap("is-work", workCard(item.text));
-      if (item.kind === "user") return wrap("is-user", `<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
+      if (item.kind === "user") return wrap("is-user", `${copy("Copy message")}<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
       if (item.kind === "attachment") {
         let file = {};
         try { file = JSON.parse(item.text); } catch (_) { /* shown as nothing */ }
         return wrap("is-attachment", `<span class="chat-file">📎 <span data-no-i18n>${esc(file.name || "")}</span> <small class="muted">${esc(sizeText(file.size || 0))}</small></span>`);
       }
-      if (item.kind === "text") return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${window.cccMarkdown(item.text, esc)}</div>`);
-      if (item.kind === "command") return wrap("is-step", `<code data-no-i18n>${esc(item.text)}</code>`);
+      if (item.kind === "text") {
+        let index = 0;
+        const markdown = window.cccMarkdown(item.text, esc, code => copyButton(`${item.seq}-${index++}`, "Copy code", code));
+        return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${markdown}</div>${copy("Copy reply")}`);
+      }
+      if (item.kind === "command") return wrap("is-step is-command", `<code data-no-i18n>${esc(item.text)}</code>${copy("Copy command", item.text.replace(/^\$ /, ""))}`);
       if (item.kind === "visual") {
         let proof = {};
         try { proof = JSON.parse(item.text); } catch (_) { /* unknown evidence */ }
@@ -239,7 +252,7 @@ window.cccChat = function (ctx) {
       }
       if (item.kind === "memory") return wrap("is-step", `${T("Related project records provided")} <code data-no-i18n>${esc(item.text)}</code>`);
       if (item.kind === "usage") return wrap("is-usage", usageHtml(item.text));
-      if (item.kind === "output") return wrap("is-step", `<details><summary>${T("Command output")}</summary><pre data-no-i18n>${esc(item.text)}</pre></details>`);
+      if (item.kind === "output") return wrap("is-step", `<details><summary>${T("Command output")}</summary><div class="chat-code"><pre data-no-i18n>${esc(item.text)}</pre>${copy("Copy output")}</div></details>`);
       if (item.kind === "file") return wrap("is-step is-file", `<span>${T("Edited")}</span> <code data-no-i18n>${esc(item.text)}</code>`);
       if (item.kind === "tool") return wrap("is-step", `<span>${T("Used")}</span> <code data-no-i18n>${esc(first)}</code>`);
       return wrap("is-error", `<p role="alert" data-no-i18n>${esc(UI.error(item.text))}</p>`);
@@ -289,7 +302,22 @@ window.cccChat = function (ctx) {
       ${picked.tool === "copilot" ? "" : limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;
     };
 
+    // A CLI can interleave progress messages with tool calls. Only fold a completed
+    // sequence if it has a reply after the last tool. Errors and work cards stay inline.
+    function activityHtml(steps) {
+      const counts = [["command", "Commands"], ["tool", "Tool calls"], ["file", "File edits"]]
+        .map(([kind, label]) => {
+          const count = steps.filter(row => row.kind === kind).length;
+          return count ? `<span>${T(label)} ${count}</span>` : "";
+        }).join("");
+      return `<details class="chat-activity" data-key="activity-${steps[0].seq}">
+        <summary>${T("Execution log")}${counts}</summary>
+        <div class="chat-steps">${steps.map(eventHtml).join("")}</div>
+      </details>`;
+    }
+
     function transcript() {
+      copyValues.clear();
       const rows = [];
       for (const event of events) {
         const last = rows.at(-1);
@@ -297,7 +325,25 @@ window.cccChat = function (ctx) {
           last.text += event.text;
         } else rows.push({...event});
       }
-      return rows.map(eventHtml).join("");
+      const done = new Set(chat.turns.filter(turn => turn.status === "DONE").map(turn => turn.id));
+      const parts = [];
+      const activity = new Set(["command", "tool", "file", "output", "text"]);
+      for (let i = 0; i < rows.length;) {
+        const row = rows[i];
+        if (!done.has(row.turn_id) || !activity.has(row.kind)) {
+          parts.push(eventHtml(row));
+          i++;
+          continue;
+        }
+        const start = i++;
+        while (i < rows.length && rows[i].turn_id === row.turn_id && activity.has(rows[i].kind)) i++;
+        if (i > start + 1 && rows[i - 1].kind === "text") {
+          parts.push(activityHtml(rows.slice(start, i - 1)), eventHtml(rows[i - 1]));
+        } else {
+          for (let j = start; j < i; j++) parts.push(eventHtml(rows[j]));
+        }
+      }
+      return parts.join("");
     }
 
     const html = () => {
@@ -335,7 +381,12 @@ window.cccChat = function (ctx) {
                 ${Object.entries(routes).map(([mode, info]) => `<option value="${mode}">${T(info[0])}</option>`).join("")}
               </select>
               <div id="chat-advice" role="status" class="hint" data-no-i18n></div>
+              <button type="button" class="chat-skill-toggle" id="chat-browse" aria-haspopup="dialog">
+                <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 6 8-4 8 4-8 4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
+                ${T("Available skills")} <span>${options.skills.length}</span>
+              </button>
             </div>
+            <div id="chat-skill-host" data-morph-skip></div>
             <label id="chat-permission" class="hint" hidden><input type="checkbox" id="chat-local-tools"${allowTools ? " checked" : ""}>
               ${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</label>
             <div id="chat-choice" data-morph-skip></div>
@@ -468,6 +519,16 @@ window.cccChat = function (ctx) {
 
     function bind() {
       const el = (id) => document.getElementById(id);
+      log().onclick = async (event) => {
+        const button = event.target.closest("[data-chat-copy]");
+        if (!button || !copyValues.has(button.dataset.chatCopy)) return;
+        try {
+          await navigator.clipboard.writeText(copyValues.get(button.dataset.chatCopy));
+          toast("Copied.");
+        } catch {
+          toast("Could not copy. Select the text and copy it manually.", true);
+        }
+      };
       if (el("chat-test")) el("chat-test").onclick = async () => {
         const id = picked.model;
         checks.set(id, UI.translate("Working…"));
@@ -490,11 +551,20 @@ window.cccChat = function (ctx) {
         el("chat-choice").replaceChildren();
         advise();
       };
-      const choose = (name) => {
-        drafts.set(key, `/${name} `);
+      const choose = (name, text = "") => {
+        drafts.set(key, `/${name} ${text}`);
         box.value = drafts.get(key);
+        el("chat-choice").replaceChildren();
         box.focus();
         draw();
+      };
+      el("chat-browse").onclick = () => {
+        window.cccChatSkills.open(el("chat-skill-host"), options.skills, name => {
+          const prefix = /^\/(\S+)\s?/.exec(box.value);
+          const previous = prefix && options.skills.some(skill => skill.name === prefix[1]);
+          const text = previous ? box.value.slice(prefix[0].length) : box.value === "/" ? "" : box.value;
+          choose(name, text);
+        }, UI, esc);
       };
       document.querySelectorAll(".chat-skills [data-skill]").forEach((item) => {
         item.onmousedown = (event) => { event.preventDefault(); choose(item.dataset.skill); };

@@ -164,7 +164,7 @@ class ChatHub:
             (project_id,))
         models = self.builtin_models()
         return {"builtin_models": models, "usage": self.agent_usage(),
-                "skills": [{key: item[key] for key in ("name", "description", "source")}
+                "skills": [{key: item[key] for key in ("name", "description", "source", "descriptions")}
                            for item in self.chat_skills(project_id)],
                 "tools": {tool: self._tool_installed(tool) for tool in (*CHAT_TOOLS, *(["copilot"] if models else []))},
                 "writable": access["mode"] == "read-write",
@@ -175,17 +175,22 @@ class ChatHub:
         """The skills a message can call with /name: the ones installed in ccc-mcp, the project's own
         (.claude/skills), then the ones installed for Claude Code or Codex on this computer. The first of a name
         wins."""
-        from ..adapters.skills import _parse_skill_md, discover_skills, list_skills
+        from ..adapters.skills import (
+            _parse_skill_md,
+            discover_skills,
+            list_skills,
+            localized_descriptions,
+        )
 
         found = {}
 
-        def add(name, description, source, folder):
-            if SKILL_COMMAND.match("/" + name) and name not in found and (Path(folder) / "SKILL.md").is_file():
+        def add(name, description, source, folder, descriptions):
+            if SKILL_COMMAND.fullmatch("/" + name) and name not in found and (Path(folder) / "SKILL.md").is_file():
                 found[name] = {"name": name, "description": str(description or "")[:300], "source": source,
-                               "path": str(folder)}
+                               "path": str(folder), "descriptions": descriptions or {}}
 
-        for item in list_skills(self.home):
-            add(item["id"], item.get("description"), "ccc-mcp", item["path"])
+        for item in list_skills(self.home, localized=True):
+            add(item["id"], item.get("description"), "ccc-mcp", item["path"], item.get("descriptions"))
         root = Path(self.project(project_id)["root"])
         for parent in (root / ".claude", root / ".gemini"):
             local = parent / "skills"
@@ -195,13 +200,15 @@ class ChatHub:
                 skill = folder / "SKILL.md"
                 if skill.is_file() and not skill.is_symlink() and not folder.is_symlink():
                     try:
-                        meta, _ = _parse_skill_md(skill.read_text(encoding="utf-8"))
+                        meta, body = _parse_skill_md(skill.read_text(encoding="utf-8"))
                     except (OSError, ValueError, BridgeError):
                         continue
-                    add(folder.name, meta.get("description"), "Project", folder)
-        for item in discover_skills(self.home):
+                    if body:
+                        add(folder.name, meta.get("description"), "Project", folder, localized_descriptions(meta))
+        for item in discover_skills(self.home, localized=True):
             if item.get("usable"):
-                add(Path(item["path"]).name, item.get("description"), item["provider"], item["path"])
+                add(Path(item["path"]).name, item.get("description"), item["provider"], item["path"],
+                    item.get("descriptions"))
         return sorted(found.values(), key=lambda item: item["name"].lower())
 
     def _called_skill(self, project_id, text, forced=None):

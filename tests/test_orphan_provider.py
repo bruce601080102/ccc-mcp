@@ -226,3 +226,37 @@ def test_a_killed_phase_worker_leaves_no_delivery_pm_cli_and_no_second_analysis_
 def builders_of(service, run):
     return service.store.all(
         "SELECT id FROM agent_executions WHERE task_id=? AND role IN ('RD','SD/RD')", (run["task_id"],))
+
+
+def test_provider_cannot_write_when_worker_dies_during_registration(tmp_path):
+    """Stop at the registration boundary, before the worker can commit the provider identity."""
+    marker = tmp_path / "wrote"
+    worker_code = """
+import pathlib, sys, time
+from ccc_mcp.adapters.agents.base import run_process
+from ccc_mcp.infra.telemetry import PROCESS_OBSERVER
+
+def registering(pid):
+    (root / 'registering').write_text(str(pid))
+    time.sleep(60)
+
+root = pathlib.Path(sys.argv[1])
+PROCESS_OBSERVER.set(registering)
+run_process([sys.executable, '-c', "import pathlib; pathlib.Path('wrote').touch()"],
+            root, '', None, lambda: False)
+"""
+    worker = kill_worker([sys.executable, "-c", worker_code, str(tmp_path)], None)
+    try:
+        path = tmp_path / "registering"
+        assert wait_for(lambda: path.exists() and path.read_text().isdigit())
+        child = int(path.read_text())
+        # Give a prematurely released CLI a chance to run while registration is blocked.
+        assert not wait_for(marker.exists, 1)
+        worker.kill()
+        worker.wait(timeout=10)
+        assert wait_for(lambda: not alive(child), 10)
+        assert not marker.exists()
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=10)

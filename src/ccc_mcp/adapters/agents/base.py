@@ -2,10 +2,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 from pathlib import Path
 
 import psutil
@@ -25,6 +27,7 @@ from ...infra.telemetry import (
     ACTIVE_AUDIT,
     INHERITED_FDS,
     LIVE_OUTPUT,
+    PROCESS_OBSERVER,
     check_retry,
     process_finished,
     process_started,
@@ -104,6 +107,40 @@ def _test_excerpt(handle, size):
     return head + b"\n[... test output omitted ...]\n" + handle.read(size // 2)
 
 
+# exec keeps the recorded PID and start time. The gate owns only the pipe's
+# read end, so a worker killed before registration releases it with EOF.
+_PROVIDER_GATE = """
+import os, sys
+fd = int(sys.argv[1])
+if os.read(fd, 1) != b'1':
+    os._exit(125)
+os.close(fd)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+
+def _launch(argv, cwd, **options):
+    with ExitStack() as stack:
+        command = argv
+        release = None
+        # Host tests already inherit the lease that blocks concurrent recovery.
+        if os.name == "posix" and PROCESS_OBSERVER.get() is not None and not INHERITED_FDS.get():
+            reader, writer = os.pipe()
+            stack.enter_context(os.fdopen(reader, "rb"))
+            release = stack.enter_context(os.fdopen(writer, "wb", buffering=0))
+            options["pass_fds"] = (reader,)
+            command = [sys.executable, "-I", "-S", "-c", _PROVIDER_GATE, str(reader), *argv]
+        process = subprocess.Popen(command, cwd=cwd, **options)
+        try:
+            process_started(argv, cwd, process.pid)
+            if release is not None:
+                release.write(b"1")
+        except BaseException:
+            terminate_tree(process)
+            raise
+        return process
+
+
 def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
     """Bound output, redact diagnostics, and stop the complete subprocess tree.
 
@@ -125,7 +162,7 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
         inp.write(prompt.encode("utf-8"))
         inp.seek(0)
         check_retry()
-        process = subprocess.Popen(
+        process = _launch(
             argv,
             cwd=cwd,
             stdin=inp,
@@ -137,7 +174,6 @@ def run_process(argv, cwd, prompt, timeout, cancelled, env=None):
             start_new_session=os.name != "nt",
             **({"pass_fds": INHERITED_FDS.get()} if os.name != "nt" and INHERITED_FDS.get() else {}),
         )
-        process_started(argv, cwd, process.pid)
         from ...core.host_test_live import LiveTestLog
 
         host_test = isinstance(observer, LiveTestLog)

@@ -121,6 +121,32 @@ def open_page(env, route):
     return page
 
 
+def test_github_support_remembers_opening_the_link_without_contacting_github(env):
+    page = open_page(env, "#/")
+    star = "document.querySelector('#github-support svg')"
+    filled = f"getComputedStyle({star}).fill === getComputedStyle({star}).color"
+    try:
+        page.wait_for(star)
+        assert page.eval(f"return getComputedStyle({star}).fill;") == "none"
+        assert page.eval("""
+            const a = document.getElementById('github-support');
+            return [a.href, a.target, a.relList.contains('noopener'), a.relList.contains('noreferrer')];
+        """) == ["https://github.com/bruce601080102/ccc-mcp", "_blank", True, True]
+        # Block only the browser's navigation. No response from GitHub is needed.
+        page.eval("""
+            const a = document.getElementById('github-support');
+            a.addEventListener('click', e => e.preventDefault(), {once: true});
+            a.click();
+        """)
+        page.wait_for(filled)
+        page.close()
+        page = open_page(env, "#/settings")
+        page.wait_for(f"{star} && {filled}")
+    finally:
+        page.eval("localStorage.removeItem('ccc_github_support_opened');")
+        page.close()
+
+
 def mark(page):
     """Anything a reload would erase."""
     page.eval("window.__alive = Math.random(); return window.__alive;")
@@ -1973,6 +1999,150 @@ def test_the_chat_page_works_on_a_message_at_once_and_shows_what_it_did(env, tmp
             Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
     finally:
         (env["repo"] / "made_by_chat.py").unlink(missing_ok=True)
+        page.close()
+
+
+def test_chat_folds_finished_steps_but_keeps_the_reply_and_errors_visible(env, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    chat = bg.create_chat("demo", "claude")["id"]
+
+    def start(question):
+        return bg.send_chat_message("demo", chat, question, spawn=False)["turns"][-1]["id"]
+
+    previous = start("Check the folder")
+    bg._add_chat_event("demo", chat, previous, "command", "$ ls")
+    bg._finish_chat_turn("demo", chat, previous, "FAILED", "Folder unavailable")
+    turn = start("Check the preview")
+    for kind, text in [("text", "Inspecting the image"), ("command", "$ preview"),
+                       ("output", "preview.png"), ("tool", "Read preview.png")]:
+        bg._add_chat_event("demo", chat, turn, kind, text)
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-log .is-working')")
+        assert "$ preview" in page.eval("return document.getElementById('chat-log').innerText;")
+        bg._add_chat_event("demo", chat, turn, "text", "May I install the renderer?")
+        bg._finish_chat_turn("demo", chat, turn, "DONE")
+        page.wait_for("document.querySelector('.chat-activity:not([open]) + .is-answer')")
+        assert page.eval("return document.querySelector('.chat-activity + .is-answer').innerText;") == (
+            "May I install the renderer?")
+        visible = page.eval("return document.getElementById('chat-log').innerText;")
+        assert "$ preview" not in visible and "Inspecting the image" not in visible
+        assert "$ ls" in visible and "Folder unavailable" in visible
+        page.eval("document.querySelector('.chat-activity > summary').click();")
+        page.eval("document.querySelector('.chat-activity .is-step summary').click();")
+        expanded = page.eval("return document.querySelector('.chat-activity').innerText;")
+        assert "$ preview" in expanded and "preview.png" in expanded and "Inspecting the image" in expanded
+        assert "May I install" not in expanded and "$ ls" not in expanded
+    finally:
+        page.close()
+
+
+def test_chat_copies_only_the_chosen_message_code_command_or_output(env, monkeypatch):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    chat = bg.create_chat("demo", "codex")["id"]
+    turn = bg.send_chat_message("demo", chat, "Please check", spawn=False)["turns"][-1]["id"]
+    code = "if a < b:\n    print('OK & done')"
+    reply = f"**Try this**\n~~~python\n{code}\n~~~\n"
+    for kind, text in [("command", "$ ls"), ("output", "a.txt\nb.txt"),
+                       ("text", reply), ("text", "Then report back."), ("usage", '{"turn":{"input":100}}')]:
+        bg._add_chat_event("demo", chat, turn, kind, text)
+    bg._finish_chat_turn("demo", chat, turn, "DONE")
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.chat-activity + .is-answer .chat-code .chat-copy')")
+        page.eval("""
+            window.copies = [];
+            Object.defineProperty(navigator, 'clipboard', {value: {
+                writeText: async text => window.copies.push(text)
+            }});
+            const click = s => document.querySelector(s).click();
+            click('.is-user .chat-copy');
+            click('.is-answer > .chat-copy');
+            click('.chat-answer .chat-code .chat-copy');
+            click('.chat-activity > summary');
+            click('.is-command .chat-copy');
+            click('.chat-activity .is-step summary');
+            click('.chat-activity .chat-code .chat-copy');
+        """)
+        assert page.eval("return window.copies;") == [
+            "Please check", reply + "Then report back.", code, "ls", "a.txt\nb.txt"]
+        page.eval("navigator.clipboard.writeText = async () => { throw Error('blocked'); };"
+                  "document.querySelector('.is-answer > .chat-copy').click();")
+        page.wait_for("document.querySelector('#toast.error')?.textContent.includes('手動選取')")
+    finally:
+        page.close()
+
+
+def test_browsing_skills_offline_keeps_the_draft_and_only_inserts_a_command(env):
+    folder = env["repo"] / ".gemini" / "skills"
+    for name, description in [
+        ("notes", "Summarize meeting notes.\ndescription_zh_TW: 整理會議紀錄"),
+        ("tables", "Review Excel spreadsheets."),
+        ("unknown", "<img src=x onerror=alert(1)>")]:
+        path = folder / name
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text(f"---\ndescription: {description}\n---\n\nPrivate instructions", encoding="utf-8")
+    page = open_page(env, "#/p/demo/chat")
+    try:
+        page.wait_for("document.getElementById('chat-browse')")
+        page.eval("""
+            window.downloads = 0;
+            Object.defineProperty(window, 'Translator', {value: {
+                availability: async () => 'downloadable', create: async () => { window.downloads++; }
+            }});
+            const box = document.getElementById('chat-text');
+            box.value = 'Keep my draft';
+            box.dispatchEvent(new Event('input'));
+            document.getElementById('chat-browse').click();
+        """)
+        page.wait_for("document.querySelector('dialog.skill-picker[open]')")
+        contents = page.eval("return document.querySelector('.skill-picker-list').textContent;")
+        assert "整理會議紀錄" in contents and "試算表" in contents and "Private instructions" not in contents
+        assert not page.eval("return !!document.querySelector('.skill-picker-list img');")
+        page.eval("""
+            const input = document.querySelector('.skill-picker input');
+            input.value = '試算表';
+            input.dispatchEvent(new Event('input'));
+        """)
+        assert page.eval("return document.querySelector('.skill-picker-list').innerText.includes('/notes');") is False
+        page.eval("document.querySelector('.skill-picker-list article:not([hidden]) button').click();")
+        assert page.eval("return document.getElementById('chat-text').value;") == "/tables Keep my draft"
+        page.eval("document.getElementById('chat-browse').click();"
+                  "document.querySelector('.skill-picker-list button').click();")
+        assert page.eval("return document.getElementById('chat-text').value;") == "/notes Keep my draft"
+        assert page.eval("return window.downloads === 0 && !document.querySelector('.chat-bubble');")
+    finally:
+        page.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_chat_skill_translation_is_reused_only_for_unchanged_text(env, monkeypatch):
+    skill = {"name": "hello", "description": "Greet the user.", "source": "Project", "descriptions": {}}
+    monkeypatch.setattr(CCCMCP, "chat_skills", lambda self, project_id: [skill])
+    page = open_page(env, "#/p/demo/chat")
+    try:
+        page.wait_for("document.getElementById('chat-browse')")
+        page.eval("""
+            window.translated = [];
+            Object.defineProperty(window, 'Translator', {value: {
+              availability: async () => 'available',
+              create: async () => ({translate: async text => { window.translated.push(text); return '向使用者問好'; }})
+            }});
+            document.getElementById('chat-browse').click();
+        """)
+        page.wait_for("document.querySelector('.skill-picker-list span')?.textContent === '向使用者問好'")
+        page.eval("document.querySelector('.skill-picker header button').click();"
+                  "document.getElementById('chat-browse').click();")
+        assert page.eval("return document.querySelector('.skill-picker-list span').textContent;") == "向使用者問好"
+        assert page.eval("return window.translated;") == ["Greet the user."]
+        assert page.eval("""
+            return window.cccChatSkills.describe({name: 'hello', description: 'Another purpose.'}, cccI18n).needsTranslation;
+        """)
+    finally:
         page.close()
 
 

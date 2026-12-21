@@ -6,9 +6,19 @@ In **Chat**, type your request and check the suggested mode beside the message b
 
 1. Pick the project, start a chat, choose **Codex**, **Claude Code** or **Gemini CLI (optional beta)**, then pick a model. Gemini CLI manages its own thinking level.
 2. The project needs write access turned on.
-3. Typing `/` at the start lists the skills (installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and global skills on this computer); `/name your request` gives the AI that skill's instructions to follow.
+3. Open **Available skills** and search by name or purpose. Pick a skill to insert `/name` at the start of your draft. Changing the skill keeps the rest of your message. You can also type `/` to find a skill by name. It runs in project chat only after you send.
 4. Check the send button. Starting a task hands the work to the team. Starting planning drafts a GOAL. In project chat, replies, commands and edits appear live. **Stop** leaves existing changes in place.
 5. A chat continues one CLI session. Changing the tool starts a new one.
+
+## Browse skills offline
+
+The list includes skills installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and usable global skills. Browsing and searching use no AI service. For an offline team, add `description_zh_TW` and `description_en` to the frontmatter of `SKILL.md` to supply descriptions in both languages.
+
+If a description is missing in your language, the console uses the browser's local translator only when ready. It reuses translations while the page stays open. Without a language pack, it shows matching keywords or the original description. Expand **Original** to check the wording.
+
+## Review and copy results
+
+Expand **Execution log** to revisit commands and outputs after a reply. The final reply, errors and usage stay visible. Use the overlapping squares to copy a message, a Markdown reply, an individual code block, a command or its output.
 
 ## What it can do
 

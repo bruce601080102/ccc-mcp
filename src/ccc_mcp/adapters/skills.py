@@ -49,6 +49,16 @@ def _parse_skill_md(text: str) -> tuple[dict, str]:
     return meta, text[match.end():].strip()
 
 
+def localized_descriptions(meta):
+    """Optional short, offline descriptions from SKILL.md frontmatter."""
+    result = {}
+    for key, value in meta.items():
+        locale = {"description-zh-tw": "zh-TW", "description-en": "en"}.get(key.lower().replace("_", "-"))
+        if locale and value.strip():
+            result[locale] = value.strip()[:300]
+    return result
+
+
 def _skills_dir(home: Path) -> Path:
     return Path(home) / "skills"
 
@@ -128,8 +138,9 @@ def install_skill(home: Path, source: str) -> dict:
     return _install_from_path(home, path)
 
 
-def list_skills(home: Path) -> list[dict]:
-    return [{k: v for k, v in skill.items() if k != "content"} for skill in available_skills(home)]
+def list_skills(home: Path, *, localized=False) -> list[dict]:
+    return [{k: v for k, v in skill.items() if k != "content"}
+            for skill in available_skills(home, localized=localized)]
 
 
 def readable_skill_count(home: Path) -> int:
@@ -149,7 +160,7 @@ def remove_skill(home: Path, skill_id: str) -> dict:
     return {"id": skill_id, "removed": True}
 
 
-def _read_guide(folder, *, native=False):
+def _read_guide(folder, *, native=False, localized=False):
     """Read a single installed guide. A broken optional install must not break a handoff."""
     path = folder / "SKILL.md"
     try:
@@ -163,19 +174,21 @@ def _read_guide(folder, *, native=False):
         return None
     guide = {"id": folder.name, "name": meta.get("name", folder.name),
              "description": meta.get("description", ""), "path": str(folder), "content": body}
+    if localized:
+        guide["descriptions"] = localized_descriptions(meta)
     if native:
         # Count stripped frontmatter and blank lines from the same file snapshot.
         guide["body_line"] = source.count("\n", 0, source.rindex(body)) + 1
     return guide
 
 
-def available_skills(home: Path, *, exclude=()) -> list[dict]:
+def available_skills(home: Path, *, exclude=(), localized=False) -> list[dict]:
     """Full ccc-mcp inventory for explicit callers. Exclude before reading any bodies."""
     root = _skills_dir(home)
     if not root.is_dir():
         return []
     return [guide for folder in sorted(root.iterdir()) if folder.name not in exclude
-            and folder.is_dir() and (guide := _read_guide(folder))]
+            and folder.is_dir() and (guide := _read_guide(folder, localized=localized))]
 
 
 def selected_guides(home, groups, required=None, *, provider=None):
@@ -418,7 +431,7 @@ def _found_prompts(installed_ids: set) -> list[dict]:
     return found
 
 
-def discover_skills(home: Path) -> list[dict]:
+def discover_skills(home: Path, *, localized=False) -> list[dict]:
     """Skills already installed on this machine for Claude Code, Codex or GitHub Copilot, outside ccc-mcp's
     own store (for example by a third-party installer run as `npx <tool> init --global`), and the person's
     Copilot prompt files, which are converted to a SKILL.md when they are copied or shared.
@@ -479,6 +492,7 @@ def discover_skills(home: Path) -> list[dict]:
                     "key": entry.name,
                     "name": meta.get("name", entry.name),
                     "description": meta.get("description", ""),
+                    **({"descriptions": localized_descriptions(meta)} if localized else {}),
                     "provider": provider,
                     "format": "skill",
                     "path": str(entry),

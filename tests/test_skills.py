@@ -129,6 +129,18 @@ def test_list_skills_empty_when_none_installed(tmp_path):
     assert skills.list_skills(tmp_path / "home") == []
 
 
+def test_localized_skill_descriptions_are_only_added_to_the_picker(tmp_path):
+    folder = tmp_path / "skills" / "reports"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: reports\ndescription: Reports\ndescription-zh-TW: 整理報告\n"
+        "description_en: Prepare reports\n---\n\nPrivate instructions.\n", encoding="utf-8")
+    [entry] = skills.list_skills(tmp_path, localized=True)
+    assert entry["descriptions"] == {"zh-TW": "整理報告", "en": "Prepare reports"}
+    assert "content" not in entry
+    assert "descriptions" not in skills.available_skills(tmp_path)[0]
+
+
 def test_remove_skill_not_installed_raises(tmp_path):
     with pytest.raises(BridgeError, match="not installed"):
         skills.remove_skill(tmp_path / "home", "missing")

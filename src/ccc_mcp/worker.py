@@ -191,10 +191,17 @@ def run_execution(bridge, execution_id):
                 # keeps writing files). Recording it lets recovery find and stop that very process,
                 # by pid and start time, before anything can be dispatched again.
                 child = child_identity(pid)
-                if child:
-                    bridge.store.execute(
+                if not child:
+                    if os.name != "posix":  # A short-lived CLI may have already exited.
+                        return
+                    raise BridgeError("Could not identify the AI process for recovery.")
+                with bridge.store.connect() as conn:
+                    updated = conn.execute(
                         "UPDATE agent_executions SET options=json_set(options,'$.child',json(?)) "
-                        "WHERE id=?", (canonical(child), execution_id))
+                        "WHERE id=? AND status='RUNNING' AND cancel_requested=0",
+                        (canonical(child), execution_id))
+                    if updated.rowcount != 1:
+                        raise AgentCancelled("Execution stopped before the AI process was ready.")
 
             package.pop("local_tools", None)
             standalone = (implementation and not phase and row["adapter"] == "real"

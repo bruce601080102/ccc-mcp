@@ -524,6 +524,11 @@
 
   // The sidebar is built once and only its highlight changes when you move between pages, so
   // navigating never rebuilds the frame around the page.
+  // This is a local acknowledgement of opening the link, not a GitHub account check.
+  const supportKey = "ccc_github_support_opened";
+  let supportOpened = false;
+  try { supportOpened = localStorage.getItem(supportKey) === "1"; } catch {}
+
   let shellLocale = null;
   function ensureShell() {
     const r = parseRoute();
@@ -541,6 +546,12 @@
           <a class="nav-item" data-nav="skills" href="#/skills">${ICON.skills}Skills &amp; MCP</a>
           <a class="nav-item" data-nav="settings" href="#/settings">${ICON.settings}Settings<span id="nav-connect-dot" class="${dotClass}"></span></a>
           <div class="sidebar-spacer"></div>
+          <a class="nav-item github-support" id="github-support" href="https://github.com/bruce601080102/ccc-mcp"
+             target="_blank" rel="noopener noreferrer" title="Open the project and docs in a new tab. Star ccc-mcp on GitHub if you find it useful.">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1Z"/></svg>
+            <span><strong>Star on GitHub</strong><small>Project &amp; documentation</small></span>
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M5 4h7v7"/></svg>
+          </a>
           <button type="button" id="take-picture" class="nav-item" aria-label="Take a picture of this page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2h2.6l1-1.7h4.8l1 1.7H14v7.3H2z"/><circle cx="8" cy="8.7" r="2.2"/></svg><span>Take a picture of this page</span></button>
           <button type="button" id="theme-toggle" class="nav-item" aria-pressed="${currentTheme() === "dark"}" aria-label="Toggle dark mode">${currentTheme() === "dark" ? ICON.moon : ICON.sun}<span>Dark mode</span><span class="dot${currentTheme() === "dark" ? " on" : ""}"></span></button>
           <div class="sidebar-locale"><span>Interface language</span><select id="ui-locale" aria-label="Interface language"><option value="zh-TW">繁體中文</option><option value="en">English</option></select></div>
@@ -561,6 +572,13 @@
         route();
       });
       document.getElementById("take-picture").addEventListener("click", () => takePicture());
+      const support = document.getElementById("github-support");
+      support.classList.toggle("is-opened", supportOpened);
+      support.addEventListener("click", () => {
+        supportOpened = true;
+        support.classList.add("is-opened");
+        try { localStorage.setItem(supportKey, "1"); } catch {}
+      });
       const themeToggle = document.getElementById("theme-toggle");
       themeToggle.addEventListener("click", () => {
         const next = currentTheme() === "dark" ? "light" : "dark";
