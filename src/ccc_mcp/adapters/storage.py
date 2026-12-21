@@ -645,6 +645,7 @@ CREATE TABLE IF NOT EXISTS chat_events (
  seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, chat_id TEXT NOT NULL, turn_id TEXT NOT NULL,
  kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_chat_events_turn_text ON chat_events(turn_id,seq) WHERE kind='text';
+CREATE INDEX IF NOT EXISTS idx_chat_events_turn_seq ON chat_events(turn_id,seq);
 CREATE INDEX IF NOT EXISTS idx_chat_events_usage ON chat_events(seq) WHERE kind='usage';
 CREATE INDEX IF NOT EXISTS idx_chat_turns_project ON chat_turns(project_id, status, chat_id);
 """
@@ -706,8 +707,8 @@ ROLE_TASK_NO_DELETE_TRIGGERS = (
 # Columns added to existing tables. All are nullable: NULL means "a built-in role, no step
 # identity", which is exactly what every row written before they existed is.
 ADDED_COLUMNS = {
-    "chat_turns": ("attachments", "skill_path"),
-    "chats": ("origin",),
+    "chat_turns": ("attachments", "skill_path", "network_access"),
+    "chats": ("origin", "title_source"),
     "agent_executions": ("role_ref", "role_snapshot", "step_id"),
     "pending_dispatch": ("role_ref", "role_snapshot", "step_id"),
     "flow_gate_results": ("role_ref", "step_id"),

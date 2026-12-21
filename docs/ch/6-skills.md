@@ -144,7 +144,7 @@ ccc-mcp --project <id> mcp remove codebase-memory          # 移除該專案自�
 - 需要 Python 套件的技能，會在 ccc-mcp home 的 `skill-env/` 下有自己的環境，不動到你原本的 Python。ccc-mcp 會在安裝好的 `SKILL.md` 加一段說明，指出要用哪個 Python 執行它的程式。
 - 安裝會下載並執行第三方程式，所以會先詢問並列出要做什麼。只有你能在控制台安裝，任何 AI 工具都不行；只能安裝清單上的技能。
 - 重新安裝或移除時，舊資料夾會搬到 ccc-mcp home 的 `skill-backups/`，不會刪除。
-- 安裝後在 **對話** 分頁打 `/ppt-master` 使用，或直接在 Claude Code、Codex 裡用。工作流團隊的角色無法執行技能的程式。對話分頁中的 Codex 沒有網路。
+- 安裝後在 **對話** 分頁打 `/ppt-master` 使用，或直接在 Claude Code、Codex 裡用。工作流團隊的角色無法執行技能的程式。從專案對話直接使用技能時，Codex 預設可連網。
 
 **搜尋。** 同一區有搜尋框，查的是公開目錄 [skills.sh](https://skills.sh)（`npx skills find` 用的那個），只送出你打的字，最多列 10 筆，附來源與安裝次數。點 **安裝** 後，視窗會顯示要裝到哪裡。任何人都能在該目錄發布，安裝前請先看過說明。搜尋到的技能，只有你勾選時才安裝它的 Python 套件。同名技能不會在沒詢問的情況下被取代，舊的一份會保留在備份。
 

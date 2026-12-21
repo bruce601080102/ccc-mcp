@@ -1,25 +1,62 @@
 // "Chat": talk to Codex, Claude Code or Gemini CLI, which works in the project right away. Not a workflow: one
 // message is one turn of the CLI, what it says and does appears as it happens, and what it changed is
 // written back to ccc-mcp's records.
-// The little of Markdown that AI answers actually use: bold, code, headings, lists and web links. The whole
-// text is escaped before anything is added, so an answer can never put its own element or handler on the
-// page; only links that start with http(s) become links.
-window.cccMarkdown = function (text, esc, codeButton) {
+// Leave fenced code alone. Only web links may navigate. Local references go
+// through the authenticated console so no model text becomes a file:// URL.
+function chatWebLink(url, label, esc) {
+  if (!/^https?:\/\//i.test(url) || /[\s<>"`\x00-\x1f]/.test(url)) return "";
+  try {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) return "";
+  } catch (_) { return ""; }
+  return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+}
+
+function chatPlainLinks(raw, esc, file, protect = value => value) {
+  const tokens = /https?:\/\/[^\s<>"`，。！？；、（）【】「」]+|(?:^|(?<=[\s(（：:]))(?:\.\/|\/(?!\/)|[a-z]:[\\/]|[\w.-]+\/)[^\s<>"`，。！？；、（）【】「」]+/gi;
+  let from = 0, html = "";
+  for (const match of raw.matchAll(tokens)) {
+    const value = match[0].replace(/[.,;:!?\]'”’]+$/, "").replace(/\)+$/, (tail, i, source) =>
+      tail.slice(0, Math.max(0, source.split("(").length - source.slice(0, i).split(")").length)));
+    const link = chatWebLink(value, esc(value), esc) || (file && chatFilePath(value) && file(value));
+    if (!link) continue;
+    html += esc(raw.slice(from, match.index)) + protect(link);
+    from = match.index + value.length;
+  }
+  return html + esc(raw.slice(from));
+}
+
+function chatFilePath(value) {
+  return !/^(?:[a-z][a-z0-9+.-]*:(?![\\/])|[a-z]+:\/\/|[\\/]{2})/i.test(value)
+    && !/(?:^|[\\/])\.\.(?:[\\/]|$)|[\n\r<>"`|*?]/.test(value)
+    && !/^[^\\/]*\s.*[\\/]/.test(value)
+    && /(?:^|[\\/])[^\\/]+\.[a-z0-9][a-z0-9_-]{0,15}$/i.test(value);
+}
+
+window.cccMarkdown = function (text, esc, codeButton, file) {
   "use strict";
   const inline = (raw) => {
     const codes = [];
     const keep = (html) => `\u0000${codes.push(html) - 1}\u0000`;
-    // Code and links are set aside first, so nothing inside them is read as formatting.
-    let out = esc(raw)
-      .replace(/`([^`\n]+)`/g, (_, code) => keep(`<code>${code}</code>`))
-      .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => keep(/^https?:\/\//i.test(url)
-        ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
-        : `${label} <code>${url}</code>`));
+    const labelHtml = label => esc(label).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    const parts = /`([^`\n]+)`|\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
+    let from = 0, out = "";
+    const plain = part => chatPlainLinks(part, esc, file, keep);
+    for (const m of raw.matchAll(parts)) {
+      out += plain(raw.slice(from, m.index));
+      const [, code, label, target] = m;
+      const value = code ?? target.replace(/^<(.+)>$/, "$1");
+      const name = code ? esc(code) : labelHtml(label);
+      const link = chatWebLink(value, name, esc);
+      if (link) out += keep(link);
+      else if (file && chatFilePath(value)) out += keep(file(value, code ? "" : name));
+      else out += keep((code ? "" : name + " ") + `<code>${esc(value)}</code>`);
+      from = m.index + m[0].length;
+    }
+    out += plain(raw.slice(from));
     // "**" next to a slash is a file pattern such as src/**/*.go, not bold.
     out = out.replace(/(^|[^\w/\\*])\*\*(?=[^\s/*])(.+?)(?<=[^\s/])\*\*(?![\w/*])/g, "$1<strong>$2</strong>");
-    // What was set aside may itself hold something set aside (code inside a link's words).
-    const restore = (value) => value.replace(/\u0000(\d+)\u0000/g, (_, index) => restore(codes[index]));
-    return restore(out);
+    return out.replace(/\u0000(\d+)\u0000/g, (_, index) => codes[index]);
   };
 
   const lines = String(text ?? "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").split("\n");
@@ -76,8 +113,27 @@ window.cccMarkdown = function (text, esc, codeButton) {
 };
 
 // Both the chat page and the unified request box use the same local provider defaults.
-window.cccChatDefaults = function (options) {
+const chatPreferenceKey = project => "ccc_chat_model_v1:" + project;
+function rememberChatModel(project, {tool, model, effort}) {
+  try {
+    localStorage.setItem(chatPreferenceKey(project), JSON.stringify({tool, model:model || "", effort:effort || ""}));
+    return true;
+  } catch { return false; }
+}
+
+window.cccChatDefaults = function (options, project) {
   const enabled = options.tools;
+  try {
+    const saved = JSON.parse(localStorage.getItem(chatPreferenceKey(project)));
+    if (saved && enabled[saved.tool] === true && typeof saved.model === "string" && typeof saved.effort === "string") {
+      const {tool, model, effort} = saved;
+      const builtin = tool === "copilot" && options.builtin_models.find(m => m.id === model);
+      if (tool !== "copilot" || builtin) {
+        const supported = tool !== "gemini" && (!builtin || builtin.efforts?.includes(effort));
+        return {tool, model, effort:supported ? effort : "", goal_id:""};
+      }
+    }
+  } catch { /* Storage can be unavailable in a private window. */ }
   const primary = enabled.copilot && options.builtin_models.find(m => m.default);
   const tool = primary ? "copilot" : enabled.codex ? "codex" : enabled.claude ? "claude" : enabled.gemini ? "gemini" : enabled.copilot ? "copilot" : "codex";
   return { tool, model: tool === "copilot" ? (primary || options.builtin_models[0]).id : "", effort: "", goal_id: "" };
@@ -124,7 +180,7 @@ window.cccChat = function (ctx) {
       if (chatId) chat = await api(`${base}/chats/${encodeURIComponent(chatId)}`);
     } catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
-    const picked = window.cccChatDefaults(options);
+    const picked = window.cccChatDefaults(options, project);
     if (chat) {
       events = chat.events;
       Object.assign(picked, { tool: chat.tool, model: chat.model || "", effort: chat.effort || "", goal_id: chat.goal_id || "" });
@@ -150,17 +206,19 @@ window.cccChat = function (ctx) {
           <small data-no-i18n>${esc(window.cccChatSkills.describe(skill, UI).summary)}</small></li>`).join("")}</ul>` : "";
     };
     const { recommend, routes, workerText } = ctx.intake;
-    let sending = false, pendingId = chatId, duplicate = null, allowTools = true;
+    let sending = false, pendingId = chatId, duplicate = null, allowTools = true, useRoles = false;
+    let focused = window.matchMedia("(max-width: 900px)").matches && Boolean(chatId);
+    let settingsNotice = "";
     function workCard(id) {
       const item = chat?.work?.[id];
       if (!item) return `<span class="muted">${T("Work no longer available")}</span>`;
       const href = `#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`;
       const action = item.state === "AWAITING_APPROVAL" ? "Review plan" : item.issues.length ? "View issues" : "View progress";
       return `<article class="chat-work">
-        <div><strong>${esc(id)} · ${T(item.state)}</strong> <a href="${href}">${T(action)} →</a></div>
+        <div><strong>${esc(id)} · ${T(item.closed ? "CLOSED_BY_USER" : item.paused ? "PAUSED" : item.waiting ? "CHATGPT_HANDOFF_PENDING" : item.state)}</strong> <a href="${href}">${T(action)} →</a></div>
         ${item.title ? `<div data-no-i18n>${esc(item.title)}</div>` : ""}
         ${item.total ? `<div>${T("Stages passed")} ${item.done} / ${item.total}</div><progress max="${item.total}" value="${item.done}"></progress>` : ""}
-        ${item.worker ? `<div>${esc(workerText(item.worker))}</div>` : ""}
+        ${item.review && !item.paused ? `<div>${T("Analysis saved. Type Continue to start the next step here.")}</div>` : item.waiting ? `<div>${T("Type Continue here to use the selected tool for pending ChatGPT steps.")}</div>` : item.worker ? `<div>${esc(workerText(item.worker))}</div>` : ""}
         ${item.current ? `<div data-no-i18n>${esc(item.current)}</div>` : ""}
         ${item.issues.map(issue => `<div class="chat-todo"><strong>${T("To do")}</strong> · ${T(issue)}</div>`).join("")}
         ${item.resolved ? `<small>${T("Resolved")} · ${item.resolved}</small>` : ""}
@@ -171,6 +229,14 @@ window.cccChat = function (ctx) {
       const manual = modes.get(key) || "auto";
       const direct = waiting().length || text.startsWith("/");
       if (direct) return {route:"chat", why:T("Attachments and slash commands run in project chat."), direct:true};
+      const last = events.at(-1);
+      if (manual === "auto" && last?.kind === "work" && /^(?:(?:好[，, ]*)?(?:請|幫我)?(?:繼續|接續)(?:執行|處理|做下去|完成)?|continue|resume|go ahead|proceed)[。.!！]*$/i.test(text)) {
+        const work = chat?.work?.[last.text];
+        const take = work?.waiting || (work?.review && !work.paused);
+        return {route:"chat", existing:last.text, take,
+          why:take && work.review ? T("Continue from the saved analysis with this chat’s settings.") : take ? T("Use the selected tool for pending ChatGPT steps. Keep completed steps.") :
+            T("Open the existing work without starting another run.")};
+      }
       let suggestion = recommend(text);
       const follows = /^(?:好[，,。 ]*|那就|請|就|直接|麻煩|幫我)*(?:照|按|依|用剛才|用上面|開始做|動手|做吧|改好|實作吧|執行吧)|^(?:go ahead|do it|implement (?:it|that)|apply (?:it|that)|proceed)\b/i;
       let followsPlan = false;
@@ -201,13 +267,26 @@ window.cccChat = function (ctx) {
       const picker = document.getElementById("chat-route");
       picker.value = decision.direct ? "chat" : manual;
       picker.disabled = !!decision.direct || sending;
+      document.getElementById("chat-role-option").hidden = decision.route === "chat";
+      document.getElementById("chat-role-summary").textContent = useRoles
+        ? UI.translate("ChatGPT roles use this chat’s AI tool instead.")
+        : [UI.translate("Currently using this chat’s settings"), NAMES[picked.tool], picked.model, picked.effort].filter(Boolean).join(" · ");
+      if (decision.existing) {
+        document.getElementById("chat-permission").hidden = true;
+        const action = T(decision.take ? "Continue task" : "View progress");
+        document.getElementById("chat-advice").innerHTML =
+          `<strong>${esc(decision.existing)} · ${decision.take ? esc(NAMES[picked.tool]) : action}</strong> ${decision.why}`;
+        const send = document.getElementById("chat-send");
+        if (send) send.textContent = UI.translate(decision.take ? "Continue task" : "View progress");
+        return;
+      }
       const label = routes[decision.route][0];
       const handoff = (events.length || picked.goal_id) && !/^(?:另開|新話題|換個話題|忽略前文|new topic|ignore (?:the )?previous)/i.test(text);
       document.getElementById("chat-permission").hidden = decision.route !== "task";
       const part = document.getElementById("chat-advice");
       part.innerHTML = !text && !decision.direct ? T("Choosing a mode happens on this device and uses no AI quota.") :
         `<strong>${T(manual === "auto" || decision.direct ? "Recommended" : "Your choice")} · ${T(label)}</strong> ${decision.why}` +
-        (decision.route === "chat" ? "" : `<div>${handoff ? T("Relevant context will follow.") + " " : ""}${T("Project team settings apply. Extra checks and fixes can improve quality but may take more time and tokens.")}</div>`);
+        (decision.route === "chat" ? "" : `<div>${handoff ? T("Relevant context will follow.") + " " : ""}${T("Extra checks and fixes may take more time and tokens.")}</div>`);
       const send = document.getElementById("chat-send");
       if (send) {
         send.textContent = UI.translate(decision.route === "chat" ? "Send" : routes[decision.route][2]);
@@ -216,16 +295,96 @@ window.cccChat = function (ctx) {
     }
     // Keep raw Markdown and command text out of attributes and copy only the selected item.
     const copyValues = new Map();
+    const fileValues = new Map();
+    function fileLink(path, label, turn) {
+      const id = String(fileValues.size);
+      fileValues.set(id, {path, turn});
+      const download = T("Download a copy");
+      const reveal = T("Show in folder");
+      const name = esc(path);
+      return `<span class="chat-output-file">
+        <button type="button" class="chat-download" data-chat-file="${id}" title="${download} · ${name}" aria-label="${download} · ${name}">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>${label || name}</span></button><button
+          type="button" class="chat-reveal" data-chat-file="${id}" title="${reveal} · ${name}" aria-label="${reveal} · ${name}">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11z"/></svg></button></span>`;
+    }
+    async function openFile(event) {
+      const button = event.target.closest("[data-chat-file]");
+      if (!button || button.disabled) return;
+      const ref = fileValues.get(button.dataset.chatFile);
+      if (!ref) return;
+      const action = button.classList.contains("chat-reveal") ? "reveal" : "download";
+      button.disabled = true;
+      try {
+        const response = await api(`${base}/chats/${encodeURIComponent(chatId)}/file`, {
+          method:"POST", body:{...ref, action},
+        });
+        if (action !== "download" || stale(gen)) return;
+        // Let the browser stream to disk. Never build a multi-GB Blob in the chat tab.
+        const form = document.createElement("form");
+        form.method = "post";
+        form.action = "/chat-download";
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = "ticket";
+        field.value = response.ticket;
+        form.append(field);
+        document.body.append(form);
+        try { form.submit(); } finally { form.remove(); }
+      } catch (err) { toast(err.message, true); }
+      finally { button.disabled = false; }
+    }
     function copyButton(id, label, text) {
       copyValues.set(id, text);
       return `<button type="button" class="chat-copy" data-chat-copy="${id}" title="${T(label)}" aria-label="${T(label)}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="13" height="13" rx="3"/><path d="M8 5a3 3 0 0 1 3-2h7a3 3 0 0 1 3 3v7a3 3 0 0 1-2 3"/></svg></button>`;
+    }
+    const pencil = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L17 3a2 2 0 0 1 3 3L8 19zM14 6l4 4"/></svg>`;
+    const workTurns = new Set();
+    function editMessage(item) {
+      if (sending || saving || chat.running || workTurns.has(item.turn_id)) return;
+      const index = chat.turns.findIndex(turn => turn.id === item.turn_id);
+      if (index === -1) return;
+      const edit = {turn:item.turn_id, after:events.at(-1).seq};
+      const count = chat.turns.length - index;
+      const attached = events.some(e => e.turn_id === item.turn_id && e.kind === "attachment");
+      const fields = [{type:"textarea", label:UI.translate("Message"), value:item.text,
+        hint:attached ? UI.translate("This message will use its original attachments.") : ""}];
+      showModal({
+        title:"Edit message",
+        body:(count === 1 ? UI.translate("Sending again replaces this message and its reply.")
+          : UI.translate("Sending again removes this exchange and everything after it ({count} in total). This cannot be undone.").replace("{count}", count))
+          + " " + UI.translate("Changed files and existing tasks stay. A new reply uses AI quota."),
+        fields, confirmLabel:"Replace and send", pendingLabel:"Sending your question…",
+        onSubmit: async ([text]) => {
+          if (stale(gen) || saving || sending) throw new Error("This conversation changed. Refresh it before sending again.");
+          sending = true;
+          try {
+            const next = await api(`${base}/chats/${encodeURIComponent(chatId)}/messages`, {method:"POST",
+              body:{text, edit}});
+            if (stale(gen)) return;
+            const links = new Set(next.events.filter(e => e.kind === "work").map(e => e.text));
+            if (next.goal_id) links.add(next.goal_id);
+            next.work = Object.fromEntries(Object.entries(chat.work || {}).filter(([id]) => links.has(id)));
+            chat = next;
+            events = next.events;
+            chats = chats.map(c => c.id === chatId ? {...c, title:chat.title, running:chat.running} : c);
+            draw();
+            toEnd();
+          } finally { sending = false; }
+        },
+      });
     }
     const eventHtml = (item) => {
       const wrap = (cls, body) => `<div class="chat-item ${cls}" data-key="ev-${item.seq}">${body}</div>`;
       const copy = (label, text = item.text) => copyButton(String(item.seq), label, text);
       const first = item.text.split("\n")[0];
       if (item.kind === "work") return wrap("is-work", workCard(item.text));
-      if (item.kind === "user") return wrap("is-user", `${copy("Copy message")}<div class="chat-bubble" data-no-i18n>${esc(item.text)}</div>`);
+      if (item.kind === "user") {
+        const edit = !chat.running && !workTurns.has(item.turn_id) && options.writable && !options.busy
+          ? `<button type="button" class="chat-edit" data-chat-edit="${item.seq}" aria-label="${T("Edit message")}" title="${T("Edit message")}">
+              ${pencil}</button>` : "";
+        return wrap("is-user", `<div class="chat-actions">${copy("Copy message")}${edit}</div><div class="chat-bubble" data-no-i18n>${chatPlainLinks(item.text, esc)}</div>`);
+      }
       if (item.kind === "attachment") {
         let file = {};
         try { file = JSON.parse(item.text); } catch (_) { /* shown as nothing */ }
@@ -233,7 +392,8 @@ window.cccChat = function (ctx) {
       }
       if (item.kind === "text") {
         let index = 0;
-        const markdown = window.cccMarkdown(item.text, esc, code => copyButton(`${item.seq}-${index++}`, "Copy code", code));
+        const markdown = window.cccMarkdown(item.text, esc, code => copyButton(`${item.seq}-${index++}`, "Copy code", code),
+          (path, label) => fileLink(path, label, item.turn_id));
         return wrap("is-answer", `<div class="chat-answer" data-no-i18n>${markdown}</div>${copy("Copy reply")}`);
       }
       if (item.kind === "command") return wrap("is-step is-command", `<code data-no-i18n>${esc(item.text)}</code>${copy("Copy command", item.text.replace(/^\$ /, ""))}`);
@@ -286,20 +446,46 @@ window.cccChat = function (ctx) {
       const own = list.find((m) => m.id === picked.model)?.efforts;
       const efforts = picked.tool === "gemini" ? [] : picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running || saving ? " disabled" : "";
-      return `<div class="chat-controls">
+      const summary = [NAMES[picked.tool], picked.model || standard.model || UI.translate("Default"),
+        picked.effort || standard.effort, picked.goal_id].filter(Boolean).join(" · ");
+      const goals = options.goals;
+      return `<div class="chat-settings">
+        <strong data-no-i18n title="${esc(summary)}">${esc(summary)}</strong>
+        <button type="button" id="chat-settings-toggle" aria-haspopup="dialog" aria-controls="chat-options">
+          <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
+          ${T("Model settings")}
+        </button>
+        <dialog id="chat-options" aria-labelledby="chat-options-title"${painted && document.getElementById("chat-options")?.open ? " open" : ""}>
+        <div class="chat-options-head">
+          <h2 id="chat-options-title">${T("Model settings")}</h2>
+          <div class="chat-settings-notice" role="status">${saving ? T("Saving…") : esc(settingsNotice)}</div>
+          <button id="chat-options-close" type="button" aria-label="${T("Close")}">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg>
+          </button>
+        </div>
+        <div class="chat-options-body">
+        <div class="chat-controls">
         <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "gemini", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
         <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
         <label${picked.tool === "gemini" ? " hidden" : ""}>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
-        <label>${T("Record to work")}<select id="chat-goal"${locked}><option value="">${T("None")}</option>${options.goals.map((g) => option(g.id, `${g.id} ${g.title}`.slice(0, 60), picked.goal_id)).join("")}</select></label>
       </div>
+      ${goals.length ? `<div class="chat-association">
+        <label for="chat-goal">${T("Link to a GOAL")}</label>
+        <select id="chat-goal" aria-describedby="chat-goal-note"${locked}><option value="">${T("Project only")}</option>${goals.map(g => option(g.id, `${g.id} ${g.title}`.trim().slice(0, 80), picked.goal_id)).join("")}</select>
+        <p class="hint" id="chat-goal-note">${T("If you link a GOAL, future file changes also appear in its history and its active stage gets notified.")}</p>
+      </div>` : ""}
       ${picked.tool === "copilot" ? `<button class="btn small" type="button" id="chat-test"${locked}>${T("Test chat")}</button>
         <span role="status">${esc(checks.get(picked.model) || UI.translate("Connection not tested"))}</span>` : ""}
       ${modelsError ? `<p class="hint" role="alert">${esc(UI.translate("The model list could not be read ({reason}).").replace("{reason}", modelsError))}</p>`
         : models ? "" : `<p class="hint">${T("Reading the model list…")}</p>`}
-      <p class="hint">${T(picked.tool === "copilot" ? "Built-in agent · settings and permissions apply to the next message." : picked.tool === "gemini" ? "Gemini CLI chooses its thinking level. It can edit files and run commands with your account permissions." : picked.tool === "claude"
+      ${picked.tool === "copilot" ? "" : limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}
+      <p class="hint chat-access">${T(picked.tool === "copilot" ? "Built-in agent · settings and permissions apply to the next message." : picked.tool === "gemini" ? "Gemini CLI chooses its thinking level. It can edit files and run commands with your account permissions." : picked.tool === "claude"
         ? "Claude Code can change files and run commands directly on this computer: there is no sandbox."
-        : "Codex can change files and run commands inside the project folder (sandbox, no network).")}</p>
-      ${picked.tool === "copilot" ? "" : limitsHtml(options.usage?.[picked.tool], picked.tool, "No limit figures yet: they appear after a message is answered.")}`;
+        : chat?.running && !chat.turns.at(-1)?.network_access
+          ? "Codex can change files and run commands inside the project folder (sandbox, no network)."
+          : "Codex can edit project files, run commands and use the network. Docker can affect the host.")}</p>
+      </div>
+      </dialog></div>`;
     };
 
     // A CLI can interleave progress messages with tool calls. Only fold a completed
@@ -318,8 +504,11 @@ window.cccChat = function (ctx) {
 
     function transcript() {
       copyValues.clear();
+      fileValues.clear();
+      workTurns.clear();
       const rows = [];
       for (const event of events) {
+        if (event.kind === "work") workTurns.add(event.turn_id);
         const last = rows.at(-1);
         if (event.kind === "text" && last?.kind === "text" && last.turn_id === event.turn_id) {
           last.text += event.text;
@@ -354,25 +543,42 @@ window.cccChat = function (ctx) {
       const changed = (chat?.turns || []).flatMap((t) => t.files);
       const why = !options.writable ? "Turn on write access for this project first"
         : !running && options.busy ? options.busy : "";
-      return `<div class="title-row"><div><h1>${T("Chat")}</h1>
-          <div class="sub"><select id="chat-project" aria-label="${T("Project")}">${projects.map((p) => option(p.id, p.id, project)).join("")}</select></div></div></div>
-        <div class="chat-page">
-          <nav class="chat-list" aria-label="${T("Chats")}">
-            <a class="btn" href="#/p/${encodeURIComponent(project)}/chat">${T("New chat")}</a>
+      return `<header class="chat-top">
+          <button type="button" id="chat-focus" class="btn small" aria-expanded="${!focused}" aria-controls="chat-history"
+            aria-label="${T(focused ? "Show chat list" : "Focus on chat")}" title="${T(focused ? "Show chat list" : "Focus on chat")}">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M7 3v14"/></svg>
+          </button>
+          <h1>${T("Chat")}</h1>
+          <select id="chat-project" aria-label="${T("Project")}">${projects.map((p) => option(p.id, p.id, project)).join("")}</select>
+          ${chat ? `<button type="button" id="chat-title" data-chat-rename="${esc(chat.id)}" title="${T("Rename chat")}">
+            <span data-no-i18n>${esc(chat.title || UI.translate("New chat"))}</span>${pencil}</button>` : ""}
+          <a class="btn small" href="#/p/${encodeURIComponent(project)}/chat">＋ ${T("New chat")}</a>
+        </header>
+        <div class="chat-page${focused ? " is-focused" : ""}">
+          <nav id="chat-history" class="chat-list" aria-label="${T("Chats")}"${focused ? " hidden" : ""}>
             <ul>${chats.map((item) => `<li class="chat-row" data-key="c-${esc(item.id)}"><a class="${item.id === chatId ? "is-current" : ""}" href="#/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(item.id)}">
-              <span data-no-i18n>${esc(item.title || item.id)}</span><small class="muted" data-no-i18n>${esc(NAMES[item.tool])}</small></a>
-              <button type="button" class="chat-delete" data-chat-delete="${esc(item.id)}" aria-label="${T("Delete chat")}" title="${T("Delete chat")}">${T("Delete")}</button></li>`).join("")}</ul>
+              <span data-no-i18n>${esc(item.title || item.id)}</span><small class="muted chat-row-meta"><span data-no-i18n>${esc(NAMES[item.tool])}</span>
+                ${(item.id === chatId ? running : item.running) ? `<span class="chat-running" role="status">${T("Running")}</span>` : ""}
+              </small></a>
+              <div class="chat-row-actions">
+              <button type="button" class="chat-edit" data-chat-rename="${esc(item.id)}" title="${T("Rename chat")}" aria-label="${T("Rename chat")}">${pencil}</button>
+              <button type="button" class="chat-delete" data-chat-delete="${esc(item.id)}" aria-label="${T("Delete chat")}" title="${T("Delete chat")}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg></button>
+              </div></li>`).join("")}</ul>
           </nav>
           <section class="chat-main">
             ${controls()}
             <div class="chat-log" id="chat-log" aria-live="polite">
               ${events.length ? transcript() : `<p class="muted">${T("Describe what you need. Check the suggested mode below before sending.")}</p>`}
               ${picked.goal_id && chat?.work?.[picked.goal_id] && !events.some(e => e.kind === "work" && e.text === picked.goal_id) ? workCard(picked.goal_id) : ""}
+              ${chat?.network_block && !running && !why && picked.tool === "codex" ? `<div class="chat-work" data-key="network-recovery">
+                <div>${T(chat.network_block === "docker" ? "Check that Docker is running and accessible, then continue." : "Check the network or server address, then continue.")}</div>
+                <button class="btn small" type="button" id="chat-recover">${T("Continue from blocked step")}</button>
+              </div>` : ""}
               ${running ? `<div class="chat-item is-working" data-key="working">${T("Working…")}</div>` : ""}
               ${turn?.status === "STOPPED" ? `<p class="muted" data-key="stopped">${T("Stopped. What was already changed stays.")}</p>` : ""}
             </div>
             ${changed.length ? `<details class="chat-changed"><summary>${esc(UI.translate("Files changed in this chat ({n}), recorded for other work").replace("{n}", new Set(changed).size))}</summary>
-              <ul class="mono" data-no-i18n>${[...new Set(changed)].slice(0, 50).map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>` : ""}
+              <ul class="mono" data-no-i18n>${[...new Set(changed)].slice(0, 50).map((name) => `<li>${fileLink(name, "", null)}</li>`).join("")}</ul></details>` : ""}
             ${menuHtml()}
             ${chipsHtml()}
             <div class="chat-route" data-key="chat-routing">
@@ -387,13 +593,17 @@ window.cccChat = function (ctx) {
               </button>
             </div>
             <div id="chat-skill-host" data-morph-skip></div>
+            <div id="chat-role-option" class="hint" hidden>
+              <label><input type="checkbox" id="chat-use-roles"${useRoles ? " checked" : ""}> ${T("Use role settings")}</label>
+              · <span id="chat-role-summary" data-no-i18n></span>
+            </div>
             <label id="chat-permission" class="hint" hidden><input type="checkbox" id="chat-local-tools"${allowTools ? " checked" : ""}>
               ${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</label>
             <div id="chat-choice" data-morph-skip></div>
             <form class="chat-composer" id="chat-form">
-              <button type="button" class="btn chat-clip" id="chat-attach" title="${T("Attach files (you can also drop or paste them)")}" aria-label="${T("Attach files")}"${why ? " disabled" : ""}>📎</button>
+              <button type="button" class="btn chat-clip" id="chat-attach" title="${T("Attach files (you can also drop or paste them)")}" aria-label="${T("Attach files")}"${why ? " disabled" : ""}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-9 9A6 6 0 0 1 3.5 11.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L15 6"/></svg></button>
               <input type="file" id="chat-files" multiple hidden />
-              <textarea id="chat-text" rows="3" maxlength="100000" aria-label="${T("Message")}" placeholder="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
+              <textarea id="chat-text" rows="2" maxlength="100000" aria-label="${T("Message")}" placeholder="${T("Message or / for skills")}" title="${T("Message (Enter sends, Shift+Enter adds a line, / calls a skill)")}">${esc(drafts.get(key) || "")}</textarea>
               ${running ? `<button type="button" class="btn danger" id="chat-stop">${T("Stop")}</button>`
                 : `<button type="submit" class="btn primary" id="chat-send"${why ? " disabled" : ""}>${T("Send")}</button>`}
             </form>
@@ -421,23 +631,40 @@ window.cccChat = function (ctx) {
         const wasRunning = chat?.running;
         if (after < (events.at(-1)?.seq || 0)) return;
         chat = next;
-        events = events.concat(next.events.filter((item) => !events.some((had) => had.seq === item.seq)));
-        if ((wasRunning && !next.running) || (options.busy && !next.running) || (next.events.some(e => e.kind === "work"))) { options = await api(`${base}/chat-options`); chats = await api(`${base}/chats`); }
+        const live = new Set(next.turns.map(t => t.id));
+        events = events.filter(e => live.has(e.turn_id)).concat(next.events.filter(item => item.seq > after));
+        if ((wasRunning && !next.running) || ((options.busy || chats.some(item => item.running)) && !next.running) || (next.events.some(e => e.kind === "work"))) { options = await api(`${base}/chat-options`); chats = await api(`${base}/chats`); }
       } else {
         options = await api(`${base}/chat-options`);
+        if (chats.some(item => item.running)) chats = await api(`${base}/chats`);
       }
       if (!stale(gen)) draw();
     };
 
-    const saveSettings = async () => {
-      if (!chatId) { draw(); return; }
+    const saveSettings = async (remember = true) => {
+      const notice = settings => rememberChatModel(project, settings)
+        ? UI.translate("Remembered for new chats")
+        : UI.translate("Only this chat");
+      if (!chatId) {
+        if (remember) settingsNotice = notice(picked);
+        draw();
+        return;
+      }
       if (saving) return;
       saving = true;
       draw();
       try {
         const next = await api(`${base}/chats/${encodeURIComponent(chatId)}`, { method: "POST", body: picked });
-        chat = next; await refresh(); toast("Saved.");
-      } catch (err) { toast(err.message, true); }
+        settingsNotice = remember ? notice(next) : UI.translate("Saved.");
+        if (stale(gen)) return;
+        chat = next;
+        await refresh();
+      } catch (err) {
+        if (stale(gen)) return;
+        settingsNotice = UI.translate(err.message);
+        if (!document.getElementById("chat-options")?.open) toast(err.message, true);
+      }
+      if (stale(gen)) return;
       Object.assign(picked, {tool:chat.tool, model:chat.model || "", effort:chat.effort || "", goal_id:chat.goal_id || ""});
       saving = false;
       draw();
@@ -472,21 +699,25 @@ window.cccChat = function (ctx) {
       if (files.some((file) => !file.id && !file.error)) { toast("Wait until the files have finished uploading.", true); return; }
       const button = document.getElementById("chat-send");
       if (!button || button.disabled) return;
-      const mode = decide(text).route;
+      const decision = decide(text);
+      const openWork = () => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(decision.existing)}`);
+      if (decision.existing && !decision.take) return openWork();
+      const mode = decision.take ? "continue" : decision.route;
       const local_tools = document.getElementById("chat-local-tools").checked;
       const after = events.at(-1)?.seq || 0;
       const choice = document.getElementById("chat-choice");
       choice.replaceChildren();
       sending = button.disabled = true;
       document.getElementById("chat-route").disabled = true;
-      button.textContent = UI.translate(mode === "chat" ? "Sending your question…" : mode === "task" ? "Starting your task…" : "Start planning");
+      button.textContent = UI.translate(mode === "continue" ? "Continue task" : mode === "chat" ? "Sending your question…" : mode === "task" ? "Starting your task…" : "Start planning");
       try {
         if (!pendingId) pendingId = (await api(`${base}/chats`, { method: "POST", body: picked })).id;
         const url = `${base}/chats/${encodeURIComponent(pendingId)}`;
         if (mode === "chat") {
           await api(`${url}/messages`, { method: "POST", body: { text, attachments: files.filter((file) => file.id).map((file) => file.id) } });
         } else {
-          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text, mode, after, local_tools, confirm_new:confirmNew}});
+          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text, mode, after, local_tools, use_roles:useRoles, confirm_new:confirmNew, work_id:decision.existing}});
+          if (result.view_only) return openWork();
           if (result.status === "needs_choice") {
             duplicate = text;
             choice.innerHTML = `<p>${T("This looks like work you already have. Continue one of these?")}</p>` +
@@ -519,7 +750,47 @@ window.cccChat = function (ctx) {
 
     function bind() {
       const el = (id) => document.getElementById(id);
+      if (el("chat-recover")) el("chat-recover").onclick = async event => {
+        if (stale(gen) || saving || sending) return;
+        const source = chat.turns.at(-1).id;
+        const button = event.currentTarget;
+        sending = button.disabled = true;
+        try {
+          await api(`${base}/chats/${encodeURIComponent(chatId)}/messages`, {method:"POST",
+            body:{continue_turn:source, text:UI.translate("Continue from the blocked step and verify the result. Keep completed work.")}});
+          if (!stale(gen)) await refresh();
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          sending = button.disabled = false;
+          if (!stale(gen) && !chat.running) {
+            const send = el("chat-send");
+            if (send) send.disabled = !!options.busy || !options.writable;
+            advise();
+          }
+        }
+      };
+      el("chat-focus").onclick = () => { focused = !focused; draw(); };
+      const panel = el("chat-options");
+      el("chat-settings-toggle").onclick = () => {
+        settingsNotice = "";
+        panel.querySelector(".chat-settings-notice").textContent = "";
+        panel.showModal();
+      };
+      el("chat-options-close").onclick = () => panel.close();
+      panel.onclick = event => {
+        if (event.target === panel) panel.close();
+      };
+      const changes = document.querySelector(".chat-changed");
+      if (changes) changes.onclick = openFile;
       log().onclick = async (event) => {
+        if (event.target.closest("[data-chat-file]")) return openFile(event);
+        const edit = event.target.closest("[data-chat-edit]");
+        if (edit) {
+          const item = events.find(e => e.seq === Number(edit.dataset.chatEdit) && e.kind === "user");
+          if (item) editMessage(item);
+          return;
+        }
         const button = event.target.closest("[data-chat-copy]");
         if (!button || !copyValues.has(button.dataset.chatCopy)) return;
         try {
@@ -543,8 +814,9 @@ window.cccChat = function (ctx) {
       el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = picked.tool === "copilot" ? (options.builtin_models.find(m=>m.default) || options.builtin_models[0]).id : ""; picked.effort = ""; saveSettings(); };
       el("chat-model").onchange = (event) => { picked.model = event.target.value; if (picked.tool === "copilot") picked.effort = ""; saveSettings(); };
       el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
-      el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(); };
+      if (el("chat-goal")) el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(false); };
       const box = el("chat-text");
+      el("chat-use-roles").onchange = event => { useRoles = event.target.checked; advise(); };
       el("chat-local-tools").onchange = event => { allowTools = event.target.checked; };
       el("chat-route").onchange = () => {
         modes.set(key, el("chat-route").value);
@@ -609,6 +881,33 @@ window.cccChat = function (ctx) {
           if (chip?.id) { try { await api(`${base}/chat-attachments/${encodeURIComponent(chip.id)}/drop`, { method: "POST", body: {} }); } catch (_) { /* it is cleaned up later */ } }
         };
       });
+      document.querySelectorAll("[data-chat-rename]").forEach(button => {
+        button.onclick = () => {
+          const id = button.dataset.chatRename;
+          const item = id === chatId ? chat : chats.find(c => c.id === id);
+          const dialog = showModal({
+            title:"Rename chat", body:"",
+            fields:[{label:UI.translate("Chat name"), value:item?.title || ""}],
+            confirmLabel:"Save",
+            onSubmit:async ([title]) => {
+              const saved = await api(`${base}/chats/${encodeURIComponent(id)}/rename`, {method:"POST", body:{title}});
+              if (stale(gen)) return;
+              chats = chats.map(c => c.id === id ? {...c, title:saved.title} : c);
+              if (id === chatId) chat.title = saved.title;
+              draw();
+            },
+          });
+          const input = dialog.querySelector("input");
+          input.maxLength = 80;
+          input.select();
+          input.onkeydown = event => {
+            if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              dialog.querySelector("#modal-confirm").click();
+            }
+          };
+        };
+      });
       document.querySelectorAll("[data-chat-delete]").forEach((button) => {
         button.onclick = () => {
           const id = button.dataset.chatDelete;
@@ -649,7 +948,7 @@ window.cccChat = function (ctx) {
     livePoll(gen, async () => {
       if (sending) return;
       if (chat?.running || (!chatId && options.busy)) await refresh();
-      else if (Date.now() >= nextCheck && (options.busy || Object.values(chat?.work || {}).some(w => w?.active))) {
+      else if (Date.now() >= nextCheck && (options.busy || chats.some(item => item.running) || Object.values(chat?.work || {}).some(w => w?.active))) {
         nextCheck = Date.now() + 3500;
         await refresh();
       }

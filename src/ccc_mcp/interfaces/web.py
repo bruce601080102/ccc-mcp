@@ -18,14 +18,17 @@ import asyncio
 import base64
 import collections
 import hmac
+import os
 import secrets
 import tempfile
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -2338,9 +2341,88 @@ async def chat_get(request: Request):
 async def chat_work(request: Request):
     from ..core.chat_work import dispatch
 
-    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools")
+    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools", "work_id", "use_roles")
     return JSONResponse(await run(dispatch, bridge_of(request), request.path_params["project_id"],
                                   request.path_params["chat_id"], body))
+
+
+@endpoint
+async def chat_file(request: Request):
+    from .screenshots import reveal
+
+    body = _only(await _body(request), "action", "path", "turn")
+    args = (request.path_params["project_id"], request.path_params["chat_id"], body.get("turn"), body.get("path"))
+    target = await run(bridge_of(request).chat_file_target, *args)
+    if body.get("action") == "reveal":
+        await run(reveal, target)
+        return JSONResponse({"shown": True})
+    if body.get("action") != "download":
+        raise BridgeError("Choose how to open this file.")
+    # A native browser download cannot send our custom header. Exchange it for
+    # one short-lived, single-file POST ticket. Neither secret goes in a URL.
+    try:
+        info = await run(target.stat)
+    except OSError:
+        raise BridgeError("This file is unavailable. Check the project folder and the file name.") from None
+    tickets = request.app.state.chat_downloads
+    now = time.monotonic()
+    while tickets and (next(iter(tickets.values()))[0] <= now or len(tickets) >= 128):
+        tickets.popitem(last=False)
+    ticket = secrets.token_urlsafe(32)
+    tickets[ticket] = (now + 60, args, info)
+    return JSONResponse({"ticket": ticket}, headers={"Cache-Control": "no-store"})
+
+
+async def chat_download(request: Request):
+    """Consume a browser form ticket and stream the same regular file we checked."""
+    data = bytearray()
+    async for part in request.stream():
+        if len(data) + len(part) > 128:
+            return Response(status_code=403)
+        data.extend(part)
+    if not data.startswith(b"ticket="):
+        return Response(status_code=403)
+    entry = request.app.state.chat_downloads.pop(data[7:].decode("ascii", "replace"), None)
+    if not entry or entry[0] <= time.monotonic():
+        return Response(status_code=403)
+    _, args, expected = entry
+
+    def open_target():
+        target = bridge_of(request).chat_file_target(*args)
+        handle = target.open("rb")
+        try:
+            actual = os.fstat(handle.fileno())
+            if (not os.path.samestat(actual, expected) or actual.st_nlink != 1
+                    or actual.st_size != expected.st_size or actual.st_mtime_ns != expected.st_mtime_ns):
+                raise OSError
+        except OSError:
+            handle.close()
+            raise
+        return target.name, handle
+
+    try:
+        name, handle = await run(open_target)
+    except (BridgeError, OSError):
+        return Response(status_code=409)
+
+    async def chunks():
+        with handle:
+            remaining = expected.st_size
+            while remaining and (chunk := await run(handle.read, min(remaining, 1024 * 1024))):
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+        "Content-Length": str(expected.st_size), "Cache-Control": "no-store"})
+
+
+@endpoint
+async def chat_rename(request: Request):
+    body = _only(await _body(request), "title")
+    return JSONResponse(await run(
+        bridge_of(request).rename_chat, request.path_params["project_id"], request.path_params["chat_id"],
+        body.get("title")))
 
 
 @endpoint
@@ -2353,11 +2435,14 @@ async def chat_settings_update(request: Request):
 
 @endpoint
 async def chat_send(request: Request):
-    body = _only(await _body(request), "text", "attachments")
+    body = _only(await _body(request), "text", "attachments", "network", "continue_turn", "edit")
+    if "network" in body and type(body["network"]) is not bool:
+        raise BridgeError("Check this chat’s network permission and try again.")
     attached = body.get("attachments")
     return JSONResponse(await run(
         bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
-        body.get("text"), True, attached if isinstance(attached, list) else None))
+        body.get("text"), True, attached if isinstance(attached, list) else None,
+        network=body.get("network"), continue_turn=body.get("continue_turn"), edit=body.get("edit")))
 
 
 @endpoint
@@ -2595,6 +2680,9 @@ ROUTES = [
     Route("/api/projects/{project_id}/chats", chats_create, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_get, methods=["GET"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_settings_update, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/file", chat_file, methods=["POST"]),
+    Route("/chat-download", chat_download, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/rename", chat_rename, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/work", chat_work, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/messages", chat_send, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/stop", chat_stop, methods=["POST"]),
@@ -2639,7 +2727,7 @@ async def _token_guard(request: Request, call_next):
     # heuristic cache (no explicit Cache-Control, so freshness is guessed from
     # Last-Modified) serve a stale UI after an upgrade. Harmless locally — every
     # request is sub-millisecond loopback, not a real network round trip.
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
@@ -2715,6 +2803,7 @@ def create_app(home=None, token=None, goal_watchdog=False):
         threading.Thread(target=_warm_pages, args=(app.state.bridge,), daemon=True, name="warm-pages").start()
     app.state.ui_token = token or secrets.token_urlsafe(32)
     app.state.snapshots = {}
+    app.state.chat_downloads = collections.OrderedDict()
     app.state.connection_manager = ConnectionManager()
     app.state.skill_install = InstallJob()
     app.state.harness_job = InstallJob()

@@ -111,7 +111,7 @@ The page also finds GitHub Copilot skills (`~/.copilot/skills/`) and the Copilot
 - A skill that needs Python packages gets its own environment in `skill-env/` under the ccc-mcp home. Your own Python is not changed. ccc-mcp adds a note to the installed `SKILL.md` saying which Python to run its scripts with.
 - Installing downloads third-party software and runs it, so it asks first and shows what will happen. Only you can do it, from the console; no AI tool can. Only listed skills can be installed.
 - Reinstalling or removing moves the old folder to `skill-backups/` under the ccc-mcp home; nothing is deleted.
-- Use an installed skill from the **Chat** page by typing `/ppt-master`, or in Claude Code and Codex themselves. The workflow team's roles cannot run a skill's scripts. In Chat, Codex runs without network access.
+- Use an installed skill from the **Chat** page by typing `/ppt-master`, or in Claude Code and Codex themselves. The workflow team's roles cannot run a skill's scripts. Codex has network access by default when you invoke a skill directly in project chat.
 
 **Search.** The same section has a search box. It asks the public [skills.sh](https://skills.sh) directory (what `npx skills find` uses), sends only the words you type, and lists up to 10 results with their repository and install count. Pick one and press **Install**; the dialog shows where it will go. Anyone can publish to that directory: read about a skill before installing it. Python packages of a searched skill are installed only if you tick it. A skill of the same name is never replaced without asking, and its old copy is kept in the backups.
 

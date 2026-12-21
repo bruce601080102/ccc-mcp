@@ -53,6 +53,15 @@ def test_an_allowed_skill_runs_as_a_visible_chat_and_the_answer_comes_back(machi
     assert again["status"] == "DONE" and again["answer"] == started["answer"]
 
 
+def test_chatgpt_requested_codex_skill_keeps_its_offline_scope(machine):
+    bridge, calls, _ = machine
+    bridge.set_skill_access("deck-maker", True, "codex")
+    result = bridge.run_skill("demo", "deck-maker", "make the deck", wait_seconds=40)
+    assert result["status"] == "DONE"
+    (call,) = calls()
+    assert "sandbox_workspace_write.network_access=false" in call["argv"]
+
+
 def test_a_project_folder_with_the_same_skill_name_never_takes_its_place(machine):
     bridge, calls, tmp_path = machine
     bridge.set_skill_access("deck-maker", True, "claude")

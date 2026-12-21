@@ -165,7 +165,7 @@ window.cccTasks = function (ctx) {
       </div>
       <div class="work-group-side">
         ${task.needs_user ? `<span class="pill warning">${T("Needs you")}</span>` : ""}
-        <span class="pill ${taskStateTone(task.state)}">${esc(UI.translate(task.state))}</span>
+        <span class="pill ${taskStateTone(task.state)}">${esc(UI.translate(task.working?.waiting_for_chatgpt ? "CHATGPT_HANDOFF_PENDING" : task.state))}</span>
         <button type="button" class="btn small danger quiet" data-delete-task="${esc(task.id)}"${removableStates.has(task.state) ? "" : " data-active"}>${T("Delete")}</button>
       </div>
     </div>`;
@@ -679,7 +679,7 @@ window.cccTasks = function (ctx) {
       if (stale(gen)) return;
       if (!options.writable) throw new Error("Turn on write access for this project first");
       if (options.busy) throw new Error(options.busy);
-      const defaults = window.cccChatDefaults(options);
+      const defaults = window.cccChatDefaults(options, project);
       if (!options.tools[defaults.tool]) throw new Error("Set up an AI tool on the Chat page first.");
       if (!pendingChat) pendingChat = (await api(`${base}/chats`, { method: "POST", body: defaults })).id;
       await api(`${base}/chats/${encodeURIComponent(pendingChat)}/messages`, { method: "POST", body: { text } });

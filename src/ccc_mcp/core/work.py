@@ -382,7 +382,7 @@ class WorkHub:
 
     def start_goal_work(
         self, project_id, requirement, title=None, request_key=None, confirm_new=False, plan=None,
-        auto_plan=False, workflow=None, mode=None, required=None, token_limit=None, working_directory=None,
+        auto_plan=False, workflow=None, mode=None, required=None, token_limit=None, working_directory=None, *, chat_team=None,
     ):
         """Begin a work group for a request that needs more than one step, once.
 
@@ -465,6 +465,8 @@ class WorkHub:
             workflow = picked if picked in capable and picked != fallback else None
         if workflow and created["created_now"]:
             self.set_goal_workflow(project_id, created["id"], workflow, automatic=bool(team_reason))
+        if chat_team and created["created_now"]:
+            self.save_goal_role_settings(project_id, created["id"], chat_team)
         planning = None
         if auto_plan and plan is None and created["created_now"]:
             try:

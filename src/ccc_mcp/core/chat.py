@@ -160,7 +160,7 @@ class ChatHub:
         """What the new-chat controls offer, and why sending is not possible right now (if it is not)."""
         access = self.get_project_access(project_id)
         goals = self.store.all(
-            "SELECT id,title FROM goals WHERE project_id=? AND cancelled=0 ORDER BY created DESC LIMIT 30",
+            "SELECT id,title FROM goals WHERE project_id=? AND cancelled IS NULL ORDER BY created DESC",
             (project_id,))
         models = self.builtin_models()
         return {"builtin_models": models, "usage": self.agent_usage(),
@@ -244,21 +244,107 @@ class ChatHub:
         self._reap_chat_turns(project_id)
         chat = self._chat(project_id, chat_id)
         turns = self.store.all(
-            "SELECT id,status,error,files,created,finished FROM chat_turns WHERE chat_id=? ORDER BY created",
+            "SELECT id,status,error,files,created,finished,network_access FROM chat_turns WHERE chat_id=? ORDER BY created",
             (chat_id,))
         for turn in turns:
             turn["files"] = json.loads(turn["files"] or "[]")
         events = self.store.all(
             "SELECT seq,turn_id,kind,text,created FROM chat_events WHERE chat_id=? AND seq>? ORDER BY seq",
             (chat_id, int(after or 0)))
-        return {**chat, "turns": turns, "events": events,
+        last = turns[-1] if turns else None
+        recovery = (self._network_block(last) if last and chat["tool"] == "codex" else None)
+        return {**chat, "turns": turns, "events": events, "network_block": recovery,
                 "running": any(turn["status"] == "RUNNING" for turn in turns)}
+
+    def _network_block(self, turn):
+        """Offer one continuation for a failed command, never for a claim in the reply."""
+        if turn["status"] not in {"DONE", "FAILED"} or turn["network_access"] == "continue":
+            return None
+        # A later successful command may already have recovered an online turn.
+        # Older offline chats often ran local diagnostics after the blocked download.
+        rows = self.store.all("SELECT seq,text FROM chat_events WHERE turn_id=? AND kind IN ('output','error') "
+                              "ORDER BY seq DESC LIMIT ?", (turn["id"], 1 if turn["network_access"] else 12))
+        for row in rows:
+            text = row["text"].lower()
+            command = None
+            for line in text.splitlines():
+                if ("docker.sock" in line or "docker daemon socket" in line) and (
+                        "permission denied" in line or "operation not permitted" in line):
+                    reason = "docker"
+                elif re.search(r"could not resolve host|temporary failure in name resolution|"
+                               r"network is unreachable|eai_again|enotfound|failed to resolve host|"
+                               r"(?:connect|socket|network).{0,120}operation not permitted", line):
+                    reason = "network"
+                else:
+                    continue
+                if not text.rstrip().endswith("(exit 0)"):
+                    return reason
+                # A pipeline or shell list reports the last command's exit code. A successful
+                # head/find can hide a failed download. Ignore literal diagnostic examples.
+                if command is None:
+                    prior = self.store.one(
+                        "SELECT kind,text FROM chat_events WHERE turn_id=? AND seq<? "
+                        "AND kind IN ('command','output','error') ORDER BY seq DESC LIMIT 1",
+                        (turn["id"], row["seq"]))
+                    if not prior or prior["kind"] != "command" or not re.search(r"[|;\n]|&&", prior["text"]):
+                        break
+                    command = prior["text"].lower()
+                if line.strip() not in command:
+                    return reason
+        return None
 
     def _chat(self, project_id, chat_id):
         row = self.store.one("SELECT * FROM chats WHERE id=? AND project_id=?", (identifier(chat_id), project_id))
         if not row:
             raise BridgeError("Chat not found")
+        # A cancelled GOAL keeps its history but no longer receives new chat changes.
+        if row["goal_id"] and not self._chat_goal_available(project_id, row["goal_id"]):
+            row["goal_id"] = None
         return row
+
+    def _chat_goal_available(self, project_id, goal_id):
+        return self.store.one("SELECT 1 FROM goals WHERE project_id=? AND id=? AND cancelled IS NULL",
+                              (project_id, goal_id))
+
+    def chat_file_target(self, project_id, chat_id, turn_id, reference):
+        """Resolve an output mentioned by this chat, never an arbitrary host path."""
+        from fnmatch import fnmatchcase
+        from urllib.parse import unquote
+
+        from .harness import SECRET_FILES
+        from .workspace import allowed_path
+
+        unavailable = "This file is unavailable. Check the project folder and the file name."
+        if not isinstance(reference, str) or not (0 < len(reference) <= 4096):
+            raise BridgeError(unavailable)
+        self._chat(project_id, chat_id)
+        root = Path(self.project(project_id)["root"])
+        if turn_id is None:
+            # File names listed under "Files changed" are literal, not URLs.
+            found = self.store.one(
+                "SELECT 1 FROM chat_turns t, json_each(t.files) f "
+                "WHERE t.project_id=? AND t.chat_id=? AND f.value=? LIMIT 1",
+                (project_id, chat_id, reference))
+            name = reference
+        else:
+            found = self.store.one(
+                "SELECT 1 FROM chat_events WHERE project_id=? AND chat_id=? AND turn_id=? "
+                "AND kind='text' AND instr(text,?)>0 LIMIT 1", (project_id, chat_id, identifier(turn_id), reference))
+            name = unquote(reference)
+        if not found or any(ord(c) < 32 for c in name) or name.startswith(("//", "\\\\")):
+            raise BridgeError(unavailable)
+        try:
+            path = Path(name)
+            relative = path.relative_to(root) if path.is_absolute() else path
+            if (any(part.startswith(".") or part.endswith((" ", ".")) for part in relative.parts)
+                    or any(fnmatchcase(relative.name.lower(), pattern) for pattern in SECRET_FILES)):
+                raise BridgeError(unavailable)
+            target = allowed_path(root, str(relative))
+            if not target.is_file() or target.stat().st_nlink != 1:
+                raise BridgeError(unavailable)
+            return target
+        except (OSError, ValueError, BridgeError):
+            raise BridgeError(unavailable) from None
 
     # ---- the person's actions (console only) ------------------------------------------------------
 
@@ -272,6 +358,16 @@ class ChatHub:
             "VALUES(?,?,?,?,?,?,NULL,'',?,?)",
             (chat_id, project_id, *settings, stamp, stamp))
         return self.get_chat(project_id, chat_id)
+
+    def rename_chat(self, project_id, chat_id, title):
+        """A display name never changes the user's prompt, running session or selected model."""
+        line = self._clean_title(title)
+        with self.lock(project_id), self.store.transaction() as conn:
+            changed = conn.execute("UPDATE chats SET title=?,title_source='user' WHERE project_id=? AND id=?",
+                                   (line, identifier(project_id), identifier(chat_id)))
+            if changed.rowcount != 1:
+                raise BridgeError("Chat not found")
+        return {"id": chat_id, "title": line}
 
     def update_chat(self, project_id, chat_id, tool, model=None, effort=None, goal_id=None):
         """Change the tool, model, thinking level or the work this chat records to. Another tool starts a new
@@ -296,8 +392,8 @@ class ChatHub:
         elif tool not in CHAT_TOOLS:
             raise BridgeError("Choose Codex, Claude Code or Gemini CLI")
         checked = self._validated_role("SA", tool, model or None, effort or None)
-        if goal_id and not self.store.one("SELECT 1 FROM goals WHERE project_id=? AND id=?", (project_id, goal_id)):
-            raise BridgeError("Work not found")
+        if goal_id and not self._chat_goal_available(project_id, goal_id):
+            raise BridgeError("This GOAL is no longer available. Refresh the chat and choose another GOAL.")
         return tool, checked["model"], checked["effort"], goal_id or None
 
     def _chat_blocker(self, project_id):
@@ -391,8 +487,88 @@ class ChatHub:
         return ("\n\nThe person attached these files. They are copies kept outside the project folder: read them "
                 "with your file tools, and do not run them. Put anything you make in the project.\n" + lines)
 
-    def send_chat_message(self, project_id, chat_id, text, spawn=True, attachments=None, skill_path=None):
+    def _replace_chat_tail(self, conn, chat, edit):
+        """Remove a confirmed suffix in the same transaction that inserts its replacement."""
+        project, key = chat["project_id"], chat["id"]
+        last = conn.execute("SELECT MAX(seq) FROM chat_events WHERE project_id=? AND chat_id=?",
+                            (project, key)).fetchone()[0]
+        turns = conn.execute(
+            "SELECT t.id,t.attachments,t.files,e.seq FROM chat_turns t JOIN chat_events e "
+            "ON e.turn_id=t.id AND e.project_id=t.project_id AND e.chat_id=t.chat_id AND e.kind='user' "
+            "WHERE t.project_id=? AND t.chat_id=? ORDER BY e.seq", (project, key)).fetchall()
+        index = next((i for i, row in enumerate(turns) if row["id"] == edit["turn"]), None)
+        if (last != edit["after"] or index is None
+                or conn.execute("SELECT 1 FROM chat_events WHERE turn_id=? AND kind='work'", (edit["turn"],)).fetchone()
+                or conn.execute("SELECT 1 FROM chat_turns WHERE chat_id=? AND status='RUNNING'", (key,)).fetchone()):
+            raise BridgeError("This conversation changed. Refresh it before sending again.")
+        removed = turns[index:]
+        taken = json.loads(removed[0]["attachments"] or "[]")
+        folder = self._attach_root() / identifier(key)
+        for item in taken:
+            path = Path(item["path"])
+            if path.parent != folder or folder.is_symlink() or path.is_symlink() or not path.is_file():
+                raise BridgeError("An attached file is gone: attach it again")
+        # A resumed native thread still knows the discarded answers. Start a clean session
+        # seeded by chat_preamble from just the remaining events.
+        conn.execute("UPDATE chats SET session_id=NULL,title=CASE WHEN ? AND title_source IS NULL THEN '' ELSE title END WHERE id=?",
+                     (index == 0, key))
+        conn.execute("DELETE FROM chat_events WHERE project_id=? AND chat_id=? AND seq>=?",
+                     (project, key, removed[0]["seq"]))
+        conn.executemany("DELETE FROM chat_turns WHERE id=? AND chat_id=? AND project_id=?",
+                         [(row["id"], key, project) for row in removed])
+        return taken, removed
+
+    def _trim_chat_document(self, conn, chat, removed):
+        """Keep the file change ledger, but don't re-inject discarded prose via project memory."""
+        project, key = chat["project_id"], chat["id"]
+        root = Path(self.project(project)["root"])
+        path = f"{metadata_name(root)}/chats/{key}/CHAT.md"
+        saved = conn.execute("SELECT content FROM artifacts WHERE project_id=? AND path=?", (project, path)).fetchone()
+        if not saved:
+            return False
+        document = saved["content"]
+        # Entries are appended in turn order. If the first discarded entry was truncated
+        # by the document size limit, no earlier complete entry remains.
+        for row in removed:
+            marker = f" · {row['id']}\n\n**Asked:**"
+            if marker in document:
+                document = document[:max(0, document.rfind("\n## ", 0, document.index(marker)))]
+                break
+            if json.loads(row["files"] or "[]"):
+                document = ""
+                break
+        else:
+            return False
+        document = document or f"# Chat {key}\n"
+        artifact(conn, project, path, document, ai_output=True, replace=True)
+        latest = self.latest(project)
+        state = latest["snapshot"]
+        for ref in state["source_document_refs"]:
+            if ref["path"] == path:
+                ref["sha256"] = digest(document.encode())
+        state["architecture"] = [fact for fact in state["architecture"]
+                                 if not any(ref["path"] == path for ref in fact["source_document_refs"])]
+        version = latest["version"] + 1
+        metadata = {"base_context_version": version - 1, "new_context_version": version,
+                    "changed_sections": ["source_document_refs", "architecture"], "source_chat_id": key,
+                    "update_reason": "Edited a chat message", "author_role": "SYSTEM",
+                    "git_revision": self.git_revision(root), "timestamp": now()}
+        conn.execute("INSERT INTO context_versions VALUES(?,?,?,?,?)",
+                     (project, version, canonical(state), canonical(metadata), now()))
+        return True
+
+    def send_chat_message(self, project_id, chat_id, text, spawn=True, attachments=None, skill_path=None,
+                          *, network=None, continue_turn=None, edit=None):
         chat = self._chat(project_id, chat_id)
+        if network is None:
+            network = chat["tool"] == "codex"
+        if edit is not None and (not isinstance(edit, dict) or set(edit) != {"turn", "after"}
+                                 or not isinstance(edit["turn"], str) or type(edit["after"]) is not int
+                                 or continue_turn is not None or attachments or skill_path):
+            raise BridgeError("This conversation changed. Refresh it before sending again.")
+        if (type(network) is not bool or (network and chat["tool"] != "codex")
+                or (continue_turn is not None and (not network or not isinstance(continue_turn, str) or attachments))):
+            raise BridgeError("Check this chat’s network permission and try again.")
         text = text.strip() if isinstance(text, str) else text
         if attachments and not text:
             text = "(Only files are attached. Read them and ask what is needed.)"
@@ -411,13 +587,25 @@ class ChatHub:
             blocker = self._chat_blocker(project_id)
             if blocker:
                 raise BridgeError(blocker)
-            taken = self._take_attachments(project_id, chat_id, attachments)
+            if (network or edit is not None) and self._chat(project_id, chat_id) != chat:
+                raise BridgeError("This conversation changed. Refresh it before sending again.")
+            if continue_turn is not None:
+                latest = self.store.one("SELECT id,status,network_access FROM chat_turns WHERE project_id=? AND chat_id=? "
+                                        "ORDER BY created DESC LIMIT 1", (project_id, chat_id))
+                if not latest or latest["id"] != continue_turn or not self._network_block(latest):
+                    raise BridgeError("This conversation changed. Refresh it before sending again.")
+            taken = self._take_attachments(project_id, chat_id, attachments) if edit is None else []
+            removed, sync = [], False
             with self.store.transaction() as conn:
+                if edit is not None:
+                    taken, removed = self._replace_chat_tail(conn, chat, edit)
+                    sync = self._trim_chat_document(conn, chat, removed)
                 stamp = now()
                 conn.execute(
                     "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created,"
-                    "attachments,skill_path) VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?)",
-                    (turn_id, chat_id, project_id, text, stamp, json.dumps(taken) if taken else None, skill_path))
+                    "attachments,skill_path,network_access) VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?,?)",
+                    (turn_id, chat_id, project_id, text, stamp, json.dumps(taken) if taken else None, skill_path,
+                     "continue" if continue_turn else "enabled" if network else None))
                 self._chat_event(conn, project_id, chat_id, turn_id, "user", text)
                 for item in taken:
                     self._chat_event(conn, project_id, chat_id, turn_id, "attachment",
@@ -427,6 +615,20 @@ class ChatHub:
                                      f"skill {skill['name']} ({skill['source']})")
                 conn.execute("UPDATE chats SET updated=?, title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?",
                              (stamp, text.splitlines()[0][:60], chat_id))
+            if removed:
+                try:
+                    if sync:
+                        self.sync_documents(project_id)
+                    folder = self._attach_root() / identifier(chat_id)
+                    for row in removed[1:]:
+                        for item in json.loads(row["attachments"] or "[]"):
+                            path = Path(item["path"])
+                            if path.parent == folder and not folder.is_symlink() and item not in taken:
+                                path.unlink(missing_ok=True)
+                except (OSError, BridgeError, PermissionDenied, sqlite3.Error):
+                    self._finish_chat_turn(project_id, chat_id, turn_id, "FAILED",
+                                           "The message was edited, but local files could not be updated. Check file permissions before retrying.")
+                    return self.get_chat(project_id, chat_id)
         if spawn:
             self.spawn_chat_worker(turn_id)
         return self.get_chat(project_id, chat_id)
@@ -536,6 +738,8 @@ class ChatHub:
         project_id, chat_id = turn["project_id"], turn["chat_id"]
         self._remember_chat_worker(turn_id, os.getpid())
         chat = self._chat(project_id, chat_id)
+        if turn.get("network_access") in {"enabled", "once", "continue"} and chat["tool"] == "codex":
+            chat = {**chat, "network_access": True}
         root = Path(self.project(project_id)["root"])
         before = self._chat_snapshot(root)
         status, error, answer = "DONE", None, ""
@@ -572,7 +776,7 @@ class ChatHub:
         return servers
 
     def chat_command(self, chat, root, last_message):
-        """The CLI invocation of one turn. Codex works inside its workspace-write sandbox (no network);
+        """The CLI invocation of one turn. Codex keeps the workspace sandbox with the network setting recorded at send time;
         Claude Code has no such sandbox, and the console says so."""
         from ..adapters.agents.base import native_executable
         from ..adapters.agents.codex import codex_mcp_flags, codex_model_flags
@@ -598,6 +802,7 @@ class ChatHub:
                      else ["--sandbox", "workspace-write", "--cd", str(root)])
             # Some CLI versions default exec back to on-request despite the global -a flag.
             argv += ["-c", 'approval_policy="never"']
+            argv += ["-c", "sandbox_workspace_write.network_access=" + ("true" if chat.get("network_access") else "false")]
             argv += codex_model_flags(model, effort)
             # Pictures are given to Codex as pictures; one `--image=` each so the prompt marker is not taken as one.
             argv += [f"--image={path}" for path in chat.get("images", [])]
@@ -686,6 +891,11 @@ class ChatHub:
 
         skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
         request = self._skill_prompt(skill, asked) if skill else asked
+        if turn.get("network_access") == "continue":
+            request += ("\nNetwork access is enabled. Resume the previous request at the "
+                        "blocked operation. Check current files, completed steps and available tools first. "
+                        "Reuse valid results. Do not repeat completed actions, expand scope or bypass permissions. "
+                        "Verify the actual deliverables. If still blocked, report the remaining issue and stop.")
         from .chat_work import latest_work
         from .recall import attach
 

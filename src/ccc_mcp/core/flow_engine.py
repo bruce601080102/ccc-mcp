@@ -770,6 +770,11 @@ class FlowHub:
             "options": sorted(_DECISIONS),
         }
 
+    def _project_chat_task(self, project_id, task_id, flow):
+        return bool((flow or {}).get("project_chat") or self.store.one(
+            "SELECT 1 FROM chat_events WHERE project_id=? AND kind='work' AND text=? LIMIT 1",
+            (project_id, task_id)))
+
     def change_task_tool(self, project_id, task_id, role, provider, redo_now=False, note="", runtime=None):
         """The person moves one role of THIS task to another AI tool.
 
@@ -784,6 +789,8 @@ class FlowHub:
         flow = self._task_flow(project_id, task_id)
         if flow is None:
             raise BridgeError("Only a task that runs a step workflow keeps its own tools")
+        if provider == "chatgpt" and self._project_chat_task(project_id, task_id, flow):
+            raise BridgeError("Choose a local AI tool for a project chat task.")
         if self.store.one("SELECT 1 FROM goal_phase_runs WHERE project_id=? AND task_id=?", (project_id, task_id)):
             raise BridgeError("This task is a stage of a goal: change the AI tool from the goal page")
         found = [i for i, step in enumerate(flow["steps"]) if (step.get("role_ref") or step["role"]) == role]
@@ -913,7 +920,7 @@ class FlowHub:
 
     # -- redoing work from a chosen step ---------------------------------------------------
 
-    def restart_from_step(self, project_id, task_id, step_index, message, timeout=None, by_system=False):
+    def restart_from_step(self, project_id, task_id, step_index, message, timeout=None, by_system=False, *, chat_handoff=None):
         """The boss's correction plus where to start over: the task goes back to step
         ``step_index``, that role redoes its work with the message, and the workflow carries on
         from there. Whatever is running (a ChatGPT step waiting for its turn) is replaced; a CLI
@@ -972,13 +979,27 @@ class FlowHub:
             options = json.loads(latest["options"]) if latest else {}
             adapter = "fake" if latest and latest["adapter"] == "fake" else "real"
             fake_scenario = options.get("fake_script") or options.get("scenario", "success")
+            if chat_handoff:
+                expected, chat, seq = chat_handoff
+                last = self.store.one("SELECT MAX(seq) AS seq FROM chat_events WHERE chat_id=?", (chat["id"],))
+                if (len(active) != 1 or active[0]["id"] != expected or active[0]["role"] != role
+                        or options.get("flow_step") != step_index or control["paused"] or control["host_test_running"]
+                        or last["seq"] != seq or self._chat_blocker(project_id)
+                        or self._task_flow(project_id, task_id) != flow
+                        or self._chat(project_id, chat["id"]) != chat):
+                    raise BridgeError("This conversation changed. Refresh it before sending again.")
             reason = f"The user restarted the task from step {step_index + 1} ({role})"
             with self.store.transaction() as conn:
+                if chat_handoff:
+                    from .chat_work import pin_local_steps
+
+                    reason = "Continued the waiting step from project chat"
+                    flow = pin_local_steps(self, conn, project_id, task_id, chat, True, start=step_index)
                 for row in active:
                     conn.execute(
                         "UPDATE agent_executions SET status='CANCELLED',cancel_requested=1,"
                         "error=?,finished=? WHERE id=? AND status IN ('QUEUED','RUNNING')",
-                        ("Replaced when the user restarted the work from an earlier step",
+                        (reason if chat_handoff else "Replaced when the user restarted the work from an earlier step",
                          now(), row["id"]),
                     )
                 conn.execute(
@@ -1010,6 +1031,8 @@ class FlowHub:
         greeted = now()
         feedback = (f"ccc-mcp sent you back to this step. Its note:\n{message}" if by_system else
                     f"The boss asked you to redo your work from this step. Their words:\n{message}")
+        if chat_handoff:
+            feedback = "Continue this pending step using the original request and existing evidence. " + message
         started = self._flow_dispatch(
             project_id, task_id, flow, step_index, adapter, fake_scenario, feedback=feedback, timeout=timeout
         )

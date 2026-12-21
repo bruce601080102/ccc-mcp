@@ -1407,7 +1407,10 @@ def test_the_person_can_close_a_task_from_the_console_and_it_is_recorded_as_thei
     assert closing["actor"] == "user"                       # shown as the person's own decision
     assert not [e for e in events if e["event_type"] == "closed_by_user"]   # no duplicate "system" entry
     # Test evidence is left alone: closing never makes a task host-verified.
-    assert bridge.get_task_status("closing", task_id)["brief"]["tests"]["executed_by_host"] is False
+    brief = bridge.get_task_status("closing", task_id)["brief"]
+    assert brief["tests"]["executed_by_host"] is False
+    assert brief["waiting_on"] == "COMPLETED"
+    assert bridge.task_handoff("closing", task_id)["waiting_on"] == "COMPLETED"
     assert client.post(url, json={}).status_code >= 400
 
 

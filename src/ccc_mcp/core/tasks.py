@@ -666,7 +666,7 @@ class TaskHub:
 
     def create_task(
         self, project_id, requirement, acceptance=None, task_id=None, workflow=None, *,
-        frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None, new_stream=False,
+        frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None, new_stream=False, chat_team=None,
     ):
         reject_secrets([requirement, acceptance])
         given = self._clean_title(title) if title and str(title).strip() else None
@@ -759,6 +759,10 @@ class TaskHub:
                         frozen_workflow = candidate(self.freeze_workflow(conn, project_id, choice),
                                                     requirement, acceptance, self.get_project_settings(project_id))
                     self._pin_task_flow(conn, project_id, task_id, choice, frozen_workflow)
+                    if chat_team:
+                        from .chat_work import pin_local_steps
+
+                        pin_local_steps(self, conn, project_id, task_id, *chat_team)
                 immutable = (
                     f"{metadata_name(self.project(project_id)['root'])}/tasks/{task_id}/"
                     f"requirements/REQ-{uuid.uuid4().hex[:16]}.md"
@@ -789,7 +793,7 @@ class TaskHub:
 
     def start_project_request(
         self, project_id, requirement, acceptance=None, adapter="real", fake_scenario="success",
-        workflow=None, title=None, working_directory=None, *, local_tools=True, new_stream=False,
+        workflow=None, title=None, working_directory=None, *, local_tools=True, new_stream=False, chat_team=None,
     ):
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
@@ -797,7 +801,7 @@ class TaskHub:
                 f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
             )
         task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title,
-                                working_directory=working_directory, new_stream=new_stream)
+                                working_directory=working_directory, new_stream=new_stream, chat_team=chat_team)
         self._require_task_runnable(project_id, task["id"])
         if adapter == "real" and local_tools is True:
             from .delivery import task_permission
@@ -1101,7 +1105,9 @@ class TaskHub:
             self._require_task_runnable(row["project_id"], row["task_id"])
         except PermissionDenied as exc:
             return {"advanced": False, "reason": str(exc)}
-        in_flow = bool(self._task_flow(row["project_id"], row["task_id"]))
+        flow = self._task_flow(row["project_id"], row["task_id"])
+        in_flow = bool(flow)
+        chat_analysis = row["role"] == "SA" and in_flow and flow.get("project_chat")
         # ChatGPT playing an everyday-team step hands over on its saved report as well:
         # those steps have no host evidence to check, so a PM round would only restate it.
         interactive_step = (
@@ -1123,7 +1129,7 @@ class TaskHub:
             and bool(self._phase_run_of_task(row["project_id"], row["task_id"]))
             and not self._has_builder_run(row["project_id"], row["task_id"])
         )
-        if row["role"] not in {"SD", "RD", "SD/RD", "REVIEW"} and not (in_flow and row["role"] != "SA"):
+        if row["role"] not in {"SD", "RD", "SD/RD", "REVIEW"} and not (in_flow and (row["role"] != "SA" or chat_analysis)):
             return {"advanced": False, "reason": "SA and non-delivery roles require PM review"}
         if self.get_project_access(row["project_id"])["mode"] != "read-write":
             return {"advanced": False, "reason": "Project is not authorized for writes"}
@@ -1186,9 +1192,17 @@ class TaskHub:
             "author_role": "SYSTEM",
             "semantic_review_ack": False,
         }
+        plan = None
+        if chat_analysis:
+            task = self.task(row["project_id"], row["task_id"])
+            if task["state"] != "AWAITING_PM_DECISION" or report.get("needs_revision"):
+                return {"advanced": False, "reason": "Analysis requires a decision"}
+            # The analyst may supply implementation notes, never expand the request or waive a gate.
+            plan = (self._requirement_plan(task) + "\n\nAnalyst notes within the requested scope:\n"
+                    + (report.get("document") or report["summary"]) + "\n" + report["next_action"])
         result = self.advance_project(
             row["project_id"],
-            patch,
+            patch, plan_content=plan,
             adapter="real" if interactive_step else row["adapter"],
             fake_scenario=options.get("fake_script") or options.get("scenario", "success"),
             automatic=True,
@@ -2250,6 +2264,7 @@ class TaskHub:
                     else None
                 ),
                 "workflow": {
+                    "project_chat": self._project_chat_task(project_id, task_id, flow_info),
                     "id": flow_info["id"] if flow_info else "classic",
                     "name": flow_info["name"] if flow_info else "Classic",
                     "selected_by": flow_info.get("selected_by") if flow_info else None,
@@ -2273,7 +2288,10 @@ class TaskHub:
             active = bool(control.get("host_test_running")) or any(
                 e["status"] == "RUNNING" for e in task["executions"]
             )
+            # Closing can stop a pending worker. Keep its cancellation fence, but
+            # never let that historical request override the final task outcome.
             control_status = (
+                "ACTIVE" if task["state"] == "COMPLETED" and not active else
                 "STOPPING" if control["stop_requested"] and active else
                 "CANCELLED" if control["stop_requested"] else
                 "PAUSING" if control["paused"] and active else

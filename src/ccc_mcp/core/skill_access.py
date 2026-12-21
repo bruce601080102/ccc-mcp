@@ -86,7 +86,8 @@ class SkillAccessHub:
         chat = self.create_chat(project_id, item["tool"])
         self.store.execute("UPDATE chats SET origin='chatgpt', title=? WHERE id=?", (f"ChatGPT · {skill}", chat["id"]))
         try:
-            self.send_chat_message(project_id, chat["id"], f"/{skill} {request.strip()}", skill_path=found["path"])
+            self.send_chat_message(project_id, chat["id"], f"/{skill} {request.strip()}",
+                                   skill_path=found["path"], network=False)
         except Exception:
             self.delete_chat(project_id, chat["id"])      # nothing started, so nothing is left behind
             raise

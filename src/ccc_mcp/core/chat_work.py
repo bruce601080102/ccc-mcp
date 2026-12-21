@@ -1,4 +1,5 @@
 """Share compact, project-scoped evidence between a conversation and its work."""
+import json
 import re
 import uuid
 
@@ -8,6 +9,48 @@ from ..adapters.storage import now
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
+
+
+def goal_team(hub, project, chat, keep_roles):
+    """Use explicit overrides so planning and later phases agree with the composer."""
+    from .roles import AGENT_ROLES
+
+    selected = {"provider": chat["tool"], "model": chat["model"] or None, "effort": chat["effort"] or None}
+    settings = hub.get_project_settings(project)["roles"]
+    roles = {role: selected for role in AGENT_ROLES
+             if not keep_roles or settings[role]["provider"] == "chatgpt"}
+    for role in hub.list_custom_roles(project):
+        if role["status"] == "active" and (not keep_roles or hub._resolved_runtime(
+                project, role["base_role"], role["definition"])["provider"] == "chatgpt"):
+            roles[role["id"]] = selected
+    return {"planner": roles.get("SA", {k: settings["SA"][k] for k in selected}), "roles": roles}
+
+
+def pin_local_steps(hub, conn, project, key, chat, keep_roles, start=0):
+    """Pin local tools before dispatch. The project roster and immutable role definitions stay intact."""
+    flow = hub._task_flow(project, key, conn, include_legacy=True)
+    flow.update(project_chat=True, legacy=False)
+    checked = set()
+    for step in flow["steps"][start:]:
+        runtime = step.get("runtime_override") or step.get("runtime")
+        if not runtime:
+            snapshot = conn.execute("SELECT content FROM role_snapshots WHERE project_id=? AND snapshot_id=?",
+                                    (project, step["snapshot_id"])).fetchone()
+            runtime = json.loads(snapshot["content"])["runtime"]
+        provider = runtime["provider"]
+        if not keep_roles or provider == "chatgpt":
+            provider = chat["tool"]
+            chosen = hub._validated_role(step["role"], provider, chat["model"] or None, chat["effort"] or None)
+            step["runtime_override"] = hub.goal_tool_runtime(
+                runtime, {k: chosen[k] for k in ("provider", "model", "effort")})
+        effective = step.get("runtime_override") or runtime
+        if not keep_roles or effective.get("quota_fallback") == "chatgpt":
+            step["runtime_override"] = {**effective, "quota_fallback": None}
+        if provider not in checked and not hub._tool_installed(provider):
+            raise BridgeError(f"{provider} is not installed on this computer")
+        checked.add(provider)
+    conn.execute("UPDATE task_flows SET snapshot=? WHERE project_id=? AND task_id=?", (canonical(flow), project, key))
+    return flow
 
 
 def card(hub, project, work_id):
@@ -29,12 +72,24 @@ def card(hub, project, work_id):
     issues = [str(f.get("text") or f.get("summary") or f.get("message") or f) if isinstance(f, dict) else str(f)
               for f in decision.get("findings", [])]
     latest = hub.store.one(
-        "SELECT json_extract(result,'$.report.summary') AS summary, json_extract(result,'$.report.next_action') AS next "
+        "SELECT json_extract(result,'$.report.summary') AS summary, json_extract(result,'$.report.next_action') AS next, "
+        "(role='SA' AND status='SUCCEEDED' AND adapter='real' AND json_extract(options,'$.flow_step')=0 "
+        "AND NOT coalesce(json_extract(result,'$.report.needs_revision'),0) "
+        "AND NOT coalesce(json_extract(result,'$.report.simulated'),0)) AS can_continue "
         "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1", (project, work_id))
     if not issues and (decision or entry["needs_user"]):
         issues = [decision.get("reason") or (latest or {}).get("next") or "Needs you"]
-    return dict(id=work_id, title=entry["title"], state=entry["state"], worker=entry["working"],
-                current=str((latest or {}).get("summary") or "")[:600], issues=issues,
+    worker = entry["working"] or {}
+    review = (entry["state"] == "AWAITING_PM_DECISION" and not worker and not decision
+              and (latest or {}).get("can_continue"))
+    control = hub.task_control(project, work_id)
+    waiting = worker.get("waiting_for_chatgpt") and not control["paused"] and not control["stop_requested"]
+    closed = hub.store.one(
+        "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='closed_by_user' "
+        "ORDER BY created DESC LIMIT 1", (project, work_id)) if entry["state"] == "COMPLETED" else None
+    return dict(review=bool(review), waiting=bool(waiting), closed=bool(closed), paused=bool(control["paused"] and not entry["finished"]),
+                id=work_id, title=entry["title"], state=entry["state"], worker=entry["working"],
+                current=str((closed or {}).get("content") or (latest or {}).get("summary") or "")[:600], issues=issues,
                 active=not entry["finished"] and not entry["needs_user"])
 
 
@@ -59,9 +114,10 @@ def latest_work(hub, project, chat):
     try:
         info = card(hub, project, key)
         # The native CLI may have a live session that never saw the handoff message.
+        # Later handoffs point to the same work but their prompt may only say “continue”.
         source = hub.store.one(
             "SELECT t.prompt FROM chat_turns t JOIN chat_events e ON t.id=e.turn_id "
-            "WHERE e.chat_id=? AND e.kind='work' AND e.text=? ORDER BY e.seq DESC LIMIT 1",
+            "WHERE e.chat_id=? AND e.kind='work' AND e.text=? ORDER BY e.seq ASC LIMIT 1",
             (chat["id"], key))
         if source:
             info["request"] = source["prompt"][:650]
@@ -100,11 +156,53 @@ def requirement(hub, project, chat, text):
     return text + note + background[-room:] if room > 0 else text
 
 
+def continue_task(hub, project, chat, key, text, seq):
+    """Claim only the current interactive step. Never guess from titles or replay a prior turn."""
+    row = hub.store.one("SELECT kind,text FROM chat_events WHERE project_id=? AND chat_id=? AND seq=?",
+                        (project, chat["id"], seq))
+    if not row or row["kind"] != "work" or row["text"] != key or not key.startswith("TASK-"):
+        raise BridgeError("This conversation changed. Refresh it before sending again.")
+    status = hub.get_task_status(project, key)
+    brief = status["brief"]
+    if brief["control"]["status"] != "ACTIVE" or status["state"] in {"COMPLETED", "CANCELLED", "REJECTED"}:
+        return False
+    if brief["waiting_on"] == "PM_REFINEMENT":
+        with hub.lock(project):
+            role = hub.store.one("SELECT id,role,status,adapter,result,json_extract(options,'$.flow_step') AS step "
+                                 "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1",
+                                 (project, key))
+            if (not role or role["role"] != "SA" or role["status"] != "SUCCEEDED" or role["adapter"] != "real"
+                    or role["step"] != 0 or hub.task(project, key)["state"] != "AWAITING_PM_DECISION"):
+                return False
+            report = (json.loads(role["result"] or "{}").get("report") or {})
+            if report.get("needs_revision") or report.get("simulated") or not report.get("summary") or not report.get("next_action"):
+                return False
+            if hub._chat(project, chat["id"]) != chat or hub._chat_blocker(project):
+                raise BridgeError("This conversation changed. Refresh it before sending again.")
+            hub._require_task_runnable(project, key)
+            with hub.store.transaction() as conn:
+                pin_local_steps(hub, conn, project, key, chat, False, start=1)
+        return hub.auto_advance_low_risk(role["id"])["advanced"]
+    if brief["waiting_on"] != "CHATGPT_HANDOFF_PENDING":
+        return False
+    active = hub.store.one(
+        "SELECT id,json_extract(options,'$.flow_step') AS step FROM agent_executions "
+        "WHERE project_id=? AND task_id=? AND adapter='interactive' AND status='RUNNING'", (project, key))
+    if not active or type(active["step"]) is not int or not hub._task_flow(project, key):
+        return False
+    hub.restart_from_step(project, key, active["step"], text,
+                          chat_handoff=(active["id"], chat, seq))
+    return True
+
+
 def dispatch(hub, project, chat_id, body):
     chat = hub._chat(project, chat_id)
     text, mode, seq = body.get("text"), body.get("mode"), body.get("after")
     local = body.get("local_tools", True)
-    if (not isinstance(local, bool) or not isinstance(text, str) or not text.strip() or len(text) > LONG_TEXT or mode not in ("task", "goal")
+    keep_roles = body.get("use_roles", False)
+    if not isinstance(keep_roles, bool):
+        raise BridgeError("Choose a local AI tool for a project chat task.")
+    if (not isinstance(local, bool) or not isinstance(text, str) or not text.strip() or len(text) > LONG_TEXT or mode not in ("task", "goal", "continue")
             or type(seq) is not int or type(body.get("confirm_new", False)) is not bool):
         raise BridgeError("Describe what you want first.")
     text = text.strip()
@@ -117,15 +215,22 @@ def dispatch(hub, project, chat_id, body):
             raise BridgeError("This conversation changed. Refresh it before sending again.")
         if reason := hub._chat_blocker(project):
             raise BridgeError(reason)
-        request = requirement(hub, project, chat, text)
+        if mode == "continue":
+            key = body.get("work_id")
+            if not isinstance(key, str) or not continue_task(hub, project, chat, key, text, seq):
+                return {"id": key, "view_only": True}
+        else:
+            request = requirement(hub, project, chat, text)
         if mode == "goal":
             result = hub.start_goal_work(project, request, auto_plan=True, workflow="auto",
+                                         chat_team=goal_team(hub, project, chat, keep_roles),
                                          confirm_new=body.get("confirm_new", False))
             if result.get("status") == "needs_choice":
                 return result
             key = result["id"]
-        else:
-            key = hub.start_project_request(project, request, new_stream=True, local_tools=local)["workstream"]["id"]
+        elif mode == "task":
+            key = hub.start_project_request(project, request, new_stream=True, local_tools=local,
+                                            chat_team=(chat, keep_roles))["workstream"]["id"]
         stamp = now()
         turn = "TURN-" + uuid.uuid4().hex[:12]
         with hub.store.transaction() as conn:

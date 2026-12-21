@@ -585,12 +585,12 @@ window.cccTeam = function (ctx) {
   // Move one role of a task to another AI tool, with the model and thinking level it should use there.
   // choices: [{role, name, tool, model, effort}]. onSave({role, tool, model, effort, redo}).
   // `tool` is chosen to begin with; `avoid` is a model that was just refused.
-  function changeTaskTool({ choices, wanted, availableProviders, tool: preset, avoid }, onSave) {
+  function changeTaskTool({ choices, wanted, availableProviders, localOnly, tool: preset, avoid }, onSave) {
     const overview = { available_providers: availableProviders };
     const overlay = dialog("Change this task's AI tool", `
       <p class="hint">${T("Only this task changes. The project's team setting stays as it is.")}</p>
       <label class="field" for="mf-0">${T("Role")}<select id="mf-0">${choices.map((item) => `<option value="${esc(item.role)}"${item.role === wanted ? " selected" : ""} data-no-i18n>${esc(item.name)}（${esc(PROVIDER_LABEL[item.tool] || item.tool)}）</option>`).join("")}</select></label>
-      <label class="field" for="mf-1">${T("Use this tool")}<select id="mf-1">${Object.entries(PROVIDER_LABEL).map(([id, label]) => `<option value="${id}"${id === (preset || "chatgpt") ? " selected" : ""} data-no-i18n>${esc(label)}</option>`).join("")}</select></label>
+      <label class="field" for="mf-1">${T("Use this tool")}<select id="mf-1">${Object.entries(PROVIDER_LABEL).filter(([id]) => !localOnly || id !== "chatgpt").map(([id, label]) => `<option value="${id}"${id === (preset || (localOnly ? choices.find(item => item.role === wanted)?.tool || "codex" : "chatgpt")) ? " selected" : ""} data-no-i18n>${esc(label)}</option>`).join("")}</select></label>
       ${avoid ? `<p class="hint" role="note">${esc(UI.translate("{model} cannot be used. Pick another model in the list; do not leave it on Default.").replace("{model}", avoid))}</p>` : ""}
       <div id="task-model-fields"><p role="status">${T("Reading the model list…")}</p></div>
       <div class="field"><div class="checkbox-row"><input type="checkbox" id="mf-2" checked /><label for="mf-2">${T("If that role is working now, stop it and do the step again with the new tool")}</label></div>

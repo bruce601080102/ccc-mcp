@@ -4733,14 +4733,327 @@ def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monk
         assert "完整 GOAL" in advice and "Token" in advice
         page.eval("const mode = document.getElementById('chat-route'); mode.value = 'task'; mode.onchange()")
         assert "單次任務" in type_request("照上面的決定先修正匯出按鈕")
+        assert page.eval("return !document.querySelector('#chat-use-roles').checked")
+        page.eval("document.querySelector('#chat-use-roles').click()")
+        page.wait_for("document.querySelector('#chat-role-summary').textContent.includes('ChatGPT')")
+        page.eval("document.querySelector('#chat-use-roles').click()")
         assert not bg.list_tasks(project) and not bg.list_goals(project)
         page.eval("document.getElementById('chat-send').click();document.getElementById('chat-send').click()")
         page.wait_for("document.querySelector('.chat-work')", 15)
         assert len(bg.list_tasks(project)) == 1
         assert "保留舊資料" in bg.task(project, bg.list_tasks(project)[0]["id"])["requirement"]
         assert page.eval("return location.hash.includes('/chat/') && document.getElementById('chat-route').value === 'auto'")
-        monkeypatch.setattr(env["app"].state.bridge, "pending_flow_decision",
-                            lambda *_: {"findings": [{"text": "確認匯出的欄位"}]})
-        page.wait_for("document.querySelector('.chat-todo')?.textContent.includes('確認匯出的欄位')", 20)
+        with monkeypatch.context() as pending:
+            pending.setattr(env["app"].state.bridge, "pending_flow_decision",
+                                lambda *_: {"findings": [{"text": "確認匯出的欄位"}]})
+            page.wait_for("document.querySelector('.chat-todo')?.textContent.includes('確認匯出的欄位')", 20)
+        page.eval("document.querySelector('.chat-work a').click()")
+        page.wait_for("document.querySelector('#task-change-tool')")
+        page.eval("document.querySelector('#task-change-tool').click()")
+        page.wait_for("document.querySelector('#mf-1 option')")
+        assert page.eval("return !document.querySelector('#mf-1 option[value=chatgpt]')")
     finally:
         page.close()
+
+
+def test_chat_continue_uses_the_waiting_task_and_never_replays_a_closed_task(env, monkeypatch, tmp_path,
+                                                                           _template_repository):
+    # Reproduce pre-upgrade rows created without a local team binding.
+    original = CCCMCP.start_project_request
+    monkeypatch.setattr(CCCMCP, "start_project_request",
+                        lambda self, *a, **kw: original(self, *a, **{**kw, "chat_team": None}))
+    project = "chat-resume"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    bg.configure_workflow(project, "standard")
+    bg.configure_role(project, "SA", "chatgpt")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    chat = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+
+    def type_request(text):
+        page.eval(f"const s=document.querySelector('#chat-text');s.value={json.dumps(text)};"
+                  "s.dispatchEvent(new Event('input'));")
+
+    try:
+        page.wait_for("document.querySelector('#chat-route')")
+        page.eval("const s=document.querySelector('#chat-route');s.value='task';s.onchange()")
+        type_request("新增匯出按鈕")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work')?.innerText.includes('等待 ChatGPT 接手')")
+        task = bg.list_tasks(project)[0]["id"]
+        type_request("繼續")
+        page.wait_for("document.querySelector('#chat-send').textContent.includes('接續任務')")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work')?.innerText.includes('Codex')")
+        assert len(bg.list_tasks(project)) == 1
+        assert not bg.store.one("SELECT 1 FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project,))
+        bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE project_id=?", (project,))
+        bg.close_task_by_user(project, task, "已採用對話成果，保留實機驗證")
+        page.wait_for("document.querySelector('.chat-work')?.innerText.includes('保留實機驗證')")
+        type_request("continue")
+        page.wait_for("document.querySelector('#chat-send').textContent.includes('查看進度')")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.task-identifiers .pill')?.textContent.includes('已由你結案')")
+        assert len(bg.get_task_status(project, task)["executions"]) == 2
+    finally:
+        page.close()
+
+
+def test_chat_sidebar_tracks_the_running_turn_after_switching_chats(env, monkeypatch, tmp_path, _template_repository):
+    project = "chat-indicator"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    other = bg.create_chat(project, "claude")["id"]
+    current = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{current}")
+    try:
+        page.wait_for("document.querySelector('#chat-text')")
+        page.eval("const s=document.querySelector('#chat-text');s.value='說明這份文件';"
+                  "s.dispatchEvent(new Event('input'));document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-row .is-current .chat-running')")
+        page.eval(f"document.querySelector('.chat-row a[href$=\"/{other}\"]').click()")
+        page.wait_for(f"document.querySelector('.is-current[href$=\"/{other}\"]')")
+        assert page.eval("return document.querySelectorAll('.chat-running').length === 1"
+                         " && !document.querySelector('.is-current .chat-running')")
+        turn = bg.get_chat(project, current)["turns"][-1]
+        assert turn["network_access"] == "enabled"
+        bg._finish_chat_turn(project, current, turn["id"], "DONE")
+        page.wait_for("!document.querySelector('.chat-running') && !document.querySelector('#chat-send').disabled")
+    finally:
+        page.close()
+
+
+def test_chat_docker_continuation_takes_one_click_and_preserves_draft(env, monkeypatch, tmp_path, _template_repository):
+    project = "chat-docker"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    chat = bg.create_chat(project, "codex")["id"]
+    turn = bg.send_chat_message(project, chat, "Check Docker", spawn=False, network=False)["turns"][-1]["id"]
+    bg._add_chat_event(project, chat, turn, "command",
+                       "$ /bin/zsh -lc 'docker version 2>&1 | head; curl https://example.org; ls'")
+    bg._add_chat_event(project, chat, turn, "output",
+                       "dial unix /var/run/docker.sock: connect: operation not permitted\n"
+                       "curl: (6) Could not resolve host: example.org\nold.tar\n(exit 0)")
+    bg._add_chat_event(project, chat, turn, "command", "$ ls")
+    bg._add_chat_event(project, chat, turn, "output", "old.tar\n(exit 0)")
+    bg._finish_chat_turn(project, chat, turn, "DONE")
+    assert bg.get_chat(project, chat)["network_block"] == "docker"
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-recover')")
+        assert page.eval("return !document.querySelector('#chat-network') && "
+                         "document.querySelector('.chat-access').textContent.includes('Docker')")
+        page.eval("const s=document.querySelector('#chat-text');s.value='draft';"
+                  "s.dispatchEvent(new Event('input'));document.querySelector('#chat-recover').click()")
+        page.wait_for("document.querySelector('.chat-running') && !document.querySelector('#chat-recover')")
+        assert page.eval("return document.querySelector('#chat-text').value") == "draft"
+        turns = bg.get_chat(project, chat)["turns"]
+        assert len(turns) == 2 and turns[-1]["network_access"] == "continue"
+        bg._finish_chat_turn(project, chat, turns[-1]["id"], "DONE")
+    finally:
+        page.close()
+
+
+def test_edit_chat_removes_later_turns_and_keeps_the_unsent_draft(env, monkeypatch, tmp_path, _template_repository):
+    project = "edit-chat"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    chat = bg.create_chat(project, "codex")["id"]
+    for msg in ["第一則", "第二則"]:
+        turn = bg.send_chat_message(project, chat, msg, spawn=False)["turns"][-1]["id"]
+        bg._add_chat_event(project, chat, turn, "text", "原本的回覆")
+        bg._finish_chat_turn(project, chat, turn, "DONE")
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelectorAll('[data-chat-edit]').length===2")
+        page.eval("const s=document.querySelector('#chat-text');s.value='draft';"
+                  "s.dispatchEvent(new Event('input'));document.querySelector('[data-chat-edit]').click()")
+        page.wait_for("document.querySelector('#mf-0')?.value==='第一則'")
+        assert page.eval("return !document.querySelector('#mf-1')")
+        assert page.eval("return document.querySelector('#modal-description').innerText.includes('2 輪')")
+        page.eval("document.querySelector('#modal-cancel').click()")
+        assert len(bg.get_chat(project, chat)["turns"]) == 2
+        page.eval("document.querySelector('[data-chat-edit]').click();document.querySelector('#mf-0').value='修改後';"
+                  "document.querySelector('#modal-confirm').click()")
+        page.wait_for("document.querySelector('.chat-running') && !document.querySelector('[data-chat-edit]')")
+        assert page.eval("return document.querySelector('#chat-text').value") == "draft"
+        assert page.eval("return document.querySelector('.chat-row .is-current').innerText.includes('修改後')")
+        assert page.eval("return !/第一則|第二則|原本的回覆/.test(document.querySelector('#chat-log').innerText)")
+        turns = bg.get_chat(project, chat)["turns"]
+        assert len(turns) == 1 and turns[0]["network_access"] == "enabled"
+        bg._finish_chat_turn(project, chat, turns[0]["id"], "DONE")
+        page.wait_for("document.querySelector('[data-chat-edit]')")
+    finally:
+        page.close()
+
+
+def test_rename_chat_from_history_and_focused_header(env, tmp_path, _template_repository):
+    project = "chat-title"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    chat = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.chat-row [data-chat-rename]')")
+        page.eval("document.querySelector('.chat-row [data-chat-rename]').click()")
+        page.wait_for("document.querySelector('#mf-0')")
+        page.eval("const s=document.querySelector('#mf-0');s.value='銷售報表';"
+                  "s.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))")
+        page.wait_for("document.querySelector('#chat-title').textContent.includes('銷售報表')"
+                      " && document.querySelector('.chat-row .is-current').textContent.includes('銷售報表')")
+        page.eval("document.querySelector('#chat-focus').click();document.querySelector('#chat-title').click()")
+        page.wait_for("document.querySelector('#mf-0')?.value==='銷售報表'")
+        page.eval("document.querySelector('#mf-0').value='每週報表';document.querySelector('#modal-confirm').click()")
+        page.wait_for("document.querySelector('#chat-title').textContent.includes('每週報表')")
+        assert bg.get_chat(project, chat)["title"] == "每週報表"
+        assert not bg.get_chat(project, chat)["turns"]
+    finally:
+        page.close()
+
+
+def test_chat_links_download_a_real_file_and_reveal_it_without_running_it(env, monkeypatch, tmp_path, _template_repository):
+    project = "chat-file"
+    bg = env["bg"]
+    root = shutil.copytree(_template_repository, tmp_path / project)
+    bg.register_project(root, project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    shown = []
+    monkeypatch.setattr("ccc_mcp.interfaces.screenshots.reveal", shown.append)
+    chat = bg.create_chat(project, "codex")["id"]
+    turn = bg.send_chat_message(project, chat, "Make a report", spawn=False)["turns"][-1]["id"]
+    target = root / "bundle" / "report.tar"
+    target.parent.mkdir()
+    target.write_bytes(b"verified" * 160000)
+    bg._add_chat_event(project, chat, turn, "text", (
+        "- [Report](./bundle/report.tar)（1.2 MB）\n- [校驗檔](./bundle/report.tar.sha256)\n"
+        "- `./bundle/report.tar`\n- ./bundle/report.tar\n"
+        "- https://example.org/doc?a=1&b=2。\n- [bad](javascript:alert(1))\n"
+        "```sh\ncurl https://example.org -o ./bundle/report.tar\n```"))
+    bg._finish_chat_turn(project, chat, turn, "DONE", files=["bundle/report.tar"])
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.send("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+        page.wait_for("document.querySelector('.chat-download')")
+        labels = page.eval("return [...document.querySelectorAll('.chat-answer .chat-download')].map(b=>b.textContent.trim())")
+        assert labels == ["Report", "校驗檔", "./bundle/report.tar", "./bundle/report.tar"]
+        assert page.eval("return [...document.querySelectorAll('.chat-answer a')].map(a=>a.href)") == [
+            "https://example.org/doc?a=1&b=2"]
+        page.eval("document.querySelector('.chat-reveal').click()")
+        end = time.monotonic() + 15
+        while not shown and time.monotonic() < end:
+            time.sleep(.1)
+        assert shown == [target]
+        page.eval("document.querySelector('.chat-download').click()")
+        saved = downloads / target.name
+        end = time.monotonic() + 20
+        while not saved.is_file() and time.monotonic() < end:
+            time.sleep(.1)
+        assert saved.read_bytes() == target.read_bytes()
+        assert page.eval("return !!document.querySelector('.chat-changed .chat-download')")
+    finally:
+        page.close()
+
+
+def test_chat_model_panel_links_an_existing_goal_without_moving_the_chat(env, tmp_path, _template_repository,
+                                                                        monkeypatch):
+    project = "chat-settings"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    chat = bg.create_chat(project, "codex")["id"]
+    route = f"#/p/{project}/chat/{chat}"
+    page = open_page(env, route)
+    try:
+        page.wait_for("document.querySelector('#chat-settings-toggle')")
+        page.eval("document.querySelector('#chat-settings-toggle').click()")
+        assert page.eval("return document.querySelector('#chat-options').matches(':modal') && "
+                         "!document.querySelector('#chat-goal')")
+    finally:
+        page.close()
+
+    goal = bg.create_goal(project, "Review the export")["id"]
+    page = open_page(env, route)
+    try:
+        page.wait_for("document.querySelector('#chat-goal')")
+        height = page.eval("return document.querySelector('#chat-log').clientHeight")
+        page.eval("const draft=document.querySelector('#chat-text');draft.value='keep this';"
+                  "draft.dispatchEvent(new Event('input'));document.querySelector('#chat-settings-toggle').click()")
+        assert page.eval("return document.querySelector('#chat-log').clientHeight") == height
+        assert page.eval("return [...document.querySelector('#chat-goal').options].map(o=>o.value)") == ["", goal]
+        page.eval("const sel=document.querySelector('#chat-goal');sel.selectedIndex=1;"
+                  "sel.dispatchEvent(new Event('change'))")
+        page.wait_for("document.querySelector('#chat-options').matches(':modal') && "
+                      "!document.querySelector('#chat-goal').disabled && document.querySelector('.chat-work')")
+        assert bg.get_chat(project, chat)["goal_id"] == goal
+        page.eval("document.querySelector('#chat-options-close').click()")
+        assert page.eval("return document.querySelector('#chat-text').value") == "keep this"
+    finally:
+        page.close()
+
+    page = open_page(env, route)
+    try:
+        page.wait_for("document.querySelector('#chat-goal')")
+        page.eval("document.querySelector('#chat-settings-toggle').click()")
+        assert page.eval("return document.querySelector('#chat-goal').value") == goal
+        page.eval("const sel=document.querySelector('#chat-goal');sel.selectedIndex=0;"
+                  "sel.dispatchEvent(new Event('change'))")
+        page.wait_for("!document.querySelector('#chat-goal').disabled && !document.querySelector('.chat-work')")
+        assert bg.get_chat(project, chat)["goal_id"] is None
+    finally:
+        page.close()
+
+
+def test_new_chat_remembers_only_deliberate_model_choices_in_that_project(env, tmp_path, _template_repository,
+                                                                          monkeypatch):
+    bg = env["bg"]
+    project, other = "chat-prefs", "chat-other"
+    for key in (project, other):
+        bg.register_project(shutil.copytree(_template_repository, tmp_path / key), key)
+        bg.authorize_project_web(key, key)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: provider in ("codex", "claude")))
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", lambda refresh=False: {
+        "claude": {"efforts": ["low", "high"], "models": [{"id": "sonnet", "label": "Sonnet"}]},
+        "codex": {"efforts": ["medium"], "models": []}})
+    old = bg.create_chat(project, "codex")["id"]
+    bg.create_goal(project, "Do not link this to new chats")
+    route = f"#/p/{project}/chat"
+    page = open_page(env, route)
+    try:
+        page.wait_for("document.querySelector('#chat-goal option:nth-child(2)')")
+        page.eval("document.querySelector('#chat-settings-toggle').click();"
+                  "const t=document.querySelector('#chat-tool');t.value='claude';t.dispatchEvent(new Event('change'))")
+        page.wait_for("document.querySelector('#chat-model option[value=sonnet]')")
+        page.eval("for(const [id,v] of [['chat-model','sonnet'],['chat-effort','high'],['chat-goal','GOAL-0001']]){"
+                  "const s=document.getElementById(id);s.value=v;s.dispatchEvent(new Event('change'))}")
+        page.eval("document.querySelector('#chat-options-close').click()")
+    finally:
+        page.close()
+    for path, expected in [(route + "/" + old, ["codex", "", "", ""]),
+                           (f"#/p/{other}/chat", ["codex", "", "", ""]),
+                           (route, ["claude", "sonnet", "high", ""])]:
+        page = open_page(env, path)
+        try:
+            page.wait_for("document.querySelector('#chat-tool')")
+            if expected[0] == "claude":
+                page.wait_for("document.querySelector('#chat-effort option[value=high]')")
+            assert page.eval("return ['tool','model','effort','goal'].map(k=>document.getElementById('chat-'+k)?.value"
+                             " || '')") == expected
+        finally:
+            page.close()

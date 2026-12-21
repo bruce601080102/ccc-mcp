@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from ccc_mcp.core.chat import parse_event
 from ccc_mcp.interfaces.web import create_app
+from ccc_mcp.service import CCCMCP
 
 TOKEN = "chat-token"
 
@@ -582,6 +583,9 @@ def test_chat_to_task_to_goal_keeps_decisions_and_blocks_duplicate_dispatch(clie
                                              "after": current["events"][-1]["seq"]})
     assert result.status_code == 200, result.text
     goal = result.json()["id"]
+    saved = hub.goal_role_settings("demo", hub.get_goal("demo", goal), preflight=False)
+    assert saved["planner"]["provider"] == "codex"
+    assert saved["roles"]["RD"]["provider"] == "codex"
     requirement = hub.get_goal("demo", goal)["requirement"]
     assert task in requirement and "Keep existing data" in requirement
     assert client.get(url).json()["work"][goal]["state"] == "DRAFT"
@@ -608,3 +612,366 @@ def test_related_history_follows_new_chats_and_tasks_only_in_project(client, tmp
     git_repo(tmp_path / "other")
     assert client.post("/api/projects/add", json={"path": str(tmp_path / "other"), "id": "other"}).is_success
     assert "project_references" not in b.get_context("other", query="invoice_export.py")["content"]
+
+
+def test_continue_claims_only_the_waiting_chat_task(client, monkeypatch):
+    # Reproduce pre-upgrade rows created without a local team binding.
+    original = CCCMCP.start_project_request
+    monkeypatch.setattr(CCCMCP, "start_project_request",
+                        lambda self, *a, **kw: original(self, *a, **{**kw, "chat_team": None}))
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "standard")
+    hub.configure_role("demo", "SA", "chatgpt")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *args: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = f"{BASE}/{new_chat(client)}"
+    result = client.post(url + "/work", json={"mode": "task", "text": "Add CSV export", "after": 0})
+    assert result.status_code == 200, result.text
+    key = result.json()["id"]
+    page = client.get(url).json()
+    assert page["work"][key]["waiting"]
+    data = {"text": "繼續", "mode": "continue", "after": page["events"][-1]["seq"], "work_id": key}
+    assert client.post(url + "/work", json={**data, "work_id": "TASK-9999"}).status_code == 400
+    result = client.post(url + "/work", json=data)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"id": key}
+    assert client.post(url + "/work", json=data).status_code == 400
+    assert len(hub.list_tasks("demo")) == 1
+    rows = hub.store.all("SELECT agent,status FROM agent_executions WHERE task_id=? ORDER BY created", (key,))
+    assert len(rows) == 2 and rows[0]["status"] == "CANCELLED" and rows[1]["agent"] == "codex"
+    assert not client.get(url).json()["work"][key]["waiting"]
+    from ccc_mcp.core.chat_work import latest_work
+    assert json.loads(latest_work(hub, "demo", hub._chat("demo", url.split("/")[-1])))["request"] == "Add CSV export"
+
+
+def test_chat_handoff_preserves_completed_analysis_and_project_boundaries(client, tmp_path, monkeypatch):
+    # Reproduce pre-upgrade rows created without a local team binding.
+    original = CCCMCP.start_project_request
+    monkeypatch.setattr(CCCMCP, "start_project_request",
+                        lambda self, *a, **kw: original(self, *a, **{**kw, "chat_team": None}))
+    from test_task_handoff import pending_patch, report
+
+    hub = client.app.state.bridge
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    git_repo(tmp_path / "other")
+    assert client.post("/api/projects/add", json={"path": str(tmp_path / "other"), "id": "other"}).is_success
+
+    def start(project):
+        hub.authorize_project_local(project)
+        hub.configure_workflow(project, "standard")
+        for role in ("SA", "SD", "RD", "REVIEW"):
+            hub.configure_role(project, role, "chatgpt")
+        chat = hub.create_chat(project, "codex")["id"]
+        url = f"/api/projects/{project}/chats/{chat}"
+        result = client.post(url + "/work", json={"mode": "task", "text": "Add CSV export", "after": 0})
+        assert result.is_success
+        return url, result.json()["id"]
+
+    def steps(project):
+        return hub.store.all("SELECT id,role,status,agent FROM agent_executions WHERE project_id=? ORDER BY created",
+                             (project,))
+
+    _, other_key = start("other")
+    other = steps("other")
+    url, key = start("demo")
+    assert other_key == key
+    first = steps("demo")[0]["id"]
+    hub.submit_agent_report("demo", first, report(context_updates=["SA analysis"]))
+    if len(steps("demo")) == 1:
+        hub.advance_project("demo", pending_patch(hub, first), "Approved export")
+    before = steps("demo")
+    assert [s["role"] for s in before] == ["SA", "SD"]
+    data = {"mode": "continue", "text": "Continue", "work_id": key, "after": client.get(url).json()["events"][-1]["seq"]}
+    assert not client.post(url.replace("/demo/", "/other/") + "/work", json=data).is_success
+    hub.pause_task("demo", key)
+    assert client.post(url + "/work", json=data).json()["view_only"]
+    assert steps("demo") == before
+    hub.resume_task("demo", key)
+    assert client.post(url + "/work", json=data).json() == {"id": key}
+    analysis, waiting, resumed = steps("demo")
+    assert analysis == before[0] and analysis["status"] == "SUCCEEDED"
+    assert waiting["status"] == "CANCELLED"
+    assert (resumed["role"], resumed["agent"], resumed["status"]) == ("SD", "codex", "QUEUED")
+    assert steps("other") == other
+
+
+@pytest.mark.parametrize("use_roles", [True, False])
+def test_project_chat_task_pins_local_models_and_advances_saved_analysis(client, monkeypatch, use_roles):
+    from test_task_handoff import report
+
+    from ccc_mcp.infra.errors import BridgeError
+
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "full")
+    hub.configure_role("demo", "SA", "claude")
+    hub.configure_role("demo", "SD", "chatgpt")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = f"{BASE}/{new_chat(client, model='chat-model', effort='high')}"
+    body = {"mode": "task", "text": "Add CSV export", "after": 0}
+    if use_roles:
+        body["use_roles"] = True
+    result = client.post(url + "/work", json=body)
+    assert result.is_success, result.text
+    key = result.json()["id"]
+    flow = hub._task_flow("demo", key)
+    assert flow["project_chat"]
+    for step in flow["steps"]:
+        runtime = hub._task_agent_settings("demo", key, step["role"])
+        assert runtime["provider"] != "chatgpt"
+        if not use_roles or step["role"] == "SD":
+            assert (runtime["provider"], runtime["model"], runtime["effort"]) == ("codex", "chat-model", "high")
+    with pytest.raises(BridgeError):
+        hub.change_task_tool("demo", key, "SD", "chatgpt")
+    first = hub.store.one("SELECT * FROM agent_executions WHERE task_id=?", (key,))
+    assert first["agent"] == ("claude" if use_roles else "codex")
+    hub.finish_execution(first["id"], report=report(document="Build the CSV export"))
+    advanced = hub.auto_advance_low_risk(first["id"])
+    assert advanced["advanced"], advanced
+    next_step = hub.store.one("SELECT * FROM agent_executions WHERE role='SD' AND task_id=?", (key,))
+    assert next_step["agent"] == "codex" and next_step["status"] == "QUEUED"
+    assert hub.get_project_settings("demo")["roles"]["SD"]["provider"] == "chatgpt"
+
+
+def test_saved_chat_analysis_before_upgrade_continues_without_an_external_pm(client, monkeypatch):
+    from test_task_handoff import report
+
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "full")
+    hub.configure_role("demo", "SA", "claude")
+    hub.configure_role("demo", "SD", "chatgpt")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = f"{BASE}/{new_chat(client)}"
+    with monkeypatch.context() as old:
+        old.setattr("ccc_mcp.core.chat_work.pin_local_steps", lambda *args: None)
+        task = client.post(url + "/work", json={"mode": "task", "text": "Add CSV export", "after": 0}).json()["id"]
+    first = hub.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"]
+    hub.finish_execution(first, report=report(document="Build a CSV file"))
+    assert not hub.auto_advance_low_risk(first)["advanced"]
+    page = client.get(url).json()
+    assert page["work"][task]["review"]
+    body = {"mode": "continue", "work_id": task, "text": "繼續", "after": page["events"][-1]["seq"]}
+    result = client.post(url + "/work", json=body)
+    assert result.json() == {"id": task}, result.text
+    rows = hub.store.all("SELECT role,agent FROM agent_executions WHERE task_id=? ORDER BY created", (task,))
+    assert rows == [{"role": "SA", "agent": "claude"}, {"role": "SD", "agent": "codex"}]
+
+
+def test_codex_project_chat_defaults_online_for_new_and_resumed_turns_and_prevents_replay(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(hub, "spawn_chat_worker", hub.run_chat_turn)
+    chat = new_chat(client)
+    url = f"{BASE}/{chat}"
+    post = url + "/messages"
+    assert client.post(post, json={"text": "check", "network": "false"}).status_code >= 400
+    assert client.post(post, json={"text": "check", "network": None}).status_code >= 400
+    assert client.post(post, json={"text": "fetch"}).status_code == 200
+    turn = say(client, chat, "check again")["turns"][-1]["id"]
+    error = "curl: (6) Could not resolve host: example.org"
+    hub._add_chat_event("demo", chat, turn, "text", error)
+    hub._add_chat_event("demo", chat, turn, "output", error + "\n(exit 0)")
+    assert not client.get(url).json()["network_block"]
+    hub._add_chat_event("demo", chat, turn, "command", f"$ echo '{error}' | head")
+    hub._add_chat_event("demo", chat, turn, "output", error + "\n(exit 0)")
+    assert not client.get(url).json()["network_block"]
+    hub._add_chat_event("demo", chat, turn, "command", "$ curl https://example.org 2>&1 | head")
+    hub._add_chat_event("demo", chat, turn, "output", error + "\n(exit 0)")
+    assert client.get(url).json()["network_block"] == "network"
+    body = {"text": "continue", "continue_turn": turn}
+    assert client.post(post, json=dict(body, network=False)).status_code >= 400
+    assert client.post(post, json=body).status_code == 200
+    resumed = client.get(url).json()["turns"][-1]
+    assert resumed["network_access"] == "continue"
+    hub._add_chat_event("demo", chat, resumed["id"], "output", error)
+    assert not client.get(url).json()["network_block"]
+    assert client.post(post, json=body).status_code >= 400
+    say(client, chat, "check files")
+    first, second, retry, last = calls()
+    for item in (first, second, retry, last):
+        assert "sandbox_workspace_write.network_access=true" in item["argv"]
+        assert "workspace-write" in " ".join(item["argv"])
+    assert "thread-1" in retry["argv"] and "Reuse valid results" in retry["prompt"]
+    # A single failing command still qualifies without any shell pipeline.
+    final_turn = client.get(url).json()["turns"][-1]["id"]
+    hub._add_chat_event("demo", chat, final_turn, "output", error + "\n(exit 6)")
+    assert client.get(url).json()["network_block"] == "network"
+    hub._add_chat_event("demo", chat, final_turn, "output", "Download complete\n(exit 0)")
+    assert not client.get(url).json()["network_block"]
+
+
+def test_edit_chat_replaces_tail_resets_session_and_updates_shared_document(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(hub, "spawn_chat_worker", hub.run_chat_turn)
+    chat = new_chat(client)
+    url = f"{BASE}/{chat}"
+    say(client, chat, "write the file KEEP-FIRST")
+    say(client, chat, "rewrite the file DROP-SECOND")
+    before = say(client, chat, "DROP-THIRD")
+    old = before["turns"][1]["id"]
+    edit = {"turn": old, "after": before["events"][-1]["seq"]}
+    post = url + "/messages"
+    for bad in [dict(edit, after=0), dict(edit, turn="unknown"), {}, "bad"]:
+        assert client.post(post, json={"text": "new", "edit": bad}).status_code == 400
+    assert client.post(post, json={"text": "  ", "edit": edit}).status_code == 400
+    assert client.get(url).json()["events"] == before["events"]
+    sent = client.post(post, json={"text": "REPLACED", "edit": edit})
+    assert sent.status_code == 200, sent.text
+    after = client.get(url).json()
+    assert [e["text"] for e in after["events"] if e["kind"] == "user"] == ["write the file KEEP-FIRST", "REPLACED"]
+    assert len(after["turns"]) == 2 and after["turns"][-1]["status"] == "DONE"
+    assert "DROP-" not in str(after)
+    assert "resume" not in calls()[-1]["argv"]
+    assert "KEEP-FIRST" in calls()[-1]["prompt"] and "DROP-" not in calls()[-1]["prompt"]
+    assert not hub.store.one("SELECT 1 FROM chat_turns WHERE id=?", (old,))
+    path = f".ccc-mcp/chats/{chat}/CHAT.md"
+    doc = hub.store.one("SELECT content,sha256 FROM artifacts WHERE path=?", (path,))
+    assert "KEEP-FIRST" in doc["content"] and "DROP-" not in doc["content"]
+    assert doc["content"] == (tmp_path / "repo" / path).read_text(encoding="utf-8")
+    assert {"path": path, "sha256": doc["sha256"]} in hub.latest("demo")["snapshot"]["source_document_refs"]
+    assert (tmp_path / "repo" / "made_by_chat.py").read_text() == "VALUE = 2\n"
+    assert client.post(post, json={"text": "again", "edit": edit}).status_code == 400
+    assert len(calls()) == 4
+
+
+def test_edit_chat_retains_original_attachment_discards_later_copies_and_guards_other_chats(client, tmp_path, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    chat, other = new_chat(client), new_chat(client)
+    for target, name in [(other, "other"), (chat, "original"), (chat, "later")]:
+        source = tmp_path / (name + ".txt")
+        source.write_text(name)
+        attachment = hub.add_chat_attachment("demo", source.name, source)
+        sent = hub.send_chat_message("demo", target, name, spawn=False, attachments=[attachment["id"]])
+        hub._finish_chat_turn("demo", target, sent["turns"][-1]["id"], "DONE")
+    url = f"{BASE}/{chat}/messages"
+    before = hub.get_chat("demo", chat)
+    edit = {"turn": before["turns"][0]["id"], "after": before["events"][-1]["seq"]}
+    foreign = hub.get_chat("demo", other)["turns"][0]["id"]
+    assert client.post(url, json={"text": "new", "edit": dict(edit, turn=foreign)}).status_code == 400
+    result = client.post(url, json={"text": "new title", "edit": edit}).json()
+    assert len(result["turns"]) == 1 and result["title"] == "new title"
+    assert result["turns"][0]["network_access"] == "enabled"
+    assert hub.get_chat("demo", other)["title"] == "other"
+    assert [p.read_text() for p in (hub._attach_root() / chat).iterdir()] == ["original"]
+    assert [e["kind"] for e in result["events"]] == ["user", "attachment"]
+    current = {"turn": result["turns"][0]["id"], "after": result["events"][-1]["seq"]}
+    assert client.post(url, json={"text": "busy", "edit": current}).status_code == 400
+
+
+def test_edit_chat_rejects_a_stale_tab_and_never_restarts_linked_work(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    chat = new_chat(client)
+    msg = hub.send_chat_message("demo", chat, "before work", spawn=False)
+    first = msg["turns"][0]["id"]
+    hub._finish_chat_turn("demo", chat, first, "DONE")
+    url = f"{BASE}/{chat}/messages"
+    goal = hub.create_goal("demo", "Keep the plan")["id"]
+    turn = hub.send_chat_message("demo", chat, "plan", spawn=False)["turns"][-1]["id"]
+    hub._add_chat_event("demo", chat, turn, "work", goal)
+    hub._finish_chat_turn("demo", chat, turn, "DONE")
+    last = hub.get_chat("demo", chat)["events"][-1]["seq"]
+    for target, seq in [(first, msg["events"][-1]["seq"]), (turn, last)]:
+        invalid = {"text": "new", "edit": {"turn": target, "after": seq}}
+        assert client.post(url, json=invalid).status_code == 400
+    assert len(hub.get_chat("demo", chat)["turns"]) == 2
+    result = client.post(url, json={"text": "new", "edit": {"turn": first, "after": last}}).json()
+    assert len(result["turns"]) == 1 and not any(e["kind"] == "work" for e in result["events"])
+    assert hub.get_goal("demo", goal)["id"] == goal
+
+
+def test_rename_chat_keeps_native_session_and_survives_editing_first_message(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    chat = new_chat(client)
+    url = f"{BASE}/{chat}"
+    sent = hub.send_chat_message("demo", chat, "Original prompt", spawn=False)
+    hub.store.execute("UPDATE chats SET session_id='original-session' WHERE id=?", (chat,))
+    for bad in [{"title": " "}, {"title": 7}, {"title": "name", "tool": "claude"}]:
+        assert client.post(url + "/rename", json=bad).status_code == 400
+    assert client.post(url + "/rename", json={"title": "Sales   reports"}).status_code == 200
+    current = client.get(url).json()
+    assert current["title"] == "Sales reports" and current["session_id"] == "original-session"
+    assert current["events"] == sent["events"] and current["running"]
+    turn = sent["turns"][0]["id"]
+    hub._finish_chat_turn("demo", chat, turn, "DONE")
+    result = client.post(url + "/messages", json={
+        "text": "New prompt", "edit": {"turn": turn, "after": sent["events"][-1]["seq"]}})
+    assert result.json()["title"] == "Sales reports" and result.json()["session_id"] is None
+
+
+def test_chat_file_tickets_are_single_use_scoped_and_rechecked(client, tmp_path, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    chat = new_chat(client)
+    turn = hub.send_chat_message("demo", chat, "Make a report", spawn=False)["turns"][-1]["id"]
+    root = tmp_path / "repo"
+    target = root / "報表 copy.tar"
+    target.write_bytes(b"test data")
+    (root / ".env").write_text("private")
+    (root / "test.key").write_text("private")
+    (tmp_path / "outside").write_text("private")
+    bad = ["../outside", "%2e%2e/outside", str(tmp_path / "outside"), ".git/config", ".env", "test.key", "gone.png"]
+    encoded = "./報表%20copy.tar"
+    hub._add_chat_event("demo", chat, turn, "text", "\n".join([encoded, str(target), *bad]))
+    hub._finish_chat_turn("demo", chat, turn, "DONE", files=["app.py"])
+    url = f"{BASE}/{chat}/file"
+    body = {"action": "download", "path": encoded, "turn": turn}
+    assert TestClient(client.app).post(url, json=body).status_code == 401
+    assert client.post(f"{BASE}/{new_chat(client)}/file", json=body).status_code == 400
+    for path in [*bad, "app.py"]:
+        assert client.post(url, json=dict(body, path=path)).status_code == 400
+    assert client.post(url, json=dict(body, path="app.py", turn=None)).status_code == 200
+    ticket = client.post(url, json=body).json()
+    download = TestClient(client.app)
+    response = download.post("/chat-download", data=ticket)
+    assert response.content == target.read_bytes()
+    assert response.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
+    assert "%20copy.tar" in response.headers["content-disposition"]
+    assert response.headers["cache-control"] == "no-store"
+    assert download.post("/chat-download", data=ticket).status_code == 403
+    ticket = client.post(url, json=dict(body, path=str(target))).json()
+    entries = client.app.state.chat_downloads
+    key = ticket["ticket"]
+    entries[key] = (0, *entries[key][1:])
+    assert download.post("/chat-download", data=ticket).status_code == 403
+    ticket = client.post(url, json=body).json()
+    target.write_bytes(b"replaced file")
+    assert download.post("/chat-download", data=ticket).status_code == 409
+    target.unlink()
+    try:
+        target.symlink_to(tmp_path / "outside")
+    except OSError:
+        if os.name != "nt":
+            raise
+    else:
+        assert client.post(url, json=body).status_code == 400
+
+
+def test_chat_goal_choices_follow_cancellation_without_losing_the_conversation(client):
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+    goal = bridge.create_goal("demo", "Prepare the export")["id"]
+    url = "/api/projects/demo/chat-options"
+    assert [item["id"] for item in client.get(url).json()["goals"]] == [goal]
+    chat = new_chat(client, goal_id=goal)
+    bridge.cancel_goal("demo", goal)
+    assert client.get(url).json()["goals"] == []
+    assert client.get(f"{BASE}/{chat}").json()["goal_id"] is None
+    assert client.post(BASE, json={"tool": "codex", "goal_id": goal}).status_code == 400

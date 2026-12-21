@@ -2036,7 +2036,8 @@
     const review = status.brief?.comment_review;
     const commentReview = review && (review.violations?.length || review.needs_human_review?.length) ? review : null;
     const closedByUser = status.state === "COMPLETED" && (timeline.events || []).some((e) => e.event_type === "task_completed" && /^Closed by the user/.test(e.summary || ""));
-    const displayState = control.status !== "ACTIVE" ? control.status : closedByUser ? "CLOSED_BY_USER" : commentReview && status.state === "BLOCKED" ? "NEEDS_CONFIRMATION" : status.state;
+    const displayState = control.status !== "ACTIVE" ? control.status : closedByUser ? "CLOSED_BY_USER" :
+      !terminal && brief.waiting_on === "CHATGPT_HANDOFF_PENDING" ? brief.waiting_on : commentReview && status.state === "BLOCKED" ? "NEEDS_CONFIRMATION" : status.state;
     const stateTone = ["FAILED", "BLOCKED", "CANCELLED", "STOPPING"].includes(displayState) ? "negative" : displayState === "NEEDS_CONFIRMATION" ? "warning" :
       ["COMPLETED"].includes(displayState) ? "positive" : "warning";
     const events = timeline.events || [];
@@ -2070,7 +2071,7 @@
     const finishedRole = upcomingIndex > 0 ? roleTitle(flowSteps[upcomingIndex - 1]) : "";
     const waitingKind = terminal || control.paused || control.host_test_running ? "" : ({
       HANDING_OVER: "transferring",
-      PM_DECISION: "pm", PM_REFINEMENT: "pm",
+      PM_DECISION: workflow.project_chat ? "chatReview" : "pm", PM_REFINEMENT: workflow.project_chat ? "chatReview" : "pm",
       CHATGPT_HANDOFF_PENDING: "handoff", DISPATCH_RETRY_NEEDED: "retry", AGENT_RUNNING: "running",
     })[waitingOn] || "";
     const fill = (text, values) => Object.entries(values).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, value), UI.translate(text));
@@ -2091,6 +2092,7 @@
     ] : null;
     const waitingNote = transfer || (!waitingKind ? null : {
       transferring: ["Handing over the saved report", "The worker is still handing over the result."],
+      chatReview: ["Review the saved report", "Return to project chat and type Continue to use the saved analysis. Check any open questions first."],
       pm: [finishedRole && upcomingRole ? fill("Waiting for ChatGPT (the PM) to start {next}", { next: upcomingRole }) : "Waiting for ChatGPT (the PM)",
         `${finishedRole ? `${fill("{done} has finished.", { done: finishedRole })} ` : ""}${UI.translate("Nothing is running right now. ccc-mcp does not start the next step by itself: ChatGPT reviews the result and tells it to go on. Open your ChatGPT conversation and ask it to continue.")}`],
       question: ["ChatGPT needs to answer a question first", "A role asked something only the PM can answer. Ask ChatGPT to answer it so the work can go on."],
@@ -2240,7 +2242,7 @@
     const latestTest = testRows.at(-1);
     return {
       events, control, canMessage: canCompose, restartable: Boolean(flowSteps), terminal, typing: typingIds.size > 0,
-      switchChoices, busyRole, toolsLine, availableProviders: settings?.available_providers || {},
+      switchChoices, busyRole, toolsLine, localOnly: workflow.project_chat, availableProviders: settings?.available_providers || {},
       signature: taskSignature(status, timeline),
       pill: { text: UI.translate(displayState), tone: stateTone },
       actions: `${pauseButton}${closeButton}${stopButton}${deleteButton}`,
@@ -2525,7 +2527,7 @@
       document.querySelectorAll("#task-change-tool, [data-change-tool]").forEach((changeTool) => { changeTool.onclick = () => {
         const choices = parts.switchChoices;
         const wanted = changeTool.dataset.role || parts.busyRole || (choices.find((item) => ["RD", "SD/RD"].includes(baseOfRole(item.role))) || choices[0]).role;
-        teamUi.changeTaskTool({ choices, wanted, availableProviders: parts.availableProviders, tool: changeTool.dataset.tool, avoid: changeTool.dataset.avoid }, async ({ role, tool, redo, model, effort }) => {
+        teamUi.changeTaskTool({ choices, wanted, localOnly: parts.localOnly, availableProviders: parts.availableProviders, tool: changeTool.dataset.tool, avoid: changeTool.dataset.avoid }, async ({ role, tool, redo, model, effort }) => {
           const result = await api(`${taskBase}/tool`, { method: "POST", body: { role, tool, model, effort, redo_now: redo, note: UI.translate("The AI tool for this step was changed. Do it again, carrying on from the files as they are.") } });
           // a step that already failed is not "working now", so changing the tool does not start it by itself
           if (redo && !result.redone && changeTool.dataset.redoStep !== undefined) {

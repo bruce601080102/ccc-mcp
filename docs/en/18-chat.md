@@ -10,6 +10,8 @@ In **Chat**, type your request and check the suggested mode beside the message b
 4. Check the send button. Starting a task hands the work to the team. Starting planning drafts a GOAL. In project chat, replies, commands and edits appear live. **Stop** leaves existing changes in place.
 5. A chat continues one CLI session. Changing the tool starts a new one.
 
+**Model settings** remembers your last choice of AI tool, model and thinking level for new chats in this project in the same browser. Opening an older chat does not change that preference. A linked GOAL stays with its chat.
+
 ## Browse skills offline
 
 The list includes skills installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and usable global skills. Browsing and searching use no AI service. For an offline team, add `description_zh_TW` and `description_en` to the frontmatter of `SKILL.md` to supply descriptions in both languages.
@@ -20,9 +22,11 @@ If a description is missing in your language, the console uses the browser's loc
 
 Expand **Execution log** to revisit commands and outputs after a reply. The final reply, errors and usage stay visible. Use the overlapping squares to copy a message, a Markdown reply, an individual code block, a command or its output.
 
+Click a linked project file in a reply to download it. The folder icon shows its location on the host. Editing and resending a message replaces the conversation from that point on. File changes and existing tasks stay in place.
+
 ## What it can do
 
-- **Codex** edits files and runs commands inside its workspace-write sandbox, without network.
+- **Codex** edits files and runs commands in the workspace sandbox. Once you grant write access to a project, new messages, resumed chats and edited messages have network access by default. Codex can also use Docker if your account can reach it. Docker operations can affect files outside the project, so only grant access to projects you trust.
 - **Gemini CLI** can edit files, run commands and access the network in project chat. Only enable writing for projects you trust.
 - **Claude Code** edits files and runs commands directly on this computer; there is **no sandbox**. The `ccc-mcp` command and `git push` are disallowed, which is not full isolation.
 - It reads ccc-mcp's records (shared context, work and stages, problems put off) and can use your installed MCP servers and skills. No tool that starts a workflow, approves or accepts is given to it.
@@ -34,7 +38,7 @@ When a turn changed files, ccc-mcp:
 
 - adds a shared context version listing them;
 - writes the chat to `.ccc-mcp/chats/<chat id>/CHAT.md` and cites it from the context, so other work can read it;
-- for a chat with **Record to work** set, also writes to that work's history and tells its open stage.
+- To share changes with a specific GOAL, open **Model settings** and choose **Link to a GOAL**. Future file changes also appear in its history and its active stage gets notified. The default is **Project only**. This option is hidden when no GOAL is available.
 
 A chat may report a put-off problem as handled. That is its report; nothing verifies it.
 
