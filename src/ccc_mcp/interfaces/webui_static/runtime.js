@@ -72,7 +72,7 @@ window.cccRuntime = (() => {
     const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     const importField = (key, title) => field("import-" + key, title,
       `<input type="file" aria-label="${t(title)}" accept=".json,.jsonc" data-file="${key}">
-       <textarea id="import-${key}" name="${key}" rows="4" autocomplete="off" spellcheck="false"></textarea>`);
+       <textarea id="import-${key}" name="${key}" rows="4" placeholder="${esc(key === "models" ? '{"vendor":"customendpoint", …}' : '{"http.proxy":"…", "http.noProxy":[…]}')}" autocomplete="off" spellcheck="false"></textarea>`);
     el.addEventListener("change", async event => {
       const input = event.target;
       if (!input.dataset.file || !input.files.length) return;
@@ -85,7 +85,7 @@ window.cccRuntime = (() => {
         say(UI.translate("Choose a readable JSON file under 1 MB."), "error");
       }
     });
-    let state, currentStep;
+    let state, currentStep, pendingLogin;
     function showStep(id) {
       currentStep = id;
       for (const button of el.querySelectorAll(".assistant-stepbtn")) {
@@ -187,6 +187,19 @@ window.cccRuntime = (() => {
       form.elements.name.focus({preventScroll: true});
     }
 
+    function chooseCopilot(models) {
+      if (!models.length) return say(UI.translate("No models available. Check Copilot access for this account."), "error", "account");
+      const target = el.querySelector("#agent-edit");
+      target.innerHTML = `<form class="assistant-form" data-kind="copilot">
+        ${field("ae-model", "Choose a Copilot model", choose("model", Object.fromEntries(models.map(m => [m.id, m.id])), ""))}
+        ${toggle("default", "Set as default", !state.prefs.default_model)}
+        <div class="assistant-form-actions">${btn("close", "Cancel")}<button class="btn small primary">${t("Save")}</button></div>
+      </form>`;
+      say("", "info", "account");
+      target.scrollIntoView({block: "nearest"});
+      target.querySelector("select").focus();
+    }
+
     function modelRow(x, p) {
       const isDefault = p.default_model === x.id;
       return `<div class="assistant-item" data-key="${esc(x.id)}">
@@ -221,7 +234,7 @@ window.cccRuntime = (() => {
       const installed = Boolean(state.sdk);
       const ready = installed && usable.length > 0;
       onState({ installed, models: usable.length, ready });
-      const needsGithub = models.some(x => x.provider === "github") && !p.account;
+      const needsGithub = !models.length || models.some(x => x.provider === "github");
       const checklist = [
         ["agent-step-engine", installed, "Install the engine", installed ? `${UI.translate("Installed")} · ${state.sdk}` : UI.translate("Not installed yet")],
         ["agent-step-model", usable.length > 0, "Choose a model", usable.length ? `${usable.length} ${UI.translate(usable.length === 1 ? "model ready" : "models ready")}` : UI.translate("No model yet")],
@@ -237,19 +250,26 @@ window.cccRuntime = (() => {
             ${field("ae-wheels", "Local wheel folder", `<input id="ae-wheels" name="wheels" type="text" autocomplete="off" value="">`,
               "Download the SDK files (.whl) on another computer, copy them here, then give the full path of that folder.")}
             ${btn("offline", "Install from folder")}`)}`;
-      const accountBody = `<p class="assistant-account"><span class="status-dot ${p.account ? "on" : ""}"></span>${p.account ? `<strong data-no-i18n>${esc(p.account)}</strong>` : `<strong>${t("Not signed in")}</strong>`}</p>
-        ${field("ae-client", "GitHub OAuth client ID", `<input id="ae-client" name="client" type="text" autocomplete="off" value="">`,
-          "Create an OAuth app on GitHub with device flow turned on, then paste its Client ID here.")}
-        <div class="assistant-row">${btn("login", "Sign in with GitHub", "", "primary")}${btn("logout", "Sign out")}
-          <a class="assistant-link" href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer">${t("Register a GitHub OAuth app with device flow enabled")}</a></div>
-        <div id="agent-device" aria-live="polite"></div>${note("account")}`;
+      const accountBody = `<div class="assistant-account">
+        ${p.account ? `<span class="status-dot on"></span><strong data-no-i18n>${esc(p.account)}</strong>${btn("models", "Choose a Copilot model", "github-account", "primary")}${btn("logout", "Sign out")}`
+          : `${btn("login", "Sign in with GitHub", "", "primary")}<span class="hint">${t("Enter the one-time code on GitHub. Local models do not require sign-in.")}</span>`}
+        </div>
+        <div id="agent-device" aria-live="polite"></div>${note("account")}
+        ${p.account ? "" : fold("custom-oauth", "Advanced · Use your own OAuth app", `
+          ${field("ae-client", "GitHub OAuth client ID", '<input id="ae-client" name="client" type="text" autocomplete="off">',
+            "Only for organizations that require their own GitHub OAuth app with device flow enabled.")}
+          <div class="assistant-row">${btn("login", "Sign in with this app", "custom")}
+          <a class="assistant-link" href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer">${t("Register a GitHub OAuth app with device flow enabled")}</a></div>`)}`;
       const modelBody = `${models.length ? `<div class="assistant-list">${models.map(x => modelRow(x, p)).join("")}</div>` : `<div class="assistant-empty">
-          <strong>${t("No model yet")}</strong><p>${t("A model is the AI that does the thinking. Add one to get started. GitHub Copilot is the quickest if you have a subscription.")}</p>${btn("model", "Add model", "", "primary")}</div>`}
+          <strong>${t("No model yet")}</strong><p>${t("Add a local model or sign in below to choose a GitHub Copilot model.")}</p>${btn("model", "Add model", "", "primary")}</div>`}
         ${fold("import", "Import VS Code Copilot JSON", `<form class="assistant-form" data-kind="import">
-          <p>${t("Choose a file or paste JSON with comments. This adds profiles without replacing defaults. Remove unrelated secrets first.")}</p>
+          <p>${t("Paste your model or network settings. Remove unrelated secrets first.")}</p>
+          <div class="assistant-import-fields">
           ${importField("models", "Model group or array (customendpoint)")}
-          ${importField("settings", "Optional settings.json or network settings only")}
+          ${importField("settings", "Optional settings.json or network settings only")}</div>
           ${field("ae-networkImport", "Network profile", choose("networkImport", {"": "Global default", ...Object.fromEntries(state.profiles.filter(x => x.kind === "network").map(x => [x.id, x.name]))}, ""), "Imported proxy settings take priority. TLS verification stays on.")}
+          ${toggle("defaultNetwork", "Use the imported network for GitHub sign-in and models on the global default", !p.default_network)}
+          <p class="hint">${t("GitHub uses the proxy. Addresses in http.noProxy connect directly. TLS verification stays on.")}</p>
           <button class="btn primary small">${t("Import profiles")}</button></form>`)}
         <div id="agent-edit"></div>${note("model")}
         ${fold("account", "GitHub account · only for Copilot models", accountBody, needsGithub)}`;
@@ -294,7 +314,7 @@ window.cccRuntime = (() => {
       node.innerHTML = message ? (tone === "busy" ? '<span class="spinner small" aria-hidden="true"></span> ' : "") + esc(message) : "";
     };
     const slotOf = (action, id) => action === "install" || action === "offline" ? "engine"
-      : ["login", "logout", "poll"].includes(action) ? "account"
+      : id === "github-account" || ["login", "logout", "poll", "cancel_login"].includes(action) ? "account"
       : (action === "network" || state?.profiles.find(x => x.id === id)?.kind === "network") ? "network" : "model";
     const failure = err => UI.error(err.message, err.status);
     el.onsubmit = async event => {
@@ -308,14 +328,24 @@ window.cccRuntime = (() => {
           if (submit.disabled) return;
           submit.disabled = true;
           try {
-            const result = await call({action:"import", models:values.models, settings:values.settings, network:values.networkImport});
+            const result = await call({action:"import", models:values.models, settings:values.settings, network:values.networkImport, default_network: Boolean(values.defaultNetwork)});
+            form.closest("details").open = false;
             await draw();
             return say(UI.translate("Models added: {n}").replace("{n}", result.models)
-              + (result.network ? " · " + UI.translate("Network profile added") : "")
+              + (result.network ? " · " + UI.translate(values.defaultNetwork ? "Default network updated" : "Network profile added") : "")
               + (result.skipped.length ? " · " + UI.translate("Not applied: {keys}").replace("{keys}", result.skipped.join(", ")) : ""), "ok");
           } finally { submit.disabled = false; }
         }
-        if (kind === "settings") await call({action: "settings", data: values});
+        if (kind === "copilot") {
+          const model = values.model;
+          const submit = form.querySelector("button[type=submit], button:not([type])");
+          if (submit.disabled) return;
+          submit.disabled = true;
+          try {
+            await call({action: "save", kind: "model", id: "", default: Boolean(values.default),
+              data: {provider: "github", auth: "github", model, name: ("Copilot · " + model).slice(0, 100)}});
+          } finally { submit.disabled = false; }
+        } else if (kind === "settings") await call({action: "settings", data: values});
         else {
           const {secret, headers, default: primary, ...fields} = values;
           let parsed;
@@ -369,28 +399,59 @@ window.cccRuntime = (() => {
           await call({action: "install", wheels});
           await draw(); return;
         }
-        if (action === "login") {
-          const ticket = await call({action, client_id: el.querySelector("[name=client]").value});
-          el.querySelector("#agent-device").innerHTML = `<div class="assistant-device"><span>${t("Open GitHub and enter this code:")}</span><code class="mono" data-no-i18n>${esc(ticket.code)}</code>
-            <a class="btn small primary" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">${t("Open GitHub")}</a></div>`;
-          say(UI.translate("Waiting for you to finish signing in on GitHub…"), "busy", slot);
-          let wait = ticket.interval;
-          while (wait && el.isConnected) {
-            await new Promise(resolve => setTimeout(resolve, wait * 1000));
-            wait = (await call({action: "poll", id: ticket.key})).interval;
-          }
-          if (!el.isConnected) return;
+        if (action === "cancel_login") {
+          pendingLogin = null;
+          await call({action});
           await draw();
+          return;
         }
-        const result = action === "login" ? await call({action: "models", id: "github-account"}) : await call({action, id});
+        if (action === "login") {
+          const custom = id === "custom";
+          const client = custom ? el.querySelector("[name=client]").value.trim() : "";
+          if (custom && !client) return say(UI.translate("Enter the client ID for your app."), "error", slot);
+          if (state.sdk !== state.supported && !custom) {
+            showStep("agent-step-engine");
+            return say(UI.translate("Install the supported Copilot SDK version"), "error", "engine");
+          }
+          const attempt = pendingLogin = {};
+          const device = el.querySelector("#agent-device");
+          el.querySelectorAll('[data-op="login"]').forEach(node => node.disabled = true);
+          try {
+            say(UI.translate("Connecting to GitHub. The first sign-in may need to download Copilot."), "busy", slot);
+            const ticket = await call(custom ? {action, client_id: client} : {action});
+            if (!device.isConnected || pendingLogin !== attempt) return;
+            device.innerHTML = `<div class="assistant-device"><span>${t("Open GitHub and enter this code:")}</span><code class="mono" data-no-i18n>${esc(ticket.code)}</code>
+              <a class="btn small primary" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">${t("Open GitHub")}</a>
+              ${btn("cancel_login", "Cancel")}</div>`;
+            device.scrollIntoView({block: "nearest"});
+            say(UI.translate("Waiting for you to finish signing in on GitHub…"), "busy", slot);
+            let wait = ticket.interval;
+            while (wait) {
+              await new Promise(resolve => setTimeout(resolve, wait * 1000));
+              if (!device.isConnected || pendingLogin !== attempt) return;
+              wait = (await call({action: "poll", id: ticket.key})).interval;
+            }
+            if (pendingLogin !== attempt || !device.isConnected) return;
+            window.cccMeter?.refreshCopilot();
+            await draw();
+          } finally {
+            if (pendingLogin === attempt) {
+              pendingLogin = null;
+              device.replaceChildren();
+              el.querySelectorAll('[data-op="login"]').forEach(node => node.disabled = false);
+            }
+          }
+        }
+        if (action === "login" || id === "github-account") {
+          say(UI.translate("Loading Copilot models…"), "busy", "account");
+          return chooseCopilot((await call({action: "models", id: "github-account"})).models);
+        }
+        const result = await call({action, id});
+        if (action === "logout") window.cccMeter?.refreshCopilot();
         if (result.runtime) {
           say("Copilot " + result.runtime + " · SDK " + state.sdk + " · RPC " + result.protocol, "ok", slot);
         } else if (result.models) {
           editor("model", id);
-          if (action === "login") {
-            const provider = el.querySelector("[name=provider]");
-            provider.value = "github"; provider.onchange();
-          }
           const input = el.querySelector("[name=model]");
           if (!input.value && result.models.length) input.value = result.models[0].id;
           const list = document.createElement("datalist"); list.id = "agent-catalog";
@@ -427,5 +488,100 @@ window.cccRuntime = (() => {
       await post(api, {action: "decide", id: entries[0].id, allow: choice.value === "allow"});
     };
   }
-  return {mount, approvals};
+  function projectHook(box, project, api, UI, esc, pickFile) {
+    const t = text => esc(UI.translate(text));
+    const focus = location.hash.endsWith("?hook");
+    box.innerHTML = `<details class="settings-card assistant-card assistant-adv">
+      <summary class="settings-card-head"><div><h2>${t("Load project knowledge")}</h2>
+        <p>${t("Load local knowledge when the built-in assistant starts a chat or task.")}</p></div>
+        <span class="assistant-chevron">${ICON.chevron}</span></summary>
+      <div class="settings-card-body"></div></details>`;
+    const fold = box.firstElementChild;
+    const panel = fold.lastElementChild;
+    async function update(request = {}) {
+      const status = panel.querySelector("[role=status]") || panel;
+      status.textContent = UI.translate("Working…");
+      const call = operation => update({operation});
+      let result;
+      try { result = await post(api, {action:"session_hook", project, ...request}); }
+      catch (err) { status.textContent = UI.error(err.message, err.status); return; }
+      const {active, selected, hooks, models, writable} = result;
+      const options = (items, id) => items.map(x =>
+        `<option value="${esc(x.id)}" ${id === x.id ? "selected" : ""}>${esc(x.filename || x.name)}</option>`).join("");
+      const canUse = writable && hooks.length && models.length;
+      const preferred = request.script ? hooks[0]?.id : selected?.hook;
+      const single = hooks.length === 1;
+      panel.innerHTML = `<div class="hook-box">
+        <div class="assistant-row"><span class="pill ${active ? "positive" : "neutral"}">${t(active ? "Enabled" : "Off")}</span>
+          <span role="status">${selected && !active ? t("The hook or model changed. Review it in the project settings before continuing.") :
+            active ? t("Ready for the next message. No model was called.") :
+            hooks.length ? t(request.script ? "File selected. It has not run yet." : "Found your Copilot settings.") : ""}</span></div>
+        ${!writable ? `<p>${t("Enable write access for this project first.")}</p>` : ""}
+        ${!models.length ? `<a href="#/settings/assistant">${t("Add a model to the built-in assistant")} →</a>` : ""}
+        ${!hooks.length && writable && models.length ? `<p>${t("Choose the Python file your team provided. No commands or configuration file needed.")}</p>` : ""}
+        ${canUse ? `<div class="settings-grid">
+          <div class="field"><label for="hook-file">${t("Knowledge source")}</label>
+          <select id="hook-file" data-no-i18n ${single ? "hidden" : ""}>${options(hooks, preferred)}</select>
+          ${single ? `<strong data-no-i18n>${esc(hooks[0].filename)}</strong>` : ""}</div>
+          <div class="field"><label for="hook-model">${t("Only send context to this model")}</label>
+          <select id="hook-model" data-no-i18n ${models.length === 1 ? "hidden" : ""}>${options(models, selected?.model)}</select>
+          ${models.length === 1 ? `<strong data-no-i18n>${esc(models[0].name)}</strong>` : ""}</div></div>
+          <p class="hook-destination hint" data-no-i18n></p>
+          <p class="hint hook-consent">${t("Only trust a file you recognize. It runs with your permissions and sends its output to this model.")}</p>` : ""}
+        <div class="assistant-row">
+        ${active ? `<button class="btn primary small" id="hook-test">${t("Test locally without AI")}</button>` : ""}
+        ${canUse ? `<button class="btn primary small" id="hook-enable">${t("Trust and enable for this project")}</button>` : ""}
+        ${writable && models.length ? `<button class="btn small ${hooks.length ? "" : "primary"}" id="hook-pick">${t(hooks.length ? "Choose another file" : "Choose a Python file")}</button>` : ""}
+        ${selected ? `<button class="btn small" id="hook-disable">${t("Turn off and clear cached context")}</button>` : ""}
+        ${!hooks.length ? `<button class="btn small ghost" id="hook-refresh">${t("Scan again")}</button>` : ""}</div>
+        ${canUse ? `<details class="hook-target"><summary>${t("File location and reuse")}</summary><code data-no-i18n></code>
+        <p class="hint">${t("The same chat or task reuses the result for up to 24 hours. A new chat loads it again.")}</p>
+        <div class="assistant-row"><button class="btn small" id="hook-refresh">${t("Scan again")}</button>
+        ${active ? `<button class="btn small" id="hook-reload">${t("Reload on next message")}</button>` : ""}</div></details>` : ""}</div>`;
+      const find = s => panel.querySelector(s);
+      if (find("#hook-pick")) find("#hook-pick").onclick = () => pickFile(script => update({operation:"inspect", script}));
+      if (find("#hook-refresh")) find("#hook-refresh").onclick = () => call("list");
+      if (selected) find("#hook-disable").onclick = () => call("disable");
+      if (canUse) {
+        const hook = () => hooks[find("#hook-file").selectedIndex];
+        const model = () => models[find("#hook-model").selectedIndex];
+        function preview() {
+          const h = hook(), m = model();
+          const same = active && h.id === selected.hook && m.id === selected.model;
+          find(".hook-destination").textContent = m.host + " · " + m.model;
+          find(".hook-target code").textContent = h.python + "\n" + h.script;
+          find(".hook-consent").hidden = same;
+          if (active) {
+            find("#hook-test").hidden = !same;
+            find("#hook-reload").hidden = !same;
+          }
+          find("#hook-enable").hidden = same;
+        }
+        find("#hook-file").onchange = find("#hook-model").onchange = preview;
+        preview();
+        if (active) find("#hook-test").onclick = async () => {
+          const status = find("[role=status]");
+          const controls = panel.querySelectorAll("button, select");
+          controls.forEach(node => node.disabled = true);
+          status.textContent = UI.translate("Running startup hook…");
+          try {
+            const test = await post(api, {action:"session_hook", operation:"test", project, hook:selected.hook});
+            status.textContent = test.characters ? UI.translate("Local test passed · {n} characters returned. Nothing was sent to the model.").replace("{n}", test.characters)
+              : UI.translate("Startup hook ran without context");
+          } catch (err) { status.textContent = UI.error(err.message, err.status); }
+          finally { controls.forEach(node => node.disabled = false); }
+        };
+        if (active) find("#hook-reload").onclick = () => find("#hook-enable").click();
+        find("#hook-enable").onclick = async event => {
+          event.currentTarget.disabled = true;
+          try { await update({operation:"enable", hook:hook().id, script:hook().manual ? hook().script : undefined, model:model().id, signature:model().signature}); }
+          finally { if (find("#hook-enable")) find("#hook-enable").disabled = false; }
+        };
+      }
+    }
+    fold.ontoggle = () => { if (fold.open) update(); };
+    if (focus) { fold.open = true; fold.scrollIntoView({block: "center"}); }
+  }
+
+  return {mount, approvals, projectHook};
 })();

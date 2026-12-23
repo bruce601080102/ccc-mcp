@@ -181,6 +181,13 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
         # installed MCP runs without it; the surfaces it would have closed are closed
         # individually (settings/hooks via --setting-sources "", skills via
         # --disable-slash-commands, CLAUDE.md and auto-memory via the env vars below).
+        schema = model.model_json_schema()
+        if issubclass(model, AgentReport):
+            # Keep both required handoff fields together, even when there are no edits left.
+            fields = schema["properties"]
+            fields["next_action"]["description"] = (
+                "Required even if finished. State what should happen next, or that no further action is needed.")
+            schema["properties"] = {"summary": fields["summary"], "next_action": fields["next_action"], **fields}
         argv = [
             executable,
             *([] if mcp or local else ["--safe-mode"]),
@@ -203,7 +210,7 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
             "stream-json",
             "--verbose",
             "--json-schema",
-            json.dumps(model.model_json_schema()),
+            json.dumps(schema),
             "--permission-mode",
             "plan" if readonly else "acceptEdits",
             "--tools",

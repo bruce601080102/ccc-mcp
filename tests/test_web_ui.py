@@ -283,6 +283,35 @@ def test_add_project_with_enable_write_and_matching_confirm_grants_write_in_one_
     assert resp.json()["access"]["mode"] == "read-write"
 
 
+@pytest.mark.parametrize("available", [(), ("claude",), ("codex", "claude"), ("gemini",)])
+def test_console_team_uses_only_signed_in_tools(tmp_path, client, monkeypatch, available):
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: {
+        name: {"installed": True, "logged_in": name in available} for name in ("codex", "claude", "gemini")
+    })
+    created = client.post("/api/projects/create", json={
+        "id": "first", "path": str(tmp_path / "first"), "auto_team": True,
+    })
+    assert created.status_code == 200, created.text
+    bridge = client.app.state.bridge
+    roles = bridge.get_project_settings("first")["roles"]
+    assert {role["provider"] for role in roles.values()} == set(available or ("chatgpt",))
+    assert bridge.get_project_access("first")["mode"] == "read-only"
+    bridge.save_workflow("first", ["RD"], name="Build", select=True)
+    bridge.configure_workflow_selection("first", "fixed")
+    for route, role in [("task", "RD"), ("goal", "SA")]:
+        response = client.post("/api/projects/first/work/provider", json={"route": route, "requirement": "Build"})
+        assert response.json()["provider"] == roles[role]["provider"]
+    assert not bridge.list_tasks("first") and not bridge.list_goals("first")
+
+
+def test_default_projects_directory_keeps_existing_legacy_folder(client):
+    bridge = client.app.state.bridge
+    assert bridge.projects_directory().name == "ccc-mcp-projects"
+    old = bridge.home.parent / "ccc-mcpProjects"
+    old.mkdir()
+    assert bridge.projects_directory() == old
+
+
 def test_create_project_with_enable_write(tmp_path, client):
     resp = client.post(
         "/api/projects/create",
@@ -1622,3 +1651,15 @@ def test_chat_clients_present_only_the_mcp_resource_and_the_local_server(client,
         assert client.get("/api/connect/status").json()["chat_clients"]["remote"] is None
     assert set(client.get("/api/agent-usage").json()) == {"claude", "codex"}
     assert TestClient(client.app).get("/api/agent-usage").status_code in (401, 403)
+
+
+def test_claude_winget_update_uses_only_the_known_package(tmp_path, monkeypatch):
+    from ccc_mcp.adapters import cli_updates
+
+    binary = tmp_path / "WinGet" / "Packages" / "Anthropic.ClaudeCode_example" / "claude.exe"
+    assert cli_updates._installation("claude", binary) == "winget"
+    assert cli_updates._installation("claude", tmp_path / "claude.exe") == "external"
+    monkeypatch.setattr(cli_updates.shutil, "which", lambda name: "winget.exe")
+    assert cli_updates._command("claude", binary, "winget") == [
+        "winget.exe", "upgrade", "--id", "Anthropic.ClaudeCode", "--exact", "--disable-interactivity",
+    ]

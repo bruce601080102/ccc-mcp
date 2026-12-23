@@ -10,7 +10,7 @@ ccc-mcp project create hello-demo --write
 
 `--write` 會在建立專案的同一步授予持續寫入授權：這是本機明確動作，過程中會有一次互動確認，說明它允許 ccc-mcp 修改**這個專案**並在實作後執行設定的測試命令，不會授權專案以外的路徑。只想先註冊、晚點再授權？省略 `--write`，之後再單獨執行 `ccc-mcp project authorize hello-demo`（這個兩步驟用法仍然可用）。
 
-`project create` 預設建立在使用者目錄的 `ccc-mcpProjects/hello-demo`。想將單一專案放到其他位置：
+`project create` 預設建立在使用者目錄的 `ccc-mcp-projects/hello-demo`。如果已有 `~/ccc-mcpProjects/`，會沿用原本的資料夾。手動指定的位置優先。以下指令可為單一專案選擇位置。
 
 ```bash
 ccc-mcp project create hello-demo --path "/Users/你的帳號/Code/hello-demo" --write
@@ -90,4 +90,6 @@ ccc-mcp --project hello-demo-chatgpt context show
 
 **專案群組。** 「專案」頁的 **新增群組** 可以取名並勾選裡面的專案；也可以直接把專案拖到另一個群組（拖到另一個專案上就排在它前面，拖到「未分組」就移出群組，觸控裝置請用編輯群組）；之後用該群組的 **編輯群組** 改名、增減專案或刪除群組。**區塊**與**清單**兩種檢視可以隨時切換。一個專案只屬於一個群組，沒放進任何群組的列在「未分組」。群組只改變這一頁的排列方式，不會搬動資料夾，也不會寫進專案備份。
 
-比起終端機更想用瀏覽器完成以上步驟？`ccc-mcp ui` 會啟動本機 Web 控制台，可以加入既有資料夾或建立新專案，同樣只需要一個明確的「啟用寫入」步驟（完整揭露後再輸入確認文字），取代 CLI 的 `--write` 旗標——啟動方式見 [README](../../README_ZH.md#web-控制台)，信任模型細節見 [7-reliability-and-security.md](7-reliability-and-security.md#10-web-控制台)。
+開啟 `ccc-mcp ui` 印出的完整網址。建立空白專案時，會用你輸入的專案 ID 確認寫入授權。想先保持唯讀，可以在建立前取消勾選。加入現有資料夾時預設唯讀，要啟用寫入會另外請你確認。
+
+新專案會優先使用已登入的本機 AI 工具。若都沒登入，團隊會先設為 ChatGPT。請在開始任務前連上 ChatGPT，或到專案設定改用已登入的 AI。自動擬定多階段計畫需要本機工具。詳見 [README](../../README_ZH.md#web-控制台) 和[控制台權限](7-reliability-and-security.md#10-web-控制台)。

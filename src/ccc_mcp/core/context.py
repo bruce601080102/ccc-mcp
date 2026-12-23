@@ -38,6 +38,7 @@ from ..infra.security import (
     reject_secrets,
     safe_path,
 )
+from . import experience_store
 from .models import PROTOCOL_VERSION, ContextPatch, ContextSnapshot, SourceRef
 from .roles import (
     AGENT_ROLES,
@@ -430,6 +431,8 @@ class ContextHub:
                 (project_id,),
             ):
                 raise BridgeError("Wait for or cancel the active execution before clearing history")
+            if self.active_experience(project_id):
+                raise BridgeError("The first-use check is still running. Wait for its report before editing.")
             project = self.project(project_id)
             root = Path(project["root"])
             settings = self.get_project_settings(project_id)
@@ -535,6 +538,13 @@ class ContextHub:
                     ):
                         conn.execute(f"DROP TRIGGER {trigger}")
                     conn.execute("DELETE FROM operator_settings WHERE key=?", ("copies:" + project_id,))
+                    for run in experience_store.remove_history(conn, project_id):
+                        pictures = experience_store.folder(self.home, project_id, run)
+                        if pictures.is_dir():
+                            target = archive / "experience" / run
+                            target.parent.mkdir(exist_ok=True)
+                            pictures.rename(target)
+                            moved.append((target, pictures))
                     for table in (
                         "pending_dispatch",
                         "meeting_clarifications",
@@ -1180,6 +1190,8 @@ class ContextHub:
                     )
             # SQLite is authoritative. A crash here leaves a recoverable Markdown projection.
             self.sync_documents(project_id)
+            for work_id in completed:
+                self.after_acceptance(project_id, "task", work_id)
             language = self.get_project_settings(project_id)["language"]
             return {
                 "context_version": version,
@@ -1663,6 +1675,10 @@ class ContextHub:
             raise BridgeError("Unsupported role")
         latest = self.latest(project_id)
         snapshot = latest["snapshot"]
+        if snapshot["agent_results"]:
+            cancelled = self._cancelled_analysis_tasks(project_id)
+            snapshot["agent_results"] = [item for item in snapshot["agent_results"]
+                                         if item["task_id"] not in cancelled]
         root = Path(self.project(project_id)["root"])
         workspace = self.task_root(project_id, task_id) if task_id else root
         settings = self.work_settings(project_id, task_id=task_id)
@@ -2352,6 +2368,14 @@ class ContextHub:
             "database": str(self.store.path),
         }
 
+    def _cancelled_analysis_tasks(self, project_id):
+        # An abandoned read-only analysis is history, not a decision for the next task.
+        # Keep the review gate if any other step ran or a workspace was used.
+        return {row["id"] for row in self.store.all(
+            "SELECT t.id FROM tasks t WHERE t.project_id=? AND t.state='CANCELLED' "
+            "AND NOT EXISTS (SELECT 1 FROM agent_executions e WHERE e.project_id=t.project_id "
+            "AND e.task_id=t.id AND (e.role<>'SA' OR e.worktree IS NOT NULL))", (project_id,))}
+
     def context_sync_status(self, project_id):
         """Track PM-refined originals, without treating raw reports as approved context."""
         latest = self.latest(project_id)
@@ -2368,6 +2392,7 @@ class ContextHub:
             cited_paths.update(ref["path"] for ref in snapshot.get("source_document_refs", []))
             for fact in snapshot.get("architecture", []):
                 cited_paths.update(ref["path"] for ref in fact.get("source_document_refs", []))
+        cancelled = self._cancelled_analysis_tasks(project_id)
         pending = []
         # Only the summary of each report is wanted: a project's results run to tens of megabytes, and
         # loading them all made every look at a task wait on it.
@@ -2377,7 +2402,7 @@ class ContextHub:
             "ORDER BY created",
             (project_id,),
         ):
-            if row["id"] in consumed:
+            if row["id"] in consumed or row["task_id"] in cancelled:
                 continue
             if any(f"/executions/{row['id']}/" in path for path in cited_paths):
                 continue

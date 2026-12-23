@@ -99,6 +99,26 @@ class FlowHub:
             return flow_id, "auto", reason
         return selected, "fixed", "The project's selected workflow"
 
+    def work_provider_choice(self, project_id, requirement, planning=False):
+        """Preview the first step and the project roles eligible for a one-click switch."""
+        settings = self.get_project_settings(project_id)
+        roles = settings["roles"]
+        if planning:
+            first, candidates = "SA", roles.keys()
+        else:
+            workflow, _, _ = self._resolve_task_workflow(project_id, requirement)
+            steps = flow_definition(workflow, settings["workflows"])["steps"]
+            if ref := steps[0].get("role_ref"):
+                role = next(item for item in self.custom_role_directory(project_id) if item["id"] == ref)
+                if role["runtime"]:
+                    # A custom role owns its runtime. Changing project defaults would not affect it.
+                    return {"provider": role["runtime"]["provider"], "roles": []}
+            first = steps[0]["role"]
+            candidates = dict.fromkeys(s["role"] for s in steps)
+        provider = roles[first]["provider"]
+        affected = [r for r in candidates if roles[r]["provider"] == provider] if provider == "chatgpt" else [first]
+        return {"provider": provider, "roles": affected, "revision": self.team_revision(settings)}
+
     # -- which workflow a task runs -------------------------------------------------
 
     def _task_flow(self, project_id, task_id, conn=None, *, include_legacy=False):
@@ -517,6 +537,7 @@ class FlowHub:
                     f"Every step of the {flow['name']} workflow passed",
                 )
             self.sync_documents(project_id)
+        self.after_acceptance(project_id, "task", task_id)
         return {"completed_workstreams": [task_id], "workflow_completed": True}
 
     # -- gates --------------------------------------------------------------------------

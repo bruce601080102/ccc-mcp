@@ -1,16 +1,22 @@
 """Presentation quality belongs to the deliverable, regardless of who produced it."""
+import hashlib
 import json
+import os
 import re
 import zipfile
+from datetime import datetime
+from pathlib import Path
 
 from ..infra.errors import BridgeError
 from ..infra.security import safe_path
 
 # Identifying a format and deciding how to verify it are separate. For example,
 # spreadsheets and PDF need different guides, but both require inspecting every page/sheet.
+_PAGE_TERMS = r"菜單頁|菜单页|首頁|首页|登入頁|登录页|表單|表单|頁面|页面|網站|网站|按鈕|按钮|選單|选单"
 _FORMATS = {
     "ui": r"ui[ /-]*ux|ui|ux|landing page|dashboard|web ?page|website|user interface|design system|"
-          r"網頁遊戲|(?:單檔|單一)\s*index\.html|browser game|介面|界面|首頁|首页|網頁|网页|網站|儀表板|仪表盘|操作畫面|登入頁|設計系統",
+          rf"網頁遊戲|報名頁|預約頁|{_PAGE_TERMS}|registration page|booking page|(?:單檔|單一)?\s*index\.html|"
+          r"browser game|介面|界面|網頁|网页|儀表板|仪表盘|操作畫面|設計系統",
     "slides": r"pptx?|powerpoint|slide decks?|slides?|presentations?|簡報|简报|投影片|幻灯片",
     "sheet": r"xlsx?|excel|spreadsheet|workbook|試算表|电子表格|工作表",
     "pdf": r"pdf",
@@ -50,8 +56,16 @@ def formats(text, *, output=False):
     text = _DATA_ONLY.sub(" ", text)
     text = re.sub(r"(?:網站|網頁|首頁|website|web)\s*(?=橫幅|banner)", " ", text, flags=re.I)
     text = re.sub(r"(?:不要|不需|不用|勿|do not |don't )(?:改動?|修改|製作|動|設計|change|edit|make|create)?"
-                  r"\s*(?:ui(?:/ux)?|簡報|介面|slides?|pdf|pptx?|網頁|首頁)", " ", text, flags=re.I)
-    if not output and not (_ACTION.search(text) or re.search(r"UI\s*/?\s*UX|\.(?:pptx|xlsx|docx)\b", text, re.I)):
+                  rf"\s*(?:ui(?:/ux)?|簡報|介面|slides?|pdf|pptx?|網頁|{_PAGE_TERMS})", " ", text, flags=re.I)
+    # A page of a report and an interactive page are different deliverables.
+    document = r"(?:報告|簡報|投影片|頁碼|頁數|印刷|列印|文件|試算表|工作表|excel|xlsx?|word|pdf|docx?|pptx?|readme)"
+    text = re.sub(document + r"\s*(?:裡|中)?的?\s*(?:首頁|首页|頁面|页面|表單|表单)",
+                  lambda m: m[0][:-2], text, flags=re.I)
+    text = re.sub(r"(?:頁面|页面)(?=\s*(?:排版|列印|頁碼|頁數|邊界))", "", text)
+    text = re.sub(r"(?:表單|表单)(?=\s*的?\s*(?:填寫|申請|操作|使用)?(?:流程說明|流程文件|操作手冊|填寫說明))", "", text)
+    # Short Chinese requests often omit a design verb, or use only 改 / 加.
+    if not output and not (re.search(_PAGE_TERMS, text) or _ACTION.search(text)
+                           or re.search(r"UI\s*/?\s*UX|\.(?:pptx|xlsx|docx)\b", text, re.I)):
         return []
     found = [key for key, pattern in _PATTERNS.items() if pattern.search(text)]
     # A chart in a dashboard or deck is part of that deliverable.
@@ -81,6 +95,84 @@ def phase_formats(phase, requirement=""):
 
 def phase_kinds(phase):
     return _kinds(phase_formats(phase))
+
+
+_WEB = (".html", ".htm", ".vue", ".svelte", ".astro", ".jsx", ".tsx", ".cshtml", ".razor")
+
+
+def _web_source(name):
+    return name.lower().endswith(_WEB) or bool(re.search(
+        r"(?:^|/)(?:pages/(?:[^/]+/)*[^/]+|app/(?:[^/]+/)*page|routes/(?:[^/]+/)*\+page)\.js$", name))
+
+
+def web_outputs(hub, project, kind, work, source):
+    """Use evidence for this delivery only, not every unrelated page in the repository."""
+    from .workspace import DENIED, allowed_path
+
+    if kind == "task":
+        root = Path(hub.task_root(project, work))
+        started = hub.task(project, work)["created"]
+        tasks = [work]
+    else:
+        root = Path(hub.goal_root(project, work))
+        run = hub._goal_run(source)
+        started = run["created"]
+        tasks = [r["task_id"] for r in hub.store.all(
+            "SELECT task_id FROM goal_phase_runs WHERE project_id=? AND goal_id=? AND plan_version=?",
+            (project, work, run["plan_version"]))]
+    outputs = set()
+    recorded = False
+    for task in tasks:
+        baseline = None
+        for row in hub.store.all("SELECT options,result FROM agent_executions WHERE project_id=? AND task_id=? "
+                                 "AND status='SUCCEEDED' ORDER BY created", (project, task)):
+            options = json.loads(row["options"])
+            if baseline is None and options.get("files_before"):
+                baseline = options["files_before"].get("files", {})
+            result = json.loads(row["result"] or "{}") or {}
+            recorded |= "changed_files" in result or "untracked_files" in result
+            for key in ("changed_files", "untracked_files"):
+                for name in result.get(key) or []:
+                    if not isinstance(name, str) or not _web_source(name):
+                        continue
+                    try:
+                        path = allowed_path(root, name)
+                        if not path.is_file():
+                            continue
+                        if baseline and name in baseline:
+                            with path.open("rb") as f:
+                                if hashlib.file_digest(f, "sha256").hexdigest() == baseline[name]:
+                                    continue
+                        outputs.add(path.relative_to(root).as_posix())
+                    except (BridgeError, OSError):
+                        continue
+    if not recorded:
+        # A manually accepted delivery may have no developer execution or Git snapshot.
+        since = datetime.fromisoformat(started).timestamp()
+        if kind == "task":
+            event = hub.store.one("SELECT created FROM task_events WHERE project_id=? AND task_id=? AND seq=?",
+                                  (project, work, source))
+            if not event:
+                return []
+            accepted = event["created"]
+        else:
+            accepted = run["finished"]
+        until = datetime.fromisoformat(accepted).timestamp() if accepted else float("inf")
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in DENIED and not d.startswith(".")
+                       and d not in {"coverage", "vendor", "__pycache__"} and not (Path(folder)/d).is_symlink()]
+            for name in files:
+                if name.lower().endswith(_WEB + (".js",)) and not name.startswith("."):
+                    rel = (Path(folder)/name).relative_to(root).as_posix()
+                    if not _web_source(rel):
+                        continue
+                    try:
+                        path = allowed_path(root, rel)
+                        if path.is_file() and since <= path.stat().st_mtime <= until:
+                            outputs.add(rel)
+                    except (BridgeError, OSError):
+                        continue
+    return sorted(outputs)
 
 
 def preferences(targets):

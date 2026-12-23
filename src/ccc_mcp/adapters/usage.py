@@ -1,14 +1,16 @@
 """What a CLI turn used and what is left of the person's plan, as the CLIs themselves report it.
 
-Codex writes token counts and its rate limits into its own session file. Claude Code puts the tokens, and a
-notice about its limit, into its output stream. Nothing here asks a provider anything or reads what was said.
-Neither tool reports how many tokens a plan has left: Codex gives percentages of its two windows, Claude Code
-only whether it may be used and when the window resets.
+Codex writes a local session file. Claude's normal turn stream often has only a status. The console
+can also ask Claude Code for its structured /usage report. Neither CLI gives a plan balance in tokens.
 """
 
 import json
 import os
 import re
+import subprocess
+import tempfile
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -116,6 +118,88 @@ def codex_quota():
     except OSError:
         return None
     return None
+
+
+def _plan_windows(output, now):
+    """Keep only account-wide percentages. Never infer them from translated text or model usage."""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+            limits = event["usage_report"]["rate_limits"]["limits"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if event.get("type") != "assistant" or not isinstance(limits, list):
+            continue
+        windows = {}
+        for row in limits:
+            if not isinstance(row, dict):
+                continue
+            kind = {"session": "five_hour", "weekly_all": "weekly"}.get(str(row.get("kind")))
+            percent = row.get("percent")
+            if not kind or type(percent) not in (float, int) or not 0 <= percent <= 100:
+                continue
+            try:
+                reset = datetime.fromisoformat(str(row.get("resets_at")).replace("Z", "+00:00"))
+                if not reset.tzinfo or reset.timestamp() <= now:
+                    continue
+                windows[kind] = dict(kind=kind, used_percent=percent, resets_at=int(reset.timestamp()), captured_at=now)
+            except (ValueError, OSError, OverflowError):
+                continue
+        return windows
+    return {}
+
+
+class ClaudePlan:
+    """One cache per console. Only the independent footer request can start the CLI."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = 0
+        self._windows = {}
+
+    def refresh(self):
+        from ..infra.errors import BridgeError
+        from .agents.base import native_executable
+
+        with self._lock:
+            if time.monotonic() < self._next:
+                return
+            self._next = time.monotonic() + 300  # throttle failed and concurrent reads too
+            try:
+                cli = native_executable("claude")
+                with tempfile.TemporaryDirectory() as folder:
+                    def read(*args):
+                        return subprocess.run([cli, *args], cwd=folder, stdin=subprocess.DEVNULL,
+                                              capture_output=True, timeout=12, check=True).stdout
+
+                    # Only use the built-in command on versions known to emit a structured report.
+                    version = re.match(rb"(\d+)\.(\d+)\.(\d+) \(Claude Code\)", read("--version"))
+                    if not version or tuple(map(int, version.groups())) < (2, 1, 318):
+                        self._windows = {}
+                        return
+                    output = read("-p", "/usage", "--output-format", "stream-json", "--verbose",
+                                  "--tools", "", "--no-session-persistence", "--strict-mcp-config",
+                                  "--setting-sources", "", "--settings", '{"disableAllHooks":true}')
+                    self._windows = _plan_windows(output, time.time())
+            except (BridgeError, OSError, subprocess.SubprocessError):
+                self._windows = {}
+
+    def merge(self, stream):
+        now = time.time()
+        windows = {w["kind"]: w for w in (stream or {}).get("windows", [])}
+        for kind, plan in self._windows.items():
+            if plan["resets_at"] <= now:
+                continue
+            old = windows.get(kind, {})
+            if old.get("captured_at", 0) > plan["captured_at"] and (
+                old.get("used_percent") is not None or old.get("status") != "allowed"
+                or old.get("resets_at") not in (None, plan["resets_at"])
+            ):
+                continue
+            windows[kind] = plan
+        if not windows:
+            return stream
+        return {"captured_at": max(w["captured_at"] for w in windows.values()), "plan": "", "windows": list(windows.values())}
 
 
 class ClaudeUsage:

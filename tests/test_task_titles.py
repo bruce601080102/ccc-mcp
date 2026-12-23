@@ -68,3 +68,24 @@ def test_the_console_renames_with_its_token_and_a_backup_keeps_the_name(bridge, 
     assert client.post(url, json={"title": "登入功能"}, headers={"X-CCC-UI-Token": "t"}).json()["title"] == "登入功能"
     bundle = json.loads(bridge.export_project_bundle("demo"))["payload"]["tables"]
     assert [row["title"] for row in bundle["task_titles"]] == ["登入功能"]
+
+
+@pytest.mark.parametrize("request_text, title", [
+    ("幫我的理髮店做一個線上預約頁", "幫我的理髮店做一個線上預約頁"),
+    ("幫我做一個活動報名頁", "做一個活動報名頁"),
+    ("請幫我把報名按鈕放大", "把報名按鈕放大"),
+    ("請幫我之前做的網站加上搜尋", "幫我之前做的網站加上搜尋"),
+])
+def test_derived_titles_keep_possessives_and_leave_the_request_untouched(bridge, request_text, title):
+    from ccc_mcp.core.work import suggest_title
+
+    task = bridge.create_task("demo", request_text)["id"]
+    assert suggest_title(request_text) == title
+    assert rows(bridge)[task] == title
+    if title.startswith("幫我"):
+        # Stored titles created before the prefix fix should be repaired on read only.
+        bridge.store.execute("UPDATE task_titles SET title=? WHERE task_id=?", (title[2:], task))
+        assert rows(bridge)[task] == bridge.get_task_status("demo", task)["title"] == title
+        bridge.rename_task("demo", task, "之前的需求")
+        assert rows(bridge)[task] == bridge.get_task_status("demo", task)["title"] == "之前的需求"
+    assert bridge.task("demo", task)["requirement"] == request_text

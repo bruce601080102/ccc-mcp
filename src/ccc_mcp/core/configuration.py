@@ -562,7 +562,7 @@ class ConfigurationHub:
             )
             return self._save_settings(project_id, settings)
 
-    def configure_profile(self, project_id, profile):
+    def configure_profile(self, project_id, profile, available=None):
         """Apply a bundled provider combination to every role (SA, SD, RD, SD/RD,
         REVIEW) in one call.
 
@@ -578,7 +578,11 @@ class ConfigurationHub:
         native CLIs are actually installed on this machine, not a fixed assumption
         that both Codex and Claude Code are present.
         """
-        mapping = profile_roles(profile)
+        mapping = profile_roles(profile, available)
+        # Initial console setup supplies signed-in tools only. The standard two-tool
+        # preset also assigns everyday roles to ChatGPT, which may not be connected.
+        if profile == "best-model" and available and mapping:
+            mapping = {role: tool if tool in available else mapping["SA"] for role, tool in mapping.items()}
         if mapping is None:
             raise BridgeError(
                 "Neither the Codex nor the Claude Code CLI is installed on this "
@@ -1092,7 +1096,10 @@ class ConfigurationHub:
 
     def projects_directory(self):
         row = self.store.one("SELECT value FROM operator_settings WHERE key='projects_dir'")
-        return Path(row["value"]) if row else self.home.parent / "ccc-mcpProjects"
+        if row:
+            return Path(row["value"])
+        legacy = self.home.parent / "ccc-mcpProjects"
+        return legacy if legacy.is_dir() else self.home.parent / "ccc-mcp-projects"
 
     def set_projects_directory(self, path):
         root = directory(path, create=True)

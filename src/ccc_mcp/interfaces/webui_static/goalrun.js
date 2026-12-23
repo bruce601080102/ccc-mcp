@@ -12,6 +12,8 @@ window.cccGoalRun = function (ctx) {
   const T = (text) => esc(UI.translate(text));
 
   const RUN_STATE = {
+    EXPERIENCE_RUNNING: ["accent", "EXPERIENCE_RUNNING"],
+    DELIVERED_WITH_ISSUES: ["negative", "DELIVERED_WITH_ISSUES"],
     RUNNING: ["accent", "Working"],
     VERIFYING: ["accent", "Verifying the whole goal"],
     WAITING_USER: ["negative", "Waiting for you"],
@@ -112,6 +114,7 @@ window.cccGoalRun = function (ctx) {
   }
 
   function headline(run, phases) {
+    if (run.delivery_state && run.delivery_state !== run.status) return T(run.delivery_state);
     const detail = run.detail || {};
     if (ACTIVE.includes(run.status)) {
       const current = run.current;
@@ -316,7 +319,7 @@ window.cccGoalRun = function (ctx) {
     const waitingForPlan = !ended && (goal.live_run || newer);
     const revising = Boolean(waitingForPlan);
     return `<section class="goal-plan goal-run" data-grun="${esc(run.id)}">
-      <h2 id="goal-run-heading" tabindex="-1">${T("Execution progress")} ${run.stalled ? pill("negative", "Not moving") : statePill(RUN_STATE, run.status)}</h2>
+      <h2 id="goal-run-heading" tabindex="-1">${T("Execution progress")} ${run.stalled ? pill("negative", "Not moving") : statePill(RUN_STATE, run.delivery_state || run.status)}</h2>
       ${run.chatgpt_handoff && run.reason === "CHATGPT_HANDOFF" ? handoffHtml(run, goal) : `<div class="run-status-summary">
         <div role="status" aria-live="polite" aria-atomic="true">
           <p class="run-status-message">${revising
@@ -331,6 +334,7 @@ window.cccGoalRun = function (ctx) {
           ${waitingForPlan ? "" : `<p>${T("Ask for a revised plan, then review and approve it before resuming.")}</p>`}
         </details>` : ""}
       </div>`}
+      ${window.cccExperience.html(goal.project_id, run.experience, esc)}
       ${phasesHtml(run, goal.project_id)}
       <details class="goalrun-actions"><summary>${T("Other actions")}</summary>${controlsHtml(run, goal)}</details>
       <details class="phase-history"><summary>${T("Execution history")}</summary>
@@ -348,7 +352,7 @@ window.cccGoalRun = function (ctx) {
   function signature(goal) {
     const run = goal.goal_run;
     if (!run) return "";
-    return JSON.stringify([run.status, run.reason, run.plan_version, run.events.length, run.stalled, (run.issues || []).map(i => [i.id, i.progress]),
+    return JSON.stringify([run.status, run.experience, run.reason, run.plan_version, run.events.length, run.stalled, (run.issues || []).map(i => [i.id, i.progress]),
       run.security?.state, run.security?.exceptions?.map(r => r.id), run.security?.items?.map(i => [i.id, i.progress]), run.current?.handoff, run.current?.working?.status, run.chatgpt_handoff?.execution_id,
       run.phases.map((p) => [p.id, p.state, p.attempts && p.attempts.used, p.working && p.working.role]),
       run.budget.dispatches.used, run.budget.minutes.used, run.verifications.map((v) => v.status),
@@ -741,12 +745,13 @@ window.cccGoalRun = function (ctx) {
           api(url("accept-preview")).then((info) => {
             if (info.reverifying) return checkingAgain();
             const challenge = info.challenge;
-            const list = (info.criteria || []).map((c) => c.id + " " + c.statement)
-              .concat((info.problems || []).map((p) => UI.translate(PROBLEM[p.code] || "The operation reported a problem."))).join("; ");
+            const list = (info.criteria || []).map((c) => c.id + "  " + c.statement)
+              .concat((info.problems || []).map((p) => UI.translate(PROBLEM[p.code] || "The operation reported a problem.")))
+              .map(line => "\n\n• " + line).join("");
             showModal({
               title: "Accept the final result",
               // Edited after the check (by you, usually): said plainly, and you may still accept.
-              body: UI.translate(run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks." : "Every phase passed and the host test passed on the whole project. By accepting you say that you decided on the following yourself: ") + list
+              body: UI.translate(run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks." : "All stages and the project test passed. Review each item before accepting.") + list
                 + (info.changed_since ? "\n\n" + UI.translate("Note: files were changed after that check{files}. The tests ran on the version before the change. You can still accept; this is written to the history.")
                   .replace("{files}", info.changed_since.length ? ` (${info.changed_since.join(", ")})` : "") : ""),
               fields: [{ label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge }],

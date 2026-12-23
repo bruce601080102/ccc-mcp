@@ -167,6 +167,83 @@ def test_claude_task_stream_keeps_quota_and_final_report_only():
     assert result_output('{"result":"ok"}') == '{"result":"ok"}'
 
 
+def test_console_reads_claude_plan_once_outside_projects_and_ignores_private_text(bridge, monkeypatch):
+    import subprocess
+    import time
+    from pathlib import Path
+
+    reset = int(time.time()) + 1800
+    app = create_app(bridge.home, token="t")
+    console = app.state.bridge
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append(argv)
+        assert not list(Path(kwargs["cwd"]).iterdir())
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, b"2.1.352 (Claude Code)")
+        assert argv[1:3] == ["-p", "/usage"] and "--no-session-persistence" in argv
+        assert "--strict-mcp-config" in argv and argv[argv.index("--tools") + 1] == ""
+        assert json.loads(argv[argv.index("--settings") + 1])["disableAllHooks"] is True
+        limits = [{"kind": "session", "percent": 2, "resets_at": stamp(reset), "is_active": False},
+                  {"kind": "weekly_all", "percent": 27, "resets_at": stamp(reset + 90000)},
+                  {"kind": "weekly_sonnet", "percent": 97, "resets_at": stamp(reset + 90000)}]
+        report = {"type": "assistant", "message": "private", "usage_report": {"rate_limits": {"limits": limits}}}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode() + b'\n{"type":"result","result":"private"}')
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda name: "test-claude")
+    monkeypatch.setattr(usage.subprocess, "run", fake)
+    client = TestClient(app)
+    assert client.get("/api/agent-usage").status_code == 401
+    assert console.agent_usage()["claude"] is None and not calls
+    for _ in range(2):
+        response = client.get("/api/agent-usage", headers={"X-CCC-UI-Token": "t"})
+        assert "private" not in response.text
+        plan = response.json()["claude"]
+        assert [(w["kind"], w["used_percent"]) for w in plan["windows"]] == [("five_hour", 2), ("weekly", 27)]
+    assert len(calls) == 2
+    assert console.agent_usage()["claude"] == plan
+    status = {"kind": "five_hour", "captured_at": time.time() + 1, "status": "allowed", "resets_at": reset}
+    assert console.claude_plan.merge({"windows": [status]})["windows"][0]["used_percent"] == 2
+    status["status"] = "rejected"
+    assert console.claude_plan.merge({"windows": [status]})["windows"][0] == status
+
+
+def test_claude_plan_requires_valid_unexpired_structured_percentages():
+    def parse(value, reset):
+        row = {"kind": "session", "percent": value, "resets_at": reset}
+        result = {"type": "assistant", "usage_report": {"rate_limits": {"limits": [row]}}}
+        return usage._plan_windows("99% used\nnull\n" + json.dumps(result), START)
+
+    assert parse(0, stamp(START + 1))["five_hour"]["used_percent"] == 0
+    for value in (True, "10", None, -1, 101, float("nan")):
+        assert not parse(value, stamp(START + 1))
+    for reset in ("", None, stamp(START), stamp(START - 1)):
+        assert not parse(20, reset)
+
+
+@pytest.mark.parametrize("version", [b"2.1.100 (Claude Code)", b"2.1.352 (Claude Code)"])
+def test_old_or_unresponsive_claude_keeps_the_stream_status_without_retrying(monkeypatch, version):
+    import subprocess
+
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append(argv[1])
+        if argv[1] == "--version":
+            return subprocess.CompletedProcess(argv, 0, version)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda name: "test-claude")
+    monkeypatch.setattr(usage.subprocess, "run", fake)
+    plan = usage.ClaudePlan()
+    for _ in range(2):
+        plan.refresh()
+        status = {"kind": "five_hour", "status": "allowed", "used_percent": None, "captured_at": START}
+        assert plan.merge({"windows": [status]})["windows"] == [status]
+    assert calls == (["--version"] if b"100" in version else ["--version", "-p"])
+
+
 def test_project_score_checks_existing_files_without_reading_contents(bridge):
     from pathlib import Path
 

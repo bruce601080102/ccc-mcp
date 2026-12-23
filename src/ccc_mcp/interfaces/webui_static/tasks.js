@@ -142,7 +142,7 @@ window.cccTasks = function (ctx) {
           ${worker}
         </div>
         <div class="work-group-side">
-          ${needs}
+          ${needs}${checkHint(group)}
           <span class="pill ${tone}">${T(label)}</span>
           ${total ? `<span class="work-progress" role="img" aria-label="${done}/${total}"><span style="width:${percent}%"></span></span><span class="muted num">${done}/${total}</span>` : ""}
         </div>
@@ -151,6 +151,10 @@ window.cccTasks = function (ctx) {
     </section>`;
   }
 
+  function checkHint(item) {
+    if (item.needs_user === "restore") return `<span class="pill negative">${T("File recovery needed")}</span>`;
+    return item.small_issues ? `<span class="pill warning">${esc(UI.translate("{n} small issues remain").replace("{n}", item.small_issues))}</span>` : "";
+  }
   function singleHtml(project, task) {
     const link = `#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(task.id)}`;
     const worker = task.working ? `<span class="work-worker"><span class="status-dot pending" aria-hidden="true"></span> ${esc(workerText(task.working))}</span>` : "";
@@ -164,7 +168,7 @@ window.cccTasks = function (ctx) {
         ${worker}
       </div>
       <div class="work-group-side">
-        ${task.needs_user ? `<span class="pill warning">${T("Needs you")}</span>` : ""}
+        ${checkHint(task)}${task.needs_user ? `<span class="pill warning">${T("Needs you")}</span>` : ""}
         <span class="pill ${taskStateTone(task.state)}">${esc(UI.translate(task.working?.waiting_for_chatgpt ? "CHATGPT_HANDOFF_PENDING" : task.state))}</span>
         <button type="button" class="btn small danger quiet" data-delete-task="${esc(task.id)}"${removableStates.has(task.state) ? "" : " data-active"}>${T("Delete")}</button>
       </div>
@@ -177,7 +181,7 @@ window.cccTasks = function (ctx) {
     const { project_id: project, groups, singles } = data;
     const runs = data.skill_runs || [];
     if (!groups.length && !singles.length && !runs.length) {
-      return `<div class="empty" data-key="empty">${T("Nothing here yet. Tell ChatGPT what you want built, or describe it above.")}</div>`;
+      return `<div class="empty" data-key="empty">${T("Describe your first task above.")}</div>`;
     }
     const words = shown.search.trim().toLowerCase();
     const match = (item) => !words || `${nameOf(item)} ${item.id}`.toLowerCase().includes(words);
@@ -258,9 +262,9 @@ window.cccTasks = function (ctx) {
     if (stale(gen)) return;
     const ids = projects.map((p) => p.id);
     const remembered = rememberedProject();
-    const target = ids.includes(remembered) ? remembered : ids.length === 1 ? ids[0] : "";
+    const target = ids.includes(remembered) ? remembered : ids[0];
     if (target) { location.replace(`#/p/${encodeURIComponent(target)}/tasks`); return; }
-    location.replace("#/");
+    ctx.emptyProjects("Tasks");
   }
 
   // ---- the page -----------------------------------------------------------------------------------
@@ -362,12 +366,13 @@ window.cccTasks = function (ctx) {
       <div id="work-list" aria-live="polite">${listHtml(data)}</div>
     `);
     // How many are waiting; the page works without it.
-    api("/deferred-issues").then((items) => {
+    const backlogCount = () => api("/deferred-issues").then((items) => {
       const count = document.getElementById("backlog-count");
       // only this project's: the list underneath is shared by every project, each has its own
       const waiting = items.filter((item) => item.project_id === project && item.state === "waiting").length;
-      if (count && !stale(gen) && waiting) count.textContent = ` (${waiting})`;
+      if (count && !stale(gen)) count.textContent = waiting ? ` (${waiting})` : "";
     }).catch(() => {});
+    backlogCount();
     const list = document.getElementById("work-list");
     UI.localize(list);
     paintBadge(data.needs_you);
@@ -399,6 +404,7 @@ window.cccTasks = function (ctx) {
       searchBox.hidden = !(fresh.groups.length + fresh.singles.length > 5 || shown.search);
       window.cccMorph.morph(list, listHtml(fresh), UI.localize);
       paintBadge(fresh.needs_you);
+      backlogCount();
     };
     const refresh = async () => {
       const fresh = await api(`${base}/work`);
@@ -674,8 +680,7 @@ window.cccTasks = function (ctx) {
     advise();
 
     let pendingChat = "";
-    const chatStart = async (text) => {
-      const options = await api(`${base}/chat-options`);
+    const chatStart = async (text, options) => {
       if (stale(gen)) return;
       if (!options.writable) throw new Error("Turn on write access for this project first");
       if (options.busy) throw new Error(options.busy);
@@ -689,6 +694,7 @@ window.cccTasks = function (ctx) {
     let planNow = true;
     const start = async (confirmNew, autoPlan = planNow) => {
       if (startButton.disabled) return;
+      startButton.classList.add("primary");
       planNow = autoPlan;
       failure.textContent = "";
       const text = request.value.trim();
@@ -712,6 +718,62 @@ window.cccTasks = function (ctx) {
       progress.textContent = UI.translate(route === "chat" ? "Sending your question…" :
         route === "task" ? "Starting your task…" : autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
       try {
+        if (autoPlan) {
+          const options = await api(`${base}/chat-options`);
+          if (stale(gen)) return;
+          if (!options.writable) {
+            failure.innerHTML = `${T("This project is read-only. Enable writing before starting work.")} <button class="btn small" id="work-authorize">${T("Enable write")}</button>`;
+            failure.querySelector("button").onclick = () => ctx.promptAuthorize(project, () => {
+              failure.textContent = "";
+              startButton.focus();
+            });
+            failure.focus();
+            return;
+          }
+          const preview = route === "chat" ? {} : await api(`${base}/work/provider`, {
+            method: "POST", body: {requirement: text, route}
+          });
+          const tool = preview.provider;
+          const remote = tool === "chatgpt";
+          const connected = remote && route === "task" && (await api("/connect/status")).state === "connected";
+          const signed = connected ? {} : await ctx.signedInTools(options);
+          if (stale(gen)) return;
+          const ready = remote ? connected : tool ? signed[tool] : Object.values(signed).some(Boolean);
+          if (!ready) {
+            startButton.classList.remove("primary");
+            failure.innerHTML = ctx.aiHelp(options, signed, {project, route, current:tool, roles:preview.roles});
+            failure.querySelectorAll("[data-use-ai]").forEach(btn => {
+              btn.onclick = async () => {
+                if (stale(gen) || request.value.trim() !== text || advise() !== route) {
+                  startButton.classList.add("primary");
+                  failure.textContent = UI.translate("Your request changed. Start again to check the new settings.");
+                  return;
+                }
+                const provider = btn.dataset.useAi;
+                request.readOnly = routing.disabled = startButton.disabled = saveButton.disabled = true;
+                failure.querySelectorAll("button").forEach(b => { b.disabled = true; });
+                try {
+                  const roles = Object.fromEntries(preview.roles.map(role => [role, {provider}]));
+                  await api(`${base}/config/team`, { method: "POST", body: {
+                    revision: preview.revision, changes: {roles}
+                  }});
+                  if (!stale(gen)) {
+                    failure.textContent = "";
+                    progress.textContent = UI.translate("AI updated. Start when you are ready.");
+                  }
+                } catch (err) { failure.textContent = UI.error(err.message); }
+                finally {
+                  startButton.classList.add("primary");
+                  request.readOnly = routing.disabled = startButton.disabled = saveButton.disabled = false;
+                  if (!stale(gen)) (failure.textContent ? failure : startButton).focus();
+                }
+              };
+            });
+            failure.focus();
+            return;
+          }
+          if (route === "chat") { await chatStart(text, {...options, tools:signed}); return; }
+        }
         const team = document.getElementById("work-team")?.value || "auto";
         const security = Boolean(document.getElementById("work-security")?.checked);
         const required = {};
@@ -719,7 +781,6 @@ window.cccTasks = function (ctx) {
         if (skill.value) required.skill = skill.value;
         const token_limit = limitInput.value ? limitInput.valueAsNumber : null;
         const working_directory = document.getElementById("work-repository")?.value || undefined;
-        if (route === "chat") { await chatStart(text); return; }
         if (route === "task") {
           const task = await api(`${base}/work/tasks`, { method: "POST", body: {
             requirement: text, working_directory, local_tools: localTools.checked
@@ -774,5 +835,5 @@ window.cccTasks = function (ctx) {
     return poll;
   }
 
-  return { renderHome, renderList, recommend, routes, workerText };
+  return { renderHome, renderList, recommend, routes, workerText, goalStateLabel: state => GOAL_STATE[state]?.[1] || state };
 };

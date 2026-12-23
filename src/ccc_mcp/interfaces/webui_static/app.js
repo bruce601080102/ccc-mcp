@@ -163,6 +163,7 @@
   const hostTestKickoff = {}; // task -> when the person started its tests here, until a result shows up
   let focusRuntime = false; // set by the failed-install help link: scroll to the runtime card after navigating
   function mountModal(overlay) {
+    document.getElementById("toast")?.remove();
     // A tool preview replaces the loading dialog inside the same overlay.
     if (!overlay.isConnected) {
       modalReturnFocus = document.activeElement;
@@ -317,6 +318,7 @@
     mountModal(overlay);
     const cancel = overlay.querySelector("#modal-cancel");
     overlay.addEventListener("click", (e) => { if (e.target === overlay && !cancel.disabled) closeModal(); });
+    overlay.addEventListener("input", () => { overlay.querySelector(".modal-error").hidden = true; });
     cancel.addEventListener("click", closeModal);
     document.getElementById("modal-confirm").addEventListener("click", async () => {
       const confirm = document.getElementById("modal-confirm");
@@ -339,7 +341,7 @@
         error.hidden = false;
         error.textContent = UI.error(err.message);
         if (!overlay.contains(document.activeElement)) error.focus();
-        if (!pendingLabel) toast(err.message, true);
+
       } finally {
         confirm.disabled = false;
         confirm.removeAttribute("aria-busy");
@@ -354,12 +356,12 @@
     return overlay;
   }
 
-  function confirmTextModal({ title, description, challenge, confirmLabel, onConfirm, checkbox }) {
+  function confirmTextModal({ title, description, challenge, confirmLabel, onConfirm, checkbox, details }) {
     const overlay = showModal({
       title,
       body: description,
       fields: [
-        { label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: challenge },
+        { label: `${UI.translate("Type")} ${challenge} ${UI.translate("to confirm")}`, placeholder: details ? UI.translate("Enter {id}").replace("{id}", challenge) : challenge },
         ...(checkbox ? [{ type: "checkbox", label: checkbox.label, hint: checkbox.hint }] : []),
       ],
       confirmLabel: confirmLabel || "Confirm",
@@ -369,6 +371,8 @@
         await onConfirm(typed, Boolean(checked));
       },
     });
+    if (details) overlay.querySelector(".body").insertAdjacentHTML("beforeend",
+      `<details class="permission-details"><summary>${esc(UI.translate("Technical details"))}</summary>${esc(details)}</details>`);
     if (checkbox?.descriptionWhenChecked) overlay.querySelector("#mf-1").addEventListener("change", (event) => {
       overlay.querySelector(".body").textContent = event.target.checked ? checkbox.descriptionWhenChecked : description;
     });
@@ -399,7 +403,7 @@
         return { project, view: sub ? "task" : "tasks", sub };
       }
       if (view === "chat") return { project, view: "chat", sub };
-      return { project, view: view === "memory" ? "memory" : "overview" };
+      return { project, view: view === "memory" ? "memory" : "overview", sub };
     }
     if (parts[0] === "chat") return { view: "chat-home" };
     if (parts[0] === "tasks") return { view: "tasks-home" };
@@ -452,12 +456,14 @@
   // again. Say so across the page: its screen is old and its buttons do nothing.
   function sessionExpired() {
     document.getElementById("live-offline")?.remove();
+    document.body.classList.add("session-unavailable");
     if (document.getElementById("session-expired")) return;
     const note = document.createElement("div");
     note.id = "session-expired";
     note.className = "session-expired";
     note.setAttribute("role", "alert");
-    note.textContent = UI.translate("This tab no longer works: the console was restarted. What you see is old and its buttons do nothing. Use the tab the console just opened, or paste the address it printed in the terminal here.");
+    document.querySelector(".sidebar-foot .status-dot")?.classList.remove("on");
+    note.textContent = !TOKEN ? UI.translate("Open the full address printed in the terminal, including #token=, to use the console.") : UI.translate("This tab no longer works: the console was restarted. What you see is old and its buttons do nothing. Use the tab the console just opened, or paste the address it printed in the terminal here.");
     document.body.appendChild(note);
   }
 
@@ -508,6 +514,47 @@
     return { now: run };
   }
 
+  // An action has already been written. Read its status without waiting on the
+  // timeline, artifacts or phase history. Only the stop request is asynchronous.
+  function watchExperience(gen, path, apply) {
+    let timer, deadline;
+    const watch = {epoch:0, active:false};
+    const clear = () => {
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      watch.active = false;
+      watch.epoch++;
+    };
+    const changed = ({detail}) => {
+      const card = document.querySelector(".task-result-card.xp");
+      if (stale(gen) || !card || card.dataset.run !== detail.run) return;
+      clear();
+      const epoch = watch.epoch;
+      watch.active = true;
+      const stop = detail.action === "stop";
+      deadline = setTimeout(() => {
+        clear();
+        if (stop && !stale(gen)) window.cccExperience.slowStop(detail.run);
+      }, 15000);
+      const read = async () => {
+        const fresh = await api(path, {timeout:2000}).catch(() => null);
+        if (stale(gen) || epoch !== watch.epoch) return;
+        if (fresh) {
+          const report = apply(fresh);
+          if (!stop || report?.id !== detail.run || report.status !== "running") {
+            clear();
+            return;
+          }
+        }
+        timer = setTimeout(read, 1000);
+      };
+      read();
+    };
+    document.addEventListener("xp-refresh", changed);
+    trackTimer({stop: () => { clear(); document.removeEventListener("xp-refresh", changed); }});
+    return watch;
+  }
+
   // Update the page that is on screen without touching what the person is doing in it.
   function morphContent(html) {
     const content = document.querySelector("#sheet .content");
@@ -539,21 +586,24 @@
         <button type="button" class="skip-link" id="skip-link">Skip to content</button>
         <nav class="sidebar" aria-label="Main">
           <div class="brand"><span class="mark">C</span><span>ccc-mcp<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
-          <button type="button" id="app-update" class="update-pill"${updatePill() ? "" : " hidden"} data-no-i18n>${esc(updatePill())}</button>
+          <button class="btn small" type="button" id="nav-toggle" aria-expanded="false">☰ <span>Menu</span></button>
           <a class="nav-item" data-nav="chat" href="#/chat">${ICON.chat}Chat</a>
           <a class="nav-item" data-nav="tasks" href="#/tasks">${ICON.tasks}Tasks<span id="nav-needs-badge" class="nav-badge" hidden></span></a>
           <a class="nav-item" data-nav="projects" href="#/">${ICON.projects}Projects</a>
           <a class="nav-item" data-nav="skills" href="#/skills">${ICON.skills}Skills &amp; MCP</a>
           <a class="nav-item" data-nav="settings" href="#/settings">${ICON.settings}Settings<span id="nav-connect-dot" class="${dotClass}"></span></a>
           <div class="sidebar-spacer"></div>
+          <button type="button" id="app-update" class="update-pill"${updatePill() ? "" : " hidden"} data-no-i18n>${esc(updatePill())}</button>
+          <div class="sidebar-tools">
           <a class="nav-item github-support" id="github-support" href="https://github.com/bruce601080102/ccc-mcp"
              target="_blank" rel="noopener noreferrer" title="Open the project and docs in a new tab. Star ccc-mcp on GitHub if you find it useful.">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1Z"/></svg>
             <span><strong>Star on GitHub</strong><small>Project &amp; documentation</small></span>
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M5 4h7v7"/></svg>
           </a>
-          <button type="button" id="take-picture" class="nav-item" aria-label="Take a picture of this page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2h2.6l1-1.7h4.8l1 1.7H14v7.3H2z"/><circle cx="8" cy="8.7" r="2.2"/></svg><span>Take a picture of this page</span></button>
-          <button type="button" id="theme-toggle" class="nav-item" aria-pressed="${currentTheme() === "dark"}" aria-label="Toggle dark mode">${currentTheme() === "dark" ? ICON.moon : ICON.sun}<span>Dark mode</span><span class="dot${currentTheme() === "dark" ? " on" : ""}"></span></button>
+          <button type="button" id="take-picture" class="nav-item" title="Take a picture of this page" aria-label="Take a picture of this page"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2h2.6l1-1.7h4.8l1 1.7H14v7.3H2z"/><circle cx="8" cy="8.7" r="2.2"/></svg><span>Take a picture of this page</span></button>
+          <button type="button" id="theme-toggle" class="nav-item" aria-pressed="${currentTheme() === "dark"}" aria-label="Toggle dark mode">${currentTheme() === "dark" ? ICON.moon : ICON.sun}<span>${currentTheme() === "dark" ? "Dark mode" : "Light mode"}</span><span class="dot${currentTheme() === "dark" ? " on" : ""}"></span></button>
+          </div>
           <div class="sidebar-locale"><span>Interface language</span><select id="ui-locale" aria-label="Interface language"><option value="zh-TW">繁體中文</option><option value="en">English</option></select></div>
           <div class="sidebar-foot">LOCAL CONSOLE <span class="status-dot on"></span></div>
         </nav>
@@ -561,7 +611,11 @@
         <footer id="agent-meter" data-no-i18n></footer>
       `;
       window.cccMeter?.dispose();
-      window.cccMeter = window.cccUsage(esc, UI).meter(document.getElementById("agent-meter"), api);
+      const meter = document.getElementById("agent-meter");
+      new ResizeObserver(() => {
+        document.documentElement.style.setProperty("--meter-height", meter.offsetHeight + "px");
+      }).observe(meter);
+      window.cccMeter = window.cccUsage(esc, UI).meter(meter, api);
       document.getElementById("skip-link").addEventListener("click", () => document.getElementById("sheet").focus());
       const localeSelect = document.getElementById("ui-locale");
       localeSelect.value = UI.getLocale();
@@ -579,12 +633,25 @@
         support.classList.add("is-opened");
         try { localStorage.setItem(supportKey, "1"); } catch {}
       });
+      const toggle = document.getElementById("nav-toggle");
+      const sidebar = toggle.closest("nav");
+      const menu = open => {
+        sidebar.classList.toggle("expanded", open);
+        toggle.setAttribute("aria-expanded", String(open));
+      };
+      toggle.onclick = () => menu(!sidebar.classList.contains("expanded"));
+      sidebar.addEventListener("keydown", e => {
+        if (e.key === "Escape") { menu(false); toggle.focus(); }
+      });
+      sidebar.addEventListener("click", e => { if (e.target.closest("[data-nav]")) menu(false); });
       const themeToggle = document.getElementById("theme-toggle");
+      themeToggle.title = UI.translate(currentTheme() === "dark" ? "Dark mode" : "Light mode");
       themeToggle.addEventListener("click", () => {
         const next = currentTheme() === "dark" ? "light" : "dark";
         setTheme(next);
+        themeToggle.title = UI.translate(next === "dark" ? "Dark mode" : "Light mode");
         themeToggle.setAttribute("aria-pressed", String(next === "dark"));
-        themeToggle.innerHTML = `${next === "dark" ? ICON.moon : ICON.sun}<span>${UI.translate("Dark mode")}</span><span class="dot${next === "dark" ? " on" : ""}"></span>`;
+        themeToggle.innerHTML = `${next === "dark" ? ICON.moon : ICON.sun}<span>${UI.translate(next === "dark" ? "Dark mode" : "Light mode")}</span><span class="dot${next === "dark" ? " on" : ""}"></span>`;
       });
       UI.localize(root);
     }
@@ -596,7 +663,11 @@
       else item.removeAttribute("aria-current");
     });
     const activeNav = root.querySelector(".sidebar .nav-item.active");
-    if (activeNav && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
+    if (routeKey(r) !== lastRouteKey) {
+      root.querySelector(".sidebar").classList.remove("expanded");
+      document.getElementById("nav-toggle").setAttribute("aria-expanded", "false");
+    }
+    if (activeNav && activeNav.offsetWidth && activeNav.scrollIntoView) activeNav.scrollIntoView({ block: "nearest", inline: "center" });
   }
 
   // The page as it is on screen: what was opened, typed or chosen is in the elements, not in their first markup.
@@ -687,6 +758,12 @@
   }
 
   function errorView(err) {
+    if (err.status === 401) {
+      layout("");
+      sessionExpired();
+      document.querySelector(".sidebar-foot .status-dot")?.classList.remove("on");
+      return;
+    }
     layout(`<div class="empty">${esc(UI.error(err.message, err.status))}</div>`);
   }
 
@@ -743,7 +820,7 @@
   }
 
   // Both dialogs navigate the host's folders. A slow reply must not replace a newer choice.
-  function folderBrowser(overlay, onFolder) {
+  function folderBrowser(overlay, onFolder, onScript) {
     const list = overlay.querySelector("#folder-list");
     const input = overlay.querySelector("#folder-path");
     const submit = overlay.querySelector("#modal-confirm");
@@ -753,17 +830,33 @@
       submit.disabled = true;
       list.setAttribute("aria-busy", "true");
       try {
-        const data = await api("/browse?path=" + encodeURIComponent(path) + (recent ? "&recent=1" : ""));
+        const data = await api("/browse?path=" + encodeURIComponent(path) + (recent ? "&recent=1" : "") + (onScript ? "&python=1" : ""));
         if (number !== request || !overlay.isConnected) return;
         input.value = data.path;
         list.dataset.path = data.path;
         list.dataset.parent = data.parent || "";
         onFolder?.(data, recent);
-        const dirs = data.directories.map((name) =>
+        const dirs = data.directories.filter(name => onScript || !name.startsWith('.')).map((name) =>
           `<button class="folder-row" type="button" data-dir="${esc(name)}" data-no-i18n>${esc(name)}/</button>`).join("");
         list.innerHTML = (data.parent ? `<button class="folder-row" type="button" data-dir="..">${esc(UI.translate(".. (parent)"))}</button>` : "") + dirs;
+        if (onScript) {
+          const drives = overlay.querySelector("#hook-drives");
+          drives.replaceChildren();
+          for (const drive of data.drives) {
+            const button = document.createElement("button");
+            button.className = "btn small"; button.textContent = drive;
+            button.onclick = () => browse(drive);
+            drives.append(button);
+          }
+          for (const name of data.scripts) {
+            const file = document.createElement("button");
+            file.className = "folder-row assistant-link"; file.textContent = name;
+            file.onclick = () => { if (!list.hasAttribute("aria-busy")) onScript(childPath(data.path, name)); };
+            list.append(file);
+          }
+        }
         list.scrollTop = 0;
-        submit.disabled = false;
+        submit.disabled = Boolean(overlay.querySelector('[aria-invalid="true"]'));
       } catch (err) {
         if (number !== request || !overlay.isConnected) return;
         if (recent) return browse("", false);
@@ -779,8 +872,28 @@
     input.oninput = () => { request++; submit.disabled = true; list.removeAttribute("aria-busy"); };
     input.onchange = () => browse(input.value.trim());
     input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); browse(input.value.trim()); } };
-    browse("", true);
+    browse("", !onScript);
   }
+
+  function pickKnowledgeFile(onPick) {
+    closeModal();
+    const overlay = document.createElement("div");
+    overlay.id = "modal-overlay";
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="pick-title">
+      <h2 id="pick-title">${esc(UI.translate("Choose a Python file"))}</h2>
+      <p class="body">${esc(UI.translate("Open the folder you unzipped and choose the .py file. Selecting it will not run it."))}</p>
+      <div id="hook-drives" class="assistant-row"></div>
+      <div class="field"><label for="folder-path">${esc(UI.translate("Folder"))}</label><input id="folder-path" type="text"></div>
+      <div class="folder-list" id="folder-list"></div>
+      <div class="actions"><button class="btn" id="modal-cancel">${esc(UI.translate("Cancel"))}</button>
+      <button hidden id="modal-confirm"></button></div></div>`;
+    mountModal(overlay);
+    overlay.querySelector("#modal-cancel").onclick = closeModal;
+    folderBrowser(overlay, null, file => { closeModal(); onPick(file); });
+  }
+
+  const validProjectId = value => /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value);
 
   function openAddProjectModal() {
     closeModal();
@@ -798,7 +911,8 @@
         <div class="folder-list" id="folder-list"></div>
         <div class="field" style="margin-top:16px">
           <label for="add-id">Project ID (optional)</label>
-          <input type="text" id="add-id" placeholder="derived from folder name" />
+          <input type="text" id="add-id" placeholder="derived from folder name" aria-describedby="add-id-hint" />
+          <div class="hint invalid-id" id="add-id-hint" hidden>Use English letters, numbers, - or _. Start with a letter or number. Up to 80 characters, e.g. my-site.</div>
         </div>
         <div class="field">
           <div class="checkbox-row">
@@ -824,6 +938,16 @@
     document.getElementById("add-write").addEventListener("change", (e) => {
       document.getElementById("add-write-hint").style.display = e.target.checked ? "block" : "none";
     });
+    const optionalId = overlay.querySelector("#add-id");
+    optionalId.oninput = () => {
+      const invalid = !!optionalId.value && !validProjectId(optionalId.value);
+      optionalId.setAttribute("aria-invalid", String(invalid));
+      overlay.querySelector("#add-id-hint").hidden = !invalid;
+      const list = overlay.querySelector("#folder-list");
+      const button = overlay.querySelector("#modal-confirm");
+      button.disabled = button.hasAttribute("aria-busy") || invalid || list.hasAttribute("aria-busy") ||
+        overlay.querySelector("#folder-path").value !== list.dataset.path;
+    };
     folderBrowser(overlay);
     document.getElementById("modal-confirm").addEventListener("click", async () => {
       const confirm = document.getElementById("modal-confirm");
@@ -837,7 +961,7 @@
         const added = await api("/projects/add", { method: "POST", body: { path, id } });
         closeModal();
         if (!wantWrite) {
-          toast(`Added ${added.id}`);
+          toast(UI.translate("Added {project}").replace("{project}", added.id));
           navTo(`/p/${encodeURIComponent(added.id)}/overview`);
           return;
         }
@@ -853,24 +977,25 @@
   function openCreateProjectModal() {
     const overlay = showModal({
       title: "Create a new project",
-      body: "Creates a new directory with a Git baseline. It never overwrites an existing folder. Starts on the chatgpt-only profile — no Codex, Claude Code or Gemini CLI install needed; change this later in Settings if you want.",
+      body: "Creates an empty folder and saves its starting point. Existing folders are never overwritten.",
       fields: [
-        { label: "Project ID", placeholder: "hello-demo" },
-        { label: "New project folder", placeholder: "leave empty to use the default projects directory" },
+        { label: "Project ID", placeholder: "my-site", hint: "Use English letters, numbers, - or _. Start with a letter or number. Up to 80 characters, e.g. my-site." },
+        { label: "New project folder" },
+        { type: "checkbox", checked: true, label: "Allow AI to edit files in this new folder", hint: "You can turn this off on the project page." },
       ],
       confirmLabel: "Create",
-      onSubmit: async ([id, path]) => {
-        if (!id) throw new Error("Project ID is required.");
-        const created = await api("/projects/create", { method: "POST", body: { id, path: path || undefined } });
-        // A new project starts on the chatgpt-only path by default (the documented
-        // quickstart route): no separate trip to Settings, no Codex/Claude required.
-        try { await api(`/projects/${encodeURIComponent(created.id)}/config/profile`, { method: "POST", body: { profile: "chatgpt-only" } }); }
-        catch (_) { /* best-effort; the project still exists and can be configured from Settings */ }
-        toast(`Created ${created.id}`);
+      pendingLabel: "Checking AI sign-in and creating the project…",
+      onSubmit: async ([id, path, write]) => {
+        if (!validProjectId(id)) throw new Error("Identifier must contain only letters, digits, underscore or hyphen");
+        const created = await api("/projects/create", { method: "POST", body: {
+          id, path: path || undefined, auto_team: true, enable_write: write, confirm: write ? id : ""
+        } });
+        toast(UI.translate("Created {project}").replace("{project}", created.id));
         navTo(`/p/${encodeURIComponent(created.id)}/overview`);
       },
     });
     const id = overlay.querySelector("#mf-0");
+    const hint = id.parentElement.querySelector(".hint");
     const target = overlay.querySelector("#mf-1");
     const panel = document.createElement("div");
     panel.className = "field project-parent";
@@ -884,14 +1009,29 @@
     UI.localize(panel);
     let parent = "";
     function preview() {
-      target.value = parent && id.value.trim() ? childPath(parent, id.value.trim()) : "";
+      if (parent) target.value = validProjectId(id.value) ? childPath(parent, id.value) : parent;
       target.scrollLeft = target.scrollWidth;
     }
-    id.oninput = preview;
-    target.oninput = () => { parent = ""; id.oninput = null; };
-    const choose = (path) => { parent = path; id.oninput = preview; preview(); };
+    const submit = overlay.querySelector("#modal-confirm");
     const reset = panel.querySelector("#default-folder");
     let defaultParent = "";
+    const choose = path => {
+      parent = path;
+      reset.hidden = parent === defaultParent;
+      preview();
+    };
+    const browserPath = panel.querySelector("#folder-path");
+    const list = panel.querySelector("#folder-list");
+    id.oninput = () => {
+      const invalid = !validProjectId(id.value);
+      id.setAttribute("aria-invalid", String(invalid));
+      hint.classList.toggle("invalid-id", invalid && !!id.value);
+      submit.disabled = submit.hasAttribute("aria-busy") || invalid || !list.dataset.path ||
+        list.hasAttribute("aria-busy") || browserPath.value !== list.dataset.path;
+      preview();
+    };
+    id.oninput();
+    target.oninput = () => { parent = ""; reset.hidden = false; };
     reset.onclick = () => choose(defaultParent);
     folderBrowser(overlay, (data, recent) => {
       if (recent) defaultParent = data.default_parent;
@@ -971,11 +1111,12 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function promptAuthorize(projectId, onDone) {
+  function promptAuthorize(projectId, onDone, description) {
     api(`/projects/${encodeURIComponent(projectId)}/authorize-preview`).then((preview) => {
       confirmTextModal({
         title: "Enable continuous write",
-        description: preview.description,
+        description: description || "AI can edit files in this folder. You can review and restore changes recorded by ccc-mcp. Local tools may have wider access, so keep passwords out of the project. Turn off writing on the project page at any time.",
+        details: preview.description,
         challenge: preview.challenge,
         confirmLabel: "Enable write",
         onConfirm: async (typed) => {
@@ -1357,7 +1498,9 @@
       <div class="title-row">
         <div><h1>${esc(id)}</h1><div class="sub path-line"><span class="mono" data-no-i18n>${esc(project.root)}</span><button type="button" class="btn small ghost" id="btn-copy-path">Copy path</button></div></div>
         <div class="title-actions">
-          <a class="btn primary" href="#/p/${encodeURIComponent(id)}/tasks">View tasks</a>
+          ${access.mode === "read-write"
+            ? `<a class="btn primary" href="#/p/${encodeURIComponent(id)}/tasks">${esc(UI.translate(tasks.length ? "View tasks" : "Start your first task"))}</a>`
+            : `<button class="btn primary" id="btn-enable-write">Allow AI to edit this project</button>`}
           <button class="btn" id="btn-export-project">Export backup</button>
         </div>
       </div>
@@ -1369,17 +1512,18 @@
         <div class="kpi"><div class="v">${accessPill(access)}</div><div class="l">Access</div></div>
       </div>
       <div class="settings-stack">
-        ${pageCard("shield", "Project security checks", "Check existing files locally, including subfolders. No AI tokens. Checks file metadata, not code behavior. Dependencies, build folders and symbolic links are excluded.",
-          '<div id="project-score" aria-live="polite"></div>',
-          '<button type="button" class="btn" id="check-project-security">Check project security score</button>')}
-        ${pageCard("clock", "Project storage", "File sizes and estimated history data, excluding source code, database indexes and old backups.",
-          '<div id="project-storage" aria-live="polite"></div>')}
         ${latest ? pageCard("clock", "Latest task", "The most recent work request in this project.",
           `<a class="latest-task" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(latest.id)}">
             <span class="latest-task-id mono">${esc(latest.id)}</span>
             <span class="latest-task-text">${esc((latest.requirement || "").slice(0, 160))}</span>
             <span class="pill neutral">${esc(UI.translate(latest.state))}</span>
           </a>`) : ""}
+        <details class="project-fold" id="team-settings"><summary>AI team and project settings</summary>
+        ${settings ? projectSettingsHtml(settings) : ""}
+        <div id="project-startup-hook"></div>
+        ${pendingRoles.length ? `<div id="pending-team-roles">${pendingRolesHtml(pendingRoles)}</div>` : ""}
+        </details>
+        <details class="project-fold"><summary>Access, security and storage</summary>
         ${pageCard("shield", "Access", "Whether ccc-mcp can write files in this project and run its test command.",
           `<div class="kv-row"><span class="k">Mode</span><span class="v">${accessPill(access)}</span></div>
           ${access.mode === "read-write" ? `
@@ -1388,9 +1532,14 @@
           ` : ""}`,
           access.mode === "read-write"
             ? `<button class="btn small" id="btn-revoke">Revoke write (back to read-only)</button>`
-            : `<button class="btn small primary" id="btn-enable-write">Enable write</button>`)}
-        ${settings ? projectSettingsHtml(settings) : ""}
-        ${pendingRoles.length ? `<div id="pending-team-roles">${pendingRolesHtml(pendingRoles)}</div>` : ""}
+            : "")}
+        ${pageCard("shield", "Project security checks", "Check existing files locally, including subfolders. No AI tokens. Checks file metadata, not code behavior. Dependencies, build folders and symbolic links are excluded.",
+          '<div id="project-score" aria-live="polite"></div>',
+          '<button type="button" class="btn" id="check-project-security">Check project security score</button>')}
+        ${pageCard("clock", "Project storage", "File sizes and estimated history data, excluding source code, database indexes and old backups.",
+          '<div id="project-storage" aria-live="polite"></div>')}
+        </details>
+        <details class="project-fold"><summary>Destructive actions</summary>
         ${pageCard("danger", "Destructive actions", "These change or remove this project's ccc-mcp records. Read each one before you confirm.",
           `<div class="danger-list">
             ${dangerRow("Clear workflow history", "Archives the database and resets tasks/context for this project. Source files, settings and authorization are preserved.",
@@ -1401,8 +1550,11 @@
               `<button class="btn danger" id="btn-delete" ${access.mode === "read-write" ? "disabled" : ""}>Retire ID…</button>`,
               access.mode === "read-write" ? `<div class="hint">Revoke write access first.</div>` : "")}
           </div>`, "", { tone: "danger" })}
+        </details>
       </div>
     `, { narrow: true, contentClass: "settings-wide" });
+    if (focusRuntime || pendingRoles.length || parseRoute().sub === "team" || location.hash.endsWith("?hook")) document.getElementById("team-settings").open = true;
+    window.cccRuntime.projectHook(document.getElementById("project-startup-hook"), id, api, UI, esc, pickKnowledgeFile);
     window.cccStorage(document.getElementById("project-storage"), id, api, UI, esc, toast, showModal, confirmTextModal, renderProjectOverview);
     document.getElementById("check-project-security").onclick = async ({ currentTarget: button }) => {
       const box = document.getElementById("project-score");
@@ -1737,6 +1889,10 @@
       /^CONTINUE \(automatic/.test(summary) ? "The work was not finished yet, so ccc-mcp sent it on to keep going." :
         "ccc-mcp sent this step on again from the current files.";
     if (type === "agent_failed" && !summary) summary = "This execution ended without a verified result.";
+    if ((type === "agent_failed" || type === "task_state") && /Failed to provide valid structured output/i.test(summary)) {
+      summary = type === "task_state" ? "This step stopped before the report could be verified." :
+        "The AI returned an incomplete report. Review the changes, then select this role below and ask it to finish the report.";
+    }
     // Known failure reasons are explained in plain words instead of the raw English error.
     if (summary && /possible secret detected|execution timed out|stopped by user|execution cancelled|executable unavailable|MCP servers failed to initialize|model is not supported|junction path is forbidden/i.test(summary)) summary = UI.error(summary);
     const details = type !== "role_returned" && (event.detail || event.evidence_refs?.length || event.context_version) ? `<button class="chat-detail-trigger" type="button" data-chat-detail="${esc(event.event_id)}">${esc(UI.translate("View technical details"))} <span aria-hidden="true">↗</span></button>` : "";
@@ -1750,6 +1906,9 @@
         <time datetime="${esc(event.timestamp || "")}">${esc(date)}</time>
         <button class="chat-evidence-open" type="button" data-chat-detail="${esc(event.event_id)}" aria-label="${esc(UI.translate("View technical details"))}">${esc(UI.translate("Details"))}</button>
       </div>`;
+    }
+    if (type === "agent_failed" && event.status === "CANCELLED" && summary === "The person changed the AI tool for this step") {
+      return `<div class="chat-system-entry" data-event-id="${esc(event.event_id)}"><div class="chat-notice">${esc(UI.translate(summary))}</div></div>`;
     }
     if (!isUser && !isAgent && !isPm) {
       return `<div class="chat-system-entry ${type === "task_cancelled" || event.detail?.passed === false ? "is-negative" : ""}" data-event-id="${esc(event.event_id)}"><div class="chat-notice"><span class="chat-notice-dot" aria-hidden="true"></span><span><strong>${esc(UI.translate(label))}</strong> · ${esc(UI.translate(summary || "System update"))}</span><time datetime="${esc(event.timestamp || "")}">${esc(date)}</time></div>${details}</div>`;
@@ -1901,8 +2060,10 @@
     return parts.join(" · ");
   }
 
+  window.cccExperience.bind(api, toast, promptAuthorize, showModal);
   function taskSignature(status, timeline) {
     return JSON.stringify({
+      experience: status.experience,
       state: status.state,
       control: status.brief?.control ? {...status.brief.control, host_test_runner:undefined, host_test_current:undefined, host_test_cached:undefined, host_test_counts:undefined, host_test_output_at:undefined} : null,
       waiting: status.brief?.waiting_on,
@@ -2030,7 +2191,7 @@
     }
     const brief = status.brief || {};
     const control = brief.control || { status: "ACTIVE" };
-    const terminal = ["COMPLETED", "CANCELLED", "REJECTED"].includes(status.state);
+    const terminal = ["COMPLETED", "DELIVERED_WITH_ISSUES", "EXPERIENCE_RUNNING", "CANCELLED", "REJECTED"].includes(status.state);
     // BLOCKED because ccc-mcp could not confirm some changed files' comments is a request for a look,
     // not a failure; say so instead of the alarming "Blocked".
     const review = status.brief?.comment_review;
@@ -2049,7 +2210,7 @@
     const workflow = brief.workflow || {};
     const flowSteps = Array.isArray(workflow.steps) ? workflow.steps : null;
     // Step rows exist for tasks on the step engine; older tasks only have their executions to go by.
-    const flowDone = (index) => status.state === "COMPLETED" || (workflow.current_step != null
+    const flowDone = (index) => Boolean(status.experience) || status.state === "COMPLETED" || (workflow.current_step != null
       ? (index < workflow.current_step || (index === workflow.current_step && workflow.current_step_done))
       : Boolean(flowSteps) && doneRoles.has(flowSteps[index]));
     const steps = flowSteps ? flowSteps.map((role, index) => [roleTitle(role), flowDone(index)]) : [
@@ -2090,13 +2251,16 @@
       [saved.next_role ? fill("{role} has not started yet.", {role:roleTitle(saved.next_role)}) : UI.translate("Waiting for the final checks."),
         saved.simulated ? UI.translate("The report mentions simulation. Unverified checks are still open.") : ""].join(" ")
     ] : null;
+    const handoffId = waitingKind === "handoff" && runningExecution?.adapter === "interactive"
+      && !control.stop_requested && !/^GOAL-\d+-/.test(taskId) ? runningExecution.id : "";
     const waitingNote = transfer || (!waitingKind ? null : {
       transferring: ["Handing over the saved report", "The worker is still handing over the result."],
       chatReview: ["Review the saved report", "Return to project chat and type Continue to use the saved analysis. Check any open questions first."],
       pm: [finishedRole && upcomingRole ? fill("Waiting for ChatGPT (the PM) to start {next}", { next: upcomingRole }) : "Waiting for ChatGPT (the PM)",
-        `${finishedRole ? `${fill("{done} has finished.", { done: finishedRole })} ` : ""}${UI.translate("Nothing is running right now. ccc-mcp does not start the next step by itself: ChatGPT reviews the result and tells it to go on. Open your ChatGPT conversation and ask it to continue.")}`],
+        `${finishedRole ? `${fill("{done} has finished.", { done: finishedRole })} ` : ""}${UI.translate("No step is running. Connect ChatGPT and ask it to review this task by ID.")}`],
       question: ["ChatGPT needs to answer a question first", "A role asked something only the PM can answer. Ask ChatGPT to answer it so the work can go on."],
-      handoff: [upcomingRole ? fill("ChatGPT has to do {role} itself", { role: upcomingRole }) : "ChatGPT has to do the next step itself", "This step only moves while ChatGPT is answering. If its reply has already ended, nothing is running: go back to that conversation and type “continue”."],
+      handoff: ["Waiting for ChatGPT to take over",
+        "No step is running. To continue in ChatGPT, give it the task ID."],
       retry: [upcomingRole ? fill("{role} did not start", { role: upcomingRole }) : "The next step did not start", "The hand-over to the next step was interrupted, so nothing is running. You can start it again here."],
       running: [upcomingRole ? fill("{role} is working now", { role: upcomingRole }) : "A role is working now", runningNote],
     }[waitingKind]);
@@ -2110,7 +2274,7 @@
     const hostTestEvents = events.filter((e) => e.event_type === "host_test_completed");
     const lastHostTest = hostTestEvents[hostTestEvents.length - 1];
     const testsPassed = Boolean(lastHostTest?.detail?.executed_by_host && lastHostTest.detail.passed && !lastHostTest.detail.no_tests_collected);
-    const finalState = ["COMPLETED", "CANCELLED", "FAILED", "REJECTED"].includes(status.state);
+    const finalState = ["EXPERIENCE_RUNNING", "DELIVERED_WITH_ISSUES", "COMPLETED", "CANCELLED", "FAILED", "REJECTED"].includes(status.state);
     const developerDone = ["SD", "RD", "SD/RD"].some((role) => doneRoles.has(role));
     const kickedAt = hostTestKickoff[`${id}/${taskId}`];
     // The server says whether tests are running (so a reload or a second tab agrees); the click time only
@@ -2227,10 +2391,18 @@
       return { role: step, name: roleTitle(step), tool: stepTool(index), model: detail.model || "", effort: detail.effort || "" };
     }) : [];
     const busyRole = runningExecution ? runningExecution.role_ref || runningExecution.role : "";
-    const closeButton = !["COMPLETED", "CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested ? `<button class="btn small" id="task-close" type="button" title="${esc(UI.translate("End this task as finished, by your own decision"))}">${esc(UI.translate("Close task"))}</button>` : "";
+    const closeButton = !["COMPLETED", "DELIVERED_WITH_ISSUES", "EXPERIENCE_RUNNING", "CANCELLED", "REJECTED"].includes(status.state) && !control.stop_requested ? `<button class="btn small" id="task-close" type="button" title="${esc(UI.translate("End this task as finished, by your own decision"))}">${esc(UI.translate("Close task"))}</button>` : "";
     const stopButton = canMessage ? `<button class="btn small danger" id="task-stop">${esc(UI.translate("Stop task"))}</button>` : "";
     // A step of a goal is deleted with its goal, never by itself.
-    const deleteButton = !/^GOAL-\d+-/.test(taskId) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
+    const deleteButton = status.state !== "EXPERIENCE_RUNNING" && !/^GOAL-\d+-/.test(taskId) ? `<button class="btn small danger" id="task-delete">${esc(UI.translate("Delete task"))}</button>` : "";
+    const moreActions = [
+      [closeButton, "Mark this task finished without running the remaining steps."],
+      [stopButton, "Cancel the work and keep its history."],
+      [deleteButton, "Remove the task and its history."]
+    ].filter(([button]) => button).map(([button, note]) =>
+      `<div>${button}<span>${esc(UI.translate(note))}</span></div>`).join("");
+    const actions = pauseButton + (moreActions
+      ? `<details class="task-more"><summary class="btn small">${esc(UI.translate("More actions"))}</summary><div>${moreActions}</div></details>` : "");
     const testRows = artifacts.filter((a) => /\/executions\/TEST-[^/]+\/TEST-RESULT\.md$/.test(a.path));
     // Documents the steps handed over (the specification, or an everyday team's research, plan,
     // draft...), newest first; the code cards below only matter when something changes code.
@@ -2245,13 +2417,14 @@
       switchChoices, busyRole, toolsLine, localOnly: workflow.project_chat, availableProviders: settings?.available_providers || {},
       signature: taskSignature(status, timeline),
       pill: { text: UI.translate(displayState), tone: stateTone },
-      actions: `${pauseButton}${closeButton}${stopButton}${deleteButton}`,
+      actions,
+      hideRedo: !doneRoles.size,
       steps: steps.map(([, done]) => done),
       nextText: (secretStop ? `secret:${lastExecution.id}:${matches.length}|` : "") + (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (badModel ? `model:${badModel.model}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
       hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard) || Boolean(badCard) || Boolean(secretCard),
       workflowRoles: flowSteps ? [...new Set(flowSteps)] : null,
       head: `<div><a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a>${
-        /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${pauseButton}${closeButton}${stopButton}${deleteButton}</div>`,
+        /^GOAL-\d+-/.test(taskId) ? ` <a class="task-back" href="#/p/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId.match(/^GOAL-\d+/)[0])}">${esc(UI.translate("Back to the goal"))}</a>` : ""}<h1>${esc(UI.translate("Task discussion"))}</h1>${status.title ? `<p class="task-title" data-no-i18n>${esc(status.title)}</p>` : ""}<div class="task-identifiers"><span>${esc(id)}</span><span class="mono">${esc(taskId)}</span><span class="pill ${stateTone}">${esc(UI.translate(displayState))}</span></div>${workflowLine}${toolsLine}</div><div class="task-head-actions">${actions}</div>`,
       current: waitingKind && upcomingIndex >= 0 ? upcomingIndex : -1, currentKind: waitingKind === "running" ? "running" : "waiting",
       progress: steps.map(([name, done], index) => `<span class="conversation-step ${done ? "done" : ""}${waitingKind && index === upcomingIndex ? (waitingKind === "running" ? " current running" : " current waiting") : ""}"${waitingKind && index === upcomingIndex && waitingNote ? ` title="${esc(UI.translate(waitingNote[0]))}"` : ""}><i aria-hidden="true"></i>${esc(UI.translate(name))}</span>`).join(""),
       feed: taskConversation(events, typingIds) + (testsRunning && !live.length
@@ -2259,8 +2432,9 @@
         ? `<div class="chat-round-divider" role="status" data-key="saved-handoff">${esc(transfer.join(" "))}</div>` : ""),
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
-      next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (testsRunning && testCard ? "" : gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "handoff"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
-      results: `${deliverableCard}${touchesCode ? `<section class="task-results">
+      next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (testsRunning && testCard ? "" : gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${["pm","handoff"].includes(waitingKind) ? `<div data-handoff-id="${esc(handoffId)}"><a class="btn small" href="#/settings/chatgpt">${esc(UI.translate("Connect ChatGPT"))}</a></div>` : ""}${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "pm"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
+      experienceStep: window.cccExperience.step(status.experience, esc),
+      results: `${window.cccExperience.html(id, status.experience, esc)}${deliverableCard}${touchesCode ? `<section class="task-results">
       <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${changesUi.html(`${id}/${taskId}`, changes)}</div>
       <div class="task-result-card"><h2>${esc(UI.translate("Host test evidence"))}</h2><p class="muted">${esc(UI.translate("Run by the host on this machine — never taken from the agent's own word."))}</p>${verificationLine(brief.tests)}${latestTest ? `<details><summary>${esc(UI.translate("View saved test result"))}</summary><pre class="mono">${esc(latestTest.content)}</pre></details>` : `<p class="muted">${esc(UI.translate("No host test evidence yet."))}</p>`}</div>
     </section>` : ""}`,
@@ -2341,6 +2515,18 @@
     }
   }
 
+  function confirmResumeDispatch(taskBase, refresh) {
+    showModal({
+      title: "Start the next step again?", body: "The hand-over to the next step was interrupted. This starts that step now, with the context already saved. Nothing else is re-sent.",
+      confirmLabel: "Start it again",
+      onSubmit: async () => {
+        const result = await api(`${taskBase}/resume-dispatch`, { method: "POST", body: {} });
+        if (result.resumed) toast("The next step is starting.");
+        refresh();
+      },
+    });
+  }
+
   async function renderTaskDetail() {
     const gen = renderGen;
     const route = parseRoute();
@@ -2368,7 +2554,7 @@
     // Opening a finished task fresh: land on Results (the host test evidence) first,
     // not the conversation transcript — that's what "did it work" is answered by.
     if (isNewTaskRoute) {
-      taskDetailPane = data.status.state === "COMPLETED" ? "results" : "conversation";
+      taskDetailPane = data.status.experience || data.status.state === "COMPLETED" ? "results" : "conversation";
       // "see what it changed" on a goal's card asks for the results directly
       try {
         if (sessionStorage.getItem("ccc_task_pane") === taskId) taskDetailPane = "results";
@@ -2380,6 +2566,7 @@
     layout(`<div class="task-workspace">
       <header class="task-workspace-head">${parts.head}</header>
       <div class="conversation-progress" aria-label="${esc(UI.translate("Task progress"))}">${parts.progress}</div>
+      <div data-xp-progress>${parts.experienceStep}</div>
       <nav class="tabs task-main-tabs" role="tablist" aria-label="${esc(UI.translate("Task views"))}">
         <button class="tab ${taskDetailPane === "conversation" ? "active" : ""}" data-task-pane="conversation" role="tab" aria-selected="${taskDetailPane === "conversation"}">${esc(UI.translate("Work conversation"))}</button>
         <button class="tab ${taskDetailPane === "results" ? "active" : ""}" data-task-pane="results" role="tab" aria-selected="${taskDetailPane === "results"}">${esc(UI.translate("Results"))}</button>
@@ -2389,7 +2576,7 @@
         <div class="chat-room-bar"><div class="chat-room-title"><span class="chat-room-mark" aria-hidden="true">#</span><div><strong>${esc(UI.translate("Task meeting room"))}</strong><small>${esc(taskId)} · ${esc(UI.translate("Saved work conversation"))}</small></div></div><div class="chat-participants" aria-label="${esc(UI.translate("Meeting participants"))}">${chatParticipants(parts.workflowRoles)}</div></div>
         <div class="conversation-feed" role="log" aria-live="polite" aria-label="${esc(UI.translate("Work conversation"))}">${parts.feed}</div>
         <div class="task-next-slot">${parts.next}</div>
-        <form class="task-composer" id="task-message-form"><label for="task-message">${esc(UI.translate(parts.restartable ? "What should change? (only to have a step done again)" : "Correction or instruction"))}</label><textarea id="task-message" rows="2" maxlength="8000" placeholder="${esc(UI.translate(parts.restartable ? "Tell that role what should change…" : "Tell the PM what should change…"))}" ${parts.canMessage ? "" : "disabled"}></textarea>${parts.restartable ? parts.restartPicker : ""}<div class="task-composer-foot">${parts.restartable ? "" : `<label class="task-check"><input type="checkbox" id="task-message-pause" checked ${parts.canMessage ? "" : "disabled"}> ${esc(UI.translate("Pause before the next agent"))}</label>`}<button class="btn primary" type="submit" id="task-message-send" ${parts.canMessage ? "" : "disabled"}>${parts.restartable ? "" : esc(UI.translate("Send correction"))}</button></div><p class="muted">${esc(UI.translate(parts.restartable ? "That role redoes its work with your note, and every step after it runs again." : "This records guidance for the workflow. It does not start a separate AI chat."))}</p></form>
+        <form class="task-composer" id="task-message-form"${parts.hideRedo ? " hidden" : ""}><label for="task-message">${esc(UI.translate(parts.restartable ? "What should change? (only to have a step done again)" : "Correction or instruction"))}</label><textarea id="task-message" rows="2" maxlength="8000" placeholder="${esc(UI.translate(parts.restartable ? "Tell that role what should change…" : "Tell the PM what should change…"))}" ${parts.canMessage ? "" : "disabled"}></textarea>${parts.restartable ? parts.restartPicker : ""}<div class="task-composer-foot">${parts.restartable ? "" : `<label class="task-check"><input type="checkbox" id="task-message-pause" checked ${parts.canMessage ? "" : "disabled"}> ${esc(UI.translate("Pause before the next agent"))}</label>`}<button class="btn primary" type="submit" id="task-message-send" ${parts.canMessage ? "" : "disabled"}>${parts.restartable ? "" : esc(UI.translate("Send correction"))}</button></div><p class="muted">${esc(UI.translate(parts.restartable ? "That role redoes its work with your note, and every step after it runs again." : "This records guidance for the workflow. It does not start a separate AI chat."))}</p></form>
       </div>
       </div>
       <div class="task-pane" data-pane="results" ${taskDetailPane !== "results" ? "hidden" : ""}>${parts.results}</div>
@@ -2451,7 +2638,41 @@
       }
       paintHandoffPanel(target);
     };
+    // Resolve the available tools once per visible handoff, never on every status poll.
+    const offerTakeover = async panel => {
+      const execution = panel.dataset.handoffId;
+      if (!execution || panel.dataset.bound) return;
+      panel.dataset.bound = "true";
+      try {
+        const options = await api(`/projects/${encodeURIComponent(id)}/chat-options`);
+        const ready = await signedInTools(options);
+        if (!options.writable || stale(gen) || !panel.isConnected) return;
+        panel.innerHTML = aiHelp(options, ready, {route:"task",current:"chatgpt",takeover:true});
+        panel.querySelectorAll("[data-use-ai]").forEach(button => {
+          button.onclick = async () => {
+            if (stale(gen) || !panel.isConnected || button.disabled) return;
+            panel.querySelectorAll("button").forEach(b => { b.disabled = true; });
+            button.textContent = UI.translate("Starting this step…");
+            try {
+              await api(`${taskBase}/take-over`, {method:"POST", body:{execution_id:execution,tool:button.dataset.useAi}});
+            } catch (err) {
+              if (!stale(gen)) toast(UI.error(err.message), true);
+            } finally {
+              if (!stale(gen)) {
+                delete panel.dataset.bound;
+                await refresh();
+                if (panel.isConnected) offerTakeover(panel);
+              }
+            }
+          };
+        });
+      } catch (err) {
+        if (panel.isConnected) panel.insertAdjacentHTML("beforeend", `<p>${esc(UI.translate("Could not check local AI tools. Refresh the page to try again."))}</p>`);
+      }
+    };
     const bindDynamic = () => {
+      const handoffPanel = document.querySelector(".task-next [data-handoff-id]");
+      if (handoffPanel) offerTakeover(handoffPanel);
       const { control } = parts;
       bindChatDetailButtons(parts.events);
       const pauseResumeClick = async (event) => {
@@ -2468,11 +2689,7 @@
         if (button) button.onclick = pauseResumeClick;
       });
       const resumeDispatch = document.getElementById("task-resume-dispatch");
-      if (resumeDispatch) resumeDispatch.onclick = () => showModal({
-        title: "Start the next step again?", body: "The hand-over to the next step was interrupted. This starts that step now, with the context already saved. Nothing else is re-sent.",
-        confirmLabel: "Start it again",
-        onSubmit: async () => { await api(`${taskBase}/resume-dispatch`, { method: "POST", body: {} }); toast("The next step is starting."); refresh(); },
-      });
+      if (resumeDispatch) resumeDispatch.onclick = () => confirmResumeDispatch(taskBase, refresh);
       // The tool was signed out: once it is signed in again, one press redoes the step that did not run.
       const signInRedo = document.getElementById("task-signin-redo");
       if (signInRedo) signInRedo.onclick = async () => {
@@ -2604,6 +2821,7 @@
         el.classList.toggle("running", index === next.current && next.currentKind === "running");
         el.classList.toggle("waiting", index === next.current && next.currentKind === "waiting");
       });
+      if (parts.experienceStep !== next.experienceStep) root.querySelector("[data-xp-progress]").innerHTML = next.experienceStep;
       const slot = root.querySelector(".task-next-slot");
       const nextBody = slot?.querySelector(".task-next p");
       if (slot && (parts.nextText !== next.nextText || parts.paused !== next.paused)) {
@@ -2616,7 +2834,9 @@
         if (el) { el.innerHTML = next[key]; UI.localize(el); }
       });
       const feedChanged = parts.feed !== next.feed && patchFeed(room, next.feed);
-      root.querySelector("#task-message-form")?.querySelectorAll("textarea, input, button[type=submit]").forEach((el) => { el.disabled = !next.canMessage; });
+      const form = root.querySelector("#task-message-form");
+      if (form) form.hidden = next.hideRedo;
+      form?.querySelectorAll("textarea, input, button[type=submit]").forEach((el) => { el.disabled = !next.canMessage; });
       parts = next;
       bindDynamic();
       if (feedChanged && stick) room.scrollTo({ top: room.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
@@ -2624,8 +2844,9 @@
       else if (feedChanged) showNewMessagesHint(room);
     };
     async function refresh() {
+      const epoch = check.epoch;
       const result = await fetchTaskView(id, taskId, taskBase);
-      if (stale(gen) || !result.data) return;
+      if (stale(gen) || epoch !== check.epoch || !result.data) return;
       data = result.data;
       patch(buildTaskParts(id, taskId, data));
     }
@@ -2665,10 +2886,18 @@
         button.disabled = false; refresh();
       } catch (err) { toast(err.message, true); button.disabled = false; }
     });
+    const check = watchExperience(gen, taskBase, status => {
+      data = {...data, status};
+      patch(buildTaskParts(id, taskId, data));
+      return status.experience;
+    });
     let baseline = parts.signature;
     // Failed polls keep the page as it is and retry; a changed task is patched in place by refresh().
     livePoll(gen, async () => {
+      if (check.active) return;
+      const epoch = check.epoch;
       const [freshStatus, freshTimeline] = await Promise.all([api(taskBase), api(`${taskBase}/timeline`)]);
+      if (epoch !== check.epoch) return;
       if (!stale(gen) && freshStatus.brief?.control?.host_test_running) {
         const update = hostTestUpdate(freshStatus.brief.control);
         document.querySelectorAll("[data-host-progress]").forEach(el => { el.textContent = update; });
@@ -2702,7 +2931,7 @@
         : loggedIn ? "" : `<button class="btn small primary" data-provider-action="login">${esc(UI.translate("Sign in"))}</button>`;
     const hint = login.error
       ? `<div class="hint" style="color:var(--negative)">${esc(provider === "gemini" ? UI.translate(login.error) : UI.error(login.error))}</div>`
-      : info.hint ? `<div class="hint">${esc(info.hint)}</div>` : "";
+      : installed && info.hint ? `<div class="hint">${esc(UI.translate(info.hint))}</div>` : "";
     const log = running && provider !== "gemini"
       ? `<div class="provider-login-log log-panel">${login.log && login.log.length ? linkify(login.log) : `<span class="muted-line">${esc(UI.translate("Waiting for output…"))}</span>`}</div>`
       : "";
@@ -2779,6 +3008,7 @@
           : !info.latest ? "Could not check for a newer release. You can still use the installed version."
           : info.newer ? "An update is available." : "No newer release found.");
         const external = info.kind === "external";
+        const installer = {brew:"Homebrew", npm:"npm", winget:"WinGet"}[info.kind];
         el.querySelector("[data-cli-times]").innerHTML = `
           <span>${T("CLI file updated")} <time data-no-i18n>${time(info.file_time)}</time></span>
           <span>${T("Last checked")} <time data-no-i18n>${time(info.checked_at)}</time></span>`;
@@ -2789,7 +3019,7 @@
               ${info.latest && info.current !== info.latest ? `<span>${T("Latest release")} <strong data-no-i18n>${esc(info.latest)}</strong></span>` : ""}
             </div>
             <div class="provider-login-actions">
-              ${!external && info.current && (info.newer || !info.latest) ? `<button class="btn small primary" data-cli-update>${T("Update CLI")}</button>` : ""}
+              ${!external && info.current && (info.newer || !info.latest) ? `<button class="btn small primary" data-cli-update>${T("Update CLI")}${installer ? " · " + esc(installer) : ""}</button>` : ""}
               <button class="btn small" data-cli-check>${T("Check again")}</button>
             </div>
           </div>
@@ -2882,6 +3112,12 @@
       if (stale(gen)) return;
       el.innerHTML = providerCardHtml(provider, label, providerInfoCache[provider] || {}, login);
       bindProviderCard(gen, provider, label, el);
+      if (parseRoute().sub === "cli-" + provider && !el.closest("[hidden]")) {
+        const target = el.querySelector('[data-provider-action="login"], [data-provider-action="install"]') || el;
+        target.focus({preventScroll:true});
+        el.scrollIntoView({block:"center"});
+      }
+      if (login.state === "success") window.cccExperience.resume();
       if (login.state !== "running") return;
       const intervalId = setInterval(async () => {
         if (stale(gen)) { clearInterval(intervalId); return; }
@@ -2909,6 +3145,7 @@
         if (stale(gen)) return;
         el.innerHTML = providerCardHtml(provider, label, providerInfoCache[provider] || {}, fresh);
         bindProviderCard(gen, provider, label, el);
+        if (providerInfoCache[provider]?.logged_in) window.cccExperience.resume();
       }, 1500);
       trackTimer(intervalId);
     }).catch(() => {
@@ -2949,8 +3186,10 @@
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     lastConnectStatus = status;
-    let guideHidden = true;
-    try { guideHidden = localStorage.getItem("ccc_settings_guide_hidden") !== "no"; } catch (e) {}
+    const focusTool = /^cli-(codex|claude|gemini)$/.exec(section)?.[1];
+    if (focusTool) section = "cli";
+    let guideHidden = Boolean(section);
+    try { guideHidden ||= localStorage.getItem("ccc_settings_guide_hidden") === "yes"; } catch (e) {}
     let activeSection = SETTINGS_SECTIONS.find(([id]) => id === `set-${section}`)?.[0] || "set-chatgpt";
     let assistantNow = null;       // what the built-in assistant section last reported about itself
     const panel = id => `class="settings-section" id="${id}"${activeSection === id ? "" : " hidden"}`;
@@ -3019,11 +3258,13 @@
               </div>
               <div class="field">
                 <label for="connect-tunnel-id">Tunnel ID</label>
+                <a href="https://platform.openai.com/settings/organization/tunnels" target="_blank" rel="noopener noreferrer">Create a tunnel on OpenAI Platform and copy its ID</a>
                 <input type="text" id="connect-tunnel-id" class="mono" placeholder="tunnel_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" />
               </div>
             </div>
             <div class="field">
               <label for="connect-api-key">Runtime API key</label>
+              <a href="https://platform.openai.com/settings/organization/api-keys" target="_blank" rel="noopener noreferrer">Create a runtime key in the same OpenAI organization</a>
               <input ${SECRET_FIELD} id="connect-api-key" placeholder="Paste the runtime API key" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore />
               <div class="hint">${esc(UI.translate("Saved keys are never shown again. Enter a new key here to replace one."))}</div>
             </div>
@@ -3059,6 +3300,7 @@
       });
       // Keep a direct link for reloads without routing away from any in-progress edits.
       history.replaceState(history.state, "", "#/settings/" + id.slice(4));
+      document.getElementById(id).scrollIntoView({block:"nearest"});
     }
     // The coloured dots and short words beside each part: whether it is already set up.
     const settingsDots = () => {
@@ -3441,6 +3683,87 @@
     };
   }
 
+  function emptyProjects(title) {
+    let hidden = false;
+    try { hidden = localStorage.getItem("ccc_settings_guide_hidden") === "yes"; } catch {}
+    layout(`<div class="title-row"><h1>${esc(UI.translate(title))}</h1>
+      ${title === "Projects" ? '<button class="btn small" id="btn-import-project">Import backup</button>' : ""}</div>
+      <section class="first-project">
+        <h2>Choose a project to get started</h2>
+        <p>Keep your chats, tasks and files together in one project.</p>
+        <div class="project-choices">
+          <div><button class="btn primary" id="btn-create-project">Create a new project</button><p>Start with an empty folder.</p></div>
+          <div><button class="btn" id="btn-add-project">Add existing folder</button><p>Work with files already on this computer.</p></div>
+        </div>
+      </section>
+      ${hidden ? "" : `<section class="first-guide"><h2>Where do I start?</h2>
+        <ol><li>Create a project or choose a folder above.</li>
+        <li><a href="#/settings/cli">Sign in to an AI tool</a> · <a href="#/settings/chatgpt">Connect ChatGPT</a></li>
+        <li>Ask a question in Chat or describe a result in Tasks.</li></ol>
+        <button class="btn small ghost" id="guide-hide">Hide this guide</button></section>`}`, { narrow: true });
+    document.getElementById("btn-add-project").onclick = openAddProjectModal;
+    document.getElementById("btn-create-project").onclick = openCreateProjectModal;
+    document.getElementById("btn-import-project")?.addEventListener("click", openImportProjectModal);
+    document.getElementById("guide-hide")?.addEventListener("click", e => {
+      e.target.closest("section").remove();
+      try { localStorage.setItem("ccc_settings_guide_hidden", "yes"); } catch {}
+    });
+  }
+
+  // Explain only routes that work in the current context. ChatGPT cannot run a local chat or plan.
+  function aiHelp(options, ready, {project, route, current, roles, takeover=false}) {
+    const names = {codex:"Codex", claude:"Claude Code", gemini:"Gemini CLI", copilot:"Copilot"};
+    const T = (key, tool="") => esc(UI.translate(key).replace("{tool}", names[tool] || "")
+      .replace("{n}", String(roles?.length || 0)));
+    const native = ["codex","claude","gemini"];
+    const tools = native.filter(id => options.tools[id]);
+    const actions = [];
+    const add = (label, hint, href, tool="") => {
+      const cls = actions.length ? "btn small ghost" : "btn small primary";
+      const button = href ? `<a class="${cls}" href="${href}">${T(label,tool)}</a>`
+        : `<button type="button" class="${cls}" data-use-ai="${tool}">${T(label,tool)}</button>`;
+      actions.push(`<div>${button}<span>${T(hint,tool)}</span></div>`);
+    };
+    const custom = roles && !roles.length;
+    if (!custom) {
+      for (const id of native) if (ready[id] && id !== current) {
+        add(takeover ? "Continue with signed-in {tool}" : "Use signed-in {tool}",
+          takeover ? "Start only this step. Keep completed work and project settings." : route === "chat" ? "Switch this chat and keep your draft." :
+          "Switch {n} project roles to {tool}. Work starts only when you press Start.", "", id);
+      }
+    }
+    for (const id of tools) if (!ready[id]) {
+      add("Sign in to {tool}", "Open the sign-in section for {tool} on this computer.", "#/settings/cli-" + id, id);
+    }
+    if (route === "task" && current === "chatgpt") {
+      add("Connect ChatGPT", "Set up the connection so ChatGPT can take this task.", "#/settings/chatgpt");
+    }
+    if (!tools.length && !actions.length) {
+      add("Set up a local AI", "Install Codex or Claude Code here, then sign in.", "#/settings/cli");
+    }
+    if (route === "chat") {
+      if (ready.copilot && current !== "copilot") add("Use Copilot", "Switch this chat and keep your draft.", "", "copilot");
+      else add("I use Copilot or an API", "Choose a model for the built-in assistant.", "#/settings/assistant");
+    } else if (roles) {
+      add("Edit project roles", "Choose how each role works in this project.", `#/p/${encodeURIComponent(project)}/overview/team`);
+    }
+    const reason = takeover ? "" : native.some(id => ready[id]) || (route === "chat" && ready.copilot)
+      ? "The selected AI is unavailable. Choose another one to continue."
+      : tools.length ? "No AI is ready. Sign in to one to get started." : "Connect or install an AI tool to get started.";
+    return `<div class="ai-help">${reason ? `<p>${T(reason)}</p>` : ""}${actions.shift()}${actions.length ? `<details><summary>${T("Other options")}</summary>${actions.join("")}</details>` : ""}</div>`;
+  }
+
+  async function signedInTools(options) {
+    const tools = {...options.tools};
+    if (["codex", "claude", "gemini"].some(name => tools[name])) {
+      const {providers} = await api("/connect/providers", {timeout: 35000});
+      for (const name of ["codex", "claude", "gemini"]) {
+        tools[name] = !!tools[name] && !!providers[name]?.logged_in;
+      }
+    }
+    return tools;
+  }
+
   async function renderProjects() {
     const gen = renderGen;
     layout(loadingView());
@@ -3451,6 +3774,7 @@
     const readActivity = async () => { try { projectActivity = await api("/project-activity"); } catch (e) { projectActivity = {}; } };
     await readActivity();
     if (stale(gen)) return;
+    if (!projects.length) return emptyProjects("Projects");
     let view = projectsView(groups.length);
     layout(`
       <div class="title-row"><div><h1>Projects</h1><div class="sub">${esc(UI.translate("The folders ccc-mcp is allowed to work in."))}</div></div>
@@ -3556,16 +3880,16 @@
   const tasksUi = window.cccTasks({
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
     whenHtml, loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask, confirmDeleteGoal,
-    removableStates: REMOVABLE_STATES,
+    emptyProjects, signedInTools, aiHelp, promptAuthorize, removableStates: REMOVABLE_STATES,
   });
   const skillsUi = window.cccSkills({
     api, esc, UI, layout, toast, showModal, confirmTextModal, mountModal, closeModal, stale,
     getGen: () => renderGen, loadingView, errorView, rememberedProject, pageCard,
   });
   const chatUi = window.cccChat({
-    intake: tasksUi,
+    intake: tasksUi, emptyProjects, signedInTools, aiHelp,
     api, esc, UI, layout, navTo, toast, parseRoute, stale, getGen: () => renderGen, livePoll, morphContent,
-    loadingView, errorView, rememberedProject, promptAuthorize, showModal,
+    loadingView, errorView, rememberedProject, promptAuthorize, showModal, confirmResumeDispatch,
     // a picked, dropped or pasted file goes up as it is, named in the address
     upload: async (project, file) => {
       const response = await fetch(`/api/projects/${encodeURIComponent(project)}/chat-attachments?name=${encodeURIComponent(file.name || "pasted-file")}`,
@@ -3581,6 +3905,7 @@
     parseRoute, projectTabs,
   });
   const goalsView = window.cccGoals({
+    watchExperience,
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
     morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings, automateDialog: teamUi.automateDialog,
     editWorkflowSteps: teamUi.editWorkflowSteps, confirmDeleteGoal,

@@ -21,6 +21,8 @@ TOKEN = "chat-token"
 CHAT_CLI = r'''#!{python}
 import json, os, sys, time
 argv = sys.argv[1:]
+if argv[:2] in (["login", "status"], ["auth", "status"]):
+    sys.exit(0)
 if "--version" in argv:
     print("fake 1.0"); sys.exit(0)
 if "--help" in argv:
@@ -192,7 +194,8 @@ def test_a_chat_needs_write_access_and_never_works_beside_a_running_task(client,
     refused = client.post(f"{BASE}/{chat}/messages", json={"text": "write"})
     assert refused.status_code == 400 and "write access" in refused.text, refused.text
     bridge.authorize_project_local("demo")
-    monkeypatch.setattr(type(bridge), "_chat_blocker", lambda *args: "A task is working in this project right now.")
+    monkeypatch.setattr(type(bridge), "_chat_writer", lambda *args: {
+        "reason": "A task is working in this project right now.", "work_id": "TASK-0001"})
     assert client.post(f"{BASE}/{chat}/messages", json={"text": "write"}).status_code == 400
     assert client.get("/api/projects/demo/chat-options").json()["busy"].startswith("A task is working")
     assert calls() == []
@@ -697,6 +700,69 @@ def test_chat_handoff_preserves_completed_analysis_and_project_boundaries(client
     assert steps("other") == other
 
 
+def test_chat_keeps_following_a_worker_or_host_test_during_pm_review(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    chat = new_chat(client)
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = f"{BASE}/{chat}"
+    key = client.post(url + "/work", json={"mode": "task", "text": "Fix search", "after": 0}).json()["id"]
+    hub.store.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id='demo' AND id=?", (key,))
+
+    def card():
+        return client.get(url).json()["work"][key]
+
+    working = card()
+    assert working["worker"] and working["active"] and not working["issues"]
+    hub.store.execute("UPDATE agent_executions SET status='SUCCEEDED' WHERE project_id='demo' AND task_id=?", (key,))
+    with monkeypatch.context() as transition:
+        transition.setattr(hub, "_worker_still_settling", lambda _: True)
+        handing_over = card()
+        assert handing_over["active"] and handing_over["handoff"] == "HANDING_OVER"
+    with monkeypatch.context() as transition:
+        control = hub.task_control("demo", key)
+        transition.setattr(hub, "task_control", lambda *args: {**control, "host_test_running": 1})
+        testing = card()
+        assert testing["active"] and testing["testing"] and not testing["issues"]
+    stopped = card()
+    assert not stopped["active"] and stopped["issues"]
+
+
+def test_cancelled_analysis_does_not_block_the_next_chat_task(client, monkeypatch):
+    from test_task_handoff import report
+
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "full")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+
+    def analyze(text):
+        url = f"{BASE}/{new_chat(client)}/work"
+        key = client.post(url, json={"mode": "task", "text": text, "after": 0}).json()["id"]
+        execution = hub.store.one("SELECT id FROM agent_executions WHERE task_id=? AND role='SA'", (key,))["id"]
+        hub.finish_execution(execution, report=report(document=text))
+        return key, execution
+
+    old, previous = analyze("Add a download button")
+    assert hub.context_sync_status("demo")["needs_pm_refinement"]
+    hub.cancel_task("demo", old)
+    task, current = analyze("Fix the search form")
+    assert hub.auto_advance_low_risk(current)["advanced"]
+    assert hub.task("demo", old)["state"] == "CANCELLED"
+    assert hub.store.one("SELECT result FROM agent_executions WHERE id=?", (previous,))["result"]
+    steps = hub.store.all("SELECT role,package FROM agent_executions WHERE task_id=? ORDER BY created", (task,))
+    assert [step["role"] for step in steps] == ["SA", "SD"]
+    for step in steps:
+        assert not json.loads(step["package"])["content"]["shared_context"]["agent_results"]
+    # Once work went beyond analysis, cancellation must not discard the review gate.
+    designer = hub.store.one("SELECT id FROM agent_executions WHERE task_id=? AND role='SD'", (task,))
+    hub.finish_execution(designer["id"], report=report(document="Design the form"))
+    hub.cancel_task("demo", task)
+    assert [r["execution_id"] for r in hub.context_sync_status("demo")["pending_reports"]] == [designer["id"]]
+
+
 @pytest.mark.parametrize("use_roles", [True, False])
 def test_project_chat_task_pins_local_models_and_advances_saved_analysis(client, monkeypatch, use_roles):
     from test_task_handoff import report
@@ -975,3 +1041,55 @@ def test_chat_goal_choices_follow_cancellation_without_losing_the_conversation(c
     assert client.get(url).json()["goals"] == []
     assert client.get(f"{BASE}/{chat}").json()["goal_id"] is None
     assert client.post(BASE, json={"tool": "codex", "goal_id": goal}).status_code == 400
+
+
+def test_chat_does_not_read_unchanged_large_exports_but_hashes_real_changes(client, tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    hub = client.app.state.bridge
+    root = tmp_path / "repo"
+    bundle = root / "large.tar"
+    with bundle.open("wb") as stream:
+        stream.truncate(9 * 1024 * 1024)
+    original_open = Path.open
+    reads = []
+
+    def watched(path, *args, **kwargs):
+        if path == bundle and args and args[0] == "rb":
+            reads.append(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", watched)
+    before = hub._chat_snapshot(root, lambda: None)
+    assert hub._chat_snapshot(root, lambda: None, before) == before
+    assert not reads
+    with bundle.open("ab") as stream:
+        stream.write(b"!")
+    after = hub._chat_snapshot(root, lambda: None, before)
+    assert reads == [bundle]
+    assert after["large.tar"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
+
+
+def test_stopping_a_chat_skips_large_file_hashes_and_preserves_the_source_edits(client, tmp_path, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    chat = new_chat(client)
+    turn = hub.send_chat_message("demo", chat, "Export", spawn=False)["turns"][0]["id"]
+
+    def interrupted(_chat, _turn, root):
+        (root / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+        with (root / "bundle.tar").open("wb") as stream:
+            stream.truncate(9 * 1024 * 1024)
+        hub.stop_chat("demo", chat)
+        return "STOPPED", None, ""
+
+    monkeypatch.setattr(hub, "_run_chat_cli", interrupted)
+    hub.run_chat_turn(turn)
+    saved = hub.get_chat("demo", chat)
+    assert saved["turns"][0]["status"] == "STOPPED"
+    assert saved["turns"][0]["files"] == ["app.py", "bundle.tar"]
+    assert "large files" in saved["events"][-1]["text"]
+    recorded = hub.latest("demo")["snapshot"]["workspace_changes"]
+    assert [item["path"] for item in recorded] == ["app.py"]

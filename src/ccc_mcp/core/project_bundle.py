@@ -133,7 +133,7 @@ class ProjectBundleHub:
                     "SELECT 1 FROM task_controls WHERE project_id=? AND host_test_running=1 LIMIT 1",
                     (project_id,),
                 ).fetchone()
-                if busy or pending or host_test:
+                if busy or pending or host_test or self.active_experience(project_id):
                     raise BridgeError("Wait for the current agent handoff before exporting")
                 tables = {}
                 remaining = history.MAX_EXPANSION

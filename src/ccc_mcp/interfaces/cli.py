@@ -2386,6 +2386,16 @@ def serve(
     run_server(bridge(ctx).home, transport, host, port, enable_writes)
 
 
+@app.command("walk", help=t(
+    "用全新的瀏覽器操作本機網頁。每行輸入一個 JSON 動作，輸入結束就關閉。",
+    "Try a local page in a fresh browser. Send one JSON action per line until EOF.",
+))
+def walk(ctx: typer.Context):
+    from .walk import run_cli
+
+    raise typer.Exit(run_cli(bridge(ctx).home, project_id(ctx)))
+
+
 @app.command(
     "screenshot",
     help=t(

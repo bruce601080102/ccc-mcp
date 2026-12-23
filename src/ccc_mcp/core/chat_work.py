@@ -61,36 +61,59 @@ def card(hub, project, work_id):
         phases = hub._plan_phases(goal)
         issues = [i.get("translation") or i.get("text") for i in run.get("issues", [])
                   if not i.get("environment") and i.get("state") not in ("sent", "planned")]
-        return dict(id=work_id, state=goal["state"], title=goal["title"], total=len(phases),
+        return dict(id=work_id, state=run.get("delivery_state") or goal["state"], title=goal["title"], total=len(phases),
                     done=sum(p["state"] == "PASSED" for p in phases),
                     current=(run.get("current") or {}).get("title") or run.get("reason_text"),
                     issues=[i for i in issues if i], resolved=len(run.get("resolved", [])),
-                    active=goal["state"] in ("RUNNING", "VERIFYING", "PLANNING"))
+                    active=goal["state"] in ("RUNNING", "VERIFYING", "PLANNING") or run.get("delivery_state") == "EXPERIENCE_RUNNING")
     task = hub.task(project, work_id)
     entry = hub._task_entry(task, hub._task_workers(project))
     decision = hub.pending_flow_decision(project, work_id) or {}
     issues = [str(f.get("text") or f.get("summary") or f.get("message") or f) if isinstance(f, dict) else str(f)
               for f in decision.get("findings", [])]
     latest = hub.store.one(
-        "SELECT json_extract(result,'$.report.summary') AS summary, json_extract(result,'$.report.next_action') AS next, "
+        "SELECT id,status,instr(error,'Failed to provide valid structured output') AS invalid_report, "
+        "json_extract(result,'$.report.summary') AS summary, json_extract(result,'$.report.next_action') AS next, "
         "(role='SA' AND status='SUCCEEDED' AND adapter='real' AND json_extract(options,'$.flow_step')=0 "
         "AND NOT coalesce(json_extract(result,'$.report.needs_revision'),0) "
         "AND NOT coalesce(json_extract(result,'$.report.simulated'),0)) AS can_continue "
         "FROM agent_executions WHERE project_id=? AND task_id=? ORDER BY created DESC LIMIT 1", (project, work_id))
-    if not issues and (decision or entry["needs_user"]):
-        issues = [decision.get("reason") or (latest or {}).get("next") or "Needs you"]
     worker = entry["working"] or {}
     review = (entry["state"] == "AWAITING_PM_DECISION" and not worker and not decision
               and (latest or {}).get("can_continue"))
     control = hub.task_control(project, work_id)
     waiting = worker.get("waiting_for_chatgpt") and not control["paused"] and not control["stop_requested"]
+    testing = bool(control.get("host_test_running")) and not entry["finished"]
+    running = testing or bool(worker and not worker.get("waiting_for_chatgpt"))
+    handoff = None
+    if not (entry["finished"] or worker or decision or control["paused"] or control["stop_requested"] or testing):
+        # The worker saves the report before it records the next dispatch. A poll in
+        # this gap must keep following the worker, even at an apparent PM decision.
+        if latest and (latest["status"] in ("QUEUED", "RUNNING") or hub._worker_still_settling(latest["id"])):
+            handoff = "HANDING_OVER"
+        elif entry["needs_user"] and hub.task(project, work_id)["state"] != entry["state"]:
+            handoff = "HANDING_OVER"
+        elif hub._pending_dispatch_row(project, work_id):
+            handoff = "DISPATCH_RETRY_NEEDED"
+    if entry["state"] == "FAILED" and not issues and not running and not handoff:
+        if latest and latest["invalid_report"]:
+            issues = ["The AI returned an incomplete report. Check the changes in the task before retrying that step."]
+        else:
+            issues = [decision.get("reason") or "Open the task to see which step failed and what to do next."]
+    if not running and not handoff and not issues and (decision or entry["needs_user"]):
+        issues = [decision.get("reason") or (latest or {}).get("next") or "Needs you"]
     closed = hub.store.one(
         "SELECT content FROM task_interventions WHERE project_id=? AND task_id=? AND action='closed_by_user' "
         "ORDER BY created DESC LIMIT 1", (project, work_id)) if entry["state"] == "COMPLETED" else None
-    return dict(review=bool(review), waiting=bool(waiting), closed=bool(closed), paused=bool(control["paused"] and not entry["finished"]),
+    evidence = (hub._latest_test_result(project, work_id) or {}) if entry["state"] == "COMPLETED" and not closed else {}
+    passed = (evidence.get("executed_by_host") and evidence.get("passed") is True
+              and not any(evidence.get(flag) for flag in ("no_tests_collected", "structural_only", "documents_only")))
+    return dict(review=bool(review and not handoff and not running), waiting=bool(waiting), handoff=handoff,
+                testing=testing, host_passed=bool(passed),
+                closed=bool(closed), paused=bool(control["paused"] and not entry["finished"]),
                 id=work_id, title=entry["title"], state=entry["state"], worker=entry["working"],
                 current=str((closed or {}).get("content") or (latest or {}).get("summary") or "")[:600], issues=issues,
-                active=not entry["finished"] and not entry["needs_user"])
+                active=handoff == "HANDING_OVER" if handoff else running or (not entry["finished"] and not entry["needs_user"]))
 
 
 def linked(hub, project, chat):

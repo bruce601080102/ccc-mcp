@@ -77,6 +77,8 @@ def accounting(store, project, goal, conn=None):
         WHERE project_id=?1 AND goal_id=?2 AND finished IS NOT NULL AND (adapter='real' OR invocation IS NOT NULL)
         UNION ALL SELECT invocation,NULL,'repair' FROM goal_phase_repairs
         WHERE project_id=?1 AND goal_id=?2 AND finished IS NOT NULL AND invocation IS NOT NULL
+        UNION ALL SELECT c.invocation,NULL,'experience_' || c.stage FROM experience_calls c
+        JOIN experience_runs x ON x.id=c.run_id WHERE x.project_id=?1 AND x.kind='goal' AND x.work_id=?2
         UNION ALL SELECT detail,NULL,kind FROM goal_events
         WHERE project_id=?1 AND goal_id=?2 AND kind IN ('plain_usage','translation_usage','probe_usage')"""
     rows = conn.execute(query, (project, goal)) if conn else store.all(query, (project, goal))

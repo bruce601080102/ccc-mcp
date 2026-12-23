@@ -65,6 +65,10 @@ def _installation(provider, path):
         return "npm"
     if provider == "gemini":
         return "external"
+    if (provider == "claude" and resolved.name.lower() == "claude.exe"
+            and resolved.parent.name.startswith("Anthropic.ClaudeCode_")
+            and resolved.parent.parent.parts[-2:] == ("WinGet", "Packages")):
+        return "winget"
     if "Caskroom" in resolved.parts:
         return "brew"
     if resolved.is_relative_to(Path.home() / ".local" / "share" / provider) or (
@@ -74,6 +78,9 @@ def _installation(provider, path):
 
 
 def _command(provider, path, kind):
+    if kind == "winget" and provider == "claude":
+        winget = shutil.which("winget")
+        return [winget, "upgrade", "--id", "Anthropic.ClaudeCode", "--exact", "--disable-interactivity"] if winget else None
     if kind == "native":
         return [str(path), "update"]
     if kind == "npm":

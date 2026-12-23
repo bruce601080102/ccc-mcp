@@ -54,7 +54,7 @@ from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
 from ..infra.telemetry import sign_in_tool, unusable_model
-from . import run_policy
+from . import experience_actions, run_policy
 from .context import identifier
 from .design_review import checked_design_points
 from .flows import (
@@ -293,6 +293,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 conn, row["project_id"], row["goal_id"], kind or f"goal_run_{new.lower()}", actor,
                 {"goal_run_id": run_id, "from": row["status"], "to": new, "reason": reason,
                  "detail": detail})
+        if new == "PASSED" and transaction is None:
+            self.after_acceptance(row["project_id"], "goal", row["goal_id"])
         return True
 
     # ---- starting ----------------------------------------------------------------------------------
@@ -1646,6 +1648,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                     found[key]["solved_at"] = row["created"]
                 elif key in found:
                     found[key]["solver"] = detail["goal_id"]
+        for item in experience_actions.deferred(self, project_id):
+            found[(item["project_id"], item["id"])] = item
         for item in found.values():
             item["state"] = "solved" if "chat" in item else "waiting"
             if item["solver"] and "chat" not in item:
@@ -1675,8 +1679,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             raise BridgeError("Choose items and how to deal with each")
         waiting = self._waiting_deferred(project_id, [a.get("id") for a in answers])
         zh = self.get_project_settings(project_id)["language"] != "en"
+        checks = [waiting[a["id"]] for a in answers if waiting[a["id"]].get("check_id")]
         lines = ["解決先前放行的問題。每一項照指定的做法處理：" if zh
                  else "Solve these items that were put off earlier. Deal with each as chosen:"]
+        if checks:
+            lines = ["請修正下列問題，依操作步驟驗證結果。截圖只供參考。" if zh else
+                     "Fix the following issues and verify each scenario. Screenshots are evidence only."]
         for number, answer in enumerate(answers, 1):
             item = waiting[answer["id"]]
             if answer["mode"] == "mine":
@@ -1689,7 +1697,11 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                        else "Decide the fix yourself; list in risks what cannot be done from this machine.")
             source = f"{item['goal_id']} / {item['phase_id']}"
             lines.append(f"\n{number}. [{source}] {item['text']}\n   {how}")
+            if item.get("check_id"):
+                lines.extend(experience_actions.attachment_paths(self, item))
         title = (f"解決先前放行的問題（{len(answers)}）" if zh else f"Solve put-off items ({len(answers)})")
+        if checks:
+            title = f"修正體驗檢查發現的問題（{len(answers)}）" if zh else f"Fix first-use issues ({len(answers)})"
         goal = self.create_goal(project_id, "\n".join(lines), title=title)
         self._mark_deferred(project_id, waiting, [a["id"] for a in answers], "goal_issues_taken_up",
                             {"goal_id": goal["id"]})
@@ -1703,6 +1715,10 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     def _mark_deferred(self, project_id, waiting, ids, kind, extra):
         actor = self._goal_actor()
+        for key in ids:
+            if waiting[key].get("check_id"):
+                experience_actions.mark_deferred(self, waiting[key], kind, extra)
+        ids = [key for key in ids if not waiting[key].get("check_id")]
         for goal_id in {waiting[i]["goal_id"] for i in ids}:
             with self.store.transaction() as conn:
                 self._event(conn, project_id, goal_id, kind, actor,
@@ -2586,6 +2602,13 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         what the whole goal has used, what the final verification found, and what to do next."""
         row = self._owned(project_id, run_id)
         summary = self._goal_run_row_view(row)
+        if row["status"] == "PASSED":
+            from .experience import delivery_state
+
+            check = self.experience(project_id, "goal", row["goal_id"])
+            if check:
+                summary["experience"] = check
+                summary["delivery_state"] = delivery_state(row["status"], check)
         version = self._plan_version_row(row)
         plan = json.loads(version["content"])
         limits = _json(row["budget"], {})

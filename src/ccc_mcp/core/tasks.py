@@ -522,12 +522,14 @@ class TaskHub:
 
     def task_titles(self, project_id):
         return {row["task_id"]: row["title"] for row in self.store.all(
-            "SELECT task_id,title FROM task_titles WHERE project_id=?", (project_id,))}
+            "SELECT task_id,title FROM task_titles WHERE project_id=? "
+            "AND NOT (source='derived' AND substr(title,1,1) IN ('的','之'))", (project_id,))}
 
     def task_title(self, project_id, task):
         """The saved name of a task, or one taken from its requirement (tasks from before names were kept)."""
         row = self.store.one(
-            "SELECT title FROM task_titles WHERE project_id=? AND task_id=?", (project_id, task["id"]))
+            "SELECT title FROM task_titles WHERE project_id=? AND task_id=? "
+            "AND NOT (source='derived' AND substr(title,1,1) IN ('的','之'))", (project_id, task["id"]))
         return row["title"] if row else short_title(task.get("requirement"))
 
     def rename_task(self, project_id, task_id, title):
@@ -641,6 +643,8 @@ class TaskHub:
                         completed.append(task["id"])
             if completed:
                 self.sync_documents(project_id)
+        for work_id in completed:
+            self.after_acceptance(project_id, "task", work_id)
         return {"completed_workstreams": completed}
 
     def _transition(self, conn, project_id, task_id, new_state, reason):
@@ -1729,6 +1733,24 @@ class TaskHub:
             self.sync_documents(project_id)
         return {"status": "REJECTED"}
 
+    def take_over_handoff(self, project_id, task_id, execution_id, provider):
+        """Move only the pending ChatGPT turn. Keep its instruction, role and step constraints."""
+        row = self.store.one(
+            "SELECT * FROM agent_executions WHERE project_id=? AND task_id=? AND id=? "
+            "AND adapter='interactive' AND status='RUNNING' AND cancel_requested=0",
+            (project_id, task_id, execution_id))
+        if not row or self._phase_run_of_task(project_id, task_id):
+            raise BridgeError("This step has changed. Refresh the task before continuing.")
+        if provider not in ("codex", "claude", "gemini") or not self._tool_installed(provider):
+            raise BridgeError("Sign in to an installed AI tool before continuing.")
+        options = json.loads(row["options"])
+        return self.dispatch_agent(
+            project_id, task_id, provider, row["role"], row["context_version"], row["instruction"],
+            report_schema=options.get("report_schema", "agent_report"), flow_step=options.get("flow_step"),
+            read_only=options.get("read_only", False), timeout=options.get("timeout", 1800),
+            role_ref=row["role_ref"], role_snapshot=row["role_snapshot"], step_id=row["step_id"],
+            replace_handoff=execution_id)
+
     def dispatch_agent(
         self,
         project_id,
@@ -1751,6 +1773,8 @@ class TaskHub:
         role_ref=None,
         role_snapshot=None,
         step_id=None,
+        *,
+        replace_handoff=None,
     ):
         identity = {}
         contract = None
@@ -1860,8 +1884,9 @@ class TaskHub:
                     files_before = self._files_now(project_id, workspace_mode, task_id)
                 live = self.store.all(
                     f"SELECT options FROM agent_executions WHERE project_id=? AND role NOT IN ({_READ_ONLY_SQL}) "
+                    "AND id != ? "
                     "AND status IN ('QUEUED','RUNNING')",
-                    (project_id,),
+                    (project_id, replace_handoff or ""),
                 )
                 if live and (
                     workspace_mode == "project"
@@ -1908,6 +1933,17 @@ class TaskHub:
             state = RUNNING_STATE.get(role, "IMPLEMENTING")
             with self.store.transaction() as conn:
                 self._require_task_runnable(project_id, task_id, conn)
+                # Replace the exact unclaimed handoff and enqueue its successor atomically.
+                # A double click, a second tab or a report arriving first must never replay a step.
+                if replace_handoff:
+                    changed = conn.execute(
+                        "UPDATE agent_executions SET status='CANCELLED',cancel_requested=1,finished=?,error=? "
+                        "WHERE project_id=? AND task_id=? AND id=? AND role=? AND adapter='interactive' "
+                        "AND status='RUNNING' AND cancel_requested=0",
+                        (now(), "The person changed the AI tool for this step", project_id, task_id,
+                         replace_handoff, role))
+                    if not changed.rowcount:
+                        raise BridgeError("This step has changed. Refresh the task before continuing.")
                 if conn.execute(
                     "SELECT 1 FROM agent_executions WHERE project_id=? AND task_id=? "
                     "AND status IN ('QUEUED','RUNNING')",
@@ -1955,8 +1991,9 @@ class TaskHub:
                 )
                 conn.execute(
                     "UPDATE task_interventions SET delivered_execution_id=? WHERE project_id=? "
-                    "AND task_id=? AND action='user_message' AND delivered_execution_id IS NULL",
-                    (execution_id, project_id, task_id),
+                    "AND task_id=? AND action='user_message' AND "
+                    "(delivered_execution_id IS NULL OR delivered_execution_id=?)",
+                    (execution_id, project_id, task_id, replace_handoff),
                 )
             self.sync_documents(project_id)
         if agent == "chatgpt" and adapter == "real":
@@ -2314,6 +2351,15 @@ class TaskHub:
                 task["brief"]["waiting_on"] = "HANDING_OVER"
             if task["brief"]["waiting_on"] in {"HOST_TEST_RUNNING", "HANDING_OVER"}:
                 task["brief"]["pending_dispatch"] = None
+            if task["state"] == "COMPLETED":
+                from .experience import delivery_state
+
+                check = self.experience(project_id, "task", task_id)
+                if check:
+                    task["experience"] = check
+                    task["state"] = delivery_state(task["state"], check)
+                    if task["state"] != "COMPLETED":
+                        task["brief"]["waiting_on"] = task["state"]
             return task
 
     def _host_test_progress(self, project_id, task_id, control):
@@ -3725,13 +3771,21 @@ class TaskHub:
                     "invocation": invocation,
                 }
             )
-        return usage
+        return usage + self.experience_usage(project_id, task_id)
 
     @reads
     def task_timeline(self, project_id, task_id):
         """Rebuild the conversation from durable task, execution, test and intervention rows."""
         task = self.task(project_id, task_id)
         events = []
+        request = task["requirement"]
+        if "\n\nPrior discussion for reference only." in request:
+            # The handoff includes machine-readable context. Show the original request in the meeting.
+            original = self.store.one(
+                "SELECT t.prompt FROM chat_events e JOIN chat_turns t ON t.id=e.turn_id "
+                "WHERE e.project_id=? AND e.kind='work' AND e.text=? ORDER BY e.seq LIMIT 1", (project_id, task_id))
+            if original and request.startswith(original["prompt"] + "\n\nPrior discussion for reference only."):
+                request = original["prompt"]
         transitions = self.store.all(
             "SELECT seq,new_state,reason,created FROM task_events WHERE project_id=? "
             "AND task_id=? ORDER BY seq", (project_id, task_id),
@@ -3747,7 +3801,7 @@ class TaskHub:
                            ) else "system",
                            "role": None, "execution_id": None, "timestamp": row["created"],
                            "status": row["new_state"],
-                           "summary": task["requirement"] if kind == "task_created" else row["reason"],
+                           "summary": request if kind == "task_created" else row["reason"],
                            "detail": None, "evidence_refs": [], "context_version": None})
         executions = self.store.all(
             "SELECT id,agent,role,role_ref,role_snapshot,step_id,status,result,error,"
@@ -4472,4 +4526,5 @@ class TaskHub:
                     conn, project_id, task_id, "COMPLETED", f"Local acceptance by {identity}"
                 )
             self.sync_documents(project_id)
+        self.after_acceptance(project_id, "task", task_id)
         return {"state": "COMPLETED"}

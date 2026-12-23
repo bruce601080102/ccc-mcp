@@ -505,6 +505,7 @@ window.cccTeam = function (ctx) {
             workflow_selection: working.selection, roles, review_gate: working.gate },
         } });
         await refreshAfterSave("#team-workflow", "Team settings saved.");
+        window.cccExperience.resume(projectId);
       } catch (err) { report(err); }
       finally { busy = false; content.inert = false; paintState(); }
     };

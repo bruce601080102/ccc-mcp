@@ -37,6 +37,7 @@ from ..adapters import cli_updates, model_catalog, self_update
 from ..adapters import mcp_servers as mcp_registry
 from ..adapters.agent_setup import LOGIN_ARGS, ensure_installed, uninstall_provider
 from ..adapters.agents.base import native_executable
+from ..adapters.copilot_quota import CopilotPlan
 from ..adapters.model_catalog import provider_models
 from ..adapters.skill_catalog import InstallJob
 from ..adapters.tunnel_client import (
@@ -313,6 +314,17 @@ async def project_activity(request: Request):
     return JSONResponse(await run(bridge_of(request).project_activity))
 
 
+def _drive_roots():
+    if os.name != "nt":
+        return []
+    if hasattr(os, "listdrives"):
+        return os.listdrives()
+    import ctypes
+
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    return [f"{chr(65+i)}:/" for i in range(26) if mask & (1 << i)]
+
+
 @endpoint
 async def browse(request: Request):
     """List subdirectories of a path, so the UI can offer a folder picker without a
@@ -336,11 +348,15 @@ async def browse(request: Request):
     if not target.is_dir():
         raise BridgeError("Not a directory")
     entries = []
+    python_files = request.query_params.get("python") == "1"
+    scripts = []
     try:
         for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
             try:
                 if child.is_dir() and not child.is_symlink():
                     entries.append(child.name)
+                elif python_files and child.suffix.lower() == ".py" and not child.is_symlink() and child.is_file():
+                    scripts.append(child.name)
             except OSError:
                 continue
     except OSError as exc:
@@ -350,6 +366,7 @@ async def browse(request: Request):
             "path": str(target),
             "parent": str(target.parent) if target.parent != target else None,
             "directories": entries,
+            **({"scripts": scripts, "drives": _drive_roots()} if python_files else {}),
             **({"remembered": remembered, "default_parent": str(bridge.projects_directory())} if recent else {}),
         }
     )
@@ -392,6 +409,10 @@ async def create_project(request: Request):
     project_id = body.get("id")
     if not project_id:
         raise BridgeError("id is required")
+    choose_team = body.get("auto_team") is True and not body.get("profile")
+    if choose_team:
+        statuses = await run(provider_login_status)
+        available = {key for key, status in statuses.items() if status["logged_in"]}
     created = await run(
         bridge.create_project,
         project_id,
@@ -399,6 +420,9 @@ async def create_project(request: Request):
         body.get("language"),
         body.get("profile"),
     )
+    if choose_team:
+        profile = "best-model" if available else "chatgpt-only"
+        await run(bridge.configure_profile, created["id"], profile, available)
     await run(bridge.apply_new_project_workflow, created["id"])
     if body.get("enable_write"):
         confirm = body.get("confirm", "")
@@ -1186,6 +1210,18 @@ async def task_handoff(request: Request):
 
 
 @endpoint
+async def task_take_over(request: Request):
+    body = _only(await _body(request), "execution_id", "tool")
+    tool = body.get("tool")
+    if (not isinstance(body.get("execution_id"), str) or tool not in ("codex", "claude", "gemini")
+            or not (await run(provider_login_status)).get(tool, {}).get("logged_in")):
+        raise BridgeError("Sign in to an installed AI tool before continuing.")
+    return JSONResponse(await run(
+        bridge_of(request).take_over_handoff, request.path_params["project_id"],
+        request.path_params["task_id"], body["execution_id"], tool))
+
+
+@endpoint
 async def task_change_tool(request: Request):
     bridge = bridge_of(request)
     body = await _body(request)
@@ -1250,6 +1286,36 @@ async def task_timeline(request: Request):
     return JSONResponse(await run(
         bridge.task_timeline, request.path_params["project_id"], request.path_params["task_id"]
     ))
+
+
+@endpoint
+async def experience_image(request: Request):
+    params = request.path_params
+    copy = request.method == "POST"
+    if copy:
+        _only(await _body(request))
+    result = await run(bridge_of(request).experience_picture, params["project_id"], params["run_id"],
+                       params["name"], copy=copy)
+    return JSONResponse(result if copy else {"image": base64.b64encode(result).decode("ascii")},
+                        headers={"Cache-Control": "no-store"})
+
+
+@endpoint
+async def experience_action(request: Request):
+    p = request.path_params
+    keys = ("path", "version", "confirmed") if p["action"] in {"keep", "replace"} else ()
+    choice = _only(await _body(request), *keys)
+    result = await run(bridge_of(request).experience_action, p["project_id"], p["run_id"], p["action"], choice)
+    return JSONResponse(result)
+
+
+@endpoint
+async def experience_retry(request: Request):
+    _only(await _body(request))
+    params = request.path_params
+    result = await run(bridge_of(request).start_experience, params["project_id"], params["kind"],
+                       params["work_id"], force=True)
+    return JSONResponse({"id": result})
 
 
 @endpoint
@@ -1557,8 +1623,15 @@ def _chat_clients(home):
 
 
 @endpoint
+async def copilot_quota(request: Request):
+    return JSONResponse(await request.app.state.copilot_plan.refresh(), headers={"Cache-Control": "no-store"})
+
+
+@endpoint
 async def agent_usage(request: Request):
-    return JSONResponse(await run(bridge_of(request).agent_usage))
+    bridge = bridge_of(request)
+    await run(bridge.claude_plan.refresh)
+    return JSONResponse(await run(bridge.agent_usage))
 
 
 @endpoint
@@ -1784,6 +1857,17 @@ async def work_get(request: Request):
 
 
 @endpoint
+async def work_provider(request: Request):
+    bridge = bridge_of(request)
+    project = request.path_params["project_id"]
+    body = _only(await _body(request), "requirement", "route")
+    text = body.get("requirement")
+    if not isinstance(text, str) or not text.strip() or len(text) > 100000:
+        raise BridgeError("Describe what you want first.")
+    return JSONResponse(await run(bridge.work_provider_choice, project, text.strip(), body.get("route") == "goal"))
+
+
+@endpoint
 async def work_task(request: Request):
     """A new standalone task must never replace another unfinished task's requirements."""
     bridge = bridge_of(request)
@@ -1854,6 +1938,12 @@ async def goal_get(request: Request):
     goal = await run(bridge.get_goal, project_id, request.path_params["goal_id"])
     goal["role_settings"] = await run(bridge.goal_role_settings, project_id, goal)
     goal["reading_settings"] = await run(bridge.reading_settings, project_id)
+    if not goal.get("plan") and goal.get("state") != "CANCELLED":
+        from ..core.experience_actions import correction_items
+
+        items = await run(correction_items, bridge, project_id, goal["id"])
+        if items:
+            goal["correction_items"] = items
     return JSONResponse(goal)
 
 
@@ -2298,7 +2388,17 @@ async def runtime_options(request: Request):
 
     body = await _body(request)
     try:
-        return JSONResponse(await manage(bridge_of(request).home, body))
+        bridge = bridge_of(request)
+        if body.get("action") == "session_hook":
+            from ..adapters.agents.session_hook import settings
+
+            project = body["project"]
+            access = await run(bridge.get_project_access, project)
+            return JSONResponse(await run(settings, bridge.home, project, access, body))
+        result = await manage(bridge.home, body)
+        if body.get("action") == "logout" or (body.get("action") == "poll" and result.get("account")):
+            request.app.state.copilot_plan = CopilotPlan(bridge.home)
+        return JSONResponse(result)
     except BridgeError:
         raise
     except Exception:
@@ -2503,6 +2603,7 @@ ROUTES = [
     Route("/api/session", session_info),
     Route("/api/version", version_status, methods=["GET"]),
     Route("/api/version/update", version_update, methods=["POST"]),
+    Route("/api/copilot-quota", copilot_quota, methods=["GET"]),
     Route("/api/agent-usage", agent_usage, methods=["GET"]),
     Route("/api/connect/status", connect_status, methods=["GET"]),
     Route("/api/connect/providers", connect_providers, methods=["GET"]),
@@ -2599,8 +2700,12 @@ ROUTES = [
     Route("/api/projects/{project_id}/tasks/{task_id}/credentials/find", task_find_credentials, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/credentials/allow", task_allow_credentials, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/tool", task_change_tool, methods=["POST"]),
+    Route("/api/projects/{project_id}/tasks/{task_id}/take-over", task_take_over, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/continuation", task_continuation, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/timeline", task_timeline, methods=["GET"]),
+    Route("/api/projects/{project_id}/experience/{run_id}/images/{name}", experience_image, methods=["GET", "POST"]),
+    Route("/api/projects/{project_id}/experience/{run_id}/action/{action}", experience_action, methods=["POST"]),
+    Route("/api/projects/{project_id}/experience/{kind}/{work_id}/retry", experience_retry, methods=["POST"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/artifacts", task_artifacts, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/changes", task_changes, methods=["GET"]),
     Route("/api/projects/{project_id}/tasks/{task_id}/pause", task_pause, methods=["POST"]),
@@ -2633,6 +2738,7 @@ ROUTES = [
         methods=["POST"],
     ),
     Route("/api/projects/{project_id}/work", work_get, methods=["GET"]),
+    Route("/api/projects/{project_id}/work/provider", work_provider, methods=["POST"]),
     Route("/api/projects/{project_id}/work/tasks", work_task, methods=["POST"]),
     Route("/api/projects/{project_id}/work/goals", work_start, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/rename", goal_rename, methods=["POST"]),
@@ -2803,6 +2909,7 @@ def create_app(home=None, token=None, goal_watchdog=False):
         threading.Thread(target=_warm_pages, args=(app.state.bridge,), daemon=True, name="warm-pages").start()
     app.state.ui_token = token or secrets.token_urlsafe(32)
     app.state.snapshots = {}
+    app.state.copilot_plan = CopilotPlan(app.state.bridge.home)
     app.state.chat_downloads = collections.OrderedDict()
     app.state.connection_manager = ConnectionManager()
     app.state.skill_install = InstallJob()

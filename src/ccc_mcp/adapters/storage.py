@@ -13,6 +13,15 @@ def now() -> str:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS experience_runs (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, work_id TEXT NOT NULL,
+ source TEXT NOT NULL, started REAL NOT NULL, status TEXT NOT NULL, report TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS experience_history ON experience_runs(project_id,kind,work_id,started);
+CREATE UNIQUE INDEX IF NOT EXISTS one_experience_per_work ON experience_runs(project_id,kind,work_id)
+ WHERE status='running';
+CREATE TABLE IF NOT EXISTS experience_calls (
+ id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES experience_runs(id), stage TEXT NOT NULL,
+ provider TEXT NOT NULL, invocation TEXT NOT NULL, seconds REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS project_settings (
  project_id TEXT PRIMARY KEY REFERENCES projects(id), content TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS operator_settings (

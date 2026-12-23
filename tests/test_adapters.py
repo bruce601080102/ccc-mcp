@@ -206,6 +206,9 @@ def test_claude_adapter_disables_shell_and_repository_configuration(monkeypatch)
         assert "--strict-mcp-config" in argv
         assert json.loads(argv[argv.index("--mcp-config") + 1]) == {"mcpServers": {}}
         assert "--no-session-persistence" in argv
+        schema = json.loads(argv[argv.index("--json-schema") + 1])
+        assert "next_action" in schema["required"]
+        assert schema["properties"]["next_action"]["description"]
         assert "Bash" not in argv[argv.index("--tools") + 1]
         assert "--dangerously-skip-permissions" not in argv
         return json.dumps({"structured_output": json.loads(report())}), ""

@@ -11,7 +11,7 @@ _LEAD = re.compile(
     r"^(?:[#>*\-\s]+|please\s+|can you\s+|could you\s+|help me\s+|i (?:want|need) (?:you )?to\s+|let'?s\s+|"
     r"(?:the )?user (?:has )?(?:confirmed|asked|wants|requested)(?: that| to)?[:,]?\s+|"
     r"使用者(?:已經|已)?(?:確認|要求|希望|授權|同意)(?:要|開始)?[：:，,]?\s*|"
-    r"幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+",
+    r"幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+(?![\s，,]*[的之])",
     re.IGNORECASE,
 )
 _ASIDE = re.compile(r"（[^（）]*）|\([^()]*\)|【[^【】]*】")

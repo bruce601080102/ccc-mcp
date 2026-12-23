@@ -157,10 +157,11 @@ def run_execution(bridge, execution_id):
                 adapter = FakeAgentAdapter(options["scenario"], options["delay"])
             elif row["agent"] == "copilot":
                 adapter = ADAPTERS["copilot"](bridge.home)
+                adapter.hook_scope = (project_id, bridge.get_project_access(project_id), "task:" + task_id)
                 activity = []
 
                 def record_activity(kind, text):
-                    if kind not in ("tool", "output", "usage"):
+                    if kind not in ("tool", "output", "usage", "hook"):
                         return
                     activity.append(redact(text)[:300])
                     bridge.store.execute(
@@ -416,7 +417,11 @@ def run_execution(bridge, execution_id):
                     execution_id, error=redact(f"{type(exc).__name__}: {exc}")[:2000], state="FAILED",
                     extras={"invocation": audit, "failure_kind": "ERROR"})
         except Exception as exc:
-            quota = is_quota_error(str(exc) + " " + getattr(exc, "stdout", ""))
+            # TimeoutExpired.stdout can be None or bytes even in text mode.
+            output = getattr(exc, "stdout", None) or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            quota = is_quota_error(f"{exc} {output}")
             bridge.finish_execution(
                 execution_id,
                 error=redact(f"{type(exc).__name__}: {exc}")[:2000],

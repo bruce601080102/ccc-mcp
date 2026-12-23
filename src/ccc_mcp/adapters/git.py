@@ -110,12 +110,18 @@ def tracked_snapshot(root):
 
 
 def working_snapshot(root):
+    return {name: source if isinstance(source, bytes) else source.read_bytes()
+            for name, source in working_files(root)}
+
+
+def working_files(root):
+    """Yield validated paths or the bytes of a checked link. Never follow a link for content."""
     paths = (
         git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
         .stdout.decode("utf-8")
         .split("\0")
     )
-    result, committed = {}, None
+    committed = None
     for path in filter(None, paths):
         if path.startswith((".ccc-mcp/", ".agentbridge/")):
             continue
@@ -126,12 +132,11 @@ def working_snapshot(root):
             target_text = os.readlink(link).replace(os.sep, "/").encode("utf-8", "surrogateescape")
             if committed.get(path) != _LINK_MODE or git(root, "show", f"HEAD:{path}").stdout != target_text:
                 raise BridgeError(f"Symlink/junction path is forbidden: {path}")
-            result[path] = _own_link(root, path, target_text)
+            yield path, _own_link(root, path, target_text)
             continue
         target = safe_path(Path(root), path)
         if target.is_file():
-            result[path] = target.read_bytes()
-    return result
+            yield path, target
 
 
 _DEFAULT_IGNORE = ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\n"

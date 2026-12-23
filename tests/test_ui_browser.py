@@ -418,7 +418,17 @@ def test_goal_shows_the_review_blocker_before_history_and_explains_a_stopped_pha
         page.close()
 
 
-def test_the_tasks_page_explains_itself_and_starts_work_on_the_chosen_team(env):
+def _signed_in_tools(monkeypatch):
+    """The in-process stand-ins do not ship a CLI for login status."""
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: {
+        name: {"logged_in": True, "installed": True, "hint": None} for name in ("codex", "claude", "gemini")
+    })
+
+
+def test_the_tasks_page_explains_itself_and_starts_work_on_the_chosen_team(env, monkeypatch):
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    env["bg"].authorize_project_web("demo", "demo")
     bg = env["bg"]
     page = open_page(env, "#/p/demo/tasks")
     try:
@@ -621,6 +631,35 @@ def test_a_model_list_that_could_not_be_read_is_read_again_and_says_why(env, tmp
         page.eval("document.getElementById('modal-cancel').click();")
     finally:
         bg.cancel_goal_run(project, run["id"])
+        page.close()
+
+
+def test_missing_console_key_does_not_show_connected_or_offer_actions(env):
+    page = env["browser"].page("about:blank")
+    try:
+        page.goto(env["base"] + "/")
+        page.wait_for("document.querySelector('#session-expired')?.textContent.includes('#token=')")
+        assert not page.eval("return !!document.querySelector('.sidebar-foot .status-dot.on, #btn-create-project')")
+    finally:
+        page.close()
+
+
+def test_phone_menu_reaches_settings_without_horizontal_scrolling(env):
+    page = open_page(env, "#/")
+    try:
+        page.send("Emulation.setDeviceMetricsOverride", width=375, height=812, deviceScaleFactor=1, mobile=False)
+        page.wait_for("document.querySelector('#btn-create-project')")
+        page.eval("document.querySelector('#nav-toggle').click()")
+        assert page.eval("""
+            return [...document.querySelectorAll('[data-nav]')].every(item => {
+              const r = item.getBoundingClientRect();
+              return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom < innerHeight;
+            })
+        """)
+        page.eval("document.querySelector('[data-nav=settings]').click()")
+        page.wait_for("document.querySelector('#set-cli') && !document.querySelector('.sidebar.expanded')")
+        assert page.eval("return document.querySelectorAll('.nav-item.active').length") == 1
+    finally:
         page.close()
 
 
@@ -1106,9 +1145,16 @@ def test_asking_for_a_revised_plan_shows_what_happens_next_at_every_step(env, tm
         page.close()
 
 
-def test_chat_does_not_snatch_the_scroll_position_and_a_lost_connection_repeats_nothing(env):
+def test_chat_does_not_snatch_the_scroll_position_and_a_lost_connection_repeats_nothing(env, monkeypatch):
+    from test_task_handoff import report
+
     bg = env["bg"]
+    # Corrections are available only once someone has submitted a result.
+    bg.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     task = bg.create_task("demo", "Fix the rounding bug in totals")["id"]
+    execution = bg.dispatch_agent("demo", task, "codex", "SA", bg.latest("demo")["version"], "Analyze", adapter="fake")
+    bg.finish_execution(execution["execution_id"], report=report(document="Check totals"))
     for i in range(30):
         bg.add_task_message("demo", task, f"early {i}: " + "lorem ipsum " * 12, pause=False)
     page = open_page(env, f"#/p/demo/tasks/{task}")
@@ -1170,9 +1216,9 @@ def test_two_tabs_see_the_same_state_and_an_outdated_action_is_refused_cleanly(e
     a.eval("document.getElementById('mf-0').focus(); return 1;")
     a.key("APPROVE %s v1" % goal["id"])
     a.eval("document.getElementById('modal-confirm').click(); return 1;")
-    a.wait_for("document.getElementById('toast') && document.getElementById('toast').classList.contains('error')")
+    a.wait_for("document.querySelector('.modal-error:not([hidden])')")
     locale = a.eval("return document.documentElement.lang;")
-    message = a.eval("return document.getElementById('toast').textContent;")
+    message = a.eval("return document.querySelector('.modal-error').textContent;")
     assert ("此計畫已不是最新版本" if locale == "zh-TW" else "no longer the current plan") in message
     assert bg.get_goal("demo", goal["id"])["approval"] is None          # nothing was approved
 
@@ -1207,6 +1253,7 @@ def test_projects_and_settings_pages_obey_the_same_rule(env):
 
     page.eval("location.hash = '#/p/demo/overview'; return 1;")
     page.wait_for("document.getElementById('runtime-version')")
+    page.eval("document.querySelector('#team-settings > summary').click()")
     assert page.eval("return !document.getElementById('test-command')")
     token = mark(page)
     assert page.eval("return !document.querySelector('#save-test-command')")
@@ -1248,6 +1295,7 @@ def test_team_editor_in_traditional_chinese_keeps_drafts_and_saves_one_request(e
     page.eval("window.__oldTeam = document.querySelector('#team-card');")
     set_value("#ui-locale", "zh-TW")
     page.wait_for("!window.__oldTeam.isConnected && document.querySelector('#team-card h2')?.textContent === 'AI 團隊與工作流'")
+    click("#team-settings > summary")
     token = mark(page)
     page.eval("window.__posts = []; const send = fetch; window.fetch = (url, options) => {"
               "if (options?.method === 'POST') window.__posts.push(url); return send(url, options); };")
@@ -1366,13 +1414,14 @@ def test_traditional_chinese_main_pages_and_imported_role_confirmation(env):
     page.wait_for("document.querySelector('#modal-overlay h2')?.textContent.includes('匯入')")
     page.eval("document.querySelector('#modal-cancel').click();")
     page.eval(f"location.hash = '#/p/{project}/overview';")
-    page.wait_for("document.querySelector('[data-review-role]')")
+    page.wait_for("document.querySelector('#team-settings[open] [data-review-role]')")
     page.eval("document.querySelector('[data-review-role]').click();")
     page.wait_for("document.querySelector('#modal-overlay h2')?.textContent === '信任這個匯入的角色'")
     assert "核對具體用字與標點。" in page.eval("return document.querySelector('.modal .body').textContent;")
     assert bg.pending_imported_roles(project)
     page.eval("document.querySelector('#modal-confirm').click();")
-    page.wait_for("document.querySelector('#toast.error')?.textContent.includes('確認')")
+    page.wait_for("document.querySelector('.modal-error:not([hidden])')?.textContent.includes('確認')")
+    assert not page.eval("return !!document.querySelector('#toast.error')")
     assert page.eval("const dialog = document.querySelector('#modal-overlay [role=dialog]');"
                      "return document.getElementById(dialog.getAttribute('aria-labelledby')) === dialog.querySelector('h2')"
                      " && dialog.querySelector('[role=alert]:not([hidden])').textContent.includes('確認');")
@@ -1547,7 +1596,7 @@ def test_the_chatgpt_turn_card_explains_the_pasting_and_can_switch_to_full_auto(
                         "!document.getElementById('modal-confirm').disabled")
         # the mix: every role that ChatGPT plays gets its own tool, model and thinking level
         assert "Gemini CLI" in card
-        press("為每個角色選擇 CLI")
+        press("為每個角色選擇 AI 工具")
         page.wait_for(ready_dialog)
         rows = page.eval("return [...document.querySelectorAll('.auto-row')].map((r) => "
                          "[r.dataset.role, r.querySelector('[data-field=tool]').value, r.hidden]);")
@@ -2006,6 +2055,7 @@ def test_chat_folds_finished_steps_but_keeps_the_reply_and_errors_visible(env, m
     bg = env["bg"]
     bg.authorize_project_web("demo", "demo")
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     chat = bg.create_chat("demo", "claude")["id"]
 
     def start(question):
@@ -2043,6 +2093,7 @@ def test_chat_copies_only_the_chosen_message_code_command_or_output(env, monkeyp
     bg = env["bg"]
     bg.authorize_project_web("demo", "demo")
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     chat = bg.create_chat("demo", "codex")["id"]
     turn = bg.send_chat_message("demo", chat, "Please check", spawn=False)["turns"][-1]["id"]
     code = "if a < b:\n    print('OK & done')"
@@ -2608,7 +2659,7 @@ def test_a_chatgpt_step_says_it_waits_for_chatgpt_and_a_task_is_listed_and_renam
         row = f"document.querySelector('[data-key=\"task:{task}\"]')"
         page.wait_for(f"{row} && {row}.textContent.includes('Add the share button')", 20)
         assert "Long background text" not in page.eval(f"return {row}.textContent;")
-        assert "等你回 ChatGPT 繼續" in page.eval(f"return {row}.textContent;")
+        assert "等待 ChatGPT 接手" in page.eval(f"return {row}.textContent;")
 
         page.eval(f"{row}.querySelector('[data-rename-task]').click(); return 1;")
         page.wait_for("document.querySelector('#mf-0')")
@@ -2619,7 +2670,11 @@ def test_a_chatgpt_step_says_it_waits_for_chatgpt_and_a_task_is_listed_and_renam
         page.wait_for("document.querySelector('.chat-post.is-waiting')", 20)
         assert page.eval("return document.querySelector('.chat-post.is-typing');") is None
         assert page.eval("return document.querySelector('.task-title').textContent;") == "分享按鈕"
-        assert "打「繼續」" in page.eval("return document.querySelector('.task-next-slot').textContent;")
+        assert "任務編號" in page.eval("return document.querySelector('.task-next-slot').textContent;")
+        assert page.eval("return document.querySelector('.task-next-slot a').hash") == "#/settings/chatgpt"
+        assert page.eval("return document.querySelector('#task-message-form').hidden")
+        page.eval("document.querySelector('.task-more summary').click()")
+        assert page.eval("return document.querySelector('#task-close').getClientRects().length > 0")
     finally:
         page.close()
         bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE task_id=? AND status IN ('QUEUED','RUNNING')", (task,))
@@ -2667,6 +2722,7 @@ def test_a_task_shows_its_own_ai_tools_and_one_role_can_be_moved_to_chatgpt(env,
     bg = env["bg"]
     monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", lambda refresh=False: {
         name: {"source": "cli", "efforts": ["low", "high"], "defaults": {},
                "models": [{"id": "opus", "label": "Opus", "efforts": []}]} for name in ("codex", "claude")})
@@ -2800,6 +2856,7 @@ def test_a_file_is_attached_to_a_chat_message_from_the_picker_and_by_paste(env, 
     monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
     # sending needs the chosen AI tool to be installed; nothing is run here, so the test does not depend on one
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     notes = tmp_path / "board-notes.txt"
     notes.write_text("numbers", encoding="utf-8")
     chat = bg.create_chat("demo", "codex")["id"]
@@ -2929,6 +2986,7 @@ def test_the_chat_page_offers_thinking_levels_for_a_model_that_lists_none_of_its
         "claude": {"source": "cli", "efforts": ["low", "high", "max"], "defaults": {},
                    "models": [{"id": "sonnet", "label": "Sonnet (latest)", "efforts": []}]}})
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     page = open_page(env, "#/p/demo/chat")
     try:
         page.wait_for("document.getElementById('chat-tool')", 30)
@@ -3815,6 +3873,7 @@ def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, m
         line = page.eval("return document.querySelector('.chat-item.is-usage').textContent;")
         meter = page.eval("return document.querySelector('#agent-meter summary').textContent;")
         assert "99%" in meter and "420.3k" in meter
+        assert "本輪用量 305.3k Token" in meter  # cached reads are already part of input
         page.eval("document.querySelector('#agent-meter summary').click();")
         page.wait_for("document.querySelector('#agent-meter .meter-panel').textContent.includes('8%')")
         page.eval("window.cccMeter.context('claude',JSON.stringify({tool:'codex',context:{used:2,window:400}}));")
@@ -3870,6 +3929,7 @@ def test_create_project_from_a_folder_and_reopen_at_its_siblings(env, tmp_path):
     root = tmp_path.resolve()
     parent = root / "projects here"
     parent.mkdir()
+    (root / ".hidden").mkdir()
     bg = env["bg"]
     bg.store.execute("INSERT OR REPLACE INTO operator_settings VALUES ('last_project_parent',?)", (str(root),))
     page = open_page(env, "#/")
@@ -3881,12 +3941,18 @@ def test_create_project_from_a_folder_and_reopen_at_its_siblings(env, tmp_path):
         page.wait_for("document.querySelector('#btn-create-project')")
         click("#btn-create-project")
         page.wait_for("document.querySelector('[data-dir=\"projects here\"]')")
+        assert not page.eval("return !!document.querySelector('[data-dir=\".hidden\"]')")
+        page.eval("const id=document.querySelector('#mf-0'); id.value='我的網站'; id.dispatchEvent(new Event('input'))")
+        assert page.eval("return document.querySelector('#modal-confirm').disabled && "
+                         "document.querySelector('#mf-0').getAttribute('aria-invalid') === 'true'")
+        assert page.eval("return document.querySelector('#mf-2').checked")
         page.eval("const id=document.querySelector('#mf-0'); id.value='picked-project'; id.dispatchEvent(new Event('input'))")
         click('[data-dir="projects here"]')
         page.wait_for("document.querySelector('#mf-1').value === %s" % json.dumps(str(parent / "picked-project")))
         click("#modal-confirm")
         page.wait_for("location.hash.includes('picked-project')", 20)
         assert (parent / "picked-project" / ".git").is_dir()
+        assert bg.get_project_access("picked-project")["mode"] == "read-write"
         page.eval("location.hash='#/'")
         page.wait_for("document.querySelector('#btn-add-project')")
         for button in ("#btn-add-project", "#btn-create-project"):
@@ -3897,6 +3963,82 @@ def test_create_project_from_a_folder_and_reopen_at_its_siblings(env, tmp_path):
     finally:
         page.close()
         bg.store.execute("DELETE FROM operator_settings WHERE key='last_project_parent'")
+
+
+def test_first_task_stops_before_dispatch_and_keeps_the_request(env, tmp_path, monkeypatch):
+    bg = env["bg"]
+    project = "first-disabled"
+    bg.create_project(project, str(tmp_path / project), profile="chatgpt-only")
+    page = open_page(env, f"#/p/{project}/tasks")
+    try:
+        page.wait_for("document.querySelector('#work-route')")
+        page.eval("""
+            const input = document.querySelector('#work-text');
+            input.value = 'Fix one typo';
+            input.dispatchEvent(new Event('input'));
+            const route = document.querySelector('#work-route');
+            route.value = 'task';
+            route.dispatchEvent(new Event('change'));
+            document.querySelector('#work-start').click();
+        """)
+        page.wait_for("document.querySelector('#work-authorize')")
+        page.eval("document.querySelector('#work-authorize').click()")
+        page.wait_for("document.querySelector('.permission-details')")
+        page.eval(f"document.querySelector('#mf-0').value='{project}';document.querySelector('#modal-confirm').click()")
+        page.wait_for("!document.querySelector('#modal-overlay')")
+        assert page.eval("return document.querySelector('#work-text').value") == "Fix one typo"
+        page.eval("document.querySelector('#work-start').click()")
+        page.wait_for("""document.querySelector('#work-error a[href="#/settings/chatgpt"]')""")
+        assert not bg.list_tasks(project)
+        assert page.eval("return !document.querySelector('#work-start.primary') && !!document.querySelector('#work-error .primary')")
+        monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda name: name == "codex"))
+        monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: {
+            "codex": {"installed": True, "logged_in": False}
+        })
+        page.eval(f"location.hash='#/p/{project}/chat'")
+        page.wait_for("document.querySelector('#chat-send:disabled') && document.querySelector('.chat-blocker a')")
+        assert page.eval("return document.querySelector('.chat-blocker a').hash") == "#/settings/cli-codex"
+        assert not bg.list_chats(project)
+    finally:
+        page.close()
+
+
+def test_unavailable_provider_links_to_its_login_and_switches_without_starting_work(env, tmp_path, monkeypatch):
+    bg, project = env["bg"], "new-role"
+    bg.create_project(project, str(tmp_path / project), profile="chatgpt-only")
+    bg.authorize_project_web(project, project)
+    bg.configure_workflow(project, "standard")
+    bg.configure_workflow_selection(project, "fixed")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda t: t in ("codex", "claude")))
+    tools = {t: {"installed": True, "logged_in": False, "hint": None} for t in ("codex", "claude")}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: tools)
+    chat = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.chat-blocker .primary')")
+        assert page.eval("return document.querySelectorAll('.chat-intro dt').length") == 3
+        page.eval("document.querySelector('.chat-blocker details').open=true;"
+                  "document.querySelector('.chat-blocker a[href$=cli-claude]').click()")
+        page.wait_for("document.activeElement.closest('#provider-login-claude') && !document.querySelector('#set-cli').hidden")
+        tools["claude"]["logged_in"] = True
+        page.eval(f"location.hash='#/p/{project}/chat/{chat}'")
+        page.wait_for("document.querySelector('.chat-blocker button[data-use-ai=claude]')")
+        page.eval("document.querySelector('.chat-blocker button[data-use-ai=claude]').click()")
+        page.wait_for("!document.querySelector('.chat-blocker') && document.querySelector('#chat-send:enabled')")
+        assert bg.get_chat(project, chat)["tool"] == "claude"
+        page.eval(f"location.hash='#/p/{project}/tasks'")
+        page.wait_for("document.querySelector('#work-start')")
+        page.eval("document.querySelector('#work-route').value='task';"
+                  "document.querySelector('#work-text').value='Fix typo';document.querySelector('#work-start').click()")
+        page.wait_for("document.querySelector('#work-error button[data-use-ai=claude]')")
+        assert page.eval("return document.querySelectorAll('#work-error .primary').length") == 1
+        page.eval("document.querySelector('#work-error button[data-use-ai=claude]').click()")
+        page.wait_for("document.querySelector('#work-error').textContent===''")
+        assert bg.get_project_settings(project)["roles"]["SA"]["provider"] == "claude"
+        assert page.eval("return document.querySelector('#work-text').value") == "Fix typo"
+        assert not bg.list_tasks(project)
+    finally:
+        page.close()
 
 
 def test_settings_switches_sections_without_losing_drafts_or_mixing_chat_with_cli(env):
@@ -3931,11 +4073,53 @@ def test_meter_discards_expired_percentages_and_accepts_new_claude_reports(env, 
         page.eval("document.querySelector('#agent-meter summary').click()")
         page.wait_for("document.querySelector('.meter-panel').textContent.includes('尚無新回報')")
         assert "9%" not in page.eval("return document.querySelector('#agent-meter').textContent")
-        page.eval("window.cccMeter.context(null,null,{claude:{windows:[{kind:'five_hour',status:'allowed'}]}})")
+        page.eval("window.cccMeter.context('claude',JSON.stringify({tool:'claude',"
+                  "turn:{input:191311,cached:188642,output:1971},context:{used:65140,window:1000000}}),"
+                  "{claude:{windows:[{kind:'five_hour',status:'allowed'}]}})")
         assert page.eval("return !document.querySelector('#agent-meter .meter-track')")
+        meter = page.eval("return document.querySelector('#agent-meter summary').textContent")
+        assert "未回報比例" in meter and "本輪用量 193.3k Token" in meter and "對話空間剩 934.9k Token" in meter
+        assert "/usage" in page.eval("return document.querySelector('.meter-panel').textContent")
+        page.eval("window.cccMeter.context('claude',JSON.stringify({tool:'claude',turn:{input:0,output:0}}))")
+        assert page.eval("return document.querySelector('.meter-chat strong').textContent") == "本輪用量 0 Token"
         page.eval("window.cccMeter.context(null,null,{claude:{windows:[{kind:'five_hour',used_percent:13}]}})")
         assert "87%" in page.eval("return document.querySelector('#agent-meter summary').textContent")
+        assert not page.eval("return !!document.querySelector('.meter-chat')")
     finally:
+        page.close()
+
+
+def test_claude_plan_arriving_after_chat_options_updates_the_meter_and_open_dialog(env, monkeypatch):
+    bridge = env["app"].state.bridge
+    plan = bridge.claude_plan
+    ready = threading.Event()
+    latest = time.time()
+    status = {"kind": "five_hour", "status": "allowed", "captured_at": latest - 20}
+    monkeypatch.setattr(bridge, "_cli_quota", lambda tool: {"windows": [status]} if tool == "claude" else None)
+    monkeypatch.setattr(plan, "_windows", {})
+
+    def refresh():
+        if ready.wait(20):
+            plan._windows = {
+                name: dict(kind=name, used_percent=used, resets_at=latest + 600, captured_at=latest)
+                for name, used in [("five_hour", 2), ("weekly", 27)]
+            }
+
+    monkeypatch.setattr(plan, "refresh", refresh)
+    chat = env["bg"].create_chat("demo", "claude")["id"]
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-claude-quota') && "
+                      "document.querySelector('#agent-meter summary').textContent.includes('未回報比例')")
+        page.eval("document.querySelector('#chat-settings-toggle').click()")
+        ready.set()
+        page.wait_for("document.querySelector('#agent-meter summary').textContent.includes('98%') && "
+                      "document.querySelector('#chat-claude-quota').textContent.includes('73%')")
+        assert page.eval("return document.querySelector('#chat-options').matches(':modal')")
+        page.eval("document.querySelector('#chat-options-close').click();document.querySelector('#agent-meter summary').click()")
+        page.wait_for("document.querySelector('.meter-panel').textContent.includes('73%')")
+    finally:
+        ready.set()
         page.close()
 
 
@@ -4600,11 +4784,11 @@ def test_unified_intake_suggests_without_dispatch_and_respects_manual_choice(env
             ("幫我改成深色，不要修改其他檔案", "單次任務"),
             ("修正錯字，不需要分階段", "單次任務"),
             ("分析報表並匯出試算表", "單次任務"),
-            ("完成前端與後端整合", "完整 GOAL"),
+            ("完成前端與後端整合", "分階段任務（GOAL）"),
             ("Can you fix the search button?", "單次任務"),
-            ("先建立資料模型，通過後再新增通知服務", "完整 GOAL"),
-            ("跨模組重構並分階段驗收", "完整 GOAL"),
-            ("Migrate production data", "完整 GOAL"),
+            ("先建立資料模型，通過後再新增通知服務", "分階段任務（GOAL）"),
+            ("跨模組重構並分階段驗收", "分階段任務（GOAL）"),
+            ("Migrate production data", "分階段任務（GOAL）"),
         ]:
             suggestion, reason, original = choose(text)
             assert label in suggestion and original == text and reason, (suggestion, reason)
@@ -4638,6 +4822,8 @@ def test_unified_intake_suggests_without_dispatch_and_respects_manual_choice(env
 
 
 def test_unified_intake_starts_one_task_not_a_goal(env, monkeypatch):
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
     bg = env["bg"]
     bg.authorize_project_web("demo", "demo")
     monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
@@ -4703,6 +4889,117 @@ def test_browser_draft_survives_navigation_and_failure_without_creating_work(env
         page.close()
 
 
+def test_chat_keeps_the_selected_mode_in_that_chat_only(env, tmp_path, monkeypatch, _template_repository):
+    project = "chat-mode"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: provider == "codex"))
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    page = open_page(env, f"#/p/{project}/chat")
+    mode = "document.querySelector('#chat-route')?.value"
+
+    def choose(value):
+        page.eval(f"const s=document.querySelector('#chat-route'); s.value={value!r};"
+                  "s.dispatchEvent(new Event('change'))")
+
+    def type_text(text):
+        page.eval(f"const s=document.querySelector('#chat-text'); s.value={text!r};"
+                  "s.dispatchEvent(new Event('input'))")
+
+    try:
+        page.wait_for(f"{mode} === 'auto'")
+        choose("chat")
+        for message in ["修正匯出按鈕", "接著整合前後端，分階段驗收"]:
+            type_text(message)
+            assert page.eval(f"return {mode}") == "chat"
+            page.eval("document.querySelector('#chat-send').click()")
+            page.wait_for("document.querySelector('#chat-stop')")
+            chat = bg.list_chats(project)[0]["id"]
+            saved = bg.get_chat(project, chat)
+            assert saved["events"][-1]["text"] == message
+            bg._finish_chat_turn(project, chat, saved["turns"][-1]["id"], "DONE")
+            page.wait_for("document.querySelector('#chat-send:not(:disabled)')")
+            assert page.eval(f"return {mode}") == "chat"
+            page.reload()
+            page.wait_for(f"{mode} === 'chat'")
+        assert not bg.list_tasks(project) and not bg.list_goals(project)
+        page.eval("document.querySelector('.chat-top a').click()")
+        page.wait_for(f"!document.querySelector('#chat-title') && {mode} === 'auto'")
+        page.eval("document.querySelector('.chat-row a').click()")
+        page.wait_for(f"document.querySelector('#chat-title') && {mode} === 'chat'")
+        choose("goal")
+        type_text("/skill")
+        assert page.eval(f"return {mode}") == "chat"
+        type_text("")
+        assert page.eval(f"return {mode}") == "goal"
+        page.reload()
+        page.wait_for(f"{mode} === 'goal'")
+        choose("auto")
+        page.reload()
+        page.wait_for(f"{mode} === 'auto'")
+        queued = []
+        monkeypatch.setattr(env["app"].state.bridge, "planning_adapter_default", "fake")
+        monkeypatch.setattr(CCCMCP, "spawn_planning_worker", lambda self, key: queued.append(key))
+        type_text("用分階段任務（GOAL） 整合前後端，分階段逐項驗收")
+        page.wait_for("document.querySelector('#chat-advice').innerText.includes('分階段任務（GOAL）')")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work strong')?.innerText.endsWith('· 規劃')")
+        assert len(queued) == 1 and not bg.list_tasks(project)
+        goal, = bg.list_goals(project)
+        saved = bg.get_goal(project, goal["id"])
+        assert saved["state"] == "PLANNING" and "修正匯出按鈕" in saved["requirement"]
+        bg.execute_planning_run(queued[0])
+        page.wait_for("document.querySelector('.chat-work strong')?.innerText.includes('等你核准')", 20)
+        assert page.eval(f"return {mode}") == "auto"
+    finally:
+        page.close()
+
+
+def test_chat_resumes_an_interrupted_handoff_without_repeating_analysis(env, tmp_path, monkeypatch, _template_repository):
+    from test_task_handoff import report
+
+    project = "chat-handoff"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    bg.configure_workflow(project, "full")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
+    chat = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-text')")
+        page.eval("const s=document.querySelector('#chat-text');s.value='新增下載按鈕';"
+                  "s.dispatchEvent(new Event('input'));document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work')")
+        task = bg.list_tasks(project)[0]["id"]
+        args = (project, task)
+        first = bg.store.one("SELECT id FROM agent_executions WHERE project_id=? AND task_id=?", args)["id"]
+        bg.finish_execution(first, report=report(document="Add a download link"))
+        # Make a browser read land between saving the result and recording the next dispatch.
+        page.wait_for("document.querySelector('.chat-work')?.innerText.includes('已保留分析結果')", 20)
+        with patch.object(bg, "_flow_dispatch", side_effect=BridgeError("Interrupted")):
+            with pytest.raises(BridgeError, match="Interrupted"):
+                bg.auto_advance_low_risk(first)
+        page.wait_for("document.querySelector('[data-chat-resume]:not(:disabled)')", 20)
+        assert "下一步尚未啟動" in page.eval("return document.querySelector('.chat-work').innerText")
+        if shot := os.environ.get("CHAT_HANDOFF_SHOT"):
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('[data-chat-resume]').click()")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        page.eval("document.querySelector('#modal-confirm').click()")
+        page.wait_for("document.querySelector('.chat-work') && !document.querySelector('[data-chat-resume]')")
+        rows = bg.store.all("SELECT role,status FROM agent_executions WHERE project_id=? AND task_id=? "
+                            "ORDER BY created", args)
+        assert [(r["role"], r["status"]) for r in rows] == [("SA", "SUCCEEDED"), ("SD", "QUEUED")]
+        assert not bg._pending_dispatch_row(*args)
+    finally:
+        page.close()
+
+
 def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monkeypatch, _template_repository):
     from test_chat import install_chat_cli
 
@@ -4730,7 +5027,7 @@ def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monk
         page.eval("document.getElementById('chat-send').click()")
         page.wait_for("document.querySelector('.chat-answer') && document.getElementById('chat-send')", 25)
         advice = type_request("那就照你說的改好")
-        assert "完整 GOAL" in advice and "Token" in advice
+        assert "分階段任務（GOAL）" in advice and "Token" in advice
         page.eval("const mode = document.getElementById('chat-route'); mode.value = 'task'; mode.onchange()")
         assert "單次任務" in type_request("照上面的決定先修正匯出按鈕")
         assert page.eval("return !document.querySelector('#chat-use-roles').checked")
@@ -4742,7 +5039,7 @@ def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monk
         page.wait_for("document.querySelector('.chat-work')", 15)
         assert len(bg.list_tasks(project)) == 1
         assert "保留舊資料" in bg.task(project, bg.list_tasks(project)[0]["id"])["requirement"]
-        assert page.eval("return location.hash.includes('/chat/') && document.getElementById('chat-route').value === 'auto'")
+        assert page.eval("return location.hash.includes('/chat/') && document.getElementById('chat-route').value === 'task'")
         with monkeypatch.context() as pending:
             pending.setattr(env["app"].state.bridge, "pending_flow_decision",
                                 lambda *_: {"findings": [{"text": "確認匯出的欄位"}]})
@@ -4769,6 +5066,7 @@ def test_chat_continue_uses_the_waiting_task_and_never_replays_a_closed_task(env
     bg.configure_workflow(project, "standard")
     bg.configure_role(project, "SA", "chatgpt")
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     chat = bg.create_chat(project, "codex")["id"]
     page = open_page(env, f"#/p/{project}/chat/{chat}")
@@ -4790,6 +5088,15 @@ def test_chat_continue_uses_the_waiting_task_and_never_replays_a_closed_task(env
         page.wait_for("document.querySelector('.chat-work')?.innerText.includes('Codex')")
         assert len(bg.list_tasks(project)) == 1
         assert not bg.store.one("SELECT 1 FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project,))
+        page.eval("document.querySelector('.chat-top a').click()")
+        page.wait_for(f"document.querySelector('.chat-blocker a[href$=\"/{task}\"]') && "
+                      f"document.querySelector('.chat-row a[href$=\"/{chat}\"] .chat-running')")
+        page.eval("document.querySelector('.chat-blocker a').click()")
+        page.wait_for("document.querySelector('.task-identifiers')")
+        page.eval("document.querySelector('[data-nav=chat]').click()")
+        page.wait_for("document.querySelector('#chat-route') && !document.querySelector('#chat-title')")
+        page.eval(f"document.querySelector('.chat-row a[href$=\"/{chat}\"]').click()")
+        page.wait_for("document.querySelector('.chat-work')")
         bg.store.execute("UPDATE agent_executions SET status='CANCELLED' WHERE project_id=?", (project,))
         bg.close_task_by_user(project, task, "已採用對話成果，保留實機驗證")
         page.wait_for("document.querySelector('.chat-work')?.innerText.includes('保留實機驗證')")
@@ -4808,6 +5115,7 @@ def test_chat_sidebar_tracks_the_running_turn_after_switching_chats(env, monkeyp
     bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
     bg.authorize_project_web(project, project)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
     other = bg.create_chat(project, "claude")["id"]
     current = bg.create_chat(project, "codex")["id"]
@@ -4821,6 +5129,7 @@ def test_chat_sidebar_tracks_the_running_turn_after_switching_chats(env, monkeyp
         page.wait_for(f"document.querySelector('.is-current[href$=\"/{other}\"]')")
         assert page.eval("return document.querySelectorAll('.chat-running').length === 1"
                          " && !document.querySelector('.is-current .chat-running')")
+        assert page.eval(f"return !!document.querySelector('.chat-blocker a[href$=\"/{current}\"]')")
         turn = bg.get_chat(project, current)["turns"][-1]
         assert turn["network_access"] == "enabled"
         bg._finish_chat_turn(project, current, turn["id"], "DONE")
@@ -4835,6 +5144,7 @@ def test_chat_docker_continuation_takes_one_click_and_preserves_draft(env, monke
     bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
     bg.authorize_project_web(project, project)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
     chat = bg.create_chat(project, "codex")["id"]
     turn = bg.send_chat_message(project, chat, "Check Docker", spawn=False, network=False)["turns"][-1]["id"]
@@ -4869,6 +5179,7 @@ def test_edit_chat_removes_later_turns_and_keeps_the_unsent_draft(env, monkeypat
     bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
     bg.authorize_project_web(project, project)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
     chat = bg.create_chat(project, "codex")["id"]
     for msg in ["第一則", "第二則"]:
@@ -4931,6 +5242,7 @@ def test_chat_links_download_a_real_file_and_reveal_it_without_running_it(env, m
     bg.register_project(root, project)
     bg.authorize_project_web(project, project)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     shown = []
     monkeypatch.setattr("ccc_mcp.interfaces.screenshots.reveal", shown.append)
     chat = bg.create_chat(project, "codex")["id"]
@@ -4977,6 +5289,7 @@ def test_chat_model_panel_links_an_existing_goal_without_moving_the_chat(env, tm
     bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
     bg.authorize_project_web(project, project)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
     chat = bg.create_chat(project, "codex")["id"]
     route = f"#/p/{project}/chat/{chat}"
     page = open_page(env, route)
@@ -5028,6 +5341,7 @@ def test_new_chat_remembers_only_deliberate_model_choices_in_that_project(env, t
         bg.register_project(shutil.copytree(_template_repository, tmp_path / key), key)
         bg.authorize_project_web(key, key)
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: provider in ("codex", "claude")))
+    _signed_in_tools(monkeypatch)
     monkeypatch.setattr("ccc_mcp.interfaces.web.provider_models", lambda refresh=False: {
         "claude": {"efforts": ["low", "high"], "models": [{"id": "sonnet", "label": "Sonnet"}]},
         "codex": {"efforts": ["medium"], "models": []}})
@@ -5057,3 +5371,447 @@ def test_new_chat_remembers_only_deliberate_model_choices_in_that_project(env, t
                              " || '')") == expected
         finally:
             page.close()
+
+
+def test_smart_chat_creates_and_finishes_one_task_in_the_browser(env, tmp_path, monkeypatch, _template_repository):
+    from phase_support import FIXED, cli_calls, make_slug_project
+    from test_chat import install_chat_cli
+    from test_workflow_engine import FULL
+
+    project = "smart-task"
+    bg = env["bg"]
+    shutil.copytree(_template_repository, tmp_path / "repository")
+    repo = make_slug_project(bg, tmp_path)
+    bg.register_project(repo, project)
+    bg.authorize_project_web(project, project)
+    bg.configure_workflow(project, "full")
+    bg.configure_workflow_selection(project, "auto")
+    bg.configure_test_command(project, [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_app.py"])
+    install_chat_cli(tmp_path, monkeypatch)
+    page = open_page(env, f"#/p/{project}/chat")
+    try:
+        page.wait_for("document.querySelector('#chat-route')")
+        page.eval("const s=document.querySelector('#chat-route'); s.value='chat'; s.onchange();"
+                  "document.querySelector('#chat-text').focus()")
+        page.key("How should slugify handle spaces?")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-answer') && document.querySelector('#chat-send:not(:disabled)')")
+        assert page.eval("return document.querySelector('#chat-route').value") == "chat"
+        assert not bg.list_tasks(project)
+        _, log = install_fake_cli(tmp_path, monkeypatch, initial=[{"file": "app.py", "content": FIXED}])
+        page.eval("const s=document.querySelector('#chat-route'); s.value='auto'; s.onchange();"
+                  "document.querySelector('#chat-text').focus()")
+        page.key("Implement the slugify function in app.py and pass test_app.py")
+        page.wait_for("document.querySelector('#chat-advice').innerText.includes('單次任務')")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('.chat-work')")
+        task = bg.list_tasks(project)[0]["id"]
+        page.wait_for("document.querySelector('.chat-work strong')?.innerText.includes('已完成')", 180)
+        assert len(bg.list_tasks(project)) == 1 and not bg.list_goals(project)
+        assert "handle spaces" in bg.task(project, task)["requirement"]
+        assert bg.task(project, task)["state"] == "COMPLETED"
+        assert [call["role"] for call in cli_calls(log)] == FULL
+        assert not bg._pending_dispatch_row(project, task)
+        tests = bg._latest_test_result(project, task)
+        assert tests["executed_by_host"] and tests["passed"]
+        assert "主機測試通過" in page.eval("return document.querySelector('.chat-work').innerText")
+        assert page.eval("return document.querySelector('#chat-route').value") == "auto"
+        page.eval("document.querySelector('.chat-work a').click()")
+        page.wait_for("document.body.innerText.includes('主機測試通過') && "
+                      "document.body.innerText.includes('已完成')")
+        assert "Prior discussion for reference only" not in page.eval("return document.querySelector('.conversation-feed').innerText")
+        page.eval("document.querySelector('[data-nav=chat]').click()")
+        page.wait_for("document.querySelector('.chat-work strong')?.innerText.includes('已完成')")
+    finally:
+        page.close()
+
+
+def test_long_paste_is_a_text_card_and_keeps_the_full_message_and_mode(env, monkeypatch, tmp_path, _template_repository):
+    project = "paste-log"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    page = open_page(env, f"#/p/{project}/chat")
+    question = "幫我看一下哪一步出錯了？"
+    log = "\n".join(f"{i:03}  build  |  step {i}  |  {'failed' if i == 32 else 'ok'}" for i in range(1, 33))
+
+    def paste(value):
+        return page.eval(f"""const data = new DataTransfer();
+            data.setData("text/plain", {json.dumps(value)});
+            return document.querySelector("#chat-text").dispatchEvent(
+              new ClipboardEvent("paste", {{clipboardData:data, bubbles:true, cancelable:true}}));""")
+
+    def capture(name):
+        if folder := os.environ.get("CHAT_PASTE_SHOTS"):
+            page.eval("return Promise.all(document.getAnimations().filter(a => "
+                      "a.effect.getTiming().iterations === 1).map(a => a.finished.catch(()=>{}))).then(()=>true)")
+            Path(folder, name + ".png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+
+    try:
+        page.wait_for("document.querySelector('#chat-route')")
+        assert paste("a short line")
+        assert not paste("report export error\n" * 40)
+        page.wait_for("document.querySelector('#chat-send').textContent === '送出'")
+        assert not paste("second report\n" * 20)
+        assert page.eval("return document.querySelectorAll('[data-remove-text]').length") == 2
+        page.eval("document.querySelector('[data-remove-text]').click()")
+        assert page.eval("return document.querySelector('.chat-clipping').innerText.includes('21 行')")
+        page.eval("document.querySelector('[data-remove-text]').click()")
+        page.eval("const s=document.querySelector('#chat-route');s.value='task';s.onchange()")
+        assert not paste("x" * 1000)
+        assert page.eval("return document.querySelector('#chat-route').value === 'task' && "
+                         "!document.querySelector('#chat-route').disabled")
+        page.eval("document.querySelector('[data-remove-text]').click()")
+        assert not page.eval("return !!document.querySelector('[data-preview-text]')")
+        page.eval(f"const s=document.querySelector('#chat-route');s.value='chat';s.onchange();"
+                  f"const t=document.querySelector('#chat-text');t.value={json.dumps(question)};t.oninput()")
+        assert not paste(log)
+        assert page.eval("return document.querySelector('#chat-text').value") == question
+        assert page.eval("return document.querySelector('.chat-clipping').innerText.includes('32 行')")
+        capture("draft")
+        page.eval("document.querySelector('[data-preview-text]').click()")
+        assert page.eval("return document.querySelector('#mf-0').value") == log
+        page.eval("document.querySelector('#mf-0').value+='!';document.querySelector('#modal-confirm').click()")
+        page.wait_for("!document.querySelector('#modal-overlay')")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('#chat-log [data-preview-text]') && !document.querySelector('[data-remove-text]')")
+        chat = bg.list_chats(project)[0]["id"]
+        saved = bg.get_chat(project, chat)
+        full = question + "\n\n" + log + "!"
+        assert [(e["kind"], e["text"]) for e in saved["events"]] == [("user", full)]
+        bg._finish_chat_turn(project, chat, saved["turns"][0]["id"], "DONE")
+        page.reload()
+        page.wait_for("document.querySelector('[data-chat-edit]')")
+        assert page.eval("return document.querySelector('.chat-bubble').innerText") == question
+        assert "step 32" not in page.eval("return document.querySelector('#chat-log').innerText")
+        capture("sent")
+        assert page.eval("navigator.clipboard.writeText=async text=>{window.copied=text};"
+                         "document.querySelector('.is-user [data-chat-copy]').click();return window.copied") == full
+        page.eval("document.querySelector('[data-preview-text]').click()")
+        assert page.eval("return document.querySelector('#mf-0').value") == log + "!"
+        assert page.eval("return document.querySelector('#mf-0').readOnly")
+        capture("preview")
+        page.eval("HTMLAnchorElement.prototype.click=function(){window.downloaded=[this.download,this.href]};"
+                  "document.querySelector('#modal-confirm').click()")
+        page.wait_for("!document.querySelector('#modal-overlay')")
+        assert page.eval("return window.downloaded[0]") == "貼上的文字.txt"
+        assert page.eval("return fetch(window.downloaded[1]).then(r=>r.text())") == log + "!"
+        page.eval("document.querySelector('[data-chat-edit]').click()")
+        assert page.eval("return document.querySelector('#mf-0').value") == full
+        page.eval("document.querySelector('#modal-cancel').click()")
+        page.send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        page.wait_for("document.querySelector('.chat-clipping').getBoundingClientRect().right <= innerWidth")
+        capture("mobile")
+        assert not paste(log)
+        page.eval("const s=document.querySelector('#chat-route');s.value='auto';s.onchange();"
+                  "const t=document.querySelector('#chat-text');t.value='請修正匯出按鈕的錯誤';t.oninput()")
+        page.wait_for("document.querySelector('#chat-advice').innerText.includes('單次任務')")
+        capture("narrow-task")
+        assert page.eval("return document.querySelector('#chat-send').getBoundingClientRect().bottom <= "
+                         "document.querySelector('#agent-meter').getBoundingClientRect().top")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("stage", ["start", "finish"])
+def test_stop_during_chat_scan_and_final_file_check(env, tmp_path, monkeypatch, _template_repository, stage):
+    project = f"scan-{stage}"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    scanning, resume = threading.Event(), threading.Event()
+    calls, workers = [], []
+    snapshot = CCCMCP._chat_snapshot
+
+    def delayed(root, check, before=None):
+        if (before is None) == (stage == "start"):
+            scanning.set()
+            resume.wait(PATIENCE)
+        return snapshot(root, check, before)
+
+    def respond(self, chat, turn, root):
+        calls.append(turn["id"])
+        self._add_chat_event(project, chat["id"], turn["id"], "text", "這段程式設定預設值。")
+        return "DONE", None, "這段程式設定預設值。"
+
+    def spawn(self, turn):
+        workers.append(threading.Thread(target=self.run_chat_turn, args=(turn,), daemon=True))
+        workers[-1].start()
+
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda *_: True))
+    _signed_in_tools(monkeypatch)
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", spawn)
+    monkeypatch.setattr(CCCMCP, "_chat_snapshot", staticmethod(delayed))
+    monkeypatch.setattr(CCCMCP, "_run_chat_cli", respond)
+    chat = bg.create_chat(project, "codex")["id"]
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-text')")
+        page.eval("const s=document.querySelector('#chat-text');s.value='說明一下這段程式';s.oninput();"
+                  "document.querySelector('#chat-send').click()")
+        assert scanning.wait(PATIENCE)
+        page.wait_for("document.querySelector('#chat-stop')")
+        if stage == "finish":
+            page.wait_for("document.querySelector('.is-working')?.innerText.includes('回覆已完成') && "
+                          "document.querySelector('.chat-answer')?.innerText.includes('設定預設值')")
+            if shot := os.environ.get("CHAT_FINISH_SHOT"):
+                Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+            resume.set()
+            page.wait_for("document.querySelector('#chat-send:not(:disabled)') && !document.querySelector('.is-working')")
+            assert bg.get_chat(project, chat)["turns"][-1]["status"] == "DONE"
+            assert len(calls) == 1
+            return
+        page.wait_for("document.querySelector('.is-working')?.innerText.includes('尚未送給 AI')")
+        page.eval("document.querySelector('#chat-stop').click()")
+        page.wait_for("document.querySelector('#chat-stop:disabled') && "
+                      "document.querySelector('.is-working')?.innerText.includes('正在停止')")
+        if shot := os.environ.get("CHAT_STOP_SHOT"):
+            Path(shot).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        resume.set()
+        page.wait_for("document.querySelector('#chat-send:not(:disabled)') && "
+                      "document.querySelector('#chat-log').innerText.includes('已停止')")
+        assert bg.get_chat(project, chat)["turns"][-1]["status"] == "STOPPED"
+        assert not calls
+    finally:
+        resume.set()
+        for worker in workers:
+            worker.join(PATIENCE)
+        page.close()
+
+
+def test_github_sign_in_can_cancel_and_pick_a_model_without_an_oauth_app(env, monkeypatch):
+    from ccc_mcp.interfaces import runtime
+
+    requests = []
+    signed_in = False
+
+    async def fake(home, body):
+        nonlocal signed_in
+        action = body.get("action", "state")
+        if action == "login":
+            requests.append(body)
+            return {"key": "ticket", "code": "TEST-CODE", "interval": 0.1}
+        if action == "poll":
+            if len(requests) == 1:
+                return {"interval": 0.1}
+            signed_in = True
+            return {"account": "demo"}
+        if action == "cancel_login":
+            return {}
+        if action == "models":
+            assert body["id"] == "github-account"
+            return {"models": [{"id": "demo-model", "vision": False}]}
+        if action == "save":
+            requests.append(body)
+            return {"id": "saved"}
+        return {"profiles": [], "prefs": {"account": "demo"} if signed_in else {},
+                "pending": [], "sdk": "1.0.35", "supported": "1.0.35"}
+
+    monkeypatch.setattr(runtime, "manage", fake)
+    page = open_page(env, "#/settings/assistant")
+    try:
+        button = "document.querySelector('[data-op=login]')"
+        page.wait_for(button + "?.getClientRects().length")
+        assert not page.eval("return document.querySelector('details[data-keep=custom-oauth]').open")
+        page.eval(button + ".click()")
+        page.wait_for("document.querySelector('#agent-device code')?.textContent === 'TEST-CODE'")
+        assert page.eval("return document.querySelector('#agent-device a').href") == "https://github.com/login/device"
+        page.eval("document.querySelector('[data-op=cancel_login]').click()")
+        page.wait_for("!document.querySelector('#agent-device code') && !" + button + ".disabled")
+        page.eval(button + ".click()")
+        page.wait_for("document.querySelector('#ae-model')?.value === 'demo-model'")
+        assert requests == [{"action": "login"}] * 2
+        page.eval("document.querySelector('#ae-model').form.requestSubmit()")
+        page.wait_for("!document.querySelector('#ae-model')")
+        assert requests[-1]["data"] == {"provider": "github", "auth": "github",
+                                        "model": "demo-model", "name": "Copilot · demo-model"}
+        assert requests[-1]["default"]
+    finally:
+        page.close()
+
+
+def test_startup_hook_explicit_trust_dry_run_and_disable(env, tmp_path, monkeypatch):
+    from test_session_hook import hook_files
+
+    from ccc_mcp.adapters.runtime_profiles import Profiles
+
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    profiles = Profiles(bg.home)
+    key = profiles.save("model", "", dict(name="Hook test", model="demo", provider="compatible",
+                                           url="http://local.invalid/v1"))
+    script = hook_files(tmp_path, monkeypatch)
+    page = open_page(env, "#/p/demo?hook")
+    try:
+        page.wait_for("document.querySelector('#hook-enable')")
+        page.eval(f"""const s = document.querySelector('#hook-model');
+            s.value = '{key}'; s.onchange(); document.querySelector('#hook-enable').click()""")
+        page.wait_for("document.querySelector('#hook-test')")
+        assert not page.eval("return document.querySelector('#hook-enable').getClientRects().length")
+        assert not script.with_suffix(".count").exists()
+        page.eval("document.querySelector('#hook-test').click()")
+        page.wait_for("document.querySelector('.hook-box [role=status]').textContent.includes('16')")
+        assert script.with_suffix(".count").read_text() == "x"
+        assert "sample knowledge" not in page.eval("return document.querySelector('.hook-box').textContent")
+        page.eval("document.querySelector('#hook-disable').click()")
+        page.wait_for("!document.querySelector('#hook-test')")
+    finally:
+        page.close()
+        profiles.remove(key)
+
+
+def test_copilot_quota_survives_chat_refresh_and_clears_on_logout(env, monkeypatch):
+    plan = env["app"].state.copilot_plan
+    data = dict(status="ready", captured_at=int(time.time()), windows=[
+        dict(kind="premium_interactions", used_percent=24, used=72, total=300),
+        dict(kind="chat", unlimited=True, used_percent=None)])
+
+    async def quota():
+        return data
+
+    monkeypatch.setattr(plan, "refresh", quota)
+    page = open_page(env, "#/p/demo/chat")
+    try:
+        page.wait_for("document.querySelector('#agent-meter summary')?.textContent.includes('76%')")
+        page.eval("window.cccMeter.context(null, null, {claude:null}); document.querySelector('#agent-meter summary').click()")
+        page.wait_for("document.querySelector('.meter-panel')?.textContent.includes('300')")
+        assert "76%" in page.eval("return document.querySelector('#agent-meter summary').textContent")
+        data = {"status": "signed_out"}
+        page.eval("window.cccMeter.refreshCopilot()")
+        page.wait_for("document.querySelector('.meter-panel a[href=\"#/settings/assistant\"]')")
+        assert "76%" not in page.eval("return document.querySelector('#agent-meter').textContent")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("workflow", ["classic", "standard"])
+def test_waiting_chatgpt_task_can_change_one_turn_and_only_then_accept_corrections(
+    env, tmp_path, monkeypatch, workflow
+):
+    from test_task_handoff import report
+
+    bg, project = env["bg"], f"takeover-{workflow}"
+    bg.create_project(project, str(tmp_path / project), profile="chatgpt-only")
+    bg.authorize_project_web(project, project)
+    bg.configure_workflow(project, workflow)
+    bg.configure_workflow_selection(project, "fixed")
+    calls = []
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda self, key: calls.append(key))
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda name: name == "codex"))
+    tools = {"codex": {"installed": True, "logged_in": False}}
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: tools)
+    task = bg.start_project_request(project, "Build a portfolio", new_stream=True)["workstream"]["id"]
+    original = bg.get_task_status(project, task)["executions"][0]["id"]
+    page = open_page(env, f"#/p/{project}/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('.task-next .primary')?.hash === '#/settings/cli-codex'")
+        assert page.eval("return document.querySelector('#task-message-form').hidden")
+        assert page.eval("return document.querySelector('.task-next details a').hash") == "#/settings/chatgpt"
+        tools["codex"]["logged_in"] = True
+        page.eval("location.reload()")
+        page.wait_for("document.querySelector('.task-next button[data-use-ai=codex]')")
+        page.eval("const b = document.querySelector('.task-next button[data-use-ai=codex]'); b.click(); b.click()")
+        page.wait_for("document.querySelector('.task-next.running')")
+        assert page.eval("return document.querySelector('#task-message-form').hidden")
+        assert len(calls) == 1
+        with pytest.raises(BridgeError, match="step has changed"):
+            bg.take_over_handoff(project, task, original, "codex")
+        assert len(calls) == 1
+        assert bg.get_project_settings(project)["roles"]["SA"]["provider"] == "chatgpt"
+        bg.finish_execution(calls[0], report=report(document="Use a gallery"))
+        page.wait_for("!document.querySelector('#task-message-form').hidden")
+        assert page.eval("return !!document.querySelector('#task-message-send:enabled')")
+    finally:
+        page.close()
+
+
+def test_experience_file_choices_unlock_recheck_from_console(env, tmp_path, monkeypatch, human):
+    from ccc_mcp.core import experience
+    from ccc_mcp.infra.security import digest
+
+    project, root, bg = "file-decisions", tmp_path / "site", env["bg"]
+    jobs = []
+    monkeypatch.setattr(experience, "spawn", lambda home, run: jobs.append(run))
+    bg.create_project(project, str(root), profile="chatgpt-only")
+    bg.authorize_project_web(project, project)
+    task = bg.create_task(project, "做一個菜單頁", new_stream=True)["id"]
+    bg.store.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?", (project, task))
+    bg.accept_local(project, task)
+    changes = []
+    for name in ("about.html", "menu.html", "style.css"):
+        (root / name).write_bytes(b"before")
+        bg.write_authorized_project_file(project, name, "changed", digest(b"before"))
+        changes.append({"path": name, "before": digest(b"before"), "after": digest(b"changed")})
+    (root / "about.html").write_bytes(b"personal")
+    (root / "menu.html").write_bytes(b"later")
+    experience.finish_run(bg, jobs[0], "incomplete", {"pending": changes, "reason": "restore", "issues": []})
+    page = open_page(env, f"#/p/{project}/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('[data-xp=retry]:disabled')")
+        page.eval("document.querySelector('[data-xp=restore]').click()")
+        page.wait_for("document.querySelector('.xp').innerText.includes('style.css · 已還原')")
+        assert (root / "style.css").read_bytes() == b"before"
+        page.eval("document.querySelector('.xp [data-file]').previousElementSibling.querySelector('summary').click()")
+        page.wait_for("document.querySelector('.xp details[open]')")
+        comparison = page.eval("return document.querySelector('.xp details[open]').innerText")
+        assert "-before" in comparison and "+personal" in comparison and "+changed" not in comparison
+        page.eval("document.querySelector('.xp details[open] details summary').click()")
+        assert "+changed" in page.eval("return document.querySelector('.xp details[open]').innerText")
+        page.eval("document.querySelector('[data-xp=keep]').click()")
+        page.wait_for("document.querySelectorAll('[data-xp=replace]').length === 1")
+        page.eval("document.querySelector('.xp [data-file]').previousElementSibling.querySelector('summary').click()")
+        comparison = page.eval("return document.querySelector('.xp details[open]').innerText")
+        assert "-before" in comparison and "+later" in comparison
+        page.eval("document.querySelector('[data-xp=replace]').click()")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert (root / "menu.html").read_bytes() == b"later"
+        page.eval("document.querySelector('#modal-confirm').click()")
+        page.wait_for("document.querySelector('[data-xp=retry]:enabled')")
+        assert (root / "menu.html").read_bytes() == b"before"
+        assert (root / "about.html").read_bytes() == b"personal"
+        page.eval("document.querySelector('[data-xp=retry]').click()")
+        page.wait_for("document.querySelector('[data-xp=stop]')")
+        assert len(jobs) == 2
+    finally:
+        page.close()
+        experience.finish_run(bg, jobs[-1], "done", {"issues": []})
+
+
+def test_experience_stop_rechecks_until_settled_even_when_timeline_fails(env, tmp_path, monkeypatch, human):
+    from ccc_mcp.core import experience
+
+    project, bg = "stop-refresh", env["bg"]
+    jobs = []
+    monkeypatch.setattr(experience, "spawn", lambda home, run: jobs.append(run))
+    bg.create_project(project, str(tmp_path / "site"), profile="chatgpt-only")
+    bg.authorize_project_web(project, project)
+    task = bg.create_task(project, "做一個登入頁", new_stream=True)["id"]
+    bg.store.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?", (project, task))
+    bg.accept_local(project, task)
+    page = open_page(env, f"#/p/{project}/tasks/{task}")
+    try:
+        page.wait_for("document.querySelector('[data-xp=stop]')")
+        # Force the first status read to catch the worker still shutting down.
+        # A broken timeline prevents the ordinary task poll from helping.
+        page.eval("""const fetch = window.fetch.bind(window);
+            window.stops = window.reads = 0;
+            window.fetch = async (path, opts) => {
+              if (path.endsWith('/timeline')) return new Response('{}', {status:503});
+              if (path.endsWith('/action/stop')) window.stops++;
+              const response = await fetch(path, opts);
+              if (path.endsWith('/tasks/TASK-0001') && (await response.clone().json()).experience?.stopping)
+                window.reads++;
+              return response;
+            };
+            document.querySelector('[data-xp=stop]').click();""")
+        page.wait_for("window.reads && document.querySelector('[data-xp=stop]:disabled')")
+        experience.interrupted(bg, jobs[0], "stopped")
+        page.wait_for("document.querySelector('.xp').innerText.includes('檢查已停止')")
+        assert page.eval("return window.stops") == 1
+        assert len(jobs) == 1
+    finally:
+        page.close()
+        experience.interrupted(bg, jobs[0], "stopped")

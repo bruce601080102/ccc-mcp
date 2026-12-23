@@ -38,6 +38,9 @@ ROLE_TABLES = (
 # Project-scoped tables a bundle deliberately leaves out, with the reason. The exporter counts
 # what it skipped so the bundle can say so instead of silently shrinking.
 OMITTED_TABLES = {
+    # Observations contain form inputs and refer to private, machine-local pictures.
+    # Never import them as trusted results for another working tree.
+    "experience_runs": "local first-use evidence and its associated model calls",
     "credential_allowances": "machine-specific permission to share credentials",
     # The complete text handed to a provider for each run: it includes the project's Context and
     # task conversation, so it is neither portable nor something to hand to another person.
@@ -169,8 +172,10 @@ def export_role_tables(conn, project_id):
     omitted = {}
     for table in OMITTED_TABLES:
         if table in present:
+            # A skip marker carries no observation; it is derived entirely from the request.
+            condition = " AND status!='skipped'" if table == "experience_runs" else ""
             count = conn.execute(
-                f'SELECT COUNT(*) FROM "{table}" WHERE project_id=?', (project_id,)
+                f'SELECT COUNT(*) FROM "{table}" WHERE project_id=?' + condition, (project_id,)
             ).fetchone()[0]
             if count:
                 omitted[table] = count

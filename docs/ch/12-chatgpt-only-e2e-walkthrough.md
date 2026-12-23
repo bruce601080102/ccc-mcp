@@ -26,7 +26,7 @@ conda activate stock311
 ccc-mcp project create chatgpt-e2e-demo --profile chatgpt-only
 ccc-mcp project authorize chatgpt-e2e-demo
 
-cd ~/ccc-mcpProjects/chatgpt-e2e-demo
+cd ~/ccc-mcp-projects/chatgpt-e2e-demo || cd ~/ccc-mcpProjects/chatgpt-e2e-demo
 mkdir -p evidence
 ccc-mcp --project chatgpt-e2e-demo config show | tee evidence/01-config-show.json
 ```

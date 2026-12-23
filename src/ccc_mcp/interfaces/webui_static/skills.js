@@ -99,8 +99,9 @@ window.cccSkills = function (ctx) {
       <div class="tabs skills-tabs" role="tablist">${tabButton("skills", T("Skills"), skillRows.count)}${tabButton("mcp", "MCP", servers.length)}</div>
       ${pane("skills", `
         ${pageCard("search", "Add a skill", "", searchHtml())}
-        ${pageCard("package", "My skills", esc(UI.translate("Blue ones were installed from the market; the others were already on this computer. Press one to choose who may use it.")),
-          `${skillRows.waiting}<div class="my-skills">${skillRows.html || `<div class="empty">${T("No Skills are installed yet. Search above to add one.")}</div>`}</div>`, "", { flush: true })}`)}
+        ${pageCard("package", "My skills", skillRows.count ? T("Choose a skill to manage who can use it.") : "",
+          `${skillRows.waiting}<div class="my-skills">${skillRows.html || `<div class="empty">${T("No Skills are installed yet. Search above to add one.")}</div>`}</div>`, "", { flush: true })}
+        ${skillRows.recommended ? pageCard("package", "Recommended skills", "", `<div class="my-skills">${skillRows.recommended}</div>`) : ""}`)}
       ${pane("mcp", mcpPane)}`);
 
     document.querySelectorAll("[data-skills-tab]").forEach((button) => {
@@ -369,7 +370,10 @@ window.cccSkills = function (ctx) {
           ${job.log?.length ? `<pre class="builtin-log mono" data-no-i18n>${esc(job.log.slice(-12).join("\n"))}</pre>` : ""}</div>` : "";
     // what came from the market first, so it is not lost among what the computer already had
     const list = [...rows.values()].sort((a, b) => Number(!!b.listed?.from_market) - Number(!!a.listed?.from_market) || a.name.localeCompare(b.name));
-    return { waiting, count: list.length, html: list.map((r) => skillRow(builtin, r, job)).join("") };
+    const recommended = list.filter(r => r.listed && !r.found.length && !r.stored && !Object.values(r.listed.installed).some(Boolean));
+    const renderRows = rows => rows.map(r => skillRow(builtin, r, job)).join("");
+    return { waiting, count: list.length - recommended.length, html: renderRows(list.filter(r => !recommended.includes(r))),
+      recommended: renderRows(recommended) };
   }
 
   function skillRow(builtin, r, job) {
@@ -379,7 +383,7 @@ window.cccSkills = function (ctx) {
     const where = listed ? Object.keys(names).filter((tool) => listed.installed[tool]).map((tool) => names[tool])
       : [...new Set(found.map((each) => each.provider))];
     const access = builtin.access?.[r.name];
-    const missing = listed && !found.length && !where.length;
+    const missing = listed && !stored && !found.length && !where.length;
     const chip = (kind, text) => `<span class="pill ${kind}">${text}</span>`;
     const chips = [
       listed?.from_market ? marketChip() : "",

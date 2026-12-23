@@ -5,7 +5,7 @@ import uuid
 
 from ..infra.errors import BridgeError
 
-_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*|/\*.*?\*/', re.S)
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*|/\*.*?\*/|\u00a0', re.S)
 _COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])')
 _FIELDS = {"id", "name", "url", "apiType", "requestHeaders", "contextWindow", "maxInputTokens",
            "maxOutputTokens", "supportsReasoningEffort", "reasoningEffortFormat", "apiKey"}
@@ -15,7 +15,10 @@ _NETWORK = {"http.proxy", "http.proxySupport", "http.noProxy", "http.useLocalPro
 def jsonc(text):
     if not isinstance(text, str) or len(text) > 1_000_000:
         raise ValueError
-    text = _TOKEN.sub(lambda m: m[0] if m[0].startswith('"') else " ", text.lstrip("\ufeff"))
+    # Pasting a fragment from a rich-text editor may add non-breaking indentation
+    # and escape a leading wildcard. Keep ordinary string contents intact.
+    text = _TOKEN.sub(lambda m: m[0].replace('"\\*', '"*', 1) if m[0].startswith('"\\*') else
+                      m[0] if m[0].startswith('"') else " ", text.lstrip("\ufeff"))
     text = _COMMA.sub(lambda m: "" if m[0] == "," else m[0], text)
     if text.lstrip().startswith('"'):
         text = "{" + text.rstrip().removesuffix(",") + "}"
@@ -57,7 +60,7 @@ def parse_models(source, skipped):
                        output=item.get("maxOutputTokens", 0)), secret, item.get("requestHeaders")
 
 
-def import_settings(store, text, settings="", network=""):
+def import_settings(store, text, settings="", network="", default_network=False):
     skipped = set()
     created = []
     try:
@@ -94,6 +97,8 @@ def import_settings(store, text, settings="", network=""):
 
             if net:
                 network = add("network", net)
+                if default_network is True:
+                    db.execute("INSERT OR REPLACE INTO prefs VALUES('default_network',?)", (network,))
             for data, secret, headers in models:
                 add("model", dict(data, network=network), secret, headers)
         return {"models": len(models), "network": bool(net), "skipped": sorted(skipped)}

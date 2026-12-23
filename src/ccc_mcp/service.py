@@ -2,12 +2,14 @@ import threading
 
 from .adapters.git import revision
 from .adapters.storage import Store
+from .adapters.usage import ClaudePlan
 from .core.access import ProjectAccessHub
 from .core.chat import ChatHub
 from .core.configuration import ConfigurationHub
 from .core.context import ContextHub
 from .core.custom_roles import CustomRoleHub
 from .core.directedit import DirectEditHub
+from .core.experience import ExperienceHub
 from .core.flow_engine import FlowHub
 from .core.goal_orchestrator import GoalRunHub
 from .core.goals import GoalHub
@@ -26,7 +28,7 @@ from .infra.config import bridge_home
 
 
 class CCCMCP(
-    ConfigurationHub, WorkspaceHub, DirectEditHub, ProjectAccessHub, ContextHub, TaskHub,
+    ExperienceHub, ConfigurationHub, WorkspaceHub, DirectEditHub, ProjectAccessHub, ContextHub, TaskHub,
     FlowHub, ProjectBundleHub, CustomRoleHub, RoleBundleHub, GoalHub, PhaseHub, GoalRunHub, WorkHub, RuntimeAutoHub,
     ChatHub, PlainHub, LivenessHub, HarnessHub, SkillAccessHub,
 ):
@@ -35,6 +37,7 @@ class CCCMCP(
     def __init__(self, home=None):
         self.home = bridge_home(home)
         self.store = Store(self.home)
+        self.claude_plan = ClaudePlan()
         # Tests and embedded callers can run workers in threads on this service.
         # OS file locks alone do not reliably distinguish threads on every platform.
         self._inprocess_worker_ids = set()

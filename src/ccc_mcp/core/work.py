@@ -24,6 +24,9 @@ from ..adapters.storage import reads
 from ..infra.errors import BridgeError
 from . import run_policy
 from .context import identifier
+from .experience import ACTIVE as CHECKING
+from .experience import delivery_state
+from .experience_actions import list_status
 from .flows import choose_workflow, goal_blocker
 from .titles import short_title
 
@@ -36,7 +39,7 @@ OPEN_GOAL_STATES = frozenset({
 })
 _FILLER = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+|help me\s+|i (?:want|need) (?:you )?to\s+|i would like to\s+"
-    r"|let'?s\s+|幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+",
+    r"|let'?s\s+|幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+(?![\s，,]*[的之])",
     re.IGNORECASE,
 )
 
@@ -274,6 +277,11 @@ class WorkHub:
         }
         if owner:
             entry["goal_id"], entry["phase_id"] = owner["goal_id"], owner["phase_id"]
+        if state == "COMPLETED" and not owner:
+            check = self.experience(task["project_id"], "task", task["id"], brief=True)
+            entry["state"] = delivery_state(state, check)
+            entry["finished"] = entry["state"] != CHECKING
+            entry.update(list_status(check))
         return entry
 
     @reads
@@ -334,6 +342,14 @@ class WorkHub:
         workers = self._task_workers(project_id)
         owner = self._goal_tasks(project_id)
         groups = [self._cached_goal_entry(project_id, g, workers) for g in self.list_goals(project_id)]
+        for index, group in enumerate(groups):
+            if group["finished"]:
+                check = self.experience(project_id, "goal", group["id"], brief=True)
+                state = delivery_state(group["state"], check)
+                if state != group["state"]:
+                    groups[index] = dict(group, state=state, finished=state != CHECKING, headline=state)
+                if flags := list_status(check):
+                    groups[index] = {**groups[index], **flags}
         titles = self.task_titles(project_id)
         singles = [
             self._task_entry(t, workers, titles=titles) for t in self.list_tasks(project_id)
@@ -359,6 +375,10 @@ class WorkHub:
         workers = self._task_workers(project_id)
         entry = self._goal_entry(project_id, {"id": goal_id}, workers)
         run = goal.get("goal_run")
+        if run and run.get("delivery_state") and run["delivery_state"] != run["status"]:
+            entry.update(state=run["delivery_state"], finished=run["delivery_state"] != CHECKING,
+                         headline=run["delivery_state"])
+        entry.update(list_status((run or {}).get("experience")))
         view = {
             **entry, "requirement": goal["requirement"], "next_action": goal["next_action"],
             "plan": goal["plan"], "approval": goal["approval"],

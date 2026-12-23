@@ -1,3 +1,7 @@
+import subprocess
+
+import pytest
+
 from ccc_mcp.infra.errors import BridgeError
 from ccc_mcp.worker import run_execution
 
@@ -37,6 +41,22 @@ def test_cli_not_installed_is_recorded_as_error_not_quota_and_never_falls_back(
     assert brief["fallback"] is None
     assert brief["waiting_on"] == "FAILED"
     assert not bridge.bootstrap_project("demo")["pending_chatgpt_handoffs"]
+
+
+@pytest.mark.parametrize("output", [None, b"partial output"])
+def test_subprocess_timeout_does_not_leave_execution_running(bridge, human, monkeypatch, output):
+    monkeypatch.setenv("CCC_MCP_ENABLE_REAL_AGENTS", "1")
+    bridge.configure_role("demo", "SA", "codex")
+    bridge.create_task("demo", "Analyze")
+
+    def timeout(*args):
+        raise subprocess.TimeoutExpired("git", 10, output=output)
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.codex.CodexAdapter.run", timeout)
+    run_execution(bridge, dispatch(bridge)["execution_id"])
+    brief = bridge.get_task_status("demo", "TASK-0001")["brief"]
+    assert brief["waiting_on"] == "FAILED"
+    assert brief["failure_kind"] == "ERROR"
 
 
 def test_quota_exhaustion_is_classified_and_surfaced_distinctly_in_the_brief(

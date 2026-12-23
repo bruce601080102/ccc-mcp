@@ -241,7 +241,10 @@ def test_the_person_can_close_a_task_and_it_shows_as_their_decision_not_as_verif
 
 def test_the_close_button_is_in_the_first_paint_of_the_head_and_in_the_live_update():
     app = text("app.js")
-    assert app.count("${pauseButton}${closeButton}${stopButton}${deleteButton}") == 2
+    assert '[closeButton, "Mark this task finished' in app
+    assert 'const actions = pauseButton + (moreActions' in app
+    assert '<div class="task-head-actions">${actions}</div>' in app
+    assert 'actions.innerHTML = next.actions' in app
 
 
 def test_nothing_moves_behind_the_glass():

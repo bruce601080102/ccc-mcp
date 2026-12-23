@@ -183,6 +183,9 @@ class Profiles:
             db.execute("CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,kind TEXT,data TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,details TEXT,expires REAL,answer TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS startup_hooks(project TEXT PRIMARY KEY,data TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS startup_cache(project TEXT,scope TEXT,content TEXT,"
+                       "created REAL,PRIMARY KEY(project,scope))")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -329,6 +332,8 @@ class Profiles:
         env = child_env(profile, self.secret(net) if profile.username else "")
         if profile.mode == "proxy" and bypassed(profile, model.url or "https://api.github.com"):
             env = child_env(profile.model_copy(update={"mode": "direct"}))
+        if model.provider == "github" and prefs.get("account_auth") == "copilot" and prefs.get("account"):
+            return model, profile, env, "", prefs  # OAuth stays in Copilot's credential store.
         secret = self.secret("github" if model.provider == "github" else key) if model.auth != "none" else ""
         if model.auth != "none" and not secret:
             raise BridgeError("Sign in or enter the API key again")

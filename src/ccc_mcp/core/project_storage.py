@@ -10,6 +10,7 @@ from ..adapters.storage import CHAT_TABLES, GOAL_TABLES, STEP_WORKFLOW_TABLES
 from ..infra.config import metadata_name
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, digest, safe_path
+from . import experience_store
 from .context import TASK_DOCUMENTS, identifier
 from .models import ContextSnapshot
 
@@ -283,6 +284,8 @@ def clean(service, project, request):
     root = Path(service.project(project)["root"])
     key = "copies:" + project
     with service.lock(project):
+        if service.active_experience(project):
+            raise BridgeError(BUSY)
         with tempfile.TemporaryDirectory(dir=root, prefix=".ccc-clean-") as folder, ExitStack() as cleanup, ExitStack() as undo:
             with service.store.transaction() as conn:
                 for table, clause in (("agent_executions", "status IN ('QUEUED','RUNNING')"),
@@ -318,6 +321,15 @@ def clean(service, project, request):
                         undo.callback(staged.rename, path)
                         omitted[item["path"]] = item["sha"]
                 if mode == "permanent":
+                    keys = {(kind, work) for group in selected for kind in ("task", "goal")
+                            for work in group[kind + "s"]}
+                    for run in experience_store.remove_history(conn, project, keys):
+                        source = experience_store.folder(service.home, project, run)
+                        if source.is_dir():
+                            temp = cleanup.enter_context(tempfile.TemporaryDirectory(dir=service.home))
+                            target = Path(temp) / run
+                            source.rename(target)
+                            undo.callback(target.rename, source)
                     prefixes = _purge(conn, project, selected)
                     omitted = {k: v for k, v in omitted.items() if not k.startswith(prefixes)}
                     for group in selected:

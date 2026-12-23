@@ -6,6 +6,7 @@ session. The turn can read ccc-mcp's own records through its tool server, and wh
 back to the shared record, so other work knows about it.
 """
 
+import hashlib
 import json
 import os
 import queue
@@ -22,11 +23,11 @@ from pathlib import Path
 
 import psutil
 
-from ..adapters.git import revision, working_snapshot
+from ..adapters.git import revision, working_files
 from ..adapters.storage import artifact, now, reads
 from ..adapters.usage import ClaudeUsage, CodexUsage, GeminiUsage, codex_quota, codex_turn
 from ..infra.config import LONG_TEXT, metadata_name
-from ..infra.errors import BridgeError, PermissionDenied
+from ..infra.errors import AgentCancelled, BridgeError, PermissionDenied
 from ..infra.security import canonical, digest, redact, reject_secrets
 from ..infra.tool_evidence import inventory, observe
 from .context import identifier
@@ -163,12 +164,26 @@ class ChatHub:
             "SELECT id,title FROM goals WHERE project_id=? AND cancelled IS NULL ORDER BY created DESC",
             (project_id,))
         models = self.builtin_models()
+        activity = self._chat_writer(project_id)
+        busy = activity and activity["reason"]
+        if not activity:
+            # Planning and verification can be visible without locking chat.
+            activity = self.store.one(
+                "SELECT goal_id AS work_id FROM goal_runs WHERE project_id=? AND status IN ('RUNNING','VERIFYING') "
+                "UNION ALL SELECT goal_id FROM goal_plan_runs WHERE project_id=? AND status IN ('QUEUED','RUNNING') "
+                "LIMIT 1", (project_id, project_id))
+        if activity and activity.get("work_id"):
+            source = self.store.one(
+                "SELECT chat_id FROM chat_events WHERE project_id=? AND kind='work' AND text=? ORDER BY seq DESC LIMIT 1",
+                (project_id, activity["work_id"]))
+            if source:
+                activity.update(source)
         return {"builtin_models": models, "usage": self.agent_usage(),
                 "skills": [{key: item[key] for key in ("name", "description", "source", "descriptions")}
                            for item in self.chat_skills(project_id)],
                 "tools": {tool: self._tool_installed(tool) for tool in (*CHAT_TOOLS, *(["copilot"] if models else []))},
                 "writable": access["mode"] == "read-write",
-                "busy": self._chat_blocker(project_id),
+                "busy": busy, "activity": activity,
                 "goals": [{"id": row["id"], "title": row["title"]} for row in goals]}
 
     def chat_skills(self, project_id):
@@ -244,7 +259,9 @@ class ChatHub:
         self._reap_chat_turns(project_id)
         chat = self._chat(project_id, chat_id)
         turns = self.store.all(
-            "SELECT id,status,error,files,created,finished,network_access FROM chat_turns WHERE chat_id=? ORDER BY created",
+            "SELECT id,status,error,files,created,finished,network_access,cancel_requested,"
+            "CASE WHEN status='RUNNING' THEN json_extract(worker,'$.phase') END AS phase "
+            "FROM chat_turns WHERE chat_id=? ORDER BY created",
             (chat_id,))
         for turn in turns:
             turn["files"] = json.loads(turn["files"] or "[]")
@@ -398,12 +415,22 @@ class ChatHub:
 
     def _chat_blocker(self, project_id):
         """Why no turn may start now: two writers in one folder overwrite each other."""
-        if self.store.one("SELECT 1 FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,)):
-            return "Another chat in this project is still answering."
-        if self.store.one(
-                "SELECT 1 FROM agent_executions WHERE project_id=? AND status IN ('QUEUED','RUNNING') "
-                "AND adapter<>'interactive'", (project_id,)):
-            return "A task is working in this project right now. Wait for it, or pause it."
+        writer = self._chat_writer(project_id)
+        return writer and writer["reason"]
+
+    def _chat_writer(self, project_id):
+        chat = self.store.one("SELECT chat_id FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,))
+        if chat:
+            return {**chat, "reason": "Another chat in this project is still answering."}
+        check = self.active_experience(project_id)
+        if check:
+            return {**check, "reason": "The first-use check is still running. Wait for its report before editing."}
+        work = self.store.one(
+            "SELECT coalesce(p.goal_id,e.task_id) AS work_id FROM agent_executions e LEFT JOIN goal_phase_runs p "
+            "ON p.project_id=e.project_id AND p.task_id=e.task_id WHERE e.project_id=? "
+            "AND e.status IN ('QUEUED','RUNNING') AND e.adapter<>'interactive' LIMIT 1", (project_id,))
+        if work:
+            return {**work, "reason": "A task is working in this project right now. Wait for it, or pause it."}
         return None
 
     # ---- files attached to a message --------------------------------------------------------------------
@@ -652,6 +679,12 @@ class ChatHub:
                     raise BridgeError("Stop the reply this chat is working on before deleting it")
                 for table, column in (("chat_events", "chat_id"), ("chat_turns", "chat_id"), ("chats", "id")):
                     conn.execute(f"DELETE FROM {table} WHERE {column}=? AND project_id=?", (chat_id, project_id))
+        from ..adapters.runtime_profiles import Profiles
+
+        profiles = Profiles(self.home)
+        if profiles.path.exists():
+            with profiles.db() as db:
+                db.execute("DELETE FROM startup_cache WHERE project=? AND scope=?", (project_id, "chat:" + chat_id))
         shutil.rmtree(self._attach_root() / identifier(chat_id), ignore_errors=True)    # its attached copies go too
         return {"deleted": chat_id}
 
@@ -688,12 +721,16 @@ class ChatHub:
             identity = {"pid": pid, "create_time": psutil.Process(pid).create_time()}
         except psutil.Error:
             return
-        self.store.execute("UPDATE chat_turns SET worker=? WHERE id=?", (canonical(identity), turn_id))
+        self.store.execute("UPDATE chat_turns SET worker=? WHERE id=? AND worker IS NULL", (canonical(identity), turn_id))
+
+    def _chat_phase(self, turn_id, phase):
+        self.store.execute("UPDATE chat_turns SET worker=json_set(worker,'$.phase',?) "
+                           "WHERE id=? AND status='RUNNING' AND worker IS NOT NULL", (phase, turn_id))
 
     def _reap_chat_turns(self, project_id):
         """A turn whose worker is gone will never finish: say so instead of showing it as working for ever."""
         for turn in self.store.all(
-                "SELECT id,chat_id,worker FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,)):
+                "SELECT id,chat_id,worker,cancel_requested FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,)):
             if not turn["worker"]:
                 continue
             worker = json.loads(turn["worker"])
@@ -703,7 +740,9 @@ class ChatHub:
                          and process.status() != psutil.STATUS_ZOMBIE)
             except psutil.Error:
                 alive = False
-            if not alive:
+            if not alive and turn["cancel_requested"]:
+                self._finish_chat_turn(project_id, turn["chat_id"], turn["id"], "STOPPED")
+            elif not alive:
                 self._finish_chat_turn(project_id, turn["chat_id"], turn["id"], "FAILED",
                                        self._chat_worker_death(turn["id"]))
 
@@ -722,7 +761,8 @@ class ChatHub:
     def _finish_chat_turn(self, project_id, chat_id, turn_id, status, error=None, files=()):
         with self.store.transaction() as conn:
             changed = conn.execute(
-                "UPDATE chat_turns SET status=?,error=?,files=?,finished=? WHERE id=? AND status='RUNNING'",
+                "UPDATE chat_turns SET status=CASE WHEN cancel_requested=1 THEN 'STOPPED' ELSE ? END,"
+                "error=?,files=?,finished=? WHERE id=? AND status='RUNNING'",
                 (status, redact(str(error))[:1000] if error else None, canonical(list(files)), now(),
                  turn_id)).rowcount
             if changed and error:
@@ -730,6 +770,10 @@ class ChatHub:
             conn.execute("UPDATE chats SET updated=? WHERE id=?", (now(), chat_id))
 
     # ---- one turn (in the worker process) ---------------------------------------------------------
+
+    def _chat_cancelled(self, turn_id):
+        row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
+        return not row or row["cancel_requested"] or row["status"] != "RUNNING"
 
     def run_chat_turn(self, turn_id):
         turn = self.store.one("SELECT * FROM chat_turns WHERE id=?", (turn_id,))
@@ -741,30 +785,93 @@ class ChatHub:
         if turn.get("network_access") in {"enabled", "once", "continue"} and chat["tool"] == "codex":
             chat = {**chat, "network_access": True}
         root = Path(self.project(project_id)["root"])
-        before = self._chat_snapshot(root)
+        checked = None
+        cancelled = False
+
+        def check_stop(force=False):
+            nonlocal checked, cancelled
+            if cancelled:
+                raise AgentCancelled()
+            if force or checked is None or time.monotonic() - checked >= 0.2:
+                checked = time.monotonic()
+                cancelled = self._chat_cancelled(turn_id)
+                if cancelled:
+                    raise AgentCancelled()
+
+        try:
+            self._chat_phase(turn_id, "preparing")
+            check_stop()
+            before = self._chat_snapshot(root, check_stop)
+            check_stop(force=True)
+        except AgentCancelled:
+            self._finish_chat_turn(project_id, chat_id, turn_id, "STOPPED")
+            return
+        except (BridgeError, OSError, subprocess.SubprocessError) as exc:
+            self._finish_chat_turn(project_id, chat_id, turn_id, "FAILED", f"Could not check project files: {exc}")
+            return
         status, error, answer = "DONE", None, ""
         try:
+            self._chat_phase(turn_id, "running")
             status, error, answer = self._run_chat_cli(chat, turn, root)
         except (BridgeError, PermissionDenied, OSError, subprocess.SubprocessError) as exc:
             status, error = "FAILED", str(exc)
         except Exception as exc:    # a bug must show as this turn's error, not as a worker that vanished
             status, error = "FAILED", f"The chat stopped on an internal error: {type(exc).__name__}: {exc}"
-        after = self._chat_snapshot(root)
+        self._chat_phase(turn_id, "finalizing" if status == "DONE" else "checking")
+        checked = None
+        try:
+            after = self._chat_snapshot(root, check_stop, before)
+        except (BridgeError, OSError, subprocess.SubprocessError) as exc:
+            self._finish_chat_turn(project_id, chat_id, turn_id, "FAILED", f"Could not check project files: {exc}")
+            return
         files = sorted(p for p in {*before, *after} if before.get(p) != after.get(p))
-        if files:
+        # Never write a metadata tuple (or an invented digest) as evidence for a changed file.
+        verified = [name for name in files if not isinstance(after.get(name), tuple)]
+        if len(verified) != len(files):
+            self._add_chat_event(project_id, chat_id, turn_id, "error",
+                                 "Stopped before checking all large files. Review those changes in the project.")
+        if verified:
             try:
-                self.record_chat_work(project_id, chat_id, turn_id, files, after, answer)
+                self.record_chat_work(project_id, chat_id, turn_id, verified, after, answer)
             except (BridgeError, PermissionDenied, OSError, sqlite3.Error) as exc:
                 self._add_chat_event(project_id, chat_id, turn_id, "error",
                                      f"The files changed, but the shared record could not be updated: {exc}")
         self._finish_chat_turn(project_id, chat_id, turn_id, status, error, files)
 
     @staticmethod
-    def _chat_snapshot(root):
-        """path -> sha256 of every file git would show, so a turn's changes are the ones it made."""
+    def _chat_snapshot(root, check_stop, before=None):
+        """Hash ordinary files. Use metadata only to detect changes to large files within this turn."""
         if revision(root) == "UNBORN":
             return {}
-        return {path: digest(content) for path, content in working_snapshot(root).items()}
+        result = {}
+        for path, source in working_files(root):
+            if before is None:
+                check_stop()
+            if isinstance(source, bytes):
+                result[path] = digest(source)
+                continue
+            info = source.stat()
+            if info.st_size < 8 * 1024 * 1024:
+                result[path] = digest(source.read_bytes())
+                continue
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            result[path] = stamp
+            if before is None or before.get(path) == stamp:
+                continue
+            try:
+                h = hashlib.sha256()
+                with source.open("rb") as stream:
+                    while True:
+                        check_stop()
+                        block = stream.read(1024 * 1024)
+                        if not block:
+                            break
+                        h.update(block)
+                result[path] = h.hexdigest()
+            except AgentCancelled:
+                # Keep discovering small edits and deletions, even if hashing a large export stopped.
+                continue
+        return result
 
     def _chat_servers(self, project_id, chat_id):
         servers = {"ccc-mcp": {"command": sys.executable,
@@ -948,9 +1055,9 @@ class ChatHub:
             import asyncio
 
             from ..adapters.agents import builtin_runtime
-            from ..infra.errors import AgentCancelled
 
             runtime = builtin_runtime(self.home, chat["model"], servers=self.effective_mcp_servers(project_id))
+            runtime.hook_scope = (project_id, self.get_project_access(project_id), "chat:" + chat_id)
             if chat["effort"]:
                 runtime.effort = chat["effort"]
             if json.loads(turn.get("attachments") or "[]"):
@@ -969,9 +1076,10 @@ class ChatHub:
                       + "\nCurrent request: " + request)
 
             def cancelled():
-                row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
-                return not row or row["cancel_requested"] or row["status"] != "RUNNING"
+                return self._chat_cancelled(turn_id)
 
+            if cancelled():
+                return "STOPPED", None, ""
             def emit(kind, text):
                 self._add_chat_event(project_id, chat_id, turn_id, kind, text)
 
@@ -1028,6 +1136,8 @@ class ChatHub:
                                       "mcp_servers": sorted(set(wanted["servers"]) - set(wanted["without"]))})
             began = time.time()
             def attempt(command):
+                if self._chat_cancelled(turn_id):
+                    return "STOPPED", None, ""
                 with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as errors:
                     given.write(prompt.encode("utf-8"))
                     given.seek(0)
@@ -1098,8 +1208,8 @@ class ChatHub:
             pass
 
     def _claude_quota(self):
-        """What Claude Code last said about each of its limits, in any chat: the limit is the account's."""
-        return self._cli_quota("claude")
+        """Include the console's cached plan report without slowing down chat or GOAL reads."""
+        return self.claude_plan.merge(self._cli_quota("claude"))
 
     def _cli_quota(self, tool):
         windows = {}
@@ -1148,8 +1258,7 @@ class ChatHub:
             while True:
                 if time.monotonic() - checked > 0.3:
                     checked = time.monotonic()
-                    row = self.store.one("SELECT cancel_requested,status FROM chat_turns WHERE id=?", (turn_id,))
-                    if not row or row["cancel_requested"] or row["status"] != "RUNNING":
+                    if self._chat_cancelled(turn_id):
                         terminate_tree(process)
                         return "STOPPED", None, answer
                     if checked - started > TURN_TIMEOUT:

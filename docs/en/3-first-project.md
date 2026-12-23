@@ -8,7 +8,7 @@ ccc-mcp project create hello-demo --write
 
 `--write` creates the project and grants it continuous write authorization in the same step. It is a local, explicit grant to modify that one project and run its configured test command — it does not grant access outside the project — confirmed once, interactively, with the full consequences spelled out before you type `hello-demo` back. Prefer the two-step form, or already have the project registered read-only? `ccc-mcp project authorize hello-demo` still works on its own.
 
-Projects are created under `~/ccc-mcpProjects/` by default. Use `--path` for one project in another directory, or register an existing directory instead:
+Projects are created under `~/ccc-mcp-projects/` by default. If you already have `~/ccc-mcpProjects/`, that folder is still used. A custom projects folder takes precedence. Use `--path` for one project in another directory, or register an existing directory instead:
 
 ```bash
 ccc-mcp project add "/path/to/existing-project" --id hello-demo --write
@@ -74,4 +74,6 @@ Finally, confirm the host actually ran the test command and it passed (see `brie
 
 **Project groups.** On the Projects page, **New group** names a group and ticks the projects in it; you can also drag a project onto another group (onto a project to put it before that one, onto "Not in a group" to take it out; on a touch screen use Edit group); **Edit group** renames it, changes its projects or deletes it. Switch between **Cards** and **List** at any time. A project belongs to one group; the rest appear under "Not in a group". Groups only change how this page looks: no folder is moved, and they are not part of a project backup.
 
-Prefer a browser over the terminal for the steps above? `ccc-mcp ui` starts a local web console that can add an existing folder or create a new project, with the same single explicit "enable write" step (fully disclosed, typed-confirmation) instead of CLI's `--write` flag — see the [README](../../README.md#web-console) for how to start it, and [7-reliability-and-security.md](7-reliability-and-security.md#web-console) for exactly what replaces the terminal's TTY check.
+Open the full address printed by `ccc-mcp ui`. When you create a new empty folder, the console uses the project ID you type to confirm write access. Clear the checkbox before creating the project to keep it read-only. Adding an existing folder starts read-only and requires a separate confirmation to enable writing.
+
+New projects use locally signed-in tools first. If none are signed in, the team defaults to ChatGPT. Connect it before starting a task or change the team in project settings. Automatic planning needs a local tool. See the [README](../../README.md#web-console) and [console permissions](7-reliability-and-security.md#web-console).

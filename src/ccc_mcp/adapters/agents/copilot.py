@@ -2,6 +2,9 @@
 import asyncio
 import json
 import os
+import platform
+import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -10,8 +13,10 @@ from urllib.parse import unquote, urlsplit
 
 from ...core.roles import READ_ONLY_ROLES
 from ...infra.errors import AgentCancelled, AgentTimeout, BridgeError
+from ...infra.net import certificate_env
 from ...infra.security import redact, safe_path
-from ..runtime_profiles import SDK, Profiles, check_host, sdk_version
+from .. import copilot_bundle
+from ..runtime_profiles import SDK, Profiles, check_host, child_env, sdk_version
 from .base import REPORT_MODELS, BaseAgentAdapter, parse_report
 
 
@@ -46,10 +51,82 @@ def workspace_path(root, name):
     return safe_path(root, str(path))
 
 
+def runtime_command(profiles, prefs, cli, *, download=True):
+    if prefs.get("runtime"):
+        return prefs["runtime"], ()
+    target = cli.get_runtime_platform()
+    mac = platform.mac_ver()[0] if target.startswith("darwin-") else ""
+    script = bool(mac and tuple(map(int, mac.split(".")[:2])) < (13, 5))
+    if script:
+        from ..runtime import discover_runtimes
+
+        # GUI apps bundle private Node binaries that reject other vendors’ native modules.
+        node = next((item["executable"] for item in discover_runtimes("javascript")
+                     if int(item["short_version"]) >= 22 and Path(item["executable"]).is_absolute()
+                     and ".app/Contents/" not in Path(item["executable"]).resolve().as_posix()), None)
+        if not node:
+            raise BridgeError("This Mac needs Node.js 22 or later to run Copilot. Install Node.js and try again.")
+        folder = copilot_bundle.script_root(cli)
+        command = node, (str(folder / "app.js"),)
+        ready = copilot_bundle.installed(folder)
+    else:
+        windows = target.startswith("win32-")
+        name = "copilot-runtime.exe" if windows else "copilot-runtime"
+        folder = cli.get_cache_dir(cli.CLI_VERSION) / "prebuilds" / target
+        # Let the SDK launch its cached Windows executable with CreateProcess's
+        # application name, including when the profile path exceeds MAX_PATH.
+        command = (None if windows else str(folder / name)), ()
+        ready = cli._runtime_bundle_is_complete(folder, name)
+    if ready:
+        return command
+    if not download:
+        raise BridgeError("Install the supported Copilot SDK version")
+    # The SDK downloads before creating the child process. Run that first download
+    # separately so it gets the office proxy even when the model is on the LAN.
+    profile, password = profiles.default_connection()
+    check_host(profile, "https://github.com")
+    env = {**certificate_env(), **child_env(profile, password)}
+    for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME", "COPILOT_CLI_EXTRACT_DIR",
+                "COPILOT_SKIP_CLI_DOWNLOAD"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    try:
+        subprocess.run([sys.executable, "-I", str(Path(copilot_bundle.__file__).resolve()),
+                        str(Path(cli.__file__).resolve().parents[1]), "node" if script else "native"], env=env, cwd=profiles.home, check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=150)
+    except (OSError, subprocess.SubprocessError):
+        raise BridgeError("Could not download Copilot. Check the default proxy and CA or select a local runtime.") from None
+    return command
+
+
+def sdk_client(profiles, prefs, connection, root, folder, *, account=False, token="", download=True):
+    if sdk_version() != SDK:
+        raise BridgeError("Install the supported Copilot SDK version")
+    from copilot import CopilotClient, RuntimeConnection, _cli_download
+
+    path, args = runtime_command(profiles, prefs, _cli_download, download=download)
+    base = folder
+    env = dict(connection, HOME=folder, USERPROFILE=folder, XDG_CONFIG_HOME=folder,
+               APPDATA=folder, LOCALAPPDATA=folder, COPILOT_DISABLE_AUTOUPDATE="1")
+    if account:
+        base = str(profiles.home / "copilot-account")
+        Path(base).mkdir(mode=0o700, exist_ok=True)
+        for key in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+    env["COPILOT_HOME"] = base
+    return CopilotClient(connection=RuntimeConnection.for_stdio(path=path, args=args), env=env,
+                         working_directory=str(root), mode="copilot-cli" if account else "empty",
+                         base_directory=base, use_logged_in_user=account, log_level="error",
+                         **({"github_token": token} if token else {}))
+
+
 class CopilotRuntime:
     def __init__(self, home, key, readonly=False, servers=None, probe=False):
         self.profiles = Profiles(home)
         self.model, self.network, self.env, self.secret, self.prefs = self.profiles.resolve(key)
+        self.hook_scope = None
+        self.model_id = key or self.prefs.get("default_model")
         self.headers = self.profiles.headers(key or self.prefs.get("default_model")) if self.model.has_headers else {}
         self.effort = self.model.effort
         self.sensitive = {s for s in (self.secret, *self.headers.values()) if s}
@@ -64,20 +141,17 @@ class CopilotRuntime:
         self.called = False
         self.streamed = False
 
-    def client(self, root, folder):
-        if sdk_version() != SDK:
-            raise BridgeError("Install the supported Copilot SDK version")
-        from copilot import CopilotClient, RuntimeConnection
+    def client(self, root, folder, *, download=True):
+        github = self.model.provider == "github"
+        return sdk_client(self.profiles, self.prefs, self.env, root, folder,
+                          account=github and not self.secret, token=self.secret if github else "", download=download)
 
-        path = self.prefs.get("runtime") or None
-        env = dict(self.env, HOME=folder, USERPROFILE=folder, COPILOT_HOME=folder, XDG_CONFIG_HOME=folder,
-                   APPDATA=folder, LOCALAPPDATA=folder, COPILOT_DISABLE_AUTOUPDATE="1")
-        options = {}
-        if self.model.provider == "github":
-            options["github_token"] = self.secret
-        return CopilotClient(connection=RuntimeConnection.for_stdio(path=path), env=env,
-                             working_directory=str(root), mode="empty", base_directory=folder,
-                             use_logged_in_user=False, log_level="error", **options)
+    async def start_client(self, client):
+        await client.start()
+        if self.model.provider == "github" and not self.secret:
+            auth = await client.get_auth_status()
+            if not auth.isAuthenticated or not auth.login or auth.login != self.prefs.get("account"):
+                raise BridgeError("Sign in to GitHub again")
 
     def clean(self, value):
         for secret in sorted(self.sensitive, key=len, reverse=True):
@@ -160,9 +234,13 @@ class CopilotRuntime:
         try:
             async with asyncio.timeout(min(timeout, self.model.timeout) if timeout is not None else self.model.timeout):
                 with tempfile.TemporaryDirectory(prefix="ccc-agent-") as folder:
-                    client = self.client(self.root, folder)
+                    client = await asyncio.to_thread(self.client, self.root, folder)
                     try:
-                        await client.start()
+                        await self.start_client(client)
+                        if self.hook_scope and not self.probe:
+                            from .session_hook import prepare
+
+                            prompt = await prepare(self, prompt, cancelled)
                         return await self._turn(client, folder, prompt, cancelled)
                     finally:
                         await client.force_stop()
@@ -348,6 +426,7 @@ class CopilotAdapter(BaseAgentAdapter):
         readonly = package["role"] in READ_ONLY_ROLES or package.get("read_only") or model != REPORT_MODELS["agent_report"]
         runtime = CopilotRuntime(self.home, package["agent_settings"].get("model"), readonly,
                                  package.get("mcp_servers"))
+        runtime.hook_scope = getattr(self, "hook_scope", None)
         runtime.effort = package["agent_settings"].get("effort") or runtime.effort
         runtime.on_message = getattr(self, "on_message", None)
         prompt = self.sent(self.prompt(package, instruction) + "\nReturn only JSON matching this schema:\n"

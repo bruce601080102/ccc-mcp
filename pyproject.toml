@@ -26,6 +26,7 @@ classifiers = [
   "Topic :: Software Development",
 ]
 dependencies = [
+  "playwright>=1.51,<2",
   "mcp>=2.3,<3", "pydantic>=2.10,<3", "typer>=0.16,<1",
   "portalocker>=3,<4", "psutil>=7,<8", "PyJWT[crypto]>=2.10,<3",
   # Our own downloads check certificates with the operating system's store (infra/net.py); mcp installs it too.
@@ -46,11 +47,15 @@ Repository = "https://github.com/bruce601080102/ccc-mcp"
 Issues = "https://github.com/bruce601080102/ccc-mcp/issues"
 
 [project.optional-dependencies]
+walk = ["playwright>=1.51,<2"]
 copilot = ["github-copilot-sdk==1.0.35", "keyring>=25,<27", "httpx>=0.28,<1"]
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "httpx>=0.28,<1", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
+dev = ["playwright>=1.51,<2", "pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "httpx>=0.28,<1", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
 
 [project.scripts]
 ccc-mcp = "ccc_mcp.interfaces.cli:main"
+
+[tool.hatch.build.targets.wheel.force-include]
+"docs/ch/first-use-pilot.md" = "ccc_mcp/first-use-pilot.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

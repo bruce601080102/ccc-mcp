@@ -119,3 +119,28 @@ def test_headers_are_not_sent_to_a_changed_endpoint(tmp_path, vault):
         store.save("model", key, data, "new-key")
     store.save("model", key, data, "new-key", headers={})
     assert not CopilotRuntime(tmp_path, key).headers
+
+
+def test_import_office_default_routes_github_and_local_models_separately(tmp_path, vault, monkeypatch):
+    settings = "\u00a0" + r'''
+        "http.proxy": "[http://proxy.invalid:8080](http://proxy.invalid:8080)",
+        "http.proxySupport": "override",
+        "http.proxyStrictSSL": false,
+        "http.useLocalProxyConfiguration": false,
+        "http.noProxy": ["localhost", "127.0.0.1", "::1", "\*.internal.test", "*corp.test", "192.0.2.7"],
+    '''
+    monkeypatch.setenv("HTTPS_PROXY", "http://wrong.invalid")
+    result = asyncio.run(manage(tmp_path, {"action": "import", "settings": settings, "default_network": True}))
+    assert result == {"models": 0, "network": True, "skipped": ["http.proxyStrictSSL"]}
+    store = Profiles(tmp_path)
+    vault["github"] = "example"
+    cloud = store.resolve("github-account")[2]
+    assert cloud["HTTP_PROXY"] == cloud["HTTPS_PROXY"] == "http://proxy.invalid:8080"
+    assert "NODE_TLS_REJECT_UNAUTHORIZED" not in cloud
+    for host in ("localhost", "127.0.0.1", "[::1]", "192.0.2.7", "model.internal.test", "dev.corp.test"):
+        key = store.save("model", "", dict(provider="compatible", name=host, model="mini",
+                                           url=f"http://{host}:8000/v1", auth="none"))
+        local = store.resolve(key)[2]
+        assert local["NO_PROXY"] == "*" and "HTTP_PROXY" not in local and "HTTPS_PROXY" not in local
+    asyncio.run(manage(tmp_path, {"action": "import", "settings": '{"http.proxy":"http://other.invalid"}'}))
+    assert store.resolve("github-account")[2] == cloud

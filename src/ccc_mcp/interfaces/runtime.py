@@ -1,6 +1,5 @@
 """Console operations for the optional runtime. Only public settings leave this module."""
 import asyncio
-import ssl
 import tempfile
 import time
 import uuid
@@ -12,13 +11,15 @@ import httpx
 from ..adapters.agents.copilot import CopilotRuntime
 from ..adapters.runtime_profiles import POLICIES, Profiles, bypassed, check_host, child_env
 from ..infra.errors import BridgeError
+from ..infra.net import tls_context
+from . import copilot_login
 
 _devices = {}
 
 
 def connection(profile, env, address):
     check_host(profile, address)
-    tls = ssl.create_default_context()
+    tls = tls_context()
     if profile.ca:
         tls.load_verify_locations(profile.ca)
     url = urlsplit(address)
@@ -30,20 +31,32 @@ def connection(profile, env, address):
 
 
 async def account(profiles, action, body):
-    if action in ("login", "logout"):
+    if action == "poll" and body["id"].startswith("sdk-"):
+        return copilot_login.poll(profiles.service, body["id"])
+    if action in ("login", "logout", "cancel_login"):
+        copilot_login.cancel(profiles.service)
         for key, entry in list(_devices.items()):
             if entry[0] == profiles.service or entry[3] <= time.monotonic():
                 _devices.pop(key, None)
+    if action == "cancel_login":
+        return {}
     if action == "logout":
-        profiles.secret("github", "")
+        prefs = profiles.state()["prefs"]
+        if prefs.get("account_auth") == "copilot":
+            await copilot_login.logout(profiles, child_env(*profiles.default_connection()), prefs)
+        else:
+            profiles.secret("github", "")
         with profiles.db() as db:
-            db.execute("DELETE FROM prefs WHERE k='account'")
+            db.execute("DELETE FROM prefs WHERE k IN ('account','account_auth')")
         return {}
     profile, password = profiles.default_connection()
     env = child_env(profile, password)
     check_host(profile, "https://api.github.com")
     if action == "login":
-        client_id = body["client_id"].strip()
+        client_id = body.get("client_id", "").strip()
+        if not client_id:
+            check_host(profile, "https://github.com")
+            return await copilot_login.begin(profiles, env)
         async with connection(profile, env, "https://github.com") as http:
             result = (await http.post("https://github.com/login/device/code",
                                       data={"client_id": client_id, "scope": "read:user"})).json()
@@ -80,6 +93,7 @@ async def account(profiles, action, body):
         raise BridgeError("Authorization expired. Sign in again.")
     profiles.secret("github", token)
     with profiles.db() as db:
+        db.execute("DELETE FROM prefs WHERE k='account_auth'")
         db.execute("INSERT OR REPLACE INTO prefs VALUES('account',?)", (login,))
     return {"account": login}
 
@@ -89,11 +103,10 @@ async def catalog(runtime):
     if model.provider == "github":
         with tempfile.TemporaryDirectory() as root:
             async with asyncio.timeout(runtime.network.timeout):
-                client = runtime.client(root, root)
+                client = await asyncio.to_thread(runtime.client, root, root)
                 try:
-                    await client.start()
-                    auth = await client.get_auth_status()
-                    if not auth.isAuthenticated:
+                    await runtime.start_client(client)
+                    if runtime.secret and not (await client.get_auth_status()).isAuthenticated:
                         raise BridgeError("Sign in to GitHub again")
                     return [{"id": m.id, "vision": m.capabilities.supports.vision} for m in await client.list_models()]
                 finally:
@@ -128,7 +141,7 @@ async def manage(home, body):
         from ..adapters.vscode_import import import_settings
 
         return await asyncio.to_thread(import_settings, profiles, body.get("models", ""), body.get("settings", ""),
-                                       body.get("network", ""))
+                                       body.get("network", ""), body.get("default_network", False))
     if action == "save":
         return {"id": profiles.save(body["kind"], key, body["data"], body.get("secret"), body.get("default"),
                                     headers=body.get("headers"))}
@@ -143,19 +156,20 @@ async def manage(home, body):
             for name, value in body["data"].items():
                 if name == "runtime":
                     if value and (not Path(value).is_absolute() or not Path(value).is_file()
-                                  or Path(value).name.lower() not in ("copilot", "copilot.exe", "copilot-runtime")):
+                                  or Path(value).name.lower() not in ("copilot", "copilot.exe", "copilot-runtime",
+                                                                        "copilot-runtime.exe")):
                         raise BridgeError("Select an installed Copilot executable")
                 elif name not in POLICIES or value not in ("allow", "ask", "deny"):
                     raise BridgeError("Invalid permission")
                 db.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)", (name, value))
         return {}
-    if action in ("login", "logout", "poll"):
+    if action in ("login", "logout", "poll", "cancel_login"):
         return await account(profiles, action, body)
     if action == "diagnose":
         with tempfile.TemporaryDirectory() as root:
             async with asyncio.timeout(30):
                 probe = CopilotRuntime(home, key, probe=True)
-                client = probe.client(root, root)
+                client = await asyncio.to_thread(probe.client, root, root)
                 try:
                     await client.start()
                     status = await client.get_status()

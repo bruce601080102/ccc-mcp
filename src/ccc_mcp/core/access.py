@@ -173,6 +173,8 @@ class ProjectAccessHub:
                 "AND status IN ('QUEUED','RUNNING')", (project_id,)
             ):
                 raise BridgeError("Wait for or cancel the active execution before removing the project")
+            if self.active_experience(project_id):
+                raise BridgeError("The first-use check is still running. Wait for its report before editing.")
             root = Path(project["root"])
             if delete_files and root.exists():
                 self._check_removable_root(root)
@@ -221,6 +223,13 @@ class ProjectAccessHub:
                     if not target.exists():
                         shutil.move(str(path), str(target))
                         moved.append((target, path))
+                from .experience_store import folder
+
+                pictures = folder(self.home, project_id, "0" * 32).parent
+                if pictures.exists():
+                    target = staging / "experience"
+                    shutil.move(str(pictures), str(target))
+                    moved.append((target, pictures))
                 source_metadata = (staged_root / metadata.name) if staged_root is not None else metadata
                 if (staged_root is None or keep_records) and (
                     source_metadata.exists() or source_metadata.is_symlink()
@@ -250,8 +259,10 @@ class ProjectAccessHub:
                         "DELETE FROM project_write_receipts WHERE edit_id IN "
                         "(SELECT id FROM workspace_edits WHERE project_id=?)", (project_id,)
                     )
+                    conn.execute("DELETE FROM experience_calls WHERE run_id IN "
+                                 "(SELECT id FROM experience_runs WHERE project_id=?)", (project_id,))
                     for table in (
-                        *STEP_WORKFLOW_TABLES,
+                        "experience_runs", *STEP_WORKFLOW_TABLES,
                         "pending_dispatch", "meeting_clarifications", "approvals", "plans",
                         "task_events", "task_interventions", "task_controls",
                         "agent_executions", "artifacts", "decisions",
@@ -463,7 +474,7 @@ class ProjectAccessHub:
             )
         return access
 
-    def write_authorized_project_file(self, project_id, path, content, expected_sha256=None):
+    def write_authorized_project_file(self, project_id, path, content, expected_sha256=None, *, fresh=False):
         access = self._require_project_write(project_id)
         # Reuse durable before/after storage and recovery, but authority is the project grant,
         # not a fictitious per-edit human approval. No task or context change is necessary.
@@ -479,7 +490,7 @@ class ProjectAccessHub:
                 access["authorization_id"],
             ),
         )
-        if previous:
+        if previous and not fresh:
             with self.lock(project_id):
                 self._require_project_write(project_id)
                 return self._apply_workspace_edit(

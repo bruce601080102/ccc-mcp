@@ -240,6 +240,22 @@ window.cccGoals = function (ctx) {
     </section>`;
   }
 
+  const correctionDraft = goal => goal.correction_items?.length && !goal.plan && !goal.live_run && goal.state !== "CANCELLED";
+  function planButton(ready, busy) {
+    return `<div class="goal-buttons"><button class="btn primary" id="goal-plan" type="button"${ready && !busy ? "" : " disabled"}>${T("Ask the Delivery PM to plan")}</button></div>`;
+  }
+  function correctionIntro(project, goal, busy) {
+    if (!correctionDraft(goal)) return "";
+    const ready = plannerCanPlan(goal.role_settings);
+    return `<section class="goal-plan" id="xp-handoff">
+      <h2>${T("Issues to fix")}</h2>
+      ${goal.correction_items.map(i => window.cccExperience.correctionCard(project, i, esc)).join("")}
+      ${planButton(ready,busy)}
+      ${ready ? "" : `<p class="hint">${T("Select an available AI in advanced settings before planning.")}</p>`}
+    </section>
+    <details class="goal-page-details" id="xp-options"${!ready || goal.last_run?.status === "FAILED" ? " open" : ""}>
+      <summary>${T("Advanced correction settings")}</summary>`;
+  }
   function plannerHtml(goal, busy) {
     if (goal.goal_run || goal.state === "CANCELLED") return "";
     const settings = goal.role_settings;
@@ -269,8 +285,8 @@ window.cccGoals = function (ctx) {
       </p>` : ""}
       ${goal.live_run ? `<div class="goal-working"><span class="status-dot pending"></span>
         <span role="status">${T("The Delivery PM is planning. This can take a few minutes.")}</span>
-        <button class="btn small" id="goal-stop-plan" type="button"${busy ? " disabled" : ""}>${T("Stop planning")}</button></div>` : !goal.plan
-        ? `<div class="goal-buttons"><button class="btn primary" id="goal-plan" type="button"${ready && !busy ? "" : " disabled"}>${T("Ask the Delivery PM to plan")}</button></div>`
+        <button class="btn small" id="goal-stop-plan" type="button"${busy ? " disabled" : ""}>${T("Stop planning")}</button></div>` : !goal.plan && !correctionDraft(goal)
+        ? planButton(ready, busy)
         : ""}
     </section>`;
   }
@@ -652,7 +668,7 @@ window.cccGoals = function (ctx) {
     return `<span class="goal-lamp" data-lamp="${level}" role="img" aria-label="${esc(UI.translate("Urgency {n} of 4").replace("{n}", level))}: ${esc(word)}">`
       + `${[1, 2, 3, 4].map((n) => `<i${n <= level ? ' class="on"' : ""}></i>`).join("")}<b>${esc(word)}</b></span>`;
   };
-  const issueKind = (item) => item.role === "person" ? "Your card"
+  const issueKind = (item) => item.check_id ? "First-use check" : item.role === "person" ? "Your card"
     : item.role === "test_change" ? "Tests were changed after they failed: check they were not made easier"
     : item.kind === "heads_up" ? "Worth a look before you accept: it does not hold the stage"
     : item.environment ? "Does not hold the stage: this computer's problem"
@@ -682,6 +698,7 @@ window.cccGoals = function (ctx) {
   const issueClass = (item) => `goal-issue ${item.progress ? "progress-" + item.progress : ""} ${item.environment ? "is-environment" : item.rated ? "is-fix" : "is-unsorted"}${item.rated ? ` lamp-${Math.min(4, Math.max(1, Number(item.urgency) || 1))}` : ""}`;
   // A card written in another language than the project's now comes with its translation; the original is kept under it.
   const issueBody = (goal, item) => `<details><summary><span class="goal-issue-text" data-no-i18n>${esc(item.translation || item.text)}</span></summary>
+    ${item.check_id ? `<a href="#/p/${encodeURIComponent(item.project_id)}/tasks/${encodeURIComponent(item.goal_id)}">${T("Screenshots")} · ${esc(item.goal_id)}</a>` : ""}
     ${item.translation ? `<p class="goal-issue-original muted"><strong>${T("The AI's own words")}</strong> <span data-no-i18n>${esc(item.text)}</span></p>` : ""}
     <p class="muted mono" data-no-i18n>${esc(item.goal_title ? `${item.goal_title} · ` : "")}${esc(item.phase_id)} · ${esc(item.role === "host_test" ? UI.translate("Host test") : item.role === "person" ? UI.translate("Written by you") : item.role === "test_change" ? UI.translate("Changed tests") : goal ? roleLabel(goal, item.role) : item.role)}${item.evidence ? ` · ${esc(item.evidence)}` : ""}</p></details>`;
 
@@ -1500,6 +1517,8 @@ window.cccGoals = function (ctx) {
     } else if (run.status === "PAUSED") {
       tone = "attention"; title = "Paused"; text = "Nothing runs until you resume.";
       buttons = has("resume") ? [button("Resume the run", via('[data-grun-act="resume"]'), true)] : [];
+    } else if (run.delivery_state && run.delivery_state !== run.status) {
+      tone = "attention"; title = run.delivery_state; text = "First-use check";
     } else if (run.status === "PASSED" && run.newer_stages?.length) {
       // Saved after the goal had passed: shown here, where the person looks, with the one way to run it.
       tone = "attention";
@@ -2065,12 +2084,13 @@ window.cccGoals = function (ctx) {
     const pageHtml = () => `
         <div class="title-row"><div>
           <a class="muted" href="#/p/${encodeURIComponent(project)}/tasks">${T("All tasks")}</a>
-          <h1 id="goal-heading" tabindex="-1"><span data-no-i18n>${esc(goal.title)}</span> ${statePill(goal.state)}
+          <h1 id="goal-heading" tabindex="-1"><span data-no-i18n>${esc(goal.title)}</span> ${statePill(goal.goal_run?.delivery_state || goal.state)}
             <button type="button" class="btn small quiet" id="goal-rename">${T("Rename")}</button></h1>
           <p class="muted mono" data-no-i18n>${esc(goal.id)}${goal.plan ? ` · V${esc(goal.plan.version)}` : ""}</p>
           ${goal.working_directory && goal.working_directory !== "." ? `<p>${T("Working directory")} <code data-no-i18n>${esc(goal.working_directory)}</code></p>` : ""}
           ${goal.state === "CANCELLED" ? `<div class="sub">${T(goal.next_action)}</div>` : ""}
           ${goal.restarted_from ? `<div class="sub"><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.restarted_from.goal_id)}">${T("Previous execution")} <span class="mono">${esc(goal.restarted_from.goal_id)}</span></a></div>` : ""}</div></div>
+        ${correctionIntro(project,goal,busy)}
         ${health()}
         ${Object.keys(goal.required_tools || {}).length ? `<div data-key="goal-required">${T("Required for local development")} · <strong data-no-i18n>${esc(Object.entries(goal.required_tools).map(([key, name]) => UI.translate(key === "mcp" ? "MCP" : "Skill") + " / " + name).join(" · "))}</strong></div>` : ""}
         ${readingHelp()}
@@ -2103,6 +2123,7 @@ window.cccGoals = function (ctx) {
           ${versionsHtml(goal)}
           ${advancedHtml(goal)}
         </details>
+        ${correctionDraft(goal) ? "</details>" : ""}
         ${deleteHtml(goal, busy)}
       `;
     // The "running for" clock counts on this page, so it moves even when the server has nothing new.
@@ -2139,6 +2160,7 @@ window.cccGoals = function (ctx) {
         morphContent(pageHtml());
       } else {
         layout(pageHtml());
+        if (correctionDraft(goal)) window.scrollTo(0, 0);
         painted = true;
       }
       bind();
@@ -2802,12 +2824,18 @@ window.cccGoals = function (ctx) {
     }
 
     draw();
+    const check = ctx.watchExperience(gen, path, fresh => {
+      goal = fresh;
+      draw();
+      return goal.goal_run?.experience;
+    });
     livePoll(gen, async () => {
-      if (busy) return;
+      if (busy || check.active) return;
+      const checkEpoch = check.epoch;
       const epoch = writeEpoch;
       const fresh = await api(path);
       const freshRuns = await phasesUi.load(path, fresh);
-      if (stale(gen) || busy || epoch !== writeEpoch) return;
+      if (stale(gen) || busy || epoch !== writeEpoch || checkEpoch !== check.epoch) return;
       if (signature(fresh, freshRuns) !== signature(goal, runs)) { goal = fresh; runs = freshRuns; draw(); }
       const shown = document.querySelector(".goal-usage");
       if (shown) showSpending(shown.parentElement, goal, goal.project_id);
