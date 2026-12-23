@@ -1,7 +1,27 @@
 window.cccExperience = (() => {
   "use strict";
   const tr = (key) => window.cccI18n.translate(key);
+  const readingText = value => window.cccI18n.readingText(value);
   const reasons = {
+    office_open: "{app} still has the check copy {copy} open. Close that copy without saving, then select Check again. Save a separate copy first if you want to keep your edits.",
+    office_busy: "{app} did not respond. Finish editing or close any open dialog, then select Check again.",
+    office_lost: "An open document is missing after conversion. The check stopped. Check recent documents and recovered files in the app before continuing.",
+    office_inventory: "The app could not confirm which files are open. Check your documents before trying again.",
+    office_copy: "The temporary copy could not be identified safely. The check stopped. Check the open documents before retrying.",
+    office_timeout: "Office took too long. Check for an access request in Office. No other app was used.",
+    office_permission: "Office could not access this file. Allow access when Office asks, then try again.",
+    office_export: "Office could not export this file. Check that the original opens normally.",
+    keynote_chart: "Keynote left out a chart. Open the slides in PowerPoint and export a PDF to check the original chart.",
+    office_missing: "Install LibreOffice or open this file in its original app and export a PDF.",
+    apple_missing: "This Apple file needs its original app on a Mac. You can also deliver a PDF.",
+    document_corrupt: "This file may be damaged. Generate it again or create a correction task.",
+    document_render: "The conversion did not finish. Check whether the file opens and whether the app needs permission.",
+    document_mismatch: "The exported pages do not match the source. Export a PDF from the original app.",
+    document_fonts: "Some characters were lost during conversion. Install the missing fonts or export a PDF.",
+    document_missing: "This file is missing. Restore the delivered file and try again.",
+    document_size: "This file is too large. Split it into smaller files and try again.",
+    document_limit: "Some sheets need more than 30 printed pages. Adjust the print area and try again.",
+    document_links: "This document contains linked data or active content. Export a self-contained PDF.",
     load: "The page did not open. Check that the page or local preview is available.",
     blank: "The page opened without readable content.",
     read: "The page opened but its contents could not be read.",
@@ -27,7 +47,7 @@ window.cccExperience = (() => {
     answer: "The reply could not be verified against the screenshots.",
     partial: "Some steps did not have enough evidence."
   };
-  const stages = {local:"Checking desktop and phone layouts", checking:"Trying the page as a new visitor",
+  const stages = {rendering:"Rendering the pages", reading:"Reading as the intended audience", local:"Checking desktop and phone layouts", checking:"Trying the page as a new visitor",
     repair:"Correcting issues once", rechecking:"Trying the affected steps again"};
   const phrase = (key, fields) => tr(key).replace(/\{(\w+)\}/g, (_, k) => fields[k]);
   const screenName = width => tr(width === 375 ? "Phone screen" : "Computer screen");
@@ -37,6 +57,7 @@ window.cccExperience = (() => {
     return name === "打開頁面" ? tr("Open the page") : name;
   };
   function reproduce(group, pics, esc) {
+    if (group[0].document) return '<p class="muted">'+esc(phrase("Where to look: {where}",{where:readingText(group[0].steps)}))+'</p>';
     const steps = group[0].measure ? pics.map(s => s.flow || group[0].steps) : group.map(i => i.steps);
     const paths = [...new Set(steps.map(flowName).filter(Boolean))];
     if (paths.includes(tr("Open the page")))
@@ -51,13 +72,15 @@ window.cccExperience = (() => {
     const match = /^(?:claude[- ](?:\d[.\d-]*[- ])?)?(haiku|opus|sonnet)(?:[- .]|$)/i.exec(value || "");
     return match ? "Claude " + match[1][0].toUpperCase() + match[1].slice(1).toLowerCase() : value || "";
   }
+  const cardTitle = i => i.document && i.title ? readingText(i.title) : i.type;
   const shots = item => [item, ...(item.also || []).map(s => ({...s, width: item.width}))];
   function grouped(items) {
     const groups = [];
     for (const item of items || []) {
       const same = i => item.measure
         ? i.measure?.type === item.measure.type && shots(i).some(s => shots(item).some(t => t.shot === s.shot))
-        : !i.measure && i.type === item.type && i.observed === item.observed;
+        : !i.measure && i.type === item.type && i.observed === item.observed &&
+          i.document === item.document && (!i.document || (i.steps === item.steps && String(i.bounds) === String(item.bounds)));
       const matches = groups.filter(g => g.some(same));
       if (!matches.length) groups.push([item]);
       else {
@@ -127,34 +150,40 @@ window.cccExperience = (() => {
     return more ? "" : `<button type="button" data-xp="retry" class="btn small" ${retry}>${esc(tr("Run first-use check again"))}</button>`;
   };
   const waiting = "Still stopping. The result will update automatically.";
-  let waitingRun;
+  let waitingRun, progressToast;
   function slowStop(run) {
     waitingRun = run;
     const button = document.querySelector('.xp [data-xp="stop"]');
     if (button?.closest(".xp").dataset.run === run)
       button.nextElementSibling.textContent = tr(waiting);
   }
+  function clockLabel(stage, started, minimum) {
+    const seconds = Math.max(minimum, Math.floor(Date.now()/1000 - started));
+    return phrase(stage ? "Step {i} of 4 · {seconds}s elapsed · up to 10 minutes" : "{seconds}s elapsed · up to 10 minutes",
+      {i:stage, seconds});
+  }
+  // The result can reuse a running card. Only the mounted clock owns a timer.
+  customElements.define("ccc-xp-clock", class extends HTMLElement {
+    connectedCallback() {
+      this.timer = window.setInterval(() => {
+        const {stage, started, minimum} = this.dataset;
+        this.textContent = clockLabel(Number(stage), Number(started), Number(minimum));
+      }, 1000);
+    }
+    disconnectedCallback() {
+      window.clearInterval(this.timer);
+    }
+  });
   function nextAction(r, project, esc) {
     const t = key => esc(tr(key)), n = grouped(r.issues).length;
     const main = (action, label, hint, disabled=false) =>
-      `<div class="xp-next"><button type="button" class="btn primary" data-xp="${action}" ${disabled ? "disabled" : ""}>${esc(phrase(label,{n}))}</button><div class="hint">${t(hint)}</div></div>`;
+      `<div class="xp-next" data-key="xp-${action}"><button type="button" class="btn primary" data-xp="${action}" ${disabled ? "disabled" : ""}>${esc(phrase(label,{n}))}</button><div class="hint">${t(hint)}</div></div>`;
     if (r.status === "running") {
       const stages = ["local","checking","repair","rechecking"];
-      const index = Math.max(0, stages.indexOf(r.stage));
-      const seconds = Math.max(0, Math.floor(Math.max(r.seconds || 0, Date.now()/1000 - (r.started || Date.now()/1000))));
-      const stage = index + 1;
-      const label = () => phrase("Step {i} of 4 · {seconds}s elapsed · up to 10 minutes", {
-        i:stage, seconds:Math.max(seconds,Math.floor(Date.now()/1000 - r.started)||0)});
-      setTimeout(() => {
-        const clock = document.querySelector(".xp [data-xp-clock]");
-        if (!clock || clock.closest(".xp").dataset.run !== r.id || clock.updating) return;
-        clock.updating = true;
-        const timer = setInterval(() => {
-          if (!clock.isConnected) { clearInterval(timer); return; }
-          clock.textContent = label();
-        },1000);
-      });
-      return `<p data-xp-clock>${esc(label())}</p>` +
+      const stage = r.documents ? 0 : Math.max(0, stages.indexOf(r.stage)) + 1;
+      const started = Number(r.started) || Date.now()/1000;
+      const minimum = Math.max(0, Math.floor(r.seconds || 0));
+      return `<p data-key="xp-clock"><ccc-xp-clock data-xp-clock data-stage="${stage}" data-started="${started}" data-minimum="${minimum}">${esc(clockLabel(stage,started,minimum))}</ccc-xp-clock></p>` +
         main("stop",r.stopping ? "Stopping…" : "Stop this check",
           waitingRun === r.id ? waiting : "Keep screenshots and findings. The original acceptance result stays the same.",r.stopping);
     }
@@ -169,14 +198,25 @@ window.cccExperience = (() => {
       queueMicrotask(() => offerAI(project, r.id));
       return `<div data-xp-provider>${main("setup","Check AI sign-in","Find a signed-in AI and continue the check.")}</div>`;
     }
+    if (r.status === "incomplete" && ["office_timeout","office_inventory","office_open","office_busy"].includes(r.reason))
+      return main("retry","Check again","Look for a saved check copy, close it if found, then check the original again.");
+    if (r.status === "incomplete" && ["office_permission","office_export","office_lost","office_copy"].includes(r.reason))
+      return main("retry","Try Office again","Open the file in Office again and check the pages after conversion.");
+    if (r.status === "incomplete" && r.documents && /^(office_missing|apple_missing|document_|keynote_chart)/.test(r.reason)) {
+      if (r.reason === "document_corrupt") return main("retry","Check the replacement file","Generate the file again and save it in the same place before checking.") +
+        '<button type="button" class="btn small" data-xp="solve">'+t("Create correction task")+'</button>';
+      const download = r.reason === "office_missing" ?
+        '<a href="https://www.libreoffice.org/download/" target="_blank" rel="noopener noreferrer">'+t("Download LibreOffice")+' ↗</a>' : "";
+      return download+main("retry","Detect and continue","Check the available tools again and continue reading.");
+    }
     if (r.status === "incomplete" || r.unconfirmed || r.resolved) return main("retry","Run first-use check again",
       "Try the check once. Keep the accepted work and earlier evidence.");
-    if (n && r.repair_reason === "readonly" && !r.solver && !r.dismissed && !r.expired) return main("repair","Let AI fix {n} issues",
+    if (n && !r.documents && r.repair_reason === "readonly" && !r.solver && !r.dismissed && !r.expired) return main("repair","Let AI fix {n} issues",
       r.needs_write === false ? "Fix once and try only the affected steps again." : "You will first be asked to let AI edit files in this project.");
     if (n) {
       if (r.solver) return main("solver","Open the correction task","Review the plan and progress of the task already created.");
       if (r.dismissed) return `<p>${t("No further action is needed.")}</p>`;
-      return main("solve","Create correction task","Include the unresolved issues, screenshots and steps. Review the plan before it runs.");
+      return main("solve","Create correction task",r.documents ? "Include the file, page location and picture. Review the plan before the AI makes changes." : "Include the unresolved issues, screenshots and steps. Review the plan before it runs.");
     }
     return `<p>${t("No further action is needed.")}</p>`;
   }
@@ -223,12 +263,16 @@ window.cccExperience = (() => {
     if (r.undone) return tr("Correction undone") + " · " + tr("Issues found") + " " + grouped(r.issues).length;
     if (r.restored && !r.repair_reason && !r.reason) return tr("Previous files restored.");
     if (r.status === "skipped") return tr("No screen to try this time.");
+    if (r.documents && r.status === "incomplete") return tr("Not verified");
+    if (r.documents && r.status === "reused") return tr("The file has not changed. Using the previous reading check.") + (r.issues.length ? " · "+tr("Issues found")+" "+grouped(r.issues).length : "");
     if (r.status === "incomplete") return tr("The first-use check did not finish.");
     if (r.status === "reused") return tr("The screen has not changed. Using the previous check.") +
       (r.issues.length ? " · " + (r.issues.some(i => i.type === "死路") ? tr("Issues found") + " " + grouped(r.issues).length :
         phrase("{n} small issues remain",{n:grouped(r.issues).length})) : "");
     if (r.status === "running") return tr(stages[r.stage] || "EXPERIENCE_RUNNING");
     const n = grouped(r.issues).length;
+    if (r.documents) return (r.reading?.some(f=>f.skipped || f.sheets?.some(s=>s.skipped)) ? tr("Sampled pages only")+" · " : "") +
+      (n ? tr("Issues found")+" "+n : tr("No new issues on the pages reviewed"));
     if (n && !r.issues.some(i => i.type === "死路"))
       return (r.repair_reason ? tr("No automatic correction") + " · " : "") + phrase("{n} small issues remain",{n});
     if (r.repair_reason) return tr("No automatic correction") + " · " + tr("Issues found") + " " + n;
@@ -236,6 +280,35 @@ window.cccExperience = (() => {
   }
   const step = (r, esc) => !r ? "" : `<button type="button" data-xp="results" class="btn small xp-step">
     ${esc(tr("First-use check"))} · ${esc(summary(r))} →</button>`;
+  function fileError(f) {
+    const ext = (f.name || "").split(".").pop().toLowerCase();
+    const app = {xlsx:"Excel",pptx:"PowerPoint",docx:"Word"}[ext];
+    if (app && ["office_inventory","office_busy","office_timeout"].includes(f.error)) {
+      if (app === "Excel") return tr("Excel did not respond. Finish editing the cell or close any open dialog, then select Check again.");
+      return phrase(reasons.office_busy,{app});
+    }
+    if (app && f.error === "office_open") return phrase(reasons.office_open,{app,copy:"ccc-reader-"+ext+"."+ext});
+    return tr(reasons[f.error] || reasons.document_render);
+  }
+  function reading(r,esc) {
+    const t=key=>esc(tr(key));
+    return (r.reading || []).map(f=>{
+      const sheets=f.sheets?.length;
+      const count=sheets || f.seen?.length || 0;
+      const overview=phrase(sheets ? "{count} of {total} worksheets viewed" : "{count} of {total} pages viewed",{count,total:f.total});
+      const skipped=f.skipped ? phrase(sheets ? "Worksheets not inspected: {pages}" : "Not inspected: {pages}",{pages:f.skipped}) : "";
+      const alternate=f.renderer==="LibreOffice" || (f.renderer==="Keynote" && /\.pptx$/i.test(f.name));
+      return `<div class="xp-flow"><strong>${esc(f.name)}</strong> · ${esc(f.renderer || tr("Not verified"))}
+        ${f.total ? " · "+esc(overview) : ""}${f.reused ? " · "+t("Unchanged file. Previous review used.") : ""}
+        ${f.error ? "<p>"+esc(fileError(f))+"</p>" : ""}
+        ${skipped ? "<p>"+esc(skipped)+"</p>" : ""}
+        ${f.blank_pages?.length ? '<p class="muted">'+esc(phrase("{pages} intentionally left blank. No correction needed.",{pages:f.blank_pages.map(readingText).join("、")}))+'</p>' : ""}
+        ${alternate ? '<p class="muted">'+t("This image was converted using another app. Check suspected layout changes in the original file.")+'</p>' : ""}
+        ${(f.sheets||[]).map(s=>`<p>${esc(s.name)} · ${t(s.frozen ? "Row or column frozen":"No frozen rows or columns")} · ${t("Print area")} ${esc(s.area || tr("Automatic range"))}${s.skipped ? " · "+esc(phrase("Not inspected: {pages}",{pages:s.skipped})) : ""}</p>`).join("")}
+        ${f.tasks?.length ? `<details><summary>${t("Reader tasks and answers")}</summary>
+          ${f.tasks.map(a=>`<p><strong>${esc(a.question)}</strong> · ${esc(readingText(a.page))}<br>${esc(a.answer)}</p>`).join("")}</details>` : ""}</div>`;
+    }).join("");
+  }
   function html(project, r, esc) {
     if (!r) return "";
     const t = key => esc(tr(key));
@@ -244,32 +317,46 @@ window.cccExperience = (() => {
     const cost = (label, c) => !c ? "" : `<div><strong>${t(label)}</strong>
       <span>${model(c.model || c.provider)} · ${c.tokens.toLocaleString()} Token${c.unknown ? " (" + t("Partial usage") + ")" : ""} · ${esc(c.seconds)} s</span></div>`;
     const cards = items => grouped(items).map(group => {
-      const i = group[0], must = i.type !== "外觀瑕疵";
+      const i = group[0], must = i.severity === "must" || i.type !== "外觀瑕疵";
       const pics = [...new Map(group.flatMap(shots).map(s => [s.shot, s])).values()];
       const buttons = pics.map((s, index) => {
+        if (i.document) return s.shot ? button("view",esc(readingText(s.flow)),s.shot) : "";
         const nth = pics.slice(0, index + 1).filter(p => p.width === s.width).length;
         const suffix = pics.filter(p => p.width === s.width).length > 1 ? " " + nth : "";
         return button("view", esc(screenName(s.width) + suffix), s.shot);
       });
       return `<article class="goal-issue ${must ? "is-fix" : "is-unsorted"}">
-        <strong>${t(must ? "Needs correction" : "Suggested improvement")} · ${esc(i.type)}</strong>
-        ${i.measure ? observation(group, esc) : `<p>${esc(i.observed)}</p>`}
+        <strong>${t(must ? "Needs correction" : "Suggested improvement")} · ${esc(cardTitle(i))}</strong>
+        ${i.measure ? observation(group, esc) : `<p>${esc(i.document ? readingText(i.observed) : i.observed)}</p>`}
+        ${i.reader_note ? `<p>${t("Reader feedback")} · ${esc(i.reader_note)}</p>` : ""}
         ${reproduce(group, pics, esc)}
-        ${i.expected ? `<p>${t("Expected result")} · ${esc(i.expected)}</p>` : ""}
-        ${r.expired ? "" : `<div class="xp-row"><div>${buttons.join(" ")}</div></div>`}
+        ${expectation(i, esc)}
+        <div class="xp-row"><div>${r.expired ? "" : buttons.join(" ")}</div>
+        ${!running && !r.unconfirmed && i.issue_id && !r.backlog?.[i.issue_id] ?
+          `<button type="button" class="btn small" data-xp="solve" data-issue="${esc(i.issue_id)}">${t("Create a task for this issue")}</button>` : ""}</div>
       </article>`;
     }).join("");
     const currentModel = r.stage === "repair" ? r.repair?.model || r.repair_model || r.repair?.provider : r.check?.model || r.model;
     const running = r.status === "running", skip = r.status === "skipped";
-    const reason = reasons[r.reason] || "The check was interrupted. The original acceptance still stands.";
+    if (!running && progressToast && progressToast.run === r.id) {
+      progressToast.dismiss?.();
+      progressToast = null;
+    }
+    const reason = r.documents && r.reason==="chrome" ? tr("Install Chrome or Edge to view the document pages.") :
+      ["office_open","office_busy","office_inventory","office_timeout"].includes(r.reason) && r.documents?.length === 1 ?
+        fileError({name:r.documents[0],error:r.reason}) :
+        tr((["office_open","office_busy"].includes(r.reason) ? reasons.office_inventory : reasons[r.reason]) || "The check was interrupted. The original acceptance still stands.");
     const first = grouped(r.initial || r.issues).length;
-    return `<section data-no-i18n class="task-result-card xp" data-project="${esc(project)}" data-kind="${esc(r.kind)}" data-work="${esc(r.work)}" data-run="${esc(r.id)}" data-needs-write="${!!r.needs_write}" data-solver="${esc(r.solver || "")}">
-      <div class="xp-row"><h2>${t("First-use check")}</h2>
+    return `<section data-no-i18n class="task-result-card xp" data-key="xp-${esc(r.id)}" data-project="${esc(project)}" data-kind="${esc(r.kind)}" data-work="${esc(r.work)}" data-run="${esc(r.id)}" data-needs-write="${!!r.needs_write}" data-solver="${esc(r.solver || "")}">
+      <div class="xp-row"><h2>${t(r.documents && !r.web ? "Reading check" : "First-use check")}</h2>
         ${secondary(r,esc)}</div>
-      <p role="status"><strong>${esc(summary(r))}</strong>${running ? (currentModel ? " · " + model(currentModel) : "") + " · " + r.steps.length + " " + t("actions") : ""}</p>
-      ${r.reason && r.reason !== "restore" ? `<p data-xp-reason>${t(reason)}</p>` : ""}
+      <p role="status"><strong>${esc(summary(r))}</strong>${running ? (currentModel ? " · " + model(currentModel) : "") + (r.documents ? "" : " · " + r.steps.length + " " + t("actions")) : ""}</p>
+      ${r.documents && r.status==="incomplete" && !["stopped","provider","model","answer","limit"].includes(r.reason) ? "<p>"+t("No rendered view is available. This file has not been visually verified.")+"</p>" : ""}
+      ${r.reason && r.reason !== "restore" && !r.reading?.some(f=>f.error===r.reason) ? `<p data-xp-reason>${esc(reason)}</p>` : ""}
       ${r.repair_reason ? `<p>${t(reasons[r.repair_reason] || reasons.write)}</p>` : ""}
       ${r.reused ? `<p>${t("No new AI use. Costs below are from the original check.")}</p>` : ""}
+      ${reading(r,esc)}
+      ${r.issues.some(i=>i.document) ? '<p class="hint">'+t("Document corrections are not automatic yet. Create a correction task for AI to fix the issues.")+'</p>' : ""}
       ${nextAction(r,project,esc)}
       ${r.attempted && !r.reason && !r.repair_reason && !r.undone && !r.restored && !r.resolved ? `<p>${t("Issues found")} ${first} · ${t(r.repaired ? "Corrected once" : running ? "Correcting issues once" : "One attempt made without applying changes")}</p>` : ""}
       ${corrections(r,esc)}
@@ -282,8 +369,8 @@ window.cccExperience = (() => {
           <p>${esc(flowName(f.flow))}</p><span class="muted">${esc(f.evidence)}</span></div>`).join("")}</details>` : ""}
       ${r.initial ? `<details><summary>${t("Before correction")} (${first})</summary>${cards(r.initial)}</details>` : ""}
       ${r.expired ? `<p>${t("Earlier screenshots have expired.")}</p>` : ""}
-      ${r.shots.length ? `<details class="xp-shots"><summary>${t("Screenshots")} (${r.shots.length})</summary>${r.shots.map(s =>
-        `<div class="xp-row"><span title="${esc(s.name)}">${esc(screenName(s.width))} · ${esc(stageName(s.stage))} · ${esc(flowName(s.flow))}</span>
+      ${r.shots.length ? `<details class="xp-shots"><summary>${t(r.documents && !r.web ? "Page images" : "Screenshots")} (${r.shots.length})</summary>${r.shots.map(s =>
+        `<div class="xp-row"><span title="${esc(s.name)}">${s.document ? esc(s.document) : esc(screenName(s.width))+" · "+esc(stageName(s.stage))} · ${esc(s.document ? readingText(s.flow) : flowName(s.flow))}</span>
           <div>${button("view", t("View picture"), s.name)} ${button("copy", t("Copy to project"), s.name)}</div></div>`).join("")}</details>` : ""}
       ${r.steps.length ? `<details><summary>${esc(phrase("Actions taken ({n} steps)", {n:r.steps.length}))}</summary><ol>
         ${r.steps.map(s => `<li>${esc(screenName(s.width))} · ${t("action." + s.action[0])}
@@ -291,15 +378,21 @@ window.cccExperience = (() => {
           ${s.error ? t("Not performed") : ""}</li>`).join("")}</ol></details>` : ""}
     </section>`;
   }
+  function expectation(i, esc) {
+    const result = i.document ? readingText(i.expected) ||
+      tr("Add the missing information here so readers can complete the task.") : i.expected;
+    return result ? `<p>${esc(tr("Expected result"))} · ${esc(result)}</p>` : "";
+  }
   function correctionCard(project, item, esc) {
     const i = item.issue;
-    const details = i.measure ? observation([i], esc) : `<p>${esc(i.observed)}</p>`;
+    const details = i.measure ? observation([i], esc) : `<p>${esc(i.document ? readingText(i.observed) : i.observed)}</p>`;
     const images = item.shots.map((s, n) => `<button class="btn small" type="button"
-      data-xp="view" data-name="${esc(s.name)}">${esc(screenName(s.width))} ${n+1}</button>`).join(" ");
+      data-xp="view" data-name="${esc(s.name)}">${esc(s.document ? readingText(s.flow) : screenName(s.width)+" "+(n+1))}</button>`).join(" ");
     return `<article class="goal-issue xp" data-project="${esc(project)}" data-run="${esc(item.run)}">
-      <strong>${esc(i.type)}</strong>${details}
-      ${i.steps ? `<p class="muted">${esc(phrase("How to see this issue: {steps}", {steps:flowName(i.steps)}))}</p>` : ""}
-      <div class="goal-buttons">${images || esc(tr("The screenshot is no longer available."))}</div></article>`;
+      <strong>${esc(cardTitle(i))}</strong>${details}${i.document ? expectation(i, esc) : ""}
+      ${i.reader_note ? `<p>${esc(tr("Reader feedback"))} · ${esc(i.reader_note)}</p>` : ""}
+      ${i.steps ? `<p class="muted">${esc(i.document ? phrase("Where to look: {where}",{where:readingText(i.steps)}) : phrase("How to see this issue: {steps}", {steps:flowName(i.steps)}))}</p>` : ""}
+      <div class="goal-buttons">${images || (i.document && !i.shot ? "" : esc(tr("The screenshot is no longer available.")))}</div></article>`;
   }
   function bind(api, toast, promptAuthorize, showModal) {
     const post = {method:"POST",body:{}};
@@ -380,6 +473,7 @@ window.cccExperience = (() => {
         } else if (["repair","retry","browser","stop","restore","undo","keep","replace","solve"].includes(act)) {
           const execute = async () => {
             const action = act === "retry" && button.dataset.provider ? "resume-"+button.dataset.provider : act;
+            if (button.dataset.issue) post.body={issue:button.dataset.issue};
             if (choice) post.body = {path:choice.file, version:choice.version, confirmed:act === "replace"};
             const result = await api(endpoint(r.project,r.run,action),post);
             sent = true;
@@ -387,7 +481,11 @@ window.cccExperience = (() => {
             if (choice || (result.resolved && act !== "undo"))
               toast(tr(result.remaining ? "File choice saved." : "All files handled. Check the result again."));
             else if (result.restored === false) toast(tr("Some files were not restored. Review the marked files."),true);
-            else toast(tr(result.stopping ? "Stopping…" : result.restored ? "Previous files restored." : act === "repair" ? "Automatic correction started." : "First-use check started."));
+            else if (result.restored) toast(tr("Previous files restored."));
+            else {
+              const message = result.stopping ? "Stopping…" : act === "repair" ? "Automatic correction started." : "First-use check started.";
+              progressToast = {run:result.id || r.run, dismiss:toast(tr(message))};
+            }
             document.dispatchEvent(new CustomEvent("xp-refresh", {detail:{run:r.run, action:act}}));
           };
           const confirm = () => act === "replace" ? showModal({

@@ -240,20 +240,34 @@ window.cccGoals = function (ctx) {
     </section>`;
   }
 
-  const correctionDraft = goal => goal.correction_items?.length && !goal.plan && !goal.live_run && goal.state !== "CANCELLED";
+  const correctionDraft = goal => !goal.reading_update && !goal.reading_empty && goal.correction_items?.length && !goal.plan && !goal.live_run && goal.state !== "CANCELLED";
   function planButton(ready, busy) {
     return `<div class="goal-buttons"><button class="btn primary" id="goal-plan" type="button"${ready && !busy ? "" : " disabled"}>${T("Ask the Delivery PM to plan")}</button></div>`;
   }
-  function correctionIntro(project, goal, busy) {
+  function correctionIntro(project, goal, busy, alternative) {
+    if (goal.reading_empty) return notice(T("The latest check has no remaining issues."), "");
+    if (goal.reading_update) return `<section class="goal-plan" id="xp-new-results">
+      <h2>${T("The check results have changed")}</h2>
+      ${goal.correction_items?.length ? goal.correction_items.map(i => window.cccExperience.correctionCard(project,i,esc)).join("") +
+        '<button class="btn primary" id="xp-use-reading" type="button">'+T("Use the latest list in a new correction task")+'</button><p class="hint">'+T("Keep the current plan. Review the new list before planning again.")+'</p>' :
+        T("The latest check has no remaining issues.")}</section>`;
     if (!correctionDraft(goal)) return "";
     const ready = plannerCanPlan(goal.role_settings);
+    const message = UI.translate("Please use ccc-mcp to plan the fixes for {goal} in project {project}. Show me the plan before making changes.")
+      .replace("{goal}", goal.id).replace("{project}", project);
+    const handoff = alternative
+      ? `<div class="goal-buttons"><button type="button" class="btn primary" id="xp-plan-local"${busy ? " disabled":""}>${esc(UI.translate("Plan the fixes with {tool}").replace("{tool}", TOOLS[alternative]))}</button></div>
+         <p class="hint">${T("Use this AI for this task only. Review the plan before making changes.")}</p>`
+      : `<div class="goal-buttons"><button type="button" class="btn primary" id="xp-copy-plan"${busy ? " disabled":""}>${T("Copy the request for ChatGPT")}</button></div>
+         <p class="hint">${T("Paste this in a ChatGPT conversation connected to ccc-mcp and send it.")}</p>
+         <p id="xp-plan-message" data-no-i18n>${esc(message)}</p>`;
     return `<section class="goal-plan" id="xp-handoff">
       <h2>${T("Issues to fix")}</h2>
       ${goal.correction_items.map(i => window.cccExperience.correctionCard(project, i, esc)).join("")}
-      ${planButton(ready,busy)}
-      ${ready ? "" : `<p class="hint">${T("Select an available AI in advanced settings before planning.")}</p>`}
+      ${(ready || alternative) && !goal.role_settings.project_writable ? `<p class="hint">${T("AI needs permission to edit files in this project. Confirm the project name to start planning.")}</p>` : ""}
+      ${ready ? planButton(true,busy) : handoff}
     </section>
-    <details class="goal-page-details" id="xp-options"${!ready || goal.last_run?.status === "FAILED" ? " open" : ""}>
+    <details class="goal-page-details" id="xp-options"${goal.last_run?.status === "FAILED" ? " open" : ""}>
       <summary>${T("Advanced correction settings")}</summary>`;
   }
   function plannerHtml(goal, busy) {
@@ -285,7 +299,7 @@ window.cccGoals = function (ctx) {
       </p>` : ""}
       ${goal.live_run ? `<div class="goal-working"><span class="status-dot pending"></span>
         <span role="status">${T("The Delivery PM is planning. This can take a few minutes.")}</span>
-        <button class="btn small" id="goal-stop-plan" type="button"${busy ? " disabled" : ""}>${T("Stop planning")}</button></div>` : !goal.plan && !correctionDraft(goal)
+        <button class="btn small" id="goal-stop-plan" type="button"${busy ? " disabled" : ""}>${T("Stop planning")}</button></div>` : !goal.plan && !correctionDraft(goal) && !goal.reading_empty && !goal.reading_update
         ? planButton(ready, busy)
         : ""}
     </section>`;
@@ -2021,7 +2035,7 @@ window.cccGoals = function (ctx) {
   }
 
   function signature(goal, runs) {
-    return JSON.stringify([goal.state, goal.current_version, goal.events.length, goal.restart_draft_id, goalRunUi.signature(goal),
+    return JSON.stringify([goal.state, goal.current_version, goal.events.length, goal.reading_run, goal.reading_update, goal.restart_draft_id, goalRunUi.signature(goal),
       goal.live_run && goal.live_run.status, goal.approved_version, goal.role_settings, goal.reading_settings,
       (goal.phase_runs || []).map((r) => [r.id, r.status]), phasesUi.signature(runs || []),
       // the plain version arrives later than the stop it rewords
@@ -2081,6 +2095,7 @@ window.cccGoals = function (ctx) {
         ${run?.translating?.status === "failed" ? T("The cards could not be rewritten. Check the selected AI and try later.") : ""}
       </div>`;
     };
+    let correctionPlanner = "";
     const pageHtml = () => `
         <div class="title-row"><div>
           <a class="muted" href="#/p/${encodeURIComponent(project)}/tasks">${T("All tasks")}</a>
@@ -2090,7 +2105,7 @@ window.cccGoals = function (ctx) {
           ${goal.working_directory && goal.working_directory !== "." ? `<p>${T("Working directory")} <code data-no-i18n>${esc(goal.working_directory)}</code></p>` : ""}
           ${goal.state === "CANCELLED" ? `<div class="sub">${T(goal.next_action)}</div>` : ""}
           ${goal.restarted_from ? `<div class="sub"><a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(goal.restarted_from.goal_id)}">${T("Previous execution")} <span class="mono">${esc(goal.restarted_from.goal_id)}</span></a></div>` : ""}</div></div>
-        ${correctionIntro(project,goal,busy)}
+        ${correctionIntro(project,goal,busy,correctionPlanner)}
         ${health()}
         ${Object.keys(goal.required_tools || {}).length ? `<div data-key="goal-required">${T("Required for local development")} · <strong data-no-i18n>${esc(Object.entries(goal.required_tools).map(([key, name]) => UI.translate(key === "mcp" ? "MCP" : "Skill") + " / " + name).join(" · "))}</strong></div>` : ""}
         ${readingHelp()}
@@ -2118,7 +2133,7 @@ window.cccGoals = function (ctx) {
           ${runs.length ? `<details class="goal-page-details" id="goal-phase-details"><summary>${T("What each phase did")}</summary>${runs.map(phasesUi.panelHtml).join("")}</details>` : ""}
           ${actionsHtml(goal, busy)}` : ""}
           <details class="goal-page-details" id="goal-history"><summary>${T("Request and activity")}</summary>
-            <section class="chat-thread goal-thread" aria-label="${T("Conversation")}">${goal.events.map(eventHtml).join("")}</section>
+            <section class="chat-thread goal-thread" aria-label="${T("Conversation")}">${goal.events.map(event => eventHtml(goal.reading_run && event.kind === "goal_created" ? {...event, detail:{requirement:goal.requirement}} : event)).join("")}</section>
           </details>
           ${versionsHtml(goal)}
           ${advancedHtml(goal)}
@@ -2222,6 +2237,7 @@ window.cccGoals = function (ctx) {
         if (editingModel) toast(feedback);
         if ("step_minutes" in changes || "delivery" in changes || "local_tools" in changes) toast("Goal execution settings saved.");
         if (advance && goal.state === "READY") focusNextSetup();
+        return true;
       }
     };
 
@@ -2752,7 +2768,53 @@ window.cccGoals = function (ctx) {
         fields: [{ label: UI.translate("Name"), value: goal.title }], confirmLabel: "Rename",
         onSubmit: async ([title]) => { await api(`${path}/rename`, { method: "POST", body: { title } }); await reload(); },
       }));
-      on("goal-plan", () => call("/plan"));
+      on("xp-use-reading", async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          const made = await api(`${path}/use-reading`, {method:"POST",body:{run:goal.reading_update}});
+          if (!stale(gen)) navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(made.goal_id)}`);
+        } catch(err) { toast(err.message,true); }
+        finally { busy=false; }
+      });
+      const planCorrection = planner => {
+        const start = async () => {
+          if (busy || stale(gen)) return;
+          busy = true;
+          writeEpoch++;
+          draw();
+          try {
+            if (planner) {
+              const saved = await api(`${path}/role-settings`, {method:"POST", body:{planner}});
+              if (stale(gen)) return;
+              goal.role_settings = saved;
+              planner = selectedTool(saved.planner) || planner;
+            }
+            await api(`${path}/plan`, {method:"POST", body:planner ? {provider:planner} : {}});
+          } catch (err) { toast(err.message,true); }
+          finally { busy = false; }
+          if (!stale(gen)) await reload();
+        };
+        if (!goal.role_settings.project_writable) {
+          promptAuthorize(project, start, "Allow AI to edit files in this project and start planning now. You can turn off writing on the project page.");
+        } else start();
+      };
+      on("goal-plan", () => correctionDraft(goal) ? planCorrection(null) : call("/plan"));
+      on("xp-plan-local", () => planCorrection(correctionPlanner));
+      on("xp-copy-plan", async () => {
+        const text = document.getElementById("xp-plan-message");
+        try {
+          await navigator.clipboard.writeText(text.textContent);
+          toast(UI.translate("Copied. Paste it into ChatGPT and send."));
+        } catch (_) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          toast(UI.translate("Copy the selected request and paste it into ChatGPT."));
+        }
+      });
       on("goal-revise", () => {
         const text = document.getElementById("goal-change").value.trim();
         if (!text) { toast("Describe what to change first.", true); return; }
@@ -2824,6 +2886,13 @@ window.cccGoals = function (ctx) {
     }
 
     draw();
+    if (correctionDraft(goal) && !plannerCanPlan(goal.role_settings) && ctx.signedInTools) {
+      ctx.signedInTools(goal.role_settings).then(tools => {
+        if (stale(gen) || busy || !correctionDraft(goal)) return;
+        correctionPlanner = ["codex", "claude"].find(tool => tools[tool]) || "";
+        if (correctionPlanner) draw();
+      }).catch(() => {}); // Copying the ChatGPT request remains available offline.
+    }
     const check = ctx.watchExperience(gen, path, fresh => {
       goal = fresh;
       draw();

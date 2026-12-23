@@ -484,3 +484,61 @@ def test_experience_cards_group_visual_issues_and_hide_measurements():
         assert "在這 3 種操作下都看得到：" in card.inner_text()
         assert card.locator("li").all_inner_texts() == ["填姓名", "送出", "選場次"]
         instance.close()
+
+
+@pytest.mark.integration
+def test_experience_clock_stops_on_live_result():
+    from playwright.sync_api import sync_playwright
+
+    chrome = find_chrome()
+    if not chrome:
+        pytest.skip("Chrome or Edge required")
+    assets = Path(walk.__file__).parent / "webui_static"
+    with sync_playwright() as pw:
+        instance = walk.launch_browser(pw, chrome, real_environment())
+        page = instance.new_page()
+        page.clock.install()
+        for name in ("i18n.js", "morph.js", "experience.js"):
+            page.add_script_tag(path=str(assets / name))
+        page.evaluate("""() => {
+            cccI18n.setLocale("zh-TW");
+            const start = window.setInterval, stop = window.clearInterval;
+            window.intervals = new Set();
+            window.setInterval = (...args) => {
+                const id = start(...args);
+                intervals.add(id);
+                return id;
+            };
+            window.clearInterval = id => { intervals.delete(id); stop(id); };
+            window.render = changes => {
+                const html = cccExperience.html("demo", {...window.run, ...changes}, String);
+                cccMorph.morph(document.body, html);
+            };
+        }""")
+        for documents in (["events.xlsx"], None):
+            for reason in ("", "stopped", "office_busy" if documents else "load"):
+                page.evaluate("""documents => {
+                    window.run = {id:"same-run", status:"running", stage:"local", documents,
+                                  started:Date.now()/1000, issues:[], shots:[], steps:[]};
+                    render({});
+                }""", documents)
+                clock = page.locator("[data-xp-clock]")
+                initial = clock.inner_text()
+                page.clock.run_for(1200)
+                assert clock.inner_text() != initial
+                assert page.evaluate("intervals.size") == 1
+                page.evaluate("""reason => render({
+                    status:reason ? "incomplete" : "done", reason,
+                    issues:reason || !run.documents ? [] : [{
+                        document:"events.xlsx", type:"看不懂", severity:"must", position:"C9",
+                        observed:"合計漏算", expected:"補上漏算的金額"
+                    }]
+                })""", reason)
+                result = page.locator("body").inner_text()
+                assert "已過" not in result and clock.count() == 0
+                if documents and not reason:
+                    assert "文件的自動修正還沒開放" in result
+                assert page.evaluate("intervals.size") == 0
+                page.clock.run_for(2500)
+                assert page.locator("body").inner_text() == result
+        instance.close()

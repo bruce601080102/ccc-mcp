@@ -2496,7 +2496,12 @@ def ui(
     )
     if not no_browser:
         webbrowser.open(url)
-    uvicorn.run(web_app, host=host, port=chosen, log_level="warning")
+    try:
+        uvicorn.run(web_app, host=host, port=chosen, log_level="warning")
+    finally:
+        from ..adapters.reader_office import shutdown
+
+        shutdown()
 
 
 def _profile_mcp_interpreter(profile_path: Path) -> str | None:

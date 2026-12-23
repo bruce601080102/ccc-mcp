@@ -35,9 +35,21 @@ def main():
     try:
         process = subprocess.Popen([sys.executable, "-P", "-m", "ccc_mcp.experience_worker",
                                     str(hub.home), run, "run"])
+        stop_requested = None
+
         def stopped():
-            return hub.store.one("SELECT 1 FROM experience_runs WHERE id=? AND json_extract(report,'$.stopping')=1",
-                                 (run,))
+            nonlocal stop_requested
+            pending = hub.store.one(
+                "SELECT json_extract(report,'$.stage') AS stage FROM experience_runs "
+                "WHERE id=? AND json_extract(report,'$.stopping')=1", (run,))
+            if not pending:
+                return False
+            if pending["stage"] != "rendering":
+                return True
+            # Let the converter close its own document before hard-killing a stuck worker.
+            if stop_requested is None:
+                stop_requested = time.monotonic()
+            return time.monotonic() - stop_requested >= 4
 
         code = _wait_for_round(process, DEADLINE - (time.time() - row["started"]), stopped)
         reason = "timeout" if code is None else "unexpected"

@@ -105,9 +105,31 @@ def _web_source(name):
         r"(?:^|/)(?:pages/(?:[^/]+/)*[^/]+|app/(?:[^/]+/)*page|routes/(?:[^/]+/)*\+page)\.js$", name))
 
 
+READABLE = (".pdf", ".xlsx", ".docx", ".pptx", ".numbers", ".pages", ".key")
+
+
+def reader_target(name, requirement):
+    if not name.lower().endswith(READABLE) or Path(name).name.startswith(("~$", ".")):
+        return False
+    if name.lower().endswith(".key") and not re.search(r"keynote|簡報|投影片|presentation|slides?", requirement, re.I):
+        return False
+    if set(Path(name).parts) & {"test", "tests", "fixtures", "__tests__"}:
+        return False
+    if _DATA_ONLY.search(requirement) and not set(formats(requirement)) & {"sheet", "pdf", "word", "slides"}:
+        return False
+    return not re.search(r"(?:解析|讀取|擷取|匯入).{0,6}(?:PDF|Excel|試算表|簡報).*?(?:程式|函式|工具|套件)", requirement, re.I)
+
+
 def web_outputs(hub, project, kind, work, source):
+    return delivery_outputs(hub, project, kind, work, source, None)
+
+
+def delivery_outputs(hub, project, kind, work, source, requirement):
     """Use evidence for this delivery only, not every unrelated page in the repository."""
     from .workspace import DENIED, allowed_path
+
+    def wanted(name):
+        return _web_source(name) or (requirement is not None and reader_target(name, requirement))
 
     if kind == "task":
         root = Path(hub.task_root(project, work))
@@ -133,7 +155,7 @@ def web_outputs(hub, project, kind, work, source):
             recorded |= "changed_files" in result or "untracked_files" in result
             for key in ("changed_files", "untracked_files"):
                 for name in result.get(key) or []:
-                    if not isinstance(name, str) or not _web_source(name):
+                    if not isinstance(name, str) or not wanted(name):
                         continue
                     try:
                         path = allowed_path(root, name)
@@ -162,9 +184,9 @@ def web_outputs(hub, project, kind, work, source):
             dirs[:] = [d for d in dirs if d not in DENIED and not d.startswith(".")
                        and d not in {"coverage", "vendor", "__pycache__"} and not (Path(folder)/d).is_symlink()]
             for name in files:
-                if name.lower().endswith(_WEB + (".js",)) and not name.startswith("."):
+                if name.lower().endswith(_WEB + READABLE + (".js",)) and not name.startswith("."):
                     rel = (Path(folder)/name).relative_to(root).as_posix()
-                    if not _web_source(rel):
+                    if not wanted(rel):
                         continue
                     try:
                         path = allowed_path(root, rel)

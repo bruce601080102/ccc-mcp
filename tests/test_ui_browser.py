@@ -5794,6 +5794,12 @@ def test_experience_stop_rechecks_until_settled_even_when_timeline_fails(env, tm
     page = open_page(env, f"#/p/{project}/tasks/{task}")
     try:
         page.wait_for("document.querySelector('[data-xp=stop]')")
+        page.eval("window.originalStop = document.querySelector('[data-xp=stop]')")
+        bg.store.execute("UPDATE experience_runs SET report=json_set(report,'$.stage','reading') WHERE id=?", (jobs[0],))
+        page.eval("""document.dispatchEvent(new CustomEvent("xp-refresh",
+            {detail:{run:document.querySelector('.xp').dataset.run, action:"retry"}}))""")
+        page.wait_for("document.querySelector('.xp').textContent.includes('讀者')")
+        assert page.eval("return window.originalStop === document.querySelector('[data-xp=stop]')")
         # Force the first status read to catch the worker still shutting down.
         # A broken timeline prevents the ordinary task poll from helping.
         page.eval("""const fetch = window.fetch.bind(window);
@@ -5810,8 +5816,45 @@ def test_experience_stop_rechecks_until_settled_even_when_timeline_fails(env, tm
         page.wait_for("window.reads && document.querySelector('[data-xp=stop]:disabled')")
         experience.interrupted(bg, jobs[0], "stopped")
         page.wait_for("document.querySelector('.xp').innerText.includes('檢查已停止')")
+        assert not page.eval("return document.body.innerText.includes('正在停止')")
         assert page.eval("return window.stops") == 1
         assert len(jobs) == 1
     finally:
         page.close()
         experience.interrupted(bg, jobs[0], "stopped")
+
+
+def test_readonly_document_handoff_queues_exactly_one_plan_after_confirmation(env, tmp_path, monkeypatch, human):
+    from ccc_mcp.core import experience, reader
+
+    project, bg = "book-review", env["bg"]
+    jobs, plans = [], []
+    monkeypatch.setattr(experience, "spawn", lambda home, run: jobs.append(run))
+    monkeypatch.setattr(CCCMCP, "spawn_planning_worker", lambda self, run: plans.append(run))
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda name: name == "codex"))
+    monkeypatch.setattr("ccc_mcp.core.goals.native_executable", lambda name: "stand-in")
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status",
+                        lambda: {"codex": {"installed": True, "logged_in": True}})
+    bg.create_project(project, str(tmp_path / "site"), profile="chatgpt-only")
+    bg.authorize_project_web(project, project)
+    task = bg.create_task(project, "做一個登入頁", new_stream=True)["id"]
+    bg.store.execute("UPDATE tasks SET state='AWAITING_PM_REVIEW' WHERE project_id=? AND id=?", (project, task))
+    bg.accept_local(project, task)
+    data = dict(issues=[], shots=[], documents=["guide.pdf"], web=False)
+    reader.issue(data, dict(document="guide.pdf", name=None, flow="第 3 頁"), "下方", "缺少說明", "看不懂")
+    experience.finish_run(bg, jobs[0], "done", data)
+    bg.revoke_project_local(project)
+    goal = bg.experience_action(project, jobs[0], "solve")["goal_id"]
+    page = open_page(env, f"#/p/{project}/tasks/{goal}")
+    try:
+        page.wait_for("document.querySelector('#xp-plan-local')")
+        page.eval("document.querySelector('#xp-plan-local').click()")
+        page.wait_for("document.querySelector('#mf-0')")
+        assert not plans and bg.get_project_access(project)["mode"] == "read-only"
+        page.eval("document.querySelector('#mf-0').value='book-review'; document.querySelector('#modal-confirm').click()")
+        page.wait_for("document.querySelector('#goal-stop-plan')")
+        assert len(plans) == 1
+        assert bg.get_project_access(project)["mode"] == "read-write"
+        assert bg.store.one("select provider from goal_plan_runs where id=?", (plans[0],))["provider"] == "codex"
+    finally:
+        page.close()

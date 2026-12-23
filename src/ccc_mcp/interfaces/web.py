@@ -1304,6 +1304,8 @@ async def experience_image(request: Request):
 async def experience_action(request: Request):
     p = request.path_params
     keys = ("path", "version", "confirmed") if p["action"] in {"keep", "replace"} else ()
+    if p["action"] == "solve":
+        keys = ("issue",)
     choice = _only(await _body(request), *keys)
     result = await run(bridge_of(request).experience_action, p["project_id"], p["run_id"], p["action"], choice)
     return JSONResponse(result)
@@ -1938,7 +1940,7 @@ async def goal_get(request: Request):
     goal = await run(bridge.get_goal, project_id, request.path_params["goal_id"])
     goal["role_settings"] = await run(bridge.goal_role_settings, project_id, goal)
     goal["reading_settings"] = await run(bridge.reading_settings, project_id)
-    if not goal.get("plan") and goal.get("state") != "CANCELLED":
+    if (not goal.get("plan") or goal.get("reading_update")) and goal.get("state") != "CANCELLED":
         from ..core.experience_actions import correction_items
 
         items = await run(correction_items, bridge, project_id, goal["id"])
@@ -1983,6 +1985,15 @@ async def goal_git_baseline(request: Request):
         raise BridgeError("Goal not found")
     return JSONResponse(await run(bridge_of(request).create_goal_git_baseline, request.path_params["project_id"],
                                   body.get("goal_id")))
+
+
+@endpoint
+async def goal_use_reading(request: Request):
+    from ..core.reading_corrections import adopt
+
+    body = _only(await _body(request), "run")
+    return JSONResponse(await run(adopt, bridge_of(request), request.path_params["project_id"],
+                                  request.path_params["goal_id"], body.get("run")))
 
 
 @endpoint
@@ -2746,6 +2757,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/goals/{goal_id}", goal_get, methods=["GET"]),
     Route("/api/projects/{project_id}/reading-settings", save_reading_settings, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/model-check", goal_model_check, methods=["POST"]),
+    Route("/api/projects/{project_id}/goals/{goal_id}/use-reading", goal_use_reading, methods=["POST"]),
     Route("/api/projects/{project_id}/goals/{goal_id}/role-settings", goal_save_role_settings,
           methods=["POST"]),
     Route("/api/projects/{project_id}/git-baseline", goal_git_baseline, methods=["POST"]),

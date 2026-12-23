@@ -175,8 +175,19 @@ def action(hub, project, run, act, choice=None):
         return restore(hub, row, data, act, choice or {})
     if data.get("pending") or data.get("reason") == "restore":
         raise BridgeError(RESTORE)
+    if act == "solve" and data.get("reason") == "document_corrupt" and not choice:
+        names = [f["name"] for f in data.get("reading", []) if f.get("error") == "document_corrupt"]
+        if not names:
+            raise BridgeError(STALE)
+        instruction = ("請重新產生損壞的檔案，並確認能正常開啟。" if hub.get_project_settings(project).get("language") != "en"
+                       else "Regenerate the damaged file and verify that it opens.")
+        made = hub.create_goal(project, "\n".join([instruction, *names]),
+                               request_key="regenerate-"+digest(run.encode())[:24])
+        return {"goal_id": made["id"]}
     if act == "solve":
         items = [i for i in hub.deferred_issues(project) if i.get("check_id") == run]
+        if choice and "issue" in choice:
+            items = [i for i in items if i["id"] == choice["issue"]]
         answers = [{"id": i["id"], "mode": "ai"} for i in items if i["state"] == "waiting"]
         if not answers:
             solver = next((i["solver"] for i in items if i.get("solver")), None)
@@ -201,7 +212,7 @@ def action(hub, project, run, act, choice=None):
 def prepare_repair(hub, row, run):
     hub._require_project_write(row["project_id"])
     old = json.loads(row["report"])
-    if row["status"] not in {"done", "reused"} or old.get("repair_reason") != "readonly" or not old["issues"]:
+    if old.get("documents") or row["status"] not in {"done", "reused"} or old.get("repair_reason") != "readonly" or not old["issues"]:
         raise BridgeError(STALE)
     if not old.get("fingerprint"):
         raise BridgeError("The page has changed. Check it again before applying a correction.")
@@ -237,6 +248,8 @@ def groups(issues):
                        and any(s.get("shot") in shots for s in pictures(i)) for i in g)]
         else:
             matches = [g for g in result if not g[0].get("measure") and g[0]["type"] == item["type"]
+                       and g[0].get("document") == item.get("document") and g[0].get("bounds") == item.get("bounds")
+                       and (not item.get("document") or g[0]["steps"] == item["steps"])
                        and g[0].get("observed") == item.get("observed")]
         if matches:
             matches[0].append(item)
@@ -248,6 +261,11 @@ def groups(issues):
     return sorted(result, key=lambda g: -PRIORITY.get(g[0]["type"], 0))
 
 
+def needs_correction(item):
+    return item["type"] == "死路" or (item.get("document") and
+            (item.get("severity") == "must" or item["type"] != "外觀瑕疵"))
+
+
 def list_status(report):
     if not report or report["status"] == "running":
         return {}
@@ -256,19 +274,33 @@ def list_status(report):
     if report.get("unconfirmed"):
         return {}
     issues = report.get("issues", [])
-    if any(i["type"] == "死路" for i in issues):
+    if any(needs_correction(i) for i in issues):
         return {"finished": False, "needs_user": "experience"}
     return {"small_issues": len(groups(issues))} if issues else {}
 
 
 def group_key(row, item):
-    return digest(json.dumps([row["kind"], row["work_id"], item["type"], item.get("observed"),
+    detail = [item["observed"], item["steps"]] if item.get("document") else item.get("observed")
+    if item.get("bounds"):
+        detail = [item["document"], item["flow"], item["layout"], item["bounds"]]
+    return digest(json.dumps([row["kind"], row["work_id"], item["type"], detail,
                               item.get("measure", {}).get("type"), item.get("shot") if item.get("measure") else None],
                              ensure_ascii=False).encode())[:16]
 
 
 def correction_items(hub, project, goal):
-    """Read the issues actually selected at handoff, even if the source is checked again."""
+    """Read the latest draft selection or the frozen web handoff."""
+    from .reading_corrections import source
+
+    with hub.store.connect() as conn:
+        link = source(conn,project,goal)
+    if link:
+        row,data,pairs=link
+        directory=experience_store.folder(hub.home,project,data.get("evidence",row["id"]))
+        return [{"run":row["id"],"issue":item,"shots":[
+                {k:s.get(k) for k in ("name","width","document","flow")} for s in data.get("shots",[])
+                if s["name"] in {pic.get("shot") for pic in pictures(item)} and (directory / s["name"]).is_file()]}
+                for _,item in pairs]
     rows = hub.store.all(
         "SELECT r.* FROM experience_runs r WHERE project_id=? AND EXISTS (SELECT 1 FROM "
         "json_each(r.report, '$.backlog') b WHERE json_extract(b.value,'$.solver')=?) ORDER BY r.started",
@@ -284,7 +316,7 @@ def correction_items(hub, project, goal):
             owner = data.get("evidence", row["id"])
             directory = experience_store.folder(hub.home, project, owner)
             cards[key] = {"run": row["id"], "issue": group[0], "shots": [
-                {"name": s["name"], "width": s.get("width")} for s in data.get("shots", [])
+                {k: s.get(k) for k in ("name", "width", "document", "flow")} for s in data.get("shots", [])
                 if s["name"] in names and (directory / s["name"]).is_file()]}
     return list(cards.values())
 
@@ -292,7 +324,7 @@ def correction_items(hub, project, goal):
 def deferred(hub, project):
     # Project just the latest evidence. Rechecks replace, rather than append to, the list.
     rows = hub.store.all(
-        "SELECT * FROM experience_runs r WHERE (? IS NULL OR project_id=?) AND status IN ('done','reused') "
+        "SELECT * FROM experience_runs r WHERE (? IS NULL OR project_id=?) AND (status IN ('done','reused') OR (status='incomplete' AND json_type(report,'$.reading')='array')) "
         "AND rowid=(SELECT rowid FROM experience_runs x WHERE x.project_id=r.project_id AND x.kind=r.kind "
         "AND x.work_id=r.work_id ORDER BY started DESC,rowid DESC LIMIT 1) "
         "AND NOT EXISTS (SELECT 1 FROM task_deletions WHERE project_id=r.project_id AND task_id=r.work_id) "
@@ -312,6 +344,8 @@ def deferred(hub, project):
             steps = list(dict.fromkeys(re.sub(r"^新手要能完成[：:]\s*", "", s.get("steps") or s.get("flow") or "")
                                        for part in group for s in pictures(part)))
             desc = i.get("observed", "")
+            if i.get("reader_note"):
+                desc += "\n" + i["reader_note"]
             if m := i.get("measure"):
                 what = {"overflow":"部分內容被切掉", "contrast":"字色太淡", "target_size":"不容易點到"}
                 desc = what.get(m["type"], "") + " · " + "、".join(dict.fromkeys(x["observed"] for x in group))

@@ -21,7 +21,7 @@ def delivery_state(state, report):
     if report and report["status"] == "running":
         return ACTIVE
     if (report and not report.get("unconfirmed")
-            and any(i["type"] == "死路" for i in report.get("issues", []))):
+            and any(experience_actions.needs_correction(i) for i in report.get("issues", []))):
         return DELIVERED
     return state
 
@@ -35,6 +35,10 @@ def spawn(home, run):
 
 
 def finish_run(hub, run, status, report):
+    if status == "done" and report.get("backlog"):
+        from .reading_corrections import refresh_links
+
+        refresh_links(hub, run, report)
     # A worker checkpoint must not erase a stop request from the console.
     hub.store.execute("UPDATE experience_runs SET status=?,report=? WHERE id=? AND status='running' "
                       "AND (coalesce(json_extract(report,'$.stopping'),0)=0 OR ?='incomplete')",
@@ -49,7 +53,12 @@ def interrupted(hub, run, reason):
     if row:
         report = json.loads(row["report"])
         if report.pop("stopping", False):
-            reason = "stopped"
+            if report.get("documents"):
+                from ..adapters.reader_office import shutdown
+
+                shutdown()
+            if reason not in {"office_lost", "office_inventory", "office_copy", "office_open", "office_busy"}:
+                reason = "stopped"
         if reason == "stopped":
             report["unconfirmed"] = True
         if pending := report.get("pending"):
@@ -129,7 +138,7 @@ class ExperienceHub:
             if force:
                 raise BridgeError("This delivery is not ready to check")
             return
-        _, source, visual = info
+        requirement, source, visual = info
         run = secrets.token_hex(16)
         last = experience_actions.latest(self, project, kind, work)
         if previous and (not last or last["id"] != previous):
@@ -146,14 +155,23 @@ class ExperienceHub:
         report = {"force": force, "stage": "local", "issues": [], "shots": [], "steps": []}
         if last and last["source"] == source and last["status"] != "skipped":
             outputs = old.get("outputs", [])
-            visual = True
+            documents = old.get("documents", [])
+            visual = old.get("web", True)
         else:
-            outputs = visual_delivery.web_outputs(self, project, kind, work, source)
+            paths = visual_delivery.delivery_outputs(self, project, kind, work, source, requirement)
+            documents = [p for p in paths if p.lower().endswith(visual_delivery.READABLE)]
+            outputs = [p for p in paths if p not in documents]
+            if documents and not outputs and kind == "task" and not re.search(
+                    r"網站|網頁|website|web ?page|\.html?\b", requirement, re.I):
+                visual = False
         if repair:
             report = experience_actions.prepare_repair(self, last, run)
         if outputs:
             visual = True
             report["outputs"] = outputs
+        if documents:
+            report.update(documents=documents, web=visual, stage="local" if visual else "rendering")
+            visual = True
         if preferred:
             report["preferred"] = preferred
         if last and old.get("backlog") and old.get("issues"):
@@ -184,6 +202,9 @@ class ExperienceHub:
             return {**data, "status": status}
         if status != "running":
             experience_actions.describe_files(self, project, data)
+            for item in data["issues"]:
+                if item.get("document"):
+                    item["issue_id"] = experience_actions.group_key(row, item)
             if data.get("repair_reason") == "readonly":
                 data["needs_write"] = self.get_project_access(project)["mode"] != "read-write"
             if data.get("backlog") and data.get("issues"):
@@ -204,7 +225,7 @@ class ExperienceHub:
     def experience_picture(self, project, run, name, *, copy=False):
         self.project(project)
         row = self.store.one("SELECT * FROM experience_runs WHERE project_id=? AND id=?", (project, run))
-        if not row or not re.fullmatch(r"[0-9]{2}\.png", name):
+        if not row or not re.fullmatch(r"[0-9]{2,6}\.png", name):
             raise BridgeError("This picture is no longer available")
         report = json.loads(row["report"])
         shot = next((item for item in report["shots"] if item["name"] == name), None)

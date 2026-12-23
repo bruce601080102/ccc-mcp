@@ -191,7 +191,9 @@ class GoalHub:
         ).fetchone()
         if not row:
             raise BridgeError("Goal not found")
-        return dict(row)
+        from .reading_corrections import project_goal
+
+        return project_goal(self, conn, dict(row))
 
     def _run_view(self, row):
         return {
@@ -635,6 +637,7 @@ class GoalHub:
             **summary,
             "working_directory": self.repository_path(project_id, "goal", goal["id"]),
             "requirement": goal["requirement"], "creator": goal["creator"],
+            **{k: goal[k] for k in ("reading_run", "reading_empty", "reading_update") if k in goal},
             "run_policy": run_policy.from_event(restarts.get("goal_created", {})),
             "required_tools": restarts.get("goal_created", {}).get("required", {}),
             "restarted_from": restarts.get("goal_restarted_from"),
@@ -1299,6 +1302,10 @@ class GoalHub:
                 "('QUEUED','RUNNING')", (project_id, goal["id"]),
             ).fetchone():
                 raise BridgeError("The Delivery PM is already planning this goal")
+            if goal.get("reading_run"):
+                from .reading_corrections import freeze
+
+                freeze(self, conn, goal)
             used = conn.execute(
                 "SELECT COALESCE(MAX(seq),0) FROM goal_plan_runs WHERE project_id=? AND goal_id=?",
                 (project_id, goal["id"]),

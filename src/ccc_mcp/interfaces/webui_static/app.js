@@ -156,7 +156,16 @@
     el.textContent = isError ? UI.error(message) : UI.translate(message);
     el.style.display = "block";
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.style.display = "none"; }, 4200);
+    const dismiss = () => {
+      if (toastTimer !== timer) return;
+      clearTimeout(timer);
+      el.style.display = "none";
+      el.textContent = "";
+      toastTimer = null;
+    };
+    const timer = setTimeout(dismiss, 4200);
+    toastTimer = timer;
+    return dismiss;
   }
 
   let modalReturnFocus = null;
@@ -2831,7 +2840,8 @@
       [['[data-pane="results"]', "results"], ['[data-pane="technical"]', "technical"]].forEach(([selector, key]) => {
         if (parts[key] === next[key]) return;
         const el = root.querySelector(selector);
-        if (el) { el.innerHTML = next[key]; UI.localize(el); }
+        if (el && key === "results") window.cccMorph.morph(el, next[key], UI.localize);
+        else if (el) { el.innerHTML = next[key]; UI.localize(el); }
       });
       const feedChanged = parts.feed !== next.feed && patchFeed(room, next.feed);
       const form = root.querySelector("#task-message-form");
@@ -3905,7 +3915,7 @@
     parseRoute, projectTabs,
   });
   const goalsView = window.cccGoals({
-    watchExperience,
+    watchExperience, signedInTools,
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
     morphContent, whenHtml, loadingView, errorView, promptAuthorize, editModelSettings: teamUi.editModelSettings, automateDialog: teamUi.automateDialog,
     editWorkflowSteps: teamUi.editWorkflowSteps, confirmDeleteGoal,

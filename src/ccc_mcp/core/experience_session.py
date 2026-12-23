@@ -8,11 +8,12 @@ import time
 from pathlib import Path
 
 from ..adapters import experience_ai
+from ..adapters.reader_export import RenderError
 from ..infra.errors import BridgeError
 from ..infra.security import digest, redact, reject_secrets
 from ..infra.telemetry import token_counts
 from ..interfaces import walk
-from . import experience_actions, experience_store, run_policy
+from . import experience_actions, experience_store, reader, run_policy
 from .experience import DEADLINE, finish_run
 from .roles import writes_files
 from .task_checks import final_check
@@ -85,10 +86,17 @@ def find_builder(hub, project, kind, work):
     return work, role["provider"], role.get("model"), "real"
 
 
-def parse_answer(text):
+def parse_answer(text, *, reading=False):
     text = re.sub(r"^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$", "", text.strip())
     try:
-        value = json.loads(text)
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            # A translated separator between fields is recoverable. Never rewrite
+            # a quote, a command, or a repair payload.
+            if not reading or text[exc.pos:exc.pos+1] != "，" or exc.msg != "Expecting ',' delimiter":
+                raise
+            value = json.loads(text[:exc.pos] + "," + text[exc.pos+1:])
         if isinstance(value, dict):
             return value
     except ValueError:
@@ -186,7 +194,7 @@ class Session:
             invocation["usage"] = usage
             if usage.get("reported_models"):
                 cost["model"] = usage["reported_models"][0]
-            return parse_answer(answer)
+            return parse_answer(answer, reading=not repair and self.report.get("stage") == "reading")
         except (BridgeError, OSError, StopIteration, ValueError, KeyError) as exc:
             raise Unfinished("timeout" if self.elapsed() >= DEADLINE else "model") from exc
         finally:
@@ -561,12 +569,26 @@ wait 表示等了多少秒後畫面仍在處理。每一張都要有一筆 flows
                 raise
 
     def fingerprint(self, files):
-        return digest(json.dumps(["settled-v1", self.request, self.entry, files], sort_keys=True).encode())
+        inputs = ["settled-v1", self.request, self.entry, files]
+        if self.report.get("documents"):
+            inputs.extend([reader.VERSION, reader.hashes(self.root, self.report["documents"])])
+        return digest(json.dumps(inputs, sort_keys=True).encode())
 
     def execute(self):
-        files = assets(self.root)
-        host = self.hub._latest_test_result(self.project, self.anchor) or {}
-        self.entry = entry(files, host, self.report.get("outputs", ()))
+        try:
+            self._execute()
+        except RenderError as exc:
+            raise Unfinished(str(exc)) from exc
+
+    def _execute(self):
+        documents = reader.hashes(self.root, self.report.get("documents", []))
+        web = self.report.get("web", True)
+        files = assets(self.root) if web else {}
+        self.entry = ""
+        if web:
+            host = self.hub._latest_test_result(self.project, self.anchor) or {}
+            self.entry = entry(files, host, self.report.get("outputs", ()))
+        previous = None
         key = self.fingerprint(files)
         if not self.report["force"]:
             last = self.hub.store.one("SELECT id,status,report FROM experience_runs WHERE project_id=? AND kind=? "
@@ -576,12 +598,24 @@ wait 表示等了多少秒後畫面仍在處理。每一張都要有一筆 flows
             if last and last["status"] == "done":
                 saved = json.loads(last["report"])
                 directory = experience_store.folder(self.hub.home, self.project, last["id"])
+                if documents:
+                    previous = (directory, saved)
                 if (saved.get("fingerprint") == key and directory.is_dir()
                         and all(not (directory / s["name"]).is_symlink() and (directory / s["name"]).is_file()
                                 and digest((directory / s["name"]).read_bytes()) == s["sha256"] for s in saved["shots"])):
                     saved.update(evidence=last["id"], reused=True, seconds=self.elapsed())
                     finish_run(self.hub, self.run, "reused", saved)
                     return
+        # Report a broken package even on a machine without a browser.
+        if not web and len(documents) == 1:
+            name = next(iter(documents))
+            try:
+                reader.reader_export.validate(allowed_path(self.root, name))
+                self.validated_document = (name,documents[name])
+            except RenderError as exc:
+                self.report["reading"] = [{"name": name, "error": str(exc)}]
+                self.save()
+                raise
         try:
             from playwright.sync_api import Error, sync_playwright
         except ImportError as exc:
@@ -593,12 +627,18 @@ wait 表示等了多少秒後畫面仍在處理。每一張都要有一筆 flows
             with sync_playwright() as engine:
                 browser = walk.launch_browser(engine, chrome)
                 try:
-                    self.run_browser(browser, files)
+                    if web:
+                        self.run_browser(browser, files)
+                    if documents:
+                        self.stage = "check"
+                        reader.run(self, browser, documents, previous)
                 finally:
                     browser.close()
         except Error as exc:
             raise Unfinished("chrome") from exc
-        final = assets(self.root)
+        final = assets(self.root) if web else {}
+        if documents and reader.hashes(self.root, documents) != documents:
+            raise Unfinished("changed")
         if getattr(self, "fixed_assets", files) != final:
             raise Unfinished("changed")
         self.report.pop("resume", None)
