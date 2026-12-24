@@ -4570,6 +4570,13 @@ def test_final_host_test_shows_live_output_then_failures_without_a_replan_prompt
     worker = threading.Thread(target=drive_goal, args=(bg, run["id"]))
     worker.start()
     try:
+        # Wait for the phase's first test run separately. The live progress
+        # bar belongs to the second run, during final verification.
+        phase_test = script.with_suffix(".ran")
+        deadline = time.monotonic() + PATIENCE
+        while not phase_test.exists() and worker.is_alive() and time.monotonic() < deadline:
+            time.sleep(.1)
+        assert phase_test.exists()
         page.wait_for("document.querySelector('.goal-next .test-live-bar')?.getAttribute('aria-valuenow') === '75'")
         page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('測試程式正在執行')")
         page.wait_for("document.querySelector('.goal-next time[data-since]')?.textContent.length")
@@ -5250,9 +5257,14 @@ def test_chat_links_download_a_real_file_and_reveal_it_without_running_it(env, m
     target = root / "bundle" / "report.tar"
     target.parent.mkdir()
     target.write_bytes(b"verified" * 160000)
+    guide = root / "model-listing" / "references" / "Guide-1.5.pdf"
+    guide.parent.mkdir(parents=True)
+    guide.write_bytes(b"guide")
     bg._add_chat_event(project, chat, turn, "text", (
         "- [Report](./bundle/report.tar)（1.2 MB）\n- [校驗檔](./bundle/report.tar.sha256)\n"
         "- `./bundle/report.tar`\n- ./bundle/report.tar\n"
+        "**佐證 PDF**（`model-listing/references/`）\n- `Guide-1.5.pdf`\n"
+        "- `example.azurecr.io`、`private.example.com`、`example.azurecr.io/images/image.tar`\n"
         "- https://example.org/doc?a=1&b=2。\n- [bad](javascript:alert(1))\n"
         "```sh\ncurl https://example.org -o ./bundle/report.tar\n```"))
     bg._finish_chat_turn(project, chat, turn, "DONE", files=["bundle/report.tar"])
@@ -5263,7 +5275,7 @@ def test_chat_links_download_a_real_file_and_reveal_it_without_running_it(env, m
         page.send("Page.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
         page.wait_for("document.querySelector('.chat-download')")
         labels = page.eval("return [...document.querySelectorAll('.chat-answer .chat-download')].map(b=>b.textContent.trim())")
-        assert labels == ["Report", "校驗檔", "./bundle/report.tar", "./bundle/report.tar"]
+        assert labels == ["Report", "校驗檔", "./bundle/report.tar", "./bundle/report.tar", guide.name]
         assert page.eval("return [...document.querySelectorAll('.chat-answer a')].map(a=>a.href)") == [
             "https://example.org/doc?a=1&b=2"]
         page.eval("document.querySelector('.chat-reveal').click()")
@@ -5277,6 +5289,14 @@ def test_chat_links_download_a_real_file_and_reveal_it_without_running_it(env, m
         while not saved.is_file() and time.monotonic() < end:
             time.sleep(.1)
         assert saved.read_bytes() == target.read_bytes()
+        page.eval("document.querySelectorAll('.chat-answer .chat-reveal')[4].click()")
+        page.eval("document.querySelectorAll('.chat-answer .chat-download')[4].click()")
+        saved = downloads / guide.name
+        end = time.monotonic() + 20
+        while (len(shown) < 2 or not saved.is_file()) and time.monotonic() < end:
+            time.sleep(.1)
+        assert shown == [target, guide]
+        assert saved.read_bytes() == guide.read_bytes()
         assert page.eval("return !!document.querySelector('.chat-changed .chat-download')")
     finally:
         page.close()
@@ -5762,8 +5782,11 @@ def test_experience_file_choices_unlock_recheck_from_console(env, tmp_path, monk
         assert "+changed" in page.eval("return document.querySelector('.xp details[open]').innerText")
         page.eval("document.querySelector('[data-xp=keep]').click()")
         page.wait_for("document.querySelectorAll('[data-xp=replace]').length === 1")
-        page.eval("document.querySelector('.xp [data-file]').previousElementSibling.querySelector('summary').click()")
-        comparison = page.eval("return document.querySelector('.xp details[open]').innerText")
+        # The resolved about.html comparison can legitimately remain open.
+        menu = """document.querySelector('.xp [data-file="menu.html"]').previousElementSibling"""
+        page.eval(f"{menu}.querySelector('summary').click()")
+        page.wait_for(f"{menu}.open")
+        comparison = page.eval(f"return {menu}.innerText")
         assert "-before" in comparison and "+later" in comparison
         page.eval("document.querySelector('[data-xp=replace]').click()")
         page.wait_for("document.querySelector('#modal-confirm')")
@@ -5856,5 +5879,115 @@ def test_readonly_document_handoff_queues_exactly_one_plan_after_confirmation(en
         assert len(plans) == 1
         assert bg.get_project_access(project)["mode"] == "read-write"
         assert bg.store.one("select provider from goal_plan_runs where id=?", (plans[0],))["provider"] == "codex"
+    finally:
+        page.close()
+
+
+def test_reconnected_console_clears_expired_banner_and_route_closes_confirmation(env):
+    page = env["browser"].page("about:blank")
+    try:
+        page.goto(f"{env['base']}/#token=wrong-key")
+        page.wait_for("document.querySelector('#session-expired')")
+        page.eval(f"location.hash='#/p/demo/tasks?token={TOKEN}'")
+        page.wait_for("document.querySelector('#work-start') && !document.querySelector('#session-expired')")
+        assert not page.eval("return document.body.classList.contains('session-unavailable')")
+        page.eval("location.hash='#/'")
+        page.wait_for("document.querySelector('#btn-create-project')")
+        page.eval("document.querySelector('#btn-create-project').click()")
+        page.wait_for("document.querySelector('#modal-overlay')")
+        page.eval("location.hash='#/p/demo/tasks'")
+        page.wait_for("document.querySelector('#work-start') && !document.querySelector('#modal-overlay')")
+    finally:
+        page.close()
+
+
+def test_goal_must_cards_take_precedence_and_create_one_correction(env, tmp_path, monkeypatch):
+    from ccc_mcp.core import experience_store
+
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command("demo", command)
+    gid = bg.create_goal("demo", "Make a three-page guide")["id"]
+    bg.import_goal_plan("demo", gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal("demo", gid)["plan"]
+    bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
+    monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
+    drive_goal(bg, run["id"])
+    ident = "f" * 32
+    photo = experience_store.save(bg.home, "demo", ident, 1, b"\x89PNG\r\n\x1a\npage")
+    report = dict(documents=["test.pptx"], web=False, steps=[],
+                  shots=[dict(name="01.png",sha256=photo["sha256"],page=5,document="test.pptx",flow="第 5 頁")],
+                  issues=[dict(document="test.pptx", flow="第 5 頁", type="外觀瑕疵", severity="must",
+                               steps="第 5 頁", observed=text, expected="清楚", shot="01.png", position=pos)
+                          for text,pos in (("字看不清楚","左側"),("標題重疊","右側"))])
+    bg.store.execute("INSERT INTO experience_runs VALUES (?,?,?,?,?,?,?,?)",
+                     (ident,"demo","goal",gid,run["id"],time.time(),"done",json.dumps(report)))
+    page = open_page(env, f"#/p/demo/tasks/{gid}")
+    try:
+        page.wait_for("document.querySelector('.goal-next h2')?.textContent.includes('第 5 頁有 2 個問題要修')")
+        assert page.eval("return !document.querySelector('.goal-issues').textContent.includes('目前沒有待修正')")
+        assert page.eval("return document.querySelector('.goalrun-verification').textContent.includes('要修')")
+        page.eval("document.querySelector('.goal-next .btn.primary').click()")
+        page.wait_for("document.querySelector('#xp-handoff')?.textContent.includes('標題重疊')")
+        assert page.eval("return document.querySelector('#xp-handoff').textContent.includes('字看不清楚')")
+    finally:
+        page.close()
+
+
+def test_chat_confirmation_uses_saved_route_once_after_reopening(env, tmp_path, monkeypatch, _template_repository):
+    bg = env["bg"]
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status",
+                        lambda: {"claude": {"installed": True, "logged_in": True}})
+    project = "saved-mode"
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    chat = bg.create_chat(project, "claude", "claude-haiku-5-5", "low")["id"]
+    for request, answer in [("先規劃部署", "請確認地端設定。"), ("地端也一樣", "會先檢查部署。")]:
+        turn = bg.send_chat_message(project, chat, request, spawn=False)["turns"][-1]["id"]
+        bg._add_chat_event(project, chat, turn, "text", answer + ("\n[[ccc:goal-ready]]" if request == "地端也一樣" else "\n[[ccc:goal]]"))
+        bg._finish_chat_turn(project, chat, turn, "DONE")
+    bridge = env["app"].state.bridge
+    original = bridge.start_goal_work
+
+    def without_planner(*args, **kwargs):
+        assert kwargs["auto_plan"]
+        return original(*args, **{**kwargs, "auto_plan": False})
+
+    monkeypatch.setattr(bridge, "start_goal_work", without_planner)
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-text')")
+        assert not page.eval("return document.body.innerText.includes('[[ccc:')")
+
+        def advice(text):
+            return page.eval(f"""
+              const field = document.querySelector('#chat-text');
+              field.value = {json.dumps(text)};
+              field.dispatchEvent(new Event('input'));
+              return document.querySelector('#chat-advice').innerText;
+            """)
+
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert "會先檢查部署" in page.eval("return document.querySelector('#modal-overlay').textContent")
+        assert "同意並開始規劃" in page.eval("return document.querySelector('#modal-confirm').textContent")
+        page.eval("document.querySelector('#modal-cancel').click()")
+        assert not bg.list_goals(project)
+        assert "專案對話" in advice("好，先不要開始")
+        assert "分階段任務" in advice("")
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelector('#modal-confirm')")
+        assert not bg.list_goals(project)
+        page.eval("const b=document.querySelector('#modal-confirm'); b.click(); b.click()")
+        page.wait_for("document.querySelector('.chat-work')", 15)
+        goal, = bg.list_goals(project)
+        record = bg.get_goal(project, goal["id"])["requirement"]
+        assert "先規劃部署" in record and "地端也一樣" in record and "[[ccc:" not in record
+        assert not bg.get_chat(project, chat)["suggestion"]
+        assert goal["id"] in advice("好，開始")
+        assert not bg.list_tasks(project)
     finally:
         page.close()

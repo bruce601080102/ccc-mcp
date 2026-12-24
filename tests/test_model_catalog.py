@@ -234,3 +234,21 @@ def test_replacing_cli_refreshes_only_its_models_immediately(tmp_path, monkeypat
     codex.write_text("new-model")
     assert model_catalog.provider_models()["codex"]["models"][0]["id"] == "new-model"
     assert calls == [str(codex), str(tmp_path / "claude"), str(tmp_path / "gemini"), str(codex)]
+
+
+def test_claude_initialization_keeps_versions_and_effort_without_account_data(monkeypatch):
+    def run(argv):
+        assert "--input-format" in argv and "--no-session-persistence" in argv and "--strict-mcp-config" in argv
+        response = {"request_id": "catalog", "subtype": "success", "response": {
+            "account": "private", "models": [
+                {"value": "default"}, {"value": "opus", "resolvedModel": "claude-opus-5-5",
+                                       "displayName": "Opus 5.5", "supportedEffortLevels": ["low", "high"]},
+                {"value": "claude-sonnet-4-6", "displayName": "Sonnet 4.6", "supportsEffort": False},
+                {"value": "--invalid"}, None]}}
+        return "ignored\n" + json.dumps({"type": "control_response", "response": response})
+
+    monkeypatch.setattr(model_catalog, "_run", run)
+    models, _ = model_catalog._claude("test")
+    assert [m["id"] for m in models] == ["opus", "claude-opus-5-5", "claude-sonnet-4-6"]
+    assert models[1]["efforts"] == ["low", "high"] and models[2]["supports_effort"] is False
+    assert "private" not in str(models)

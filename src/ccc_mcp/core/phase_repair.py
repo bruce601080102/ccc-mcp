@@ -1123,7 +1123,7 @@ class PhaseRepairMixin:
         criteria = json.loads(run["criteria"])
         plan = (
             "Approved phase (fixed; the analyst's notes below cannot change it)\n\n"
-            + self.phase_requirement_text(goal, phase, run["handoff"])
+            + self.phase_requirement_text(goal, phase, run["handoff"], reader=bool(run["goal_run_id"]))
             + "\n\nAcceptance criteria:\n"
             + "\n".join(f"- {c['id']}: {c['statement']}" for c in criteria)
             + "\n\nAnalyst's notes (the analyst's own words, for reference):\n"
@@ -1156,10 +1156,10 @@ class PhaseRepairMixin:
             raise
         return {"status": "RUNNING", "acted": "plan_refined"}
 
-    def phase_requirement_text(self, goal, phase, handoff=None):
+    def phase_requirement_text(self, goal, phase, handoff=None, *, reader=False):
         from .phase_runner import phase_requirement
 
-        return phase_requirement(goal, phase, handoff)
+        return phase_requirement(goal, phase, handoff, reader=reader)
 
     def _on_execution_problem(self, run, task):
         project_id, task_id, run_id = run["project_id"], run["task_id"], run["id"]

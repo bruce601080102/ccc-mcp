@@ -27,6 +27,9 @@ function chatPlainLinks(raw, esc, file, protect = value => value) {
 }
 
 function chatFilePath(value) {
+  // Host names in configuration examples are neither project files nor permission to navigate.
+  // Keep explicit relative paths available for files with an ambiguous extension.
+  if (/^(?:[a-z0-9-]+\.)+(?:io|com|net|org|gov|edu|dev|cloud|local|internal|tw|cn|jp|uk|ai|app|co|tech|xyz)(?:[:/]|$)/i.test(value)) return false;
   return !/^(?:[a-z][a-z0-9+.-]*:(?![\\/])|[a-z]+:\/\/|[\\/]{2})/i.test(value)
     && !/(?:^|[\\/])\.\.(?:[\\/]|$)|[\n\r<>"`|*?]/.test(value)
     && !/^[^\\/]*\s.*[\\/]/.test(value)
@@ -184,7 +187,7 @@ window.cccChat = function (ctx) {
     field.value = text;
     field.setSelectionRange(0, 0);
   }
-  // Only explicit choices belong to a saved chat. Never persist an automatic suggestion.
+  // Only explicit choices belong to a saved chat. Suggestions come from the saved conversation.
   const modes = new Map();  // fallback when browser storage is unavailable
   function readMode(key) {
     if (modes.has(key)) return modes.get(key);
@@ -258,6 +261,7 @@ window.cccChat = function (ctx) {
     const requestText = () => drafts.get(key)?.trim() || "";
     const promptText = () => [requestText(), ...clips()].filter(Boolean).join("\n\n").trim();
     const modeKey = id => `ccc_chat_mode_v1:${project}:${id}`;
+    let explicitChat = null;
     let manual = chatId ? readMode(modeKey(chatId)) : "auto";
     // "/" at the start of a message lists the skills, as in Claude Code.
     const menu = { index: 0, closed: "" };
@@ -308,11 +312,18 @@ window.cccChat = function (ctx) {
 
     function decide(text) {
       const direct = waiting().length || text.startsWith("/");
+      const pending = chat?.suggestion;
+      const confirmed = /^(?:好[，,\s]*)?(?:我(?:也|已經|已)?\s*)?(?:同意|確認|確定|沒問題|接受|贊成|批准|可以|好(?:的)?|ok(?:ay)?|yes|i agree|go ahead|proceed)(?:啊|呀|啦|喔|哦|吧)?[。.!！\s]*$/i.test(text) || /^(?:(?:就這樣|照做)[。.!！]*|(?:(?:好(?:的|啊)?|可以|沒問題|確定|確認|同意|ok(?:ay)?|yes)[，,。!！\s]*)?(?:請|那就|就|直接|幫我|麻煩)?(?:開始(?:吧|做|執行|規劃|實作)?|照(?:這樣|你說的|剛才的|上面(?:的)?|計畫|方案)(?:做|執行|改好?|實作)?|動手(?:吧)?|做吧|執行(?:吧)?|繼續|go ahead|proceed|do it|start|continue)[。.!！]*)$/i.test(text);
+      if (pending && !direct && manual === "auto") {
+        if (pending.ready && !clips().length && (!text || confirmed))
+          return {route:pending.route, choose:true};
+        return {route:"chat", why:T("Add details here. When everything is ready, a window will ask for your approval. No files will change.")};
+      }
       if (direct) return {route:"chat", why:T("Attachments and slash commands run in project chat."), direct:true};
       const last = events.at(-1);
       const matchesWork = (manual === "task" && last?.text.startsWith("TASK-")) ||
         (manual === "goal" && last?.text.startsWith("GOAL-"));
-      if (!clippings.has(key) && (manual === "auto" || matchesWork) && last?.kind === "work" && /^(?:(?:好[，, ]*)?(?:請|幫我)?(?:繼續|接續)(?:執行|處理|做下去|完成)?|continue|resume|go ahead|proceed)[。.!！]*$/i.test(text)) {
+      if (!clippings.has(key) && (manual === "auto" || matchesWork) && last?.kind === "work" && (confirmed || /^(?:(?:好[，, ]*)?(?:請|幫我)?(?:繼續|接續)(?:執行|處理|做下去|完成)?|continue|resume|go ahead|proceed)[。.!！]*$/i.test(text))) {
         const work = chat?.work?.[last.text];
         const take = work?.waiting || (work?.review && !work.paused);
         return {route:"chat", existing:last.text, take,
@@ -344,10 +355,20 @@ window.cccChat = function (ctx) {
     }
     function advise() {
       const text = requestText();
+      if (chat?.suggestion && manual === "chat" && explicitChat !== chat.suggestion.turn) manual = "auto";
       const decision = decide(text);
       const picker = document.getElementById("chat-route");
       picker.value = decision.direct ? "chat" : manual;
       picker.disabled = !!decision.direct || sending;
+      if (decision.choose) {
+        document.getElementById("chat-role-option").hidden = true;
+        document.getElementById("chat-permission").hidden = true;
+        document.getElementById("chat-advice").textContent = UI.translate(
+          decision.route === "goal" ? "A staged plan is ready to discuss. Nothing has started." : "A single task is proposed. Nothing has started.");
+        const send = document.getElementById("chat-send");
+        if (send) send.textContent = UI.translate("Review proposal");
+        return;
+      }
       document.getElementById("chat-role-option").hidden = decision.route === "chat";
       document.getElementById("chat-role-summary").textContent = useRoles
         ? UI.translate("ChatGPT roles use this chat’s AI tool instead.")
@@ -542,9 +563,9 @@ window.cccChat = function (ctx) {
       const standard = picked.tool === "copilot" ? {effort: list.find(m => m.id === picked.model)?.default_effort} : info.defaults || {};
       const fallback = (value) => `${UI.translate("Default")}${value ? ` · ${value}` : ""}`;
       const known = list.some((m) => m.id === picked.model);
-      // a model that lists no levels of its own (the Claude CLI does not) offers the tool's levels, not none
-      const own = list.find((m) => m.id === picked.model)?.efforts;
-      const efforts = picked.tool === "gemini" ? [] : picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
+      const selected = list.find((m) => m.id === picked.model);
+      const own = selected?.efforts;
+      const efforts = picked.tool === "gemini" || selected?.supports_effort === false ? [] : picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running || saving ? " disabled" : "";
       const summary = !available() ? UI.translate("AI sign-in needed") : [NAMES[picked.tool], picked.model || standard.model || UI.translate("Default"),
         picked.effort || standard.effort, picked.goal_id].filter(Boolean).join(" · ");
@@ -570,6 +591,7 @@ window.cccChat = function (ctx) {
         <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
         <label${picked.tool === "gemini" ? " hidden" : ""}>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
       </div>
+      ${picked.tool === "claude" ? `<p class="hint">${T("Claude aliases use the version available to your account.")}</p>` : ""}
       ${goals.length ? `<div class="chat-association">
         <label for="chat-goal">${T("Link to a GOAL")}</label>
         <select id="chat-goal" aria-describedby="chat-goal-note"${locked}><option value="">${T("Project only")}</option>${goals.map(g => option(g.id, `${g.id} ${g.title}`.trim().slice(0, 80), picked.goal_id)).join("")}</select>
@@ -745,6 +767,7 @@ window.cccChat = function (ctx) {
       bind();
       advise();
       if (follow && (events.length || picked.goal_id)) toEnd();
+      offerDialog();
     };
 
     const refresh = async () => {
@@ -817,18 +840,57 @@ window.cccChat = function (ctx) {
       }
     };
 
-    const send = async (confirmNew = false) => {
+    const dismissedKey = "ccc_proposal_" + project + ":" + chatId;
+    let promptedTurn;
+    function offerDialog(reopen = false) {
+      const offer = chat?.suggestion;
+      if (!offer?.ready || manual !== "auto" || !chatId || chat.running || sending || saving ||
+          !options.writable || options.busy || !available() || stale(gen) || waiting().length || clips().length ||
+          document.querySelector("#modal-overlay, dialog[open]")) return;
+      if (!reopen) {
+        if (promptedTurn === offer.turn || requestText() || chat.turns.at(-1)?.id !== offer.turn) return;
+        try { if (localStorage.getItem(dismissedKey) === offer.turn) return; } catch {}
+      }
+      promptedTurn = offer.turn;
+      const goal = offer.route === "goal";
+      const proposal = {...offer, after:events.at(-1)?.seq || 0};
+      const modal = showModal({
+        title:goal ? "Create a staged goal?" : "Start a single task?",
+        body:goal ? "I’ll use this conversation to draft a plan. Files will only change after you approve the plan." :
+          "The AI will use this conversation to start the task and may change project files.",
+        confirmLabel:goal ? "Agree and start planning" : "Agree and start task",
+        cancelLabel:"Not now", pendingLabel:goal ? "Starting the plan…" : "Starting your task…",
+        onSubmit:() => send(false, proposal),
+      });
+      const scope = document.createElement("div");
+      scope.dataset.noI18n = "";
+      scope.className = "body";
+      const summary = events.filter(e => e.turn_id === offer.turn && e.kind === "text")
+        .map(e => e.text).join("").replace(/\*\*|^\s*#{1,6} /gm, "").trim();
+      scope.textContent = summary || chat.title;
+      modal.querySelector("#modal-description").before(scope);
+      modal.querySelector("#modal-cancel").addEventListener("click", () => {
+        try { localStorage.setItem(dismissedKey, offer.turn); } catch {}
+      });
+    }
+
+    const send = async (confirmNew = false, proposal = null) => {
+      if (proposal && (stale(gen) || chat?.suggestion?.turn !== proposal.turn || !chat.suggestion.ready ||
+          proposal.after !== events.at(-1)?.seq || chat.running || saving || sending || !available()))
+        throw new Error("This conversation changed. Refresh it before sending again.");
       if (saving || sending || !available()) return;
       if (picked.tool === "copilot" && waiting().length) return toast("Remove attachments before switching models", true);
+      const decision = proposal || decide(requestText());
+      if (decision.choose) return offerDialog(true);
+      if (decision.direct && manual === "goal") return toast("Remove attachments and slash commands to plan a goal.", true);
       const text = promptText();
       const clipping = clippings.get(key);
       if (text.length > 100000) return toast("Your message exceeds 100,000 characters. Shorten it or attach a file.", true);
       const files = waiting();
-      if (!text && !files.some((file) => file.id)) return;
+      if (!proposal && !text && !files.some((file) => file.id)) return;
       if (files.some((file) => !file.id && !file.error)) { toast("Wait until the files have finished uploading.", true); return; }
       const button = document.getElementById("chat-send");
       if (!button || button.disabled) return;
-      const decision = decide(requestText());
       const openWork = () => navTo(`/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(decision.existing)}`);
       if (decision.existing && !decision.take) return openWork();
       const mode = decision.take ? "continue" : decision.route;
@@ -844,16 +906,17 @@ window.cccChat = function (ctx) {
         if (!chatId) saveMode(modeKey(pendingId), manual);
         const url = `${base}/chats/${encodeURIComponent(pendingId)}`;
         if (mode === "chat") {
-          await api(`${url}/messages`, { method: "POST", body: { text, attachments: files.filter((file) => file.id).map((file) => file.id) } });
+          await api(`${url}/messages`, { method: "POST", body: { text, smart:manual === "auto" && !decision.direct, confirm_chat:(manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
         } else {
-          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text, mode, after, local_tools, use_roles:useRoles, confirm_new:confirmNew, work_id:decision.existing}});
+          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text:proposal ? undefined : text, proposal:proposal?.turn, mode, after, local_tools, use_roles:useRoles, confirm_new:confirmNew, work_id:decision.existing}});
           if (result.view_only) return openWork();
           if (result.status === "needs_choice") {
             duplicate = text;
             choice.innerHTML = `<p>${T("This looks like work you already have. Continue one of these?")}</p>` +
               result.choices.filter(c => c.goal_id).map(c => `<a class="btn small" href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(c.goal_id)}">${esc(c.title || c.goal_id)}</a>`).join("") +
               `<button class="btn small" type="button">${T("No, this is separate work")}</button>`;
-            choice.querySelector("button").onclick = () => { if (duplicate === promptText()) send(true); };
+            const draft = promptText();
+            choice.querySelector("button").onclick = () => { if (duplicate === text && draft === promptText()) send(true, proposal).catch(err => toast(err.message, true)); };
             return;
           }
         }
@@ -868,13 +931,16 @@ window.cccChat = function (ctx) {
         if (box && !drafts.has(key)) box.value = "";
         if (!chatId) navTo(`/p/${encodeURIComponent(project)}/chat/${encodeURIComponent(pendingId)}`);
         else await refresh();
-      } catch (err) { toast(err.message, true); }
-      finally {
+      } catch (err) {
+        if (proposal) throw err;
+        toast(err.message, true);
+      } finally {
         sending = false;
         if (!stale(gen)) {
           const current = document.getElementById("chat-send");
           if (current) current.disabled = !!options.busy || !options.writable || !available();
           advise();
+          offerDialog();
         }
       }
     };
@@ -945,7 +1011,13 @@ window.cccChat = function (ctx) {
       };
       el("chat-project").onchange = (event) => navTo(`/p/${encodeURIComponent(event.target.value)}/chat`);
       el("chat-tool").onchange = (event) => { picked.tool = event.target.value; picked.model = picked.tool === "copilot" ? (options.builtin_models.find(m=>m.default) || options.builtin_models[0]).id : ""; picked.effort = ""; saveSettings(); };
-      el("chat-model").onchange = (event) => { picked.model = event.target.value; if (picked.tool === "copilot") picked.effort = ""; saveSettings(); };
+      el("chat-model").onchange = (event) => {
+        picked.model = event.target.value;
+        const choice = models?.[picked.tool]?.models?.find(m => m.id === picked.model);
+        if (picked.tool === "copilot" || choice?.supports_effort === false ||
+            (choice?.efforts?.length && !choice.efforts.includes(picked.effort))) picked.effort = "";
+        saveSettings();
+      };
       el("chat-effort").onchange = (event) => { picked.effort = event.target.value; saveSettings(); };
       if (el("chat-goal")) el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(false); };
       const box = el("chat-text");
@@ -953,6 +1025,7 @@ window.cccChat = function (ctx) {
       el("chat-local-tools").onchange = event => { allowTools = event.target.checked; };
       el("chat-route").onchange = () => {
         manual = el("chat-route").value;
+        explicitChat = manual === "chat" ? chat?.suggestion?.turn : null;
         if (pendingId) saveMode(modeKey(pendingId), manual);
         el("chat-choice").replaceChildren();
         advise();
@@ -998,7 +1071,10 @@ window.cccChat = function (ctx) {
           if (event.key === "Escape") { event.preventDefault(); menu.closed = box.value; draw(); return; }
         }
         // Enter sends; Shift+Enter, and Enter while an input method is composing, do not.
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); send(); }
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          send();
+        }
       };
       el("chat-form").onsubmit = (event) => { event.preventDefault(); send(); };
       const picker = el("chat-files");

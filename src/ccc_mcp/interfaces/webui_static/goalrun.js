@@ -43,7 +43,7 @@ window.cccGoalRun = function (ctx) {
   const canRestart = (run) => Boolean(run && !LIVE.includes(run.status));
   const PROBLEM = {
     TREE_CHANGED: "The files changed after the last phase passed, outside any recorded run.",
-    VISUAL_UNVERIFIED: "Rendered review missing. Inspect the output before accepting.",
+    VISUAL_UNVERIFIED: "Run the first-use check again to verify the rendered pages.",
     UNREPORTED_FILES: "Some changed files were not reported by any phase.",
     HOST_TEST_SKIPPED: "The host test did not pass; you skipped it as a problem of this computer.",
     PROTECTED_PATHS: "Protected files differ from the last commit.",
@@ -214,22 +214,35 @@ window.cccGoalRun = function (ctx) {
 
   function verificationHtml(run) {
     if (!run.verifications.length) return "";
-    return `<h3>${T("Final verification")}</h3>` + run.verifications.map((v) => {
+    const [latest, ...earlier] = [...run.verifications].sort((a,b)=>b.seq-a.seq);
+    function verification(v) {
       const e = v.evidence || {};
+      const xp = v === latest ? run.experience : null;
+      const fixes = !["FAILED", "RUNNING"].includes(v.status) && window.cccExperience.requiredFixes(xp);
+      const pages = (kind) => !["done","reused"].includes(xp?.status) ? 0 :
+        (xp.reading || []).filter(f => !f.error && (kind === "slides" ? /\.(pptx|key)$/i :
+          kind === "document" ? /\.(docx|pages|pdf)$/i : /$^/).test(f.name))
+          .reduce((n,f)=>n+(f.seen?.length || 0),0);
+      // Older plans counted a headless rendering tool as a second, web deliverable.
+      const documentsOnly = xp?.web === false && xp.documents?.length && (pages("slides") || pages("document"));
+      const checks = (e.visual || []).filter(c => !(documentsOnly && c.kind === "ui" && !c.evidence?.length));
+      const covered = checks.length && checks.every(c => pages(c.kind) || c.evidence?.length);
       const host = e.host_test || {};
       const tone = v.status === "PASSED" ? "positive" : v.status === "RUNNING" ? "accent" : "negative";
-      const problems = (e.problems || []).map((p) => `<li>${T(PROBLEM[p.code] || p.code)} <span class="muted">${p.detail ? esc(UI.system(p.detail, "Details are available in the technical record.")) : ""}</span></li>`).join("");
+      const problems = (e.problems || []).filter(p=>p.code !== "VISUAL_UNVERIFIED" || !covered).map((p) => `<li>${T(PROBLEM[p.code] || p.code)} <span class="muted">${p.detail ? esc(UI.system(p.detail, "Details are available in the technical record.")) : ""}</span></li>`).join("");
       const criteria = (e.criteria || []).map((c) => `<li>${esc(c.statement)} ${pill(c.coverage === "host_test" ? "positive" : "neutral", c.coverage === "host_test" ? "Checked by the host test" : "Needs you")}</li>`).join("");
       return `<div class="goalrun-verification">
-        <p>${T("Check")} ${esc(v.seq)}: ${pill(tone, v.status === "PASSED" ? "Passed" : v.status === "FAILED" ? "Failed" : v.status === "NEEDS_PERSON" ? "Needs you" : v.status === "RUNNING" ? "Working" : "No result")}
-        <span class="muted">${v.outcome ? T(v.outcome) : ""}</span></p>
+        <p>${T("Check")} ${esc(v.seq)}: ${fixes ? pill("negative","Needs correction") : pill(tone, v.status === "PASSED" ? "Passed" : v.status === "FAILED" ? "Failed" : v.status === "NEEDS_PERSON" ? "Needs you" : v.status === "RUNNING" ? "Working" : "No result")}
+        <span class="muted">${fixes ? esc(fixes) : v.outcome ? T(v.outcome) : ""}</span></p>
         ${host.command ? `<p class="mono">${esc((host.command || []).join(" "))} · ${host.passed ? T("passed") : T("did not pass")}</p>` : ""}
-        ${(e.visual || []).map(check => `<p>${T("Rendered previews seen")} · ${esc(check.kind)} · ${esc(check.evidence.at(-1)?.views || 0)}</p>`).join("")}
+        ${checks.map(check => pages(check.kind) ? `<p>${T("The reading check reviewed {n} pages.").replace("{n}",pages(check.kind))}</p>` : `<p>${T("Rendered previews seen")} · ${esc(check.kind)} · ${esc(check.evidence.at(-1)?.views || 0)}</p>`).join("")}
         ${problems ? `<ul>${problems}</ul>` : ""}
         ${criteria ? `<h4>${T("Final criteria")}</h4><ul class="goal-criteria">${criteria}</ul>` : ""}
         ${host.stdout || host.stderr ? `<details><summary>${T("Host test output")}</summary>${codeBlock((host.stdout || "") + (host.stderr ? "\n" + host.stderr : ""))}</details>` : ""}
       </div>`;
-    }).join("");
+    }
+    return `<h3>${T("Final verification")}</h3>` + verification(latest) +
+      (earlier.length ? `<details><summary>${T("Previous verification results")}</summary>${earlier.map(verification).join("")}</details>` : "");
   }
 
   function evidenceHtml(run) {
@@ -280,7 +293,7 @@ window.cccGoalRun = function (ctx) {
       }
     }
     if (has("continue_rest")) buttons.push(`<button class="btn primary" data-grun-act="restart-rest" type="button">${T("Continue with the stages that are left")}</button>`);
-    if (has("accept") && !planning) buttons.push(`<button class="btn primary" data-grun-act="accept" type="button">${T("Review and accept the result")}</button>`);
+    if (has("accept") && !planning) buttons.push(`<button class="btn primary" data-grun-act="accept" type="button">${T(run.detail?.exception ? "Review remaining checks" : "Review and accept the result")}</button>`);
     // With a new draft on the table the same request is a reply to it: ask, or say what to change.
     if (has("revise") && !planning) buttons.push(`<button class="btn ${run.reason === "PRE_IMPLEMENTATION_REVIEW" && !revised ? "primary" : ""}" data-grun-act="revise" type="button">${T(revised && !brokenRevision ? "Keep discussing the plan" : "Ask the Delivery PM for a revised plan")}</button>`);
     if (run.stalled) buttons.push(`<button class="btn" data-grun-act="check-status" type="button">${T("Check status only")}</button>`);

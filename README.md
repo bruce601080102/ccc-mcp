@@ -1,6 +1,6 @@
 # ccc-mcp
 
-**English** · [繁體中文](README_ZH.md) · [Quick start](#quick-start) · [Compare](#four-ways-to-run-the-same-brief) · [Slides](#where-did-march-come-from) · [Game](#darkroom-game) · [112 runs](docs/assets/field-test/RESULTS.md) · [Docs](docs/en/README.md)
+**English** · [繁體中文](README_ZH.md) · [Quick start](#quick-start) · [First-use checks](#first-use-checks) · [Compare](#four-ways-to-run-the-same-brief) · [Slides](#where-did-march-come-from) · [Game](#darkroom-game) · [112 runs](docs/assets/field-test/RESULTS.md) · [Docs](docs/en/README.md)
 
 **Keep one project moving across ChatGPT, Codex and Claude Code.** See which files changed and which tests passed in a local console. Switch tools and pick up where you left off.
 
@@ -120,12 +120,30 @@ Open the project folder and check for `hello.py` and the expected output. If you
 
 Select **Tasks → New task** and describe the work. The console suggests project chat, a single task or a full GOAL and explains why. You can switch before starting without retyping. The suggestion runs locally and uses no AI quota.
 
-Project chat also suggests a mode as you type. “Go ahead with that plan” uses the recent discussion. Tasks and GOALs carry over relevant decisions and show progress and open issues in the conversation. Extra checks can take more time and tokens. Unsent drafts on the Tasks page stay in this browser.
+In project chat, keep the automatic mode on. When the AI has enough information to propose a single task or a staged goal, a window shows the scope. One click starts the task or drafts the plan using your discussion. For a goal, you approve the plan before implementation. Choose **Not now** to keep discussing, or **Review proposal** to reopen it. The proposal stays with the conversation after a restart. No separate AI call is needed to choose a mode. Extra checks can take more time and tokens. Unsent drafts on the Tasks page stay in this browser.
 
 ![Local console with a demo membership project and a separate search task](docs/assets/readme/tasks-en.png)
 
 - **One quick edit** · Use Chat to follow commands and file changes. Type `/` to pick a [Skill](docs/en/6-skills.md). Chat skips the multi-role review process.
 - **A change that needs review** · Create a task, configure the project test command and follow the [team](docs/en/14-ai-team-and-roles.md). Check host results and diffs, and add a security review when needed.
 - **A larger project** · Review the phases and acceptance criteria of a [Goal](docs/en/15-goal-planner.md) before approving it locally. Track blockers on issue cards and resume with project memory or a [handoff](docs/en/4-workflow.md).
+
+## First-use checks
+
+**Can a first-time visitor register on a phone? Can a manager tell what decision a slide deck asks them to make?** Once a task or workflow passes acceptance, ccc-mcp automatically checks supported deliverables from the user's perspective. A multi-stage Goal gets one check at final acceptance.
+
+The reviewer starts a fresh session with the original request and no development chat history. If the files are unchanged and the previous report and screenshots are still valid, the next acceptance check reuses them to save time and tokens.
+
+| Deliverable | What the reviewer tries |
+|---|---|
+| Local web pages and browser games | Click, type and submit at desktop and phone widths (1280 and 375 px). Try default choices and invalid input. Check contrast, clipping and small tap targets. |
+| Slides, Word documents and PDFs | Read the rendered pages to answer questions for the intended audience. Look for conflicting figures, missing chart units, skipped steps and cut-off text. |
+| Excel workbooks | Check worksheets for formula errors, totals that omit a row and dates that display as a row of `#` characters. |
+
+For web pages, slides and documents, the task or Goal plan shows the **design direction**. Local checks can suggest up to three improvements to spacing, typography or repeated layouts. These suggestions never block delivery or trigger an extra AI call.
+
+Open **Results** on the task to see where each issue occurred, visual evidence, expected outcomes, elapsed time and token use. With write access and a supported developer tool, ccc-mcp can try one automatic web fix and recheck affected flows. Documents stay unchanged. Select **Create correction task** to bring the findings and evidence into a new task.
+
+Checks require Chrome or Edge and a signed-in Claude Code or Codex account. Supported files include `.pptx`, `.docx`, `.xlsx` and `.pdf`. Microsoft Office or LibreOffice can render Office files. On macOS, the corresponding Apple apps also support `.key`, `.pages` and `.numbers`. Checks cover up to 30 pages per file and list skipped pages when sampling. If rendering fails, the report marks the file as **unverified**.
 
 [Selected SWE-bench cases](benchmarks/swebench-verified/README.md) · [Built-in assistant](docs/en/20-built-in-agent.md) · [CLI](docs/en/8-cli-reference.md) · [Changes](CHANGELOG.md) · [MIT](LICENSE)

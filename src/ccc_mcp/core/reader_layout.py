@@ -1,6 +1,8 @@
 """Locate visible defects on the rendered page. Coordinates are fractions from the top left."""
 
 import re
+from collections import Counter
+from statistics import median
 
 from .reader_checks import box
 from .reader_locations import excerpts, normalized
@@ -150,6 +152,36 @@ def describe(item, page, request, quote="", bounds=None):
         or any(len(key := normalized(s)) >= 2 and key in normalized(request) for s in labels)
     )
     item["severity"] = "must" if required else "note"
+    line = next((t for t in affected if box(t) == region), None)
+    if not line:
+        return
+    if defect in ("contrast", "size"):
+        item["printed"] = normalized(line["text"])
+    if defect == "contrast" and line.get("ratio") and line.get("size"):
+        from .reader_checks import contrast_limit
+
+        # A repeating folio is one typographic element, even as the page counter changes.
+        if line["y"] < .25 or line["y"] > .85:
+            folio = re.fullmatch(r"\s*(?:·\s*([a-zA-Z ]+)\s*\d+|\d+\s*/\s*\d+)\s*", line["text"])
+            if folio:
+                item["printed"] = "folio:" + (folio[1] or "").strip().lower()
+                item["observed"] = re.sub("「[^」]+」", "頁碼", item["observed"], count=1)
+        item.update(contrast=line["ratio"], minimum=contrast_limit(line))
+        item["severity"] = "must" if item["contrast"] < item["minimum"] else "note"
+    if defect == "size" and line.get("size"):
+        for spec in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:點|pt\b|磅)", request, re.I):
+            if abs(float(spec[1])-line["size"]) > .05:
+                continue
+            context = re.split(r"[。；\n]", request[spec.end():])[0][:90]
+            before = re.split(r"[。；\n]", request[:spec.start()])[-1][-60:]
+            if (len(item["printed"]) >= 2 and item["printed"] in normalized(before+context)
+                    or re.search(r"(?:全文|所有文字|全篇|全部文字)",before)
+                    or line["y"] > .8 and re.search(r"頁尾|底部|頁腳|footer",before+context,re.I)
+                    and not list(excerpts(before+context))):
+                item["observed"] = (f"你指定用 {line['size']:g} 點小字，投影時可能不容易看清楚。"
+                                    "如果想放大，可以改用 14 點並多留一點空間。")
+                item.update(severity="note", specified=f"{line['size']:g}")
+                break
 
 
 def same_place(a, b):
@@ -181,7 +213,7 @@ def combine(local, reader):
         s["shot"] for s in local.get("also", [])
     ]:
         local.setdefault("also", []).append({k: reader[k] for k in ("shot", "flow", "steps")})
-    if reader["severity"] == "must":
+    if reader["severity"] == "must" and not (local.get("specified") or local.get("minimum")):
         local["severity"] = "must"
     if (
         reader.get("title")
@@ -191,6 +223,8 @@ def combine(local, reader):
         local["title"] = reader["title"]
     pos = reader["position"]
     if not reader.get("from_reader"):
+        if local.get("printed") and local["printed"] == reader.get("printed") and local["shot"] != reader["shot"]:
+            return
         if reader["observed"] != local["observed"]:
             local["observed"] += " " + reader["observed"]
         return
@@ -209,3 +243,90 @@ def combine(local, reader):
         local["reader_note"] = (note + " " + reader["observed"]).strip()
     if reader.get("expected"):
         local["expected"] = reader["expected"]
+
+
+# Compare printed coordinates, never the widths of individual words or PDF font IDs.
+DESIGN_LIMITS = dict(fonts=2, sizes=5, margin=.015, repeats=3, tolerance=.025)
+
+
+def design_findings(data, slides=False, titles=()):
+    from .reader_checks import intentional_blank, plain
+
+    families, sizes, margins = {}, {}, {}
+    counts = {"fonts": Counter(), "sizes": Counter()}
+    previous, streak, last = None, 0, 0
+    level = 0
+    for n, info in sorted(data.items()):
+        if intentional_blank(info):
+            continue
+        lines = [t for t in info["text"] if t.get("upright", True) and t.get("size", 0) > 0]
+        if not lines:
+            continue
+        for t in lines:
+            font = re.sub(r"^[A-Z]{6}\+", "", t.get("family", ""))
+            font = re.sub(r"[-, ]?(?:BoldItalic|Italic|Bold|Regular|Medium|Light|Semibold|Roman|PS)?(?:MT)?$", "", font, flags=re.I)
+            if font and not re.search("symbol|dingbat|emoji", font, re.I):
+                families.setdefault(font.casefold(), (n, t))
+                counts["fonts"][font.casefold()] += 1
+            size = round(t["size"] * 2) / 2
+            sizes.setdefault(size, (n, t))
+            counts["sizes"][f"{size:g} pt"] += 1
+            if not slides and t.get("level"):
+                current = t["level"]
+                if level and current > level + 1:
+                    yield n, "headings", t, current, level + 1
+                level = current
+        if not slides:
+            for title, old, new in titles:
+                line = next((t for t in lines if title and title in plain(t["text"])), None)
+                if line:
+                    yield n, "headings", line, new, old+1
+        # Only use repeated text edges. Short last lines do not define a right margin.
+        # A centred interlude between mirrored pages is a third layout. Classify
+        # by the body column, never by the outermost caption or page footer.
+        body = [t for t in lines if .12 <= t["y"] <= .85] or lines
+        centre = median((t["x"] + t["end"]) / 2 for t in body)
+        column_side = "left" if centre < .4 else "right" if centre > .6 else "center"
+        for edge in ("x", "end"):
+            anchors = sorted(lines, key=lambda t: t[edge], reverse=edge == "end")
+            a = anchors[0]
+            if len({round(t["y"], 2) for t in anchors if abs(t[edge]-a[edge]) < .012}) < 2:
+                continue
+            value = a[edge]
+            # Compare repeated edges within the same column. A switch to the other
+            # half of the page or a new column is a layout choice.
+            key = (edge, column_side if slides else None, value >= .5)
+            column = margins.setdefault(key, [])
+            delta = min((abs(value - ref) for ref in column), default=1)
+            if delta >= .20:
+                column.append(value)
+            elif delta > DESIGN_LIMITS["margin"]:
+                yield n, "margins", a, f"{delta:.1%}", f"{DESIGN_LIMITS['margin']:.1%}"
+        if slides:
+            symbols = r"[★✓✔◆✦⚡☀🌀-🫿]"
+            icons = list(info.get("icons", []))
+            icons.extend((t["x"],t["y"]) for t in lines if re.fullmatch(symbols, t["text"].strip()))
+            for line in lines:
+                if not re.match(r"^[•●▪‣◦·]", line["text"].strip()):
+                    continue
+                if any(abs(y-line["y"]) <= .035 and abs(x-line["x"]) <= .09
+                       for x, y in icons) or re.match(r"^[•●▪‣◦·]\s*"+symbols, line["text"]):
+                    yield n, "icons", line, 1, 0
+            # Use line starts, ignoring varying lengths and splits into font runs.
+            anchors = {}
+            for t in lines:
+                row = round(t["y"], 2)
+                anchors[row] = min(t["x"], anchors.get(row, 1))
+            shape = sorted(anchors.items())
+            same = previous and n == last+1 and len(shape) == len(previous) and all(
+                max(abs(y-v), abs(x-u)) <= DESIGN_LIMITS["tolerance"]
+                for (y, x), (v, u) in zip(shape, previous, strict=True))
+            streak = streak+1 if same else 1
+            if len(shape) >= 2 and streak == DESIGN_LIMITS["repeats"]:
+                yield n, "layouts", lines[0], streak, DESIGN_LIMITS["repeats"]-1
+            previous, last = shape, n
+    for kind, values in [("fonts", families), ("sizes", sizes)]:
+        limit = DESIGN_LIMITS[kind]
+        if len(values) > limit:
+            n, t = list(values.values())[limit]
+            yield n, kind, {**t, "values": [k for k, _ in counts[kind].most_common(4)]}, len(values), limit

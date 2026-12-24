@@ -260,3 +260,115 @@ def test_visual_direction_keeps_verification_independent_of_medium():
     assert "Reopen saved files" in office and "VISUAL_DOCUMENT:" in office
     delegated = brief(["sheet"], external=True)
     assert "Reopen saved files" in delegated and "VISUAL_DOCUMENT:" not in delegated
+
+
+def test_slide_preflight_and_reader_distinguish_repetition_from_new_information(tmp_path):
+    from zipfile import ZipFile
+
+    from ccc_mcp.core.reader_checks import page_checks
+    from ccc_mcp.core.slide_geometry import suspect_boxes
+
+    deck = tmp_path / "class.pptx"
+    with ZipFile(deck, "w") as book:
+        book.writestr("ppt/presentation.xml", '<presentation><sldSz cx="30000" cy="30000"/></presentation>')
+        for i, detail in enumerate(("每期共 10 堂課", "每期共 12 堂課", "每班最多 10 人"), 1):
+            body = f"<sp><txBody><p><t>每期 10 堂</t></p><p><t>{detail}</t></p></txBody></sp>"
+            book.writestr(f"ppt/slides/slide{i}.xml", f"<sld><cSld><spTree>{body}</spTree></cSld></sld>")
+    issues = list(suspect_boxes(deck))
+    assert issues == [{"page":"ppt/slides/slide1.xml", "repeated_text":"每期共 10 堂課"}]
+    lines = [dict(text=t, size=18, x=.1, end=.4, y=y, ratio=7) for t,y in
+             [("每期 10 堂",.3), ("每期共 10 堂課",.4)]]
+    finding, = page_checks({"text":lines,"images":[]}, {"geometry":issues})
+    assert "同一個文字框" in finding[1] and finding[2][3] == .4
+    assert not list(page_checks({"text":lines[:1],"images":[]}, {"geometry":issues}))
+
+
+def test_team_preserves_external_preview_and_separates_maker_from_reviewer(bridge, human):
+    from ccc_mcp.core.phase_runner import phase_requirement
+
+    request = "做一個海岸測站的儀表板網頁。外部驗收程式會統一檢查實際畫面。"
+    task = bridge.create_task("demo", request)["id"]
+    approve(bridge)
+    maker = bridge.build_handoff("demo", "RD", task)["content"]
+    reviewer = bridge.build_handoff("demo", "REVIEW", task)["content"]
+    assert "own the composition" in maker["visual_focus"]
+    assert "actual output" in reviewer["visual_focus"]
+    for handoff in (maker, reviewer):
+        assert "assigned externally" in handoff["visual_brief"]
+        assert "headless renderer" not in handoff["visual_brief"]
+    phase = dict(id="P1", title="海況", outputs=["index.html"], scope="即時潮位")
+    requirement = phase_requirement(dict(id="G", title="測站", requirement=request), phase)
+    assert "assigned externally" in requirement and "headless renderer" not in requirement
+
+
+def test_streaming_handoff_checks_recovery_only_for_relevant_work(bridge, human):
+    task = bridge.create_task("demo", "逐行讀入訂單資料，壞掉的行要跳過")["id"]
+    approve(bridge)
+    for role in ("RD", "REVIEW"):
+        handoff = bridge.build_handoff("demo", role, task)["content"]
+        assert "a bad record followed by a valid one" in handoff["delivery_intent"]
+    from ccc_mcp.core.delivery_intent import intent
+
+    assert "streaming input" not in intent("RD", request="製作訂單頁")
+    assert "streaming input" not in intent("REVIEW", request="介紹 JSONL 的簡報", visual=True)
+
+
+def test_automatic_deck_plan_keeps_acceptance_without_promoting_layout_suggestions(bridge):
+    report = dict(document="每項都用同一種版型分頁介紹", next_action="製作七頁")
+    task = dict(requirement="做一份海洋生態簡報 ocean.pptx", acceptance=["限四頁"])
+    assert bridge._local_analysis_plan(task, report) == bridge._requirement_plan(task)
+    assert "限四頁" in bridge._local_analysis_plan(task, report)
+    task["requirement"] = "更新記錄匯入工具"
+    assert report["document"] in bridge._local_analysis_plan(task, report)
+
+
+def test_slide_brief_grounds_comparison_counts_in_supplied_periods():
+    from ccc_mcp.core.visual_delivery import brief
+
+    for planning in (True, False):
+        text = brief(["slides"], "4 月 20 件、5 月 31 件、6 月 40 件，分析三月變化", planning=planning)
+        assert "4月, 5月, 6月" in text
+        assert "1季, 2季" in brief(["slides"], "1季 40、2季 60，比較二季營收", planning=planning)
+    for request in ("4月 5、5月 6，另加三月", "1月 10、1月 20，比較二月資料", "比較三月與十月價格"):
+        assert "supplied periods" not in brief(["slides"], request)
+    assert "supplied periods" not in brief(["ui"], "1月 5、2月 6，比較二月營收")
+
+
+@pytest.mark.parametrize("suffix,delegate", [("", True), ("，附上逐頁預覽圖", False)])
+def test_local_task_delegates_only_unrequested_slide_previews(bridge, human, suffix, delegate):
+    from unittest.mock import patch
+
+    from ccc_mcp.core.chat_work import pin_local_steps
+
+    bridge.authorize_project_local("demo")
+    task = bridge.create_task("demo", "做一份海洋生態簡報 ocean.pptx" + suffix)["id"]
+    approve(bridge)
+    assert "assigned externally" not in bridge.build_handoff("demo", "RD", task)["content"]["visual_brief"]
+    with bridge.store.transaction() as conn, patch.object(bridge, "_tool_installed", return_value=True):
+        pin_local_steps(bridge, conn, "demo", task, {"tool": "claude", "model": None, "effort": None}, False)
+    for role in ("SA", "RD", "REVIEW"):
+        content = bridge.build_handoff("demo", role, task)["content"]
+        assert ("assigned externally" in content["visual_brief"]) == delegate
+        assert ("host reader" in content["visual_focus"]) == delegate
+
+
+def test_reader_keeps_draft_proofing_separate_from_final_inspection(monkeypatch):
+    from ccc_mcp.core import delivery_runtime
+    from ccc_mcp.core.phase_runner import phase_requirement
+    from ccc_mcp.core.visual_delivery import brief
+
+    phase = dict(id="P1", title="展覽", scope="製作簡報", outputs=["show.pptx"])
+    goal = dict(id="G", title="展覽", requirement="請做展覽簡報 show.pptx")
+    text = phase_requirement(goal, phase, reader=True)
+    assert "inspect the draft" in text and "Do not render" not in text
+    assert "Final reader check" in text
+    for request_text in ["不要渲染", "external verifier only"]:
+        separate = dict(goal, requirement=goal["requirement"] + request_text)
+        explicit = phase_requirement(separate, phase, reader=True)
+        assert "inspect the draft" not in explicit and "Do not render" in explicit
+    assert "Do not render" in brief(["slides"], external=True)
+    monkeypatch.setattr(delivery_runtime, "_locate", lambda *args: "soffice")
+    monkeypatch.setattr(delivery_runtime.shutil, "which", lambda *args, **kwargs: None)
+    assert not delivery_runtime.draft_hint()
+    monkeypatch.setattr(delivery_runtime.shutil, "which", lambda *args, **kwargs: "pdftoppm")
+    assert "View each page" in delivery_runtime.draft_hint()

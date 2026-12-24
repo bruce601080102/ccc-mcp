@@ -96,6 +96,11 @@ window.cccTasks = function (ctx) {
     if (discussion && !implementing)
       return advice("chat", "You asked for an explanation or advice, so you can follow up in the same conversation.", discussion[0].length > 1 ? discussion[0] : "");
     const scope = intent.replace(/(?:不需要|不要|不用|無需|不必)分階段|(?:no|without) (?:phases|stages)\b/gi, " ");
+    const requestedGoal = scope.match(/(?:^|[，。！,!.\s])(?:請|麻煩|幫我|我要|想|直接|先|那就){0,16}(?:建立|新增|開|用|選|走|改用|改成|建)(?:一個|新的|一個新的)?\s*(?:staged\s+)?goal(?![a-z_-])|^(?:please )?(?:create|start|use) (?:a |the )?(?:staged )?goal\b|^goal[。！.!]?$/i);
+    if (requestedGoal && !implementing && /先(?:請你|跟我|向我)?(?:問|確認)|ask me first/i.test(intent))
+      return advice("chat", "I’ll ask for the missing details before planning. No files will change.");
+    if (requestedGoal && !implementing && !/[?？]$|嗎[。！]?$/i.test(scope))
+      return advice("goal", routes.goal[1], requestedGoal[0].trim());
     const steps = scope.match(/分(?:成)?[一二三四五六七八九十多\d]*階段|第[一二三四五六七八九十\d]+階段|跨(?:模組|專案|服務|系統)|多(?:模組|階段|服務)|逐(?:項|步|階段)驗收|持續開發|整套系統|整個專案|全專案|完整的?(?:[\u3400-\u9fff]{0,10})(?:系統|平台)|多個(?:模組|服務)|分步驟|里程碑|從零(?:開始)?(?:建立|打造|開發)|前後端|前端.{0,25}後端|後端.{0,25}前端|\b(?:multi[- ]?(?:stage|phase|module|service)|phases? \d+|in (?:stages|phases)|across (?:modules|services|repositories)|full[- ]stack|end.to.end rollout|milestones|entire (?:project|application)|frontend.{0,32}backend|backend.{0,32}frontend)\b/i);
     if (steps || /先[^。\n]{1,100}(?:完成後|通過後|接著|然後|再)[^。\n]{0,15}(?:開發|交付|實作|建立|改造|部署|新增|整合|建置)|\bfirst\b.{1,120}\bthen (?:build|implement|deploy|create|integrate|add)\b/i.test(scope))
       return advice("goal", "Parts of this work depend on each other. Check each part before continuing.", steps?.[0]);
@@ -153,7 +158,8 @@ window.cccTasks = function (ctx) {
 
   function checkHint(item) {
     if (item.needs_user === "restore") return `<span class="pill negative">${T("File recovery needed")}</span>`;
-    return item.small_issues ? `<span class="pill warning">${esc(UI.translate("{n} small issues remain").replace("{n}", item.small_issues))}</span>` : "";
+    if (item.check_incomplete) return `<span class="pill warning">${esc(UI.translate("The first-use check did not finish."))}</span>`;
+    return item.small_issues ? `<span class="pill warning">${esc(UI.translate(item.corrections ? "{n} issues to address" : "{n} small issues remain").replace("{n}", item.small_issues))}</span>` : "";
   }
   function singleHtml(project, task) {
     const link = `#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(task.id)}`;
@@ -717,6 +723,7 @@ window.cccTasks = function (ctx) {
       request.readOnly = routing.disabled = startButton.disabled = saveButton.disabled = true;
       progress.textContent = UI.translate(route === "chat" ? "Sending your question…" :
         route === "task" ? "Starting your task…" : autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
+      let localAnalysis;
       try {
         if (autoPlan) {
           const options = await api(`${base}/chat-options`);
@@ -735,10 +742,11 @@ window.cccTasks = function (ctx) {
           });
           const tool = preview.provider;
           const remote = tool === "chatgpt";
-          const connected = remote && route === "task" && (await api("/connect/status")).state === "connected";
-          const signed = connected ? {} : await ctx.signedInTools(options);
+          const connected = (remote || preview.local_analysis) && route === "task" && (await api("/connect/status")).state === "connected";
+          const signed = connected && remote ? {} : await ctx.signedInTools(options);
           if (stale(gen)) return;
           const ready = remote ? connected : tool ? signed[tool] : Object.values(signed).some(Boolean);
+          if (ready && preview.local_analysis && !remote && !connected) localAnalysis = tool;
           if (!ready) {
             startButton.classList.remove("primary");
             failure.innerHTML = ctx.aiHelp(options, signed, {project, route, current:tool, roles:preview.roles});
@@ -783,7 +791,7 @@ window.cccTasks = function (ctx) {
         const working_directory = document.getElementById("work-repository")?.value || undefined;
         if (route === "task") {
           const task = await api(`${base}/work/tasks`, { method: "POST", body: {
-            requirement: text, working_directory, local_tools: localTools.checked
+            requirement: text, working_directory, local_tools: localTools.checked, local_analysis: localAnalysis
           } });
           submitted();
           if (!stale(gen)) open(task);

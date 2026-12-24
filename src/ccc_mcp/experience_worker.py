@@ -55,6 +55,9 @@ def main():
         reason = "timeout" if code is None else "unexpected"
     finally:
         interrupted(hub, run, reason)
+        if row["kind"] == "goal" and hub.store.one(
+                "SELECT 1 FROM goal_runs WHERE id=? AND status='VERIFYING'", (row["source"],)):
+            hub.wake_goal_run(row["source"])
 
 
 if __name__ == "__main__":

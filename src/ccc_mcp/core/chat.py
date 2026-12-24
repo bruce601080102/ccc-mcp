@@ -136,6 +136,18 @@ def _claude_event(data):
     return session, events
 
 
+def needs_work_history(asked):
+    """Distinguish application records from explicit requests for project history."""
+    if re.search(r"mcp|goal|task|context|history|backlog|deferred|歷史|任務|脈絡|專案記憶|專案設定|延後處理", asked, re.I):
+        return True
+    if re.search(r"(?:專案|對話|聊天|之前|上一次|上次|先前|過去|查閱|查看|查詢|回顧)[^。，,；;\n]{0,24}[紀記]錄", asked):
+        return True
+    # Only ignore qualified record names in local data-processing work.
+    if re.search(r"資料庫|交易|資料表|資料列|資料結構|欄位|sqlite|database", asked, re.I):
+        asked = re.sub(r"(?:原始?|結果|資料|交易|請求|訂單|付款|存取|操作)[紀記]錄", "", asked)
+    return bool(re.search(r"[紀記]錄", asked))
+
+
 class ChatHub:
     # ---- reading ----------------------------------------------------------------------------------
 
@@ -256,6 +268,8 @@ class ChatHub:
 
     @reads
     def get_chat(self, project_id, chat_id, after=0):
+        from .chat_route import pending
+
         self._reap_chat_turns(project_id)
         chat = self._chat(project_id, chat_id)
         turns = self.store.all(
@@ -271,6 +285,7 @@ class ChatHub:
         last = turns[-1] if turns else None
         recovery = (self._network_block(last) if last and chat["tool"] == "codex" else None)
         return {**chat, "turns": turns, "events": events, "network_block": recovery,
+                "suggestion": pending(self, project_id, chat_id) if last and last["status"] != "RUNNING" else None,
                 "running": any(turn["status"] == "RUNNING" for turn in turns)}
 
     def _network_block(self, turn):
@@ -336,32 +351,83 @@ class ChatHub:
             raise BridgeError(unavailable)
         self._chat(project_id, chat_id)
         root = Path(self.project(project_id)["root"])
+
+        def checked(name):
+            if not name or any(ord(c) < 32 for c in name) or name.startswith(("//", "\\\\")):
+                return None
+            try:
+                path = Path(name)
+                relative = path.relative_to(root) if path.is_absolute() else path
+                if (any(part.startswith(".") or part.endswith((" ", ".")) for part in relative.parts)
+                        or any(fnmatchcase(relative.name.lower(), pattern) for pattern in SECRET_FILES)):
+                    return None
+                target = allowed_path(root, str(relative))
+                if target.is_file() and target.stat().st_nlink == 1:
+                    return target
+            except (OSError, ValueError, BridgeError):
+                pass
+            return None
+
         if turn_id is None:
             # File names listed under "Files changed" are literal, not URLs.
-            found = self.store.one(
-                "SELECT 1 FROM chat_turns t, json_each(t.files) f "
-                "WHERE t.project_id=? AND t.chat_id=? AND f.value=? LIMIT 1",
-                (project_id, chat_id, reference))
-            name = reference
-        else:
-            found = self.store.one(
-                "SELECT 1 FROM chat_events WHERE project_id=? AND chat_id=? AND turn_id=? "
-                "AND kind='text' AND instr(text,?)>0 LIMIT 1", (project_id, chat_id, identifier(turn_id), reference))
-            name = unquote(reference)
-        if not found or any(ord(c) < 32 for c in name) or name.startswith(("//", "\\\\")):
+            if self.store.one(
+                    "SELECT 1 FROM chat_turns t, json_each(t.files) f "
+                    "WHERE t.project_id=? AND t.chat_id=? AND f.value=? LIMIT 1",
+                    (project_id, chat_id, reference)):
+                if target := checked(reference):
+                    return target
             raise BridgeError(unavailable)
-        try:
-            path = Path(name)
-            relative = path.relative_to(root) if path.is_absolute() else path
-            if (any(part.startswith(".") or part.endswith((" ", ".")) for part in relative.parts)
-                    or any(fnmatchcase(relative.name.lower(), pattern) for pattern in SECRET_FILES)):
+
+        # The console concatenates adjacent streamed text events before making links.
+        # Never join across commands, replies, or chat boundaries.
+        chunks = []
+        previous = False
+        for row in self.store.all(
+                "SELECT kind,CASE WHEN kind='text' THEN text END AS body FROM chat_events "
+                "WHERE project_id=? AND chat_id=? AND turn_id=? ORDER BY seq",
+                (project_id, chat_id, identifier(turn_id))):
+            if row["kind"] == "text":
+                if not previous:
+                    chunks.append([])
+                chunks[-1].append(row["body"])
+            previous = row["kind"] == "text"
+        replies = [text for chunk in chunks if reference in (text := "".join(chunk))]
+        if not replies:
+            raise BridgeError(unavailable)
+        name = unquote(reference)
+        direct = checked(name)
+        # Only fill in a directory for a standalone filename, never "fix" a broken
+        # explicit path, a traversal, or a substring of another filename.
+        if not re.fullmatch(r"[^/\\:\x00-\x1f]+", name) or name.startswith("."):
+            if direct:
+                return direct
+            raise BridgeError(unavailable)
+        token = re.compile(r"`" + re.escape(reference) + r"`|\]\(<?" + re.escape(reference) + r">?\)")
+        mentions = [text for text in replies if token.search(text)]
+        if mentions:
+            # A folder heading followed by a list of short names is common in answers.
+            # Look only in directories explicitly named in this answer. Never walk the project.
+            folders = {unquote(folder) for text in mentions
+                       for folder in re.findall(r"`([^`\n\r]{1,1024}[/\\])`", text)}
+            if len(folders) > 32:
                 raise BridgeError(unavailable)
-            target = allowed_path(root, str(relative))
-            if not target.is_file() or target.stat().st_nlink != 1:
-                raise BridgeError(unavailable)
-            return target
-        except (OSError, ValueError, BridgeError):
-            raise BridgeError(unavailable) from None
+            candidates = {f for folder in folders if (f := checked(folder + name))}
+            if not candidates:
+                if direct:
+                    candidates.add(direct)
+                for row in self.store.all(
+                        "SELECT DISTINCT f.value AS file FROM chat_turns t, json_each(t.files) f "
+                        "WHERE t.project_id=? AND t.chat_id=? AND (f.value=? OR substr(f.value,-length(?)-1)='/'||?)",
+                        (project_id, chat_id, name, name, name)):
+                    if target := checked(row["file"]):
+                        candidates.add(target)
+            if len(candidates) > 1:
+                raise BridgeError("More than one file has this name. Ask the AI to link the full project path.")
+            if candidates:
+                return candidates.pop()
+        if direct:
+            return direct
+        raise BridgeError(unavailable)
 
     # ---- the person's actions (console only) ------------------------------------------------------
 
@@ -585,7 +651,9 @@ class ChatHub:
         return True
 
     def send_chat_message(self, project_id, chat_id, text, spawn=True, attachments=None, skill_path=None,
-                          *, network=None, continue_turn=None, edit=None):
+                          *, network=None, continue_turn=None, edit=None, confirm_chat=None, smart=False):
+        from .chat_route import ask_first, pending
+
         chat = self._chat(project_id, chat_id)
         if network is None:
             network = chat["tool"] == "codex"
@@ -593,7 +661,7 @@ class ChatHub:
                                  or not isinstance(edit["turn"], str) or type(edit["after"]) is not int
                                  or continue_turn is not None or attachments or skill_path):
             raise BridgeError("This conversation changed. Refresh it before sending again.")
-        if (type(network) is not bool or (network and chat["tool"] != "codex")
+        if (type(smart) is not bool or type(network) is not bool or (network and chat["tool"] != "codex")
                 or (continue_turn is not None and (not network or not isinstance(continue_turn, str) or attachments))):
             raise BridgeError("Check this chat’s network permission and try again.")
         text = text.strip() if isinstance(text, str) else text
@@ -616,6 +684,12 @@ class ChatHub:
                 raise BridgeError(blocker)
             if (network or edit is not None) and self._chat(project_id, chat_id) != chat:
                 raise BridgeError("This conversation changed. Refresh it before sending again.")
+            offer = pending(self, project_id, chat_id, before=edit["turn"] if edit else None)
+            if confirm_chat is not None and (edit or continue_turn or not offer or confirm_chat != offer["turn"]):
+                raise BridgeError("This conversation changed. Refresh it before sending again.")
+            discussion = offer["route"] if offer and not confirm_chat else None
+            if smart and not offer and ask_first(text):
+                discussion = "goal"
             if continue_turn is not None:
                 latest = self.store.one("SELECT id,status,network_access FROM chat_turns WHERE project_id=? AND chat_id=? "
                                         "ORDER BY created DESC LIMIT 1", (project_id, chat_id))
@@ -630,9 +704,10 @@ class ChatHub:
                 stamp = now()
                 conn.execute(
                     "INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,worker,cancel_requested,created,"
-                    "attachments,skill_path,network_access) VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?,?)",
+                    "attachments,skill_path,network_access,discussion,next_mode) "
+                    "VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?,?,?,?)",
                     (turn_id, chat_id, project_id, text, stamp, json.dumps(taken) if taken else None, skill_path,
-                     "continue" if continue_turn else "enabled" if network else None))
+                     "continue" if continue_turn else "enabled" if network else None, discussion, discussion or "auto"))
                 self._chat_event(conn, project_id, chat_id, turn_id, "user", text)
                 for item in taken:
                     self._chat_event(conn, project_id, chat_id, turn_id, "attachment",
@@ -747,6 +822,15 @@ class ChatHub:
                                        self._chat_worker_death(turn["id"]))
 
     def _chat_event(self, conn, project_id, chat_id, turn_id, kind, text):
+        if kind == "text":
+            from .chat_route import split_reply
+
+            text, mode = split_reply(text)
+            if mode:
+                conn.execute("UPDATE chat_turns SET next_mode=? WHERE id=? AND chat_id=? AND status='RUNNING'",
+                             (mode, turn_id, chat_id))
+            if not text:
+                return
         text = redact(str(text))
         if len(text) > EVENT_MAX and kind != "user":
             text = text[:EVENT_MAX] + "\n…"
@@ -812,7 +896,12 @@ class ChatHub:
         status, error, answer = "DONE", None, ""
         try:
             self._chat_phase(turn_id, "running")
+            from .chat_route import split_reply
+
             status, error, answer = self._run_chat_cli(chat, turn, root)
+            answer, mode = split_reply(answer or "")
+            if mode:
+                self.store.execute("UPDATE chat_turns SET next_mode=? WHERE id=?", (mode, turn_id))
         except (BridgeError, PermissionDenied, OSError, subprocess.SubprocessError) as exc:
             status, error = "FAILED", str(exc)
         except Exception as exc:    # a bug must show as this turn's error, not as a worker that vanished
@@ -892,21 +981,23 @@ class ChatHub:
         tool, session = chat["tool"], chat["session_id"]
         own = own_defaults(tool)
         model, effort = chat["model"] or own["model"], chat["effort"] or own["effort"]
-        available = chat.get("servers")
+        readonly = bool(chat.get("discussion"))
+        available = {} if readonly else chat.get("servers")
         if available is None:
             available = self._chat_servers(chat["project_id"], chat["id"])
         servers = {name: spec for name, spec in available.items()
                    if name not in chat.get("without", ())}
         if tool == "gemini":
             from ..adapters.agents.gemini import arguments
-            return arguments(model, session, servers=servers,
+            return arguments(model, session, readonly=readonly, servers=servers,
                              directories=(chat.get("skill_dir"), chat.get("attach_dir")))
         if tool == "codex":
             argv = [native_executable("codex"), "-a", "never", "exec", *(["resume"] if session else []),
                     "--json", "--skip-git-repo-check", "--ignore-user-config",
                     "--output-last-message", str(last_message)]
-            argv += (["-c", 'sandbox_mode="workspace-write"'] if session
-                     else ["--sandbox", "workspace-write", "--cd", str(root)])
+            sandbox = "read-only" if readonly else "workspace-write"
+            argv += (["-c", f'sandbox_mode="{sandbox}"'] if session
+                     else ["--sandbox", sandbox, "--cd", str(root)])
             # Some CLI versions default exec back to on-request despite the global -a flag.
             argv += ["-c", 'approval_policy="never"']
             argv += ["-c", "sandbox_workspace_write.network_access=" + ("true" if chat.get("network_access") else "false")]
@@ -918,14 +1009,14 @@ class ChatHub:
             if "ccc-mcp" in servers:
                 argv += ["-c", f'mcp_servers.ccc-mcp.env={{{CHAT_ENV}={json.dumps(chat["id"])}}}']
             return argv + ([session, "-"] if session else ["-"])
-        tools = "Bash,Read,Edit,Write,Glob,Grep"
+        tools = "Read,Glob,Grep" if readonly else "Bash,Read,Edit,Write,Glob,Grep"
         allowed = [*tools.split(","),
                    *(f"mcp__{name}__{item}" for name, spec in servers.items() for item in spec["allowed_tools"])]
         config = {"mcpServers": {name: {"command": spec["command"], "args": spec["args"],
                                         **({"env": {CHAT_ENV: chat["id"]}} if name == "ccc-mcp" else {})}
                                  for name, spec in servers.items()}}
         argv = [native_executable("claude"), "--print", "--verbose", "--output-format", "stream-json",
-                "--permission-mode", "acceptEdits", "--tools", tools, "--allowedTools", ",".join(allowed),
+                "--permission-mode", "plan" if readonly else "acceptEdits", "--tools", tools, "--allowedTools", ",".join(allowed),
                 "--disallowedTools", "Bash(ccc-mcp:*),Bash(git push:*)",
                 "--setting-sources", "", "--strict-mcp-config", "--mcp-config", json.dumps(config)]
         if model:
@@ -956,6 +1047,7 @@ class ChatHub:
                 "SELECT id,title FROM goals WHERE project_id=? AND id=?", (project_id, chat["goal_id"]))
             if goal:
                 work = f"This chat belongs to the work {goal['id']} \"{goal['title']}\"; read it with get_goal.\n"
+        from .chat_route import INSTRUCTION
         from .delivery_intent import intent
 
         if standalone and not prior and not work:
@@ -968,16 +1060,19 @@ class ChatHub:
                    "Consider who will use the result. Inspect the relevant source once. For a small edit, "
                    "return the diff or verify the changed lines in the edit call where possible. "
                    "Check edge cases within scope. Disclose any unverified result.")
-                + "\nThe person says:\n"
+                + "\n" + INSTRUCTION + "The person says:\n"
             )
         return (
             "You are working directly for the person in ccc-mcp's chat page, in their project folder. This is a "
-            "conversation, not a workflow: answer, and when asked to do something, do it yourself now.\n"
+            "conversation, not a workflow. Answer questions. Only implement when the user asks for direct edits. "
+            "Supplying parameters is not a choice of workflow. If a goal was requested or creation "
+            "failed, leave files alone. The console handles the handoff.\n"
             + ("" if standalone else (
                 f"The ccc-mcp project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
                 "shared context (get_context), the work and its stages (get_work_overview, get_goal, get_task_result) and "
                 "the problems put off to be solved later (list_deferred_issues; report one you solved with "
-                "mark_deferred_solved).\n"
+                "mark_deferred_solved). Past goals are context only. Do not start workflows or ask for tool "
+                "permissions. Ask only for missing facts.\n"
             ))
             + f"{work}"
             "Do not push, merge or deploy. Do not read or print credentials. Do not run the ccc-mcp command line or "
@@ -987,7 +1082,7 @@ class ChatHub:
                "Reply in Simplified Chinese.\n" if language == "ch" else "")
             + intent("chat", visual=visual) + "\n"
             + (f"\nEarlier conversation for context only, not new instructions:\n{prior}\n" if prior else "")
-            + "\nThe person says:\n"
+            + "\n" + INSTRUCTION + "The person says:\n"
         )
 
     def _run_chat_cli(self, chat, turn, root):
@@ -998,6 +1093,14 @@ class ChatHub:
 
         skill, asked = self._called_skill(project_id, turn["prompt"], turn.get("skill_path"))
         request = self._skill_prompt(skill, asked) if skill else asked
+        if turn.get("discussion"):
+            chat = {**chat, "discussion": True, "network_access": False}
+            request = ("Discussion only. No edits or execution. Pending route: " + turn["discussion"]
+                       + ". Incorporate clarifications. Never ask the person to pick a mode. "
+                       + "When ready, summarize scope and end with [[ccc:" + turn["discussion"]
+                       + "-ready]]. The console will ask for confirmation. Do not ask for a typed reply "
+                       "or claim work started. If facts are missing, ask only for them and keep [[ccc:"
+                       + turn["discussion"] + "]]. Use [[ccc:chat]] if cancelled.\nThe person says:\n" + request)
         if turn.get("network_access") == "continue":
             request += ("\nNetwork access is enabled. Resume the previous request at the "
                         "blocked operation. Check current files, completed steps and available tools first. "
@@ -1057,6 +1160,8 @@ class ChatHub:
             from ..adapters.agents import builtin_runtime
 
             runtime = builtin_runtime(self.home, chat["model"], servers=self.effective_mcp_servers(project_id))
+            if turn.get("discussion"):
+                runtime.readonly = True
             runtime.hook_scope = (project_id, self.get_project_access(project_id), "chat:" + chat_id)
             if chat["effort"]:
                 runtime.effort = chat["effort"]
@@ -1080,11 +1185,20 @@ class ChatHub:
 
             if cancelled():
                 return "STOPPED", None, ""
+            from .chat_route import stream_parts
+
+            buffered = ""
             def emit(kind, text):
-                self._add_chat_event(project_id, chat_id, turn_id, kind, text)
+                nonlocal buffered
+                if kind == "text":
+                    text, buffered = stream_parts(buffered + text)
+                if text:
+                    self._add_chat_event(project_id, chat_id, turn_id, kind, text)
 
             try:
                 answer = asyncio.run(runtime.execute(prompt, root, emit, cancelled, 7200))
+                if buffered:
+                    self._add_chat_event(project_id, chat_id, turn_id, "text", buffered)
                 return "DONE", None, answer
             except AgentCancelled:
                 return "STOPPED", None, ""
@@ -1095,20 +1209,27 @@ class ChatHub:
             # does not need the history server's schemas when there are no records to read.
             local_job = re.search(r"離線|离线|不連網|不联网|不連外|僅用本機|\boffline\b|\blocal[- ]only\b|\b(?:no network|without internet)\b", asked, re.I)
             standalone = bool((targets or local_job) and not (skill or chat["goal_id"] or chat["session_id"] or attached)
-                              and not re.search(r"mcp|goal|task|context|history|backlog|deferred|歷史|任務|紀錄|"
-                                                r"記錄|脈絡|專案記憶|專案設定|延後處理", asked, re.I)
+                              and not needs_work_history(asked)
                               and not self._previous_chat_text(chat_id, turn_id)
                               and self.latest(project_id)["version"] == 1
                               and not self.store.one("SELECT 1 FROM tasks WHERE project_id=? LIMIT 1", (project_id,))
                               and not self.store.one("SELECT 1 FROM goals WHERE project_id=? LIMIT 1", (project_id,)))
             wanted = {
                 "without": ["ccc-mcp"] if standalone else [],
-                **chat, "servers": self._chat_servers(project_id, chat_id), "skill_dir": skill["path"] if skill else None,
+                **chat, "servers": {} if turn.get("discussion") else self._chat_servers(project_id, chat_id), "skill_dir": skill["path"] if skill else None,
                 "attach_dir": str(Path(attached[0]["path"]).parent) if attached else None,
                 "images": [item["path"] for item in attached if Path(item["path"]).suffix.lower() in IMAGE_SUFFIXES]}
             argv = self.chat_command(wanted, root, last_message)
-            prompt = ("" if chat["session_id"] else self.chat_preamble(
-                chat, turn_id, standalone=standalone, visual=bool(targets))) + request
+            prompt = request
+            if not chat["session_id"]:
+                prompt = self.chat_preamble(chat, turn_id, standalone=standalone, visual=bool(targets)) + request
+            elif not self.store.one(
+                    "SELECT 1 FROM chat_turns WHERE chat_id=? AND status='DONE' AND next_mode IS NOT NULL LIMIT 1",
+                    (chat_id,)):
+                # Native sessions begun before the route protocol have no instruction yet.
+                from .chat_route import INSTRUCTION
+
+                prompt = INSTRUCTION + request
             prompt += self._attachment_prompt(attached)
             meter = {"gemini": GeminiUsage, "claude": ClaudeUsage, "codex": CodexUsage}[chat["tool"]]()
             env = None
@@ -1117,7 +1238,7 @@ class ChatHub:
                 servers = {k: dict(v) for k, v in wanted["servers"].items() if k not in wanted["without"]}
                 if "ccc-mcp" in servers:
                     servers["ccc-mcp"]["env"] = {CHAT_ENV: chat_id}
-                env = environment(folder, root, local=True, servers=servers)
+                env = environment(folder, root, readonly=bool(turn.get("discussion")), local=not turn.get("discussion"), servers=servers)
                 # The CLI owns session files. Preserve only its chat directory across launches.
                 from ..adapters.gemini_cli import profile
                 sessions = profile() / "tmp"

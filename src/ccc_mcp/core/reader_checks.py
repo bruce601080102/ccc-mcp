@@ -5,10 +5,21 @@ import posixpath
 import re
 import unicodedata
 import zipfile
+import zlib
 from collections import defaultdict
 from xml.etree import ElementTree as ET
 
-from .slide_geometry import suspect_boxes
+from .slide_geometry import (
+    artwork_hint,
+    contrast_risks,
+    foreground_risks,
+    has_repeated_columns,
+    line_label_risk,
+    panel_risks,
+    shape_bounds,
+    suspect_boxes,
+    wrap_risks,
+)
 
 
 def expected_result(item):
@@ -18,6 +29,10 @@ def expected_result(item):
         return f"把合計範圍改成包含 {missing[1]}。"
     if "步驟" in text and re.search("跳|缺|漏|不連續", text):
         return "補上缺少的步驟，或把編號改成連續。"
+    if text.startswith("兩欄都寫著"):
+        return "合併重複的內容，或標明這兩欄的差別。"
+    if "同一個文字框" in text:
+        return "同一件事只說一次，讓讀者更快找到重點。"
     if "欄寬" in text or "###" in text:
         return "加寬這一欄，讓內容完整顯示。"
     if "公式用到空白" in text:
@@ -40,6 +55,8 @@ def expected_result(item):
             return "把圖片完整放回頁面內。"
         return "把這項內容完整放回頁面內，讓它不被遮住。"
     if layout == "size":
+        if item.get("specified"):
+            return "保留指定的字級，確認文字清楚易讀。"
         if "投影" in text:
             return "把字放大到至少 14 點，投影時也能看清楚。"
         return "把字放大，讓讀者看得清楚。"
@@ -97,23 +114,167 @@ def text_location(line):
     return f"{where}的說明文字「{label}」"
 
 
+_COUNT = re.compile(r"(?<![0-9.])(?<![0-9],)([0-9]{1,5}|(?<![一二兩三四五六七八九十百])[一二兩三四五六七八九十])\s*(?:個)?"
+                    r"(班|堂|梯次|場次|場|間|席|組|名|位|人次|人|店|台|套|家|門)")
+_DIGITS = dict(zip("一二兩三四五六七八九十", (1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10)))
+
+
+def _quantities(text):
+    for number, unit in _COUNT.findall(unicodedata.normalize("NFKC", text)):
+        yield (_DIGITS[number] if number in _DIGITS else int(number), unit)
+
+
+def _additional_counts(shapes, supplied):
+    """Only pass bounded numbers and known counters, never arbitrary slide text."""
+    seen = set(supplied)
+    pending = None
+    for shape in shapes:
+        text = "".join(t.text or "" for t in shape.iterfind(".//{*}t")).strip()
+        if not text:
+            continue
+        if pending and (bounds := shape_bounds(shape)):
+            number, (x, y, right, bottom) = pending
+            # A large figure and its small unit are often separate text boxes.
+            if (x < bounds[0] and abs(right - bounds[0]) < 36 * 12700
+                    and max(y, bounds[1]) < min(bottom, bounds[3]) and len(text) <= 2):
+                text = number + text
+        pending = None
+        if re.fullmatch(r"[0-9]{1,5}", text) and (bounds := shape_bounds(shape)):
+            pending = text, bounds
+        for count in _quantities(text):
+            if count not in seen:
+                seen.add(count)
+                yield count
+
+
+def _chart_label_warnings(z, names):
+    """Inspect local chart parts once. Never follow an external relationship."""
+    flagged = set()
+    for path in z.namelist():
+        if re.fullmatch(r"ppt/charts/chart[0-9]+\.xml", path):
+            xml = z.read(path)
+            if b"<!DOCTYPE" not in xml and b"\x00" not in xml and line_label_risk(ET.fromstring(xml)):
+                flagged.add(path)
+    if not flagged:
+        return
+    for i in sample(len(names)):
+        path = names[i-1]
+        rel = "ppt/slides/_rels/" + posixpath.basename(path) + ".rels"
+        if rel not in z.namelist() or z.getinfo(rel).file_size > 100_000:
+            continue
+        data = z.read(rel)
+        if b"<!DOCTYPE" in data or b"\x00" in data:
+            continue
+        for r in ET.fromstring(data):
+            if r.get("TargetMode", "Internal") != "Internal":
+                continue
+            target = posixpath.normpath(posixpath.join("ppt/slides", r.get("Target", ""))).lstrip("/")
+            if target in flagged:
+                yield i
+                break
+
+
+def slide_inventory(workspace, result, *, artwork=False, request=""):
+    """Bounded, numeric-only evidence for a read-only reviewer, never a visual verdict."""
+    from ..infra.errors import BridgeError
+    from ..infra.security import safe_path
+
+    paths = [name for key in ("changed_files", "untracked_files") for name in (result.get(key) or [])
+             if isinstance(name, str) and name.lower().endswith(".pptx")]
+    decks = {}
+    from .visual_delivery import comparison_pairs
+
+    pairs = comparison_pairs(request)
+    supplied = set(_quantities(request))
+    for name in list(dict.fromkeys(paths))[:3]:
+        try:
+            path = safe_path(workspace, name)
+            if not path.is_file() or path.stat().st_size > 40_000_000:
+                continue
+            with zipfile.ZipFile(path) as z:
+                parts = z.infolist()
+                if len(parts) > 3000 or sum(f.file_size for f in parts if f.filename.endswith(".xml")) > 12_000_000:
+                    continue
+                if any(f.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for f in parts):
+                    continue
+                presentation = ET.fromstring(z.read("ppt/presentation.xml"))
+                names = _slide_names(z, presentation)
+                size = presentation.find("{*}sldSz")
+                canvas = (int(size.get("cx")), int(size.get("cy"))) if artwork and size is not None else None
+                if not names or len(set(names)) != len(names):
+                    continue
+                if not all(re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", n) for n in names):
+                    continue
+                pages = {}
+                check_labels = set(_chart_label_warnings(z, names))
+                for page in sample(len(names)):
+                    xml = z.read(names[page - 1])
+                    if b"<!DOCTYPE" in xml or b"\x00" in xml:
+                        raise ValueError("Unsupported XML")
+                    doc = ET.fromstring(xml)
+                    shapes = doc.findall(".//{*}sp")
+                    text = sum(any(t.text for t in sp.iterfind(".//{*}t")) for sp in shapes)
+                    pages[page] = {"text_shapes": text, "other_shapes": len(shapes) - text,
+                                   "pictures": len(doc.findall(".//{*}pic")), "charts": len(doc.findall(".//{*}chart"))}
+                    filled = sum(sp.find("./{*}spPr/{*}solidFill") is not None and
+                                 any(t.text for t in sp.iterfind(".//{*}t")) for sp in shapes)
+                    if pairs:
+                        labels = {plain("".join(t.text or "" for t in p.iterfind(".//{*}t")))
+                                  for p in doc.iterfind(".//{*}p")}
+                        pages[page]["comparison_labels"] = [
+                            [plain(a) in labels, plain(b) in labels] for a, b in pairs]
+                    if page in check_labels and pages[page]["charts"]:
+                        pages[page]["check_line_labels"] = True
+                    if filled:
+                        pages[page]["filled_text_shapes"] = filled
+                    if request and (extra := list(itertools.islice(_additional_counts(shapes, supplied), 4))):
+                        pages[page]["verify_counts"] = extra
+                    if canvas and (hint := artwork_hint(doc, canvas)):
+                        pages[page]["interior_shapes"] = hint["unlabelled_shapes"]
+                        if hint.get("basic_shapes_only"):
+                            pages[page]["basic_shapes_only"] = True
+                            pages[page]["primitive_counts"] = hint["primitive_counts"]
+                    if foreground := list(itertools.islice(foreground_risks(doc), 3)):
+                        pages[page]["check_foreground"] = foreground
+                    if contrast := list(itertools.islice(contrast_risks(doc), 3)):
+                        pages[page]["text_contrast"] = contrast
+                    if edges := list(itertools.islice(panel_risks(doc), 3)):
+                        pages[page]["check_panel_edge"] = edges
+                    if has_repeated_columns(doc):
+                        pages[page]["repeated_columns"] = True
+                    if risks := list(itertools.islice(wrap_risks(doc), 3)):
+                        pages[page]["possible_wrap"] = risks
+                decks[name] = pages
+        except (BridgeError, OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError, zlib.error,
+                StopIteration, EOFError, LookupError, TypeError):
+            continue
+    return decks
+
+
+def _slide_names(z, presentation=None):
+    if presentation is None:
+        presentation = ET.fromstring(z.read("ppt/presentation.xml"))
+    refs = {
+        r.get("Id"): posixpath.normpath(posixpath.join("ppt", r.get("Target"))).lstrip("/")
+        for r in ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+    }
+    return [
+        refs[next(v for k, v in s.attrib.items() if k.endswith("}id"))]
+        for s in presentation.findall("./{*}sldIdLst/{*}sldId")
+    ]
+
+
 def slides(path):
     with zipfile.ZipFile(path) as z:
-        presentation = ET.fromstring(z.read("ppt/presentation.xml"))
-        refs = {
-            r.get("Id"): posixpath.normpath(posixpath.join("ppt", r.get("Target"))).lstrip("/")
-            for r in ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
-        }
-        names = [
-            refs[next(v for k, v in s.attrib.items() if k.endswith("}id"))]
-            for s in presentation.findall("./{*}sldIdLst/{*}sldId")
-        ]
+        names = _slide_names(z)
         info = {}
         for number in sample(len(names)):
             doc = ET.fromstring(z.read(names[number - 1]))
             info[number] = {
                 "chart": doc.find(".//{*}chart") is not None,
                 "geometry": [],
+                "paragraphs": ["".join(t.text or "" for t in p.iterfind(".//{*}t"))
+                               for p in doc.iterfind(".//{*}sp/{*}txBody/{*}p")],
                 "source": "".join(t.text or "" for t in doc.iterfind(".//{*}t")),
             }
     for suspect in suspect_boxes(path):
@@ -122,6 +283,24 @@ def slides(path):
             if number in info:
                 info[number]["geometry"].append(suspect)
     return len(names), info
+
+
+def printed_lines(text, paragraphs):
+    """Restore authored word boundaries only when the rendered glyphs match a PPTX paragraph."""
+    originals = {plain(p): " ".join(p.split()) for p in paragraphs if p.strip()}
+    result = []
+    for line in text:
+        label = plain(line["text"])
+        prev = result[-1] if result else None
+        if (prev and line.get("ink") and line["ink"] == prev.get("ink")
+                and abs(line["size"] - prev["size"]) < .05 and line.get("bold") == prev.get("bold")
+                and abs(line["y"] - prev["y"]) < .004 and -.003 <= line["x"] - prev["end"] < .04
+                and plain(prev["text"]) + label in originals):
+            prev.update(text=originals[plain(prev["text"]) + label], end=line["end"],
+                        ratio=min((v for v in (line["ratio"], prev["ratio"]) if v), default=None))
+        else:
+            result.append({**line, "text": originals.get(label, line["text"])})
+    return result
 
 
 def headings(path):
@@ -297,6 +476,10 @@ def box(line):
     return [line["x"], line.get("top", line["y"] - 0.015), line["end"], line["y"]]
 
 
+def contrast_limit(line):
+    return 3 if round(line["size"], 4) >= (14 if line.get("bold") else 18) else 4.5
+
+
 def page_checks(data, slide=None, titles=(), sheet=None):
     text = data["text"]
     page = plain("".join(t["text"] for t in text))
@@ -350,6 +533,13 @@ def page_checks(data, slide=None, titles=(), sheet=None):
             yield position, "欄寬不夠，數字或日期只顯示成一排 #。", None
     if slide:
         for g in slide["geometry"]:
+            if column := g.get("repeated_column"):
+                if all(page.count(plain(t)) >= 2 for t in column):
+                    yield "文字區", f"兩欄都寫著「{' · '.join(column)[:42]}」，讀者看不出差別。", None
+            if repeated := g.get("repeated_text"):
+                line = next((t for t in text if plain(repeated) in plain(t["text"])), None)
+                if line:
+                    yield text_location(line), f"同一個文字框連續說了兩次「{repeated[:30]}」。", box(line)
             if "outside" in g:
                 original = plain(g["outside"])
                 label = original[:12]
@@ -392,17 +582,17 @@ def page_checks(data, slide=None, titles=(), sheet=None):
             if "cut" not in seen:
                 yield pos, f"「{s[:12]}」超出頁面邊界，部分文字看不到。", box(t)
                 seen.add("cut")
-        if slide and 0 < t["size"] < 14 and len(s) >= 6 and "size" not in seen:
+        if slide and 0 < round(t["size"], 1) < 14 and len(s) >= 6 and "size" not in seen:
             yield (
                 pos,
                 f"「{s[:14]}」約 {t['size']:.1f} 點，投影時不容易讀，建議至少 14 點。",
                 box(t),
             )
             seen.add("size")
-        if t["ratio"] and t["ratio"] < (3 if t["size"] >= 18 else 4.5) and "light" not in seen:
+        limit = contrast_limit(t)
+        if t["ratio"] and t["ratio"] < limit:
             yield (
                 pos,
                 f"「{s[:14]}」與背景太接近，對比約 {t['ratio']:.1f}:1，不容易看清楚。",
                 box(t),
             )
-            seen.add("light")

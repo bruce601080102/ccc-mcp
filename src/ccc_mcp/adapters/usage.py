@@ -51,10 +51,12 @@ def _token_records(path, tail=None):
 
 
 def _codex_windows(limits, at):
+    if limits.get("limit_id") not in (None, "codex"):
+        return None  # Model-specific limits aren't the account's Codex quota.
     windows = []
     for key in ("primary", "secondary"):
         window = limits.get(key)
-        if not isinstance(window, dict) or not isinstance(window.get("used_percent"), int | float):
+        if not isinstance(window, dict) or type(window.get("used_percent")) not in (int, float) or not 0 <= window["used_percent"] <= 100:
             continue
         minutes = _number(window.get("window_minutes"))
         resets = window.get("resets_at")
@@ -87,14 +89,15 @@ def codex_turn(thread_id, since):
     def spent(key):
         return max(0, int(_number(total.get(key)) - _number(before.get(key))))
 
-    limits = next((record[2] for record in reversed(during) if record[2]), None)
+    quota = next((value for stamp, _, limits in reversed(during)
+                  if limits and (value := _codex_windows(limits, stamp))), None)
     window = int(_number(info.get("model_context_window")))
     return {
         "turn": {"input": spent("input_tokens"), "cached": spent("cached_input_tokens"),
                  "output": spent("output_tokens")},
         "context": {"used": int(_number(last.get("input_tokens")) + _number(last.get("output_tokens"))),
                     "window": window} if window else None,
-        "quota": _codex_windows(limits, at) if limits else None,
+        "quota": quota,
     }
 
 
@@ -102,22 +105,23 @@ def codex_quota():
     """The newest rate limits any Codex session on this computer recorded, or None. Codex used outside
     ccc-mcp counts too: the limit is the account's."""
     sessions = codex_home() / "sessions"
+    # Resuming a conversation appends to its original day's file. Neither
+    # that directory's date nor the last unrelated event dates a quota.
     files = []
-    try:
-        for day in sorted(sessions.glob("*/*/*"), reverse=True):
-            files += list(day.glob("rollout-*.jsonl"))
-            if len(files) >= _RECENT_FILES:
-                break
-        for path in sorted(files, key=lambda item: item.stat().st_mtime, reverse=True)[:_RECENT_FILES]:
-            last = None
+    for path in sessions.glob("*/*/*/rollout-*.jsonl"):
+        try:
+            files.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    newest = None
+    for _, path in sorted(files, reverse=True)[:_RECENT_FILES]:
+        try:
             for at, _, limits in _token_records(path, _TAIL):
-                if limits:
-                    last = _codex_windows(limits, at) or last
-            if last:
-                return last
-    except OSError:
-        return None
-    return None
+                if limits and (not newest or at >= newest["captured_at"]):
+                    newest = _codex_windows(limits, at) or newest
+        except OSError:
+            continue
+    return newest
 
 
 def _plan_windows(output, now):
@@ -180,15 +184,26 @@ class ClaudePlan:
                     output = read("-p", "/usage", "--output-format", "stream-json", "--verbose",
                                   "--tools", "", "--no-session-persistence", "--strict-mcp-config",
                                   "--setting-sources", "", "--settings", '{"disableAllHooks":true}')
-                    self._windows = _plan_windows(output, time.time())
+                    fresh = _plan_windows(output, time.time())
+            except subprocess.TimeoutExpired:
+                fresh = {}
             except (BridgeError, OSError, subprocess.SubprocessError):
                 self._windows = {}
+                self._next = time.monotonic() + 45
+                return
+            # A timeout or an incomplete status response needn't erase a
+            # recent measurement. Never advance its timestamp on a retry.
+            if not fresh:
+                self._next = time.monotonic() + 45
+                self._windows = {k: dict(w, stale=True) for k, w in self._windows.items()}
+            else:
+                self._windows = fresh
 
     def merge(self, stream):
         now = time.time()
         windows = {w["kind"]: w for w in (stream or {}).get("windows", [])}
         for kind, plan in self._windows.items():
-            if plan["resets_at"] <= now:
+            if plan["resets_at"] <= now or now - plan["captured_at"] >= 600:
                 continue
             old = windows.get(kind, {})
             if old.get("captured_at", 0) > plan["captured_at"] and (

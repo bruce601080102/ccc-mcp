@@ -17,6 +17,7 @@ from ..adapters.storage import event, now, reads
 from ..infra.config import LONG_TEXT
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import canonical, redact, reject_secrets
+from . import task_inputs
 from .design_review import build_checklist, can_handoff, implementation_only, link_recheck
 from .flows import (
     BUILDER_ROLES,
@@ -117,7 +118,8 @@ class FlowHub:
             candidates = dict.fromkeys(s["role"] for s in steps)
         provider = roles[first]["provider"]
         affected = [r for r in candidates if roles[r]["provider"] == provider] if provider == "chatgpt" else [first]
-        return {"provider": provider, "roles": affected, "revision": self.team_revision(settings)}
+        return {"provider": provider, "roles": affected, "revision": self.team_revision(settings),
+                "local_analysis": not planning and first == "SA" and not steps[0].get("role_ref")}
 
     # -- which workflow a task runs -------------------------------------------------
 
@@ -236,6 +238,17 @@ class FlowHub:
             lines.append("Acceptance criteria:\n" + "\n".join(f"- {item}" for item in acceptance))
         return "\n\n".join(lines)
 
+    def _local_analysis_plan(self, task, report):
+        from .visual_delivery import formats
+
+        plan = self._requirement_plan(task)
+        # An automatic approval must not turn an analyst's suggested slide count
+        # or sample storyboard into a user mandate. The SA report is still in context.
+        if formats(task["requirement"]) == ["slides"]:
+            return plan
+        return (plan + "\n\nAnalyst notes within the requested scope:\n"
+                + (report.get("document") or report["summary"]) + "\n" + report["next_action"])
+
     def _flow_dispatch(
         self, project_id, task_id, flow, index, adapter, fake_scenario,
         requirement=None, feedback=None, timeout=None, handoff_notes=None,
@@ -261,6 +274,19 @@ class FlowHub:
                 max_rounds=gate["max_rounds"], feedback=feedback,
                 document=self._untested_document_task(project_id, task_id, flow), review_scope=scope,
             )
+        if flow.get("project_chat"):
+            if role == "SA" or role in GATE_ROLES:
+                instruction += ("\nOnly if a required result cannot be produced without a missing fact "
+                                "(never invent prices), start next_action with 需要補充： and one specific question. "
+                                "If the supplied wording works as given, use it unchanged. For example, print "
+                                "a supplied deadline without adding or asking for a year unless needed for a calculation.")
+            for row in self.store.all(
+                "SELECT decision_note FROM flow_escalations WHERE project_id=? AND task_id=? "
+                "AND status='RESOLVED' AND reason='MISSING_INPUT' AND decision IN ('proceed','retry') ORDER BY created",
+                (project_id, task_id),
+            ):
+                if row["decision_note"] and row["decision_note"] not in instruction:
+                    instruction += "\nUser supplied: " + row["decision_note"]
         if handoff_notes:
             instruction += "\n\nHandoff evidence and decisions:\n" + handoff_notes
         if flow.get("focused_file") and role in BUILDER_ROLES:
@@ -374,6 +400,14 @@ class FlowHub:
             result["plan"] = self.propose_plan(
                 project_id, task_id, "PLAN-A", pointer["plan_content"], pointer["context_version"]
             )
+            if flow.get("project_chat"):
+                question = task_inputs.question(json.loads(source["result"])["report"],
+                                                self.task(project_id, task_id)["requirement"])
+                if question:
+                    result.update(self._flow_escalate(project_id, task_id, flow, index, "MISSING_INPUT",
+                                                      {"question": question}, adapter, fake_scenario))
+                    self._clear_pending_dispatch(project_id, task_id, source["id"])
+                    return result
         elif role in BUILDER_ROLES and self._untested_document_task(project_id, task_id, flow):
             # A document team: the project's code test command says nothing about a document, so it is not
             # run. The reviewers after this step judge the document itself.
@@ -561,7 +595,16 @@ class FlowHub:
                                   else s for s in report["findings"]]
         settings = self._task_gate(project_id, task_id)
         strictness = settings["ar_strictness"] if role == "AR" else None
-        gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id))
+        medium = ""
+        pages = ((saved.get("invocation") or {}).get("resources") or {}).get("draft_pages", 0)
+        if role == "REVIEW" and pages and not earlier and not report.get("needs_revision"):
+            from .visual_delivery import art_medium
+
+            phase = self._phase_run_of_task(project_id, task_id)
+            original = self._bound_phase(phase)[0] if phase else self.task(project_id, task_id)
+            medium = art_medium(original["requirement"])
+        gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id),
+                          medium=medium, pages=pages)
         for item in gate["blocking"]:
             claim = parse_findings([item["claim"]])[0][1]
             if claim in origins:
@@ -600,6 +643,8 @@ class FlowHub:
                 gate["checked_design"] = [key for key, points in checklist.items()
                                           if all(f"- {point}" in source["instruction"] for point in points)]
         gate = {**gate, "role": role, "step_index": index, "strictness": strictness}
+        if str(report.get("next_action", "")).startswith("需要補充"):
+            gate["next_action"] = report["next_action"]
         if source["role_ref"]:
             gate = {**gate, "role_ref": source["role_ref"], "step_id": source["step_id"]}
         with self.store.transaction() as conn:
@@ -654,6 +699,12 @@ class FlowHub:
         limit = self._task_gate(project_id, task_id, flow)["max_rounds"]
         target = bounce_index(flow["steps"], index)
         failed = self._flow_failed_rounds(project_id, task_id, index)
+        if failed >= 2 and target is not None and flow.get("project_chat"):
+            question = task_inputs.repeated_question(
+                self.store, project_id, task_id, index, self.task(project_id, task_id)["requirement"])
+            if question:
+                return self._flow_escalate(project_id, task_id, flow, index, "MISSING_INPUT",
+                                           {**gate, "question": question}, adapter, fake_scenario)
         if gate["verdict"] == "REJECT":
             reason = f"{gate['role']} rejected the approach: it reported a fundamental flaw."
         elif not limit and failed > 1 and self._unchanged_review(project_id, task_id, index):
@@ -786,6 +837,7 @@ class FlowHub:
             "step_id": row["step_id"],
             "step_index": row["step_index"],
             "reason": row["reason"],
+            **({"question": detail["question"]} if detail.get("question") else {}),
             "findings": detail.get("blocking") or [],
             "escalation": row["escalation"],
             "options": sorted(_DECISIONS),
@@ -909,6 +961,12 @@ class FlowHub:
         if flow is None:
             raise BridgeError("This task does not run a step workflow")
         index = row["step_index"]
+        if row["reason"] == "MISSING_INPUT" and decision != "stop":
+            reject_secrets(note)
+            if not note.strip() or decision != ("proceed" if row["role"] == "SA" else "retry"):
+                raise BridgeError("Please provide the missing information before continuing.")
+            if json.loads(row["detail"]).get("reanalyze"):
+                return self.restart_from_step(project_id, task_id, index, note)
         if decision == "retry" and bounce_index(flow["steps"], index) is None:
             raise BridgeError("No earlier step exists to redo; choose proceed or stop")
         with self.store.transaction() as conn:

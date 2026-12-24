@@ -591,15 +591,37 @@ def judge_adversarial(report, strictness, accepted=None):
     }
 
 
-def judge_gate(role, report, strictness, accepted=None):
-    """Verdict for any gate role. AR is judged by evidence; every other gate trusts the
-    reviewer's own needs_revision flag, except when all it found is [env] or accepted by the person."""
+def _missing_medium(text, medium, pages):
+    """A concrete omission of an explicitly requested medium on a rendered page."""
+    if not medium or medium.casefold() not in text.casefold():
+        return False
+    severity, claim, evidence = parse_findings([re.sub(r"證據[：:]|证据[：:]", "evidence:", text)])[0]
+    if severity not in {"major", "blocker"} or not evidence:
+        return False
+    missing = (r"未見|看不出|未達|缺少|欠缺|沒有|缺乏|不符合|未呈現|未表现|未见|未达|没有|"
+               r"\b(?:missing|absent|lacks?|omitted|not visible|no sign of)\b")
+    if not any(medium.casefold() in phrase.casefold() and re.search(missing, phrase, re.I)
+               for phrase in re.split(r"[。；;，,.!?！？\n]", claim)):
+        return False
+    numerals = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
+    for page, numeral in enumerate(numerals[:pages], 1):
+        if re.search(rf"第\s*(?:{page}|{numeral})\s*[頁页張张]|\b(?:slide|page)\s*#?{page}\b", text, re.I):
+            return True
+    return False
+
+
+def judge_gate(role, report, strictness, accepted=None, *, medium="", pages=0):
+    """Keep the original verdict unless a first draft contradicts its own major evidence."""
     if role == "AR":
         return judge_adversarial(report, strictness, accepted)
     findings = report.get("findings") or []
     settled = [text for text in findings if is_accepted(text, accepted)]
     fixable = [text for text in findings if not is_environment(text) and text not in settled]
     revise = bool(report.get("needs_revision")) and not (findings and not fixable)
+    if role == "REVIEW" and not revise and medium and pages:
+        # Route only the supported discrepancy. Do not promote adjacent suggestions.
+        fixable = [text for text in fixable if _missing_medium(text, medium, pages)]
+        revise = bool(fixable)
     return {
         "verdict": "NEEDS_REVISION" if revise else "PASS",
         "blocking": [
@@ -730,6 +752,12 @@ def step_instruction_parts(
     `brief` replaces the built-in role brief; a custom role passes its own so that everything
     else (strictness, gate format, round limit, feedback, language rule, requirement) is the
     same code for every role."""
+    if document and role == "REVIEW" and brief is None:
+        brief = (
+            "Review the delivered document as its intended reader. Before trusting the handoff, try to "
+            "extract the answer, action or distinction from the artifact itself. Verify that what is "
+            "actually shown supports it. Prioritize consequential errors and concrete omissions."
+        )
     parts = [("role_brief", ROLE_BRIEFS[role] if brief is None else brief)]
     if role == "AR":
         parts.append(("ar_strictness", _AR_BRIEF[strictness]))

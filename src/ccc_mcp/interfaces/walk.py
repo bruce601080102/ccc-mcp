@@ -310,7 +310,7 @@ class Walk:
             case ["shot"]:
                 receipt = experience_store.save(self.bridge.home, self.project, self.run_id,
                                                 self.offset + self.shots, self.page.screenshot())
-                return {**receipt, "checks": self.page.evaluate(CHECKS)}
+                return {**receipt, "checks": self.page.evaluate(CHECKS, getattr(self, "compare_styles", False))}
             case _:
                 return {"error": "action"}
         return None

@@ -54,7 +54,7 @@ def _python_hint(path, modules, interval, home):
     return ""
 
 
-def runtime_hint(targets, *, external=False, provider=None):
+def runtime_hint(targets, *, external=False, provider=None, artwork=False):
     """Cache positive and negative probes for one minute, scoped to the actual PATH."""
     path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
     tools = [("python3", "python"), ("node",)]
@@ -74,9 +74,13 @@ def runtime_hint(targets, *, external=False, provider=None):
         if checker.is_file():
             deck_check = (
                 f' For PPTX use this existing read-only checker for top-level slide geometry if permitted: python -I "{checker}" '
-                "<output.pptx>. It reads saved shapes and lists possible collisions, overlays and bounds errors "
+                "<output.pptx>" + (" --artwork" if artwork else "") + ". It reads saved shapes and lists possible collisions, overlays, repeated text or columns, tight captions, low text contrast and bounds errors "
                 "as JSON ([] means no flags). Run alongside the build. Do not write a second checker for "
-                "those checks. If unavailable, use equivalent local checks. Check groups, wrapping and "
+                "those checks. For possible_orphan widen the box or trim copy to keep the last word together. "
+                "Shorten tight labels, increase flagged contrast and fix unintended panel "
+                "overflow (below_pt) or decoration touching the edge (check_panel_edge.overlap_pt). "
+                "For move_together, raise both shape IDs by up_pt points, then recheck. "
+                "If unavailable, use equivalent local checks. Check groups, wrapping and "
                 "chart labels separately when present. Draw backgrounds before text. "
                 'Move any obscured title into the visible area. This does not render or prove visual quality.')
     return ("Local executable hints only, availability in the sandbox may differ: "
@@ -113,3 +117,33 @@ def nested_hint(root, request):
     return ("\nNested Git markers on named paths, relative to the current folder: " + canonical(sorted(found))
             + ". Inspect the named paths directly. Avoid rediscovering the whole tree. Keep checks in their "
               "requested directories and sequence. Batch related cases with assertions on results and exit codes.")
+
+
+def illustration_hint():
+    """A maker-only local primitive, not a project dependency or a remote tool."""
+    helper = Path(__file__).with_name("slide_art.py").resolve()
+    if not helper.is_file():
+        return ""
+    return (
+        " For inline python-pptx you can draw editable curves. In the build run: import runpy; "
+        f"scene = runpy.run_path({str(helper)!r})['scene']. "
+        "Syntax: scene(slide, left_inches, top_inches, width_inches, height_inches, "
+        "[('134A43','M5 80 C20 55 55 40 94 5 Q70 55 5 80 Z')]). "
+        "Use (hex, path) for filled silhouettes and (hex, path, stroke_pt) for unfilled ink lines. "
+        "On a 0..100 square use absolute M L Q C Z. Group fine detail strokes with multiple M commands. "
+        "Use portable native freeforms in saved scripts. Never save local paths."
+    )
+
+
+def draft_hint():
+    """Do not probe by running programs or ask a local maker to install tools."""
+    path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+    office = _locate(("soffice", "libreoffice"), path, sys.platform, int(time.monotonic() // 60))
+    if not office or not shutil.which("pdftoppm", path=path):
+        return ""
+    return (
+        f" Draft proof: {office} --headless with a fresh -env:UserInstallation=file:///... profile "
+        "in workspace scratch, then pdftoppm -scale-to 960 -png. View each page image. Fix label collisions, "
+        "stray characters and weak illustrations. Clean up your scratch files. If images are unreadable or "
+        "fonts missing, report pending. Never retry, install or change the environment."
+    )

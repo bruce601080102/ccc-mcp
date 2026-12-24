@@ -716,7 +716,7 @@ ROLE_TASK_NO_DELETE_TRIGGERS = (
 # Columns added to existing tables. All are nullable: NULL means "a built-in role, no step
 # identity", which is exactly what every row written before they existed is.
 ADDED_COLUMNS = {
-    "chat_turns": ("attachments", "skill_path", "network_access"),
+    "chat_turns": ("attachments", "skill_path", "network_access", "next_mode", "discussion"),
     "chats": ("origin", "title_source"),
     "agent_executions": ("role_ref", "role_snapshot", "step_id"),
     "pending_dispatch": ("role_ref", "role_snapshot", "step_id"),

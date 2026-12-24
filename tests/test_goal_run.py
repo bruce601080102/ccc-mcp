@@ -70,6 +70,19 @@ def two_phases(tmp_path, outcomes=("pass",), **kwargs):
 # ---- the goal passes, phase by phase --------------------------------------------------------------------
 
 
+def test_automatic_full_team_can_display_live_roles_without_resending_requirement(env, tmp_path):
+    command, plan = two_phases(tmp_path)
+    plan["phases"][0]["workflow"] = "full"
+    goal = make_ready_goal(env, command, plan=plan)
+    env.store.execute(
+        "UPDATE goals SET role_settings=? WHERE project_id=? AND id=?",
+        (json.dumps({"automatic_team": True}), "demo", goal["id"]),
+    )
+    run = start(env, goal)
+    assert run["status"] == "RUNNING"
+    assert env.get_goal_run("demo", run["id"])["run_roles"]
+
+
 def test_two_dependent_phases_run_in_order_and_the_goal_is_verified(env, tmp_path):
     command, plan = two_phases(tmp_path)
     goal = make_ready_goal(env, command, plan=plan)

@@ -312,3 +312,18 @@ def test_file_decisions_are_bound_to_current_bytes_and_original_receipts(bridge,
     assert not (root / "moved.html").exists() and (root / "other.html").read_bytes() == b"after"
     assert bridge.experience("demo", "task", TASK)["resolved"]
     assert bridge.experience_action("demo", run, "retry")["id"] != run
+
+
+def test_failed_design_repair_can_start_a_nonblocking_correction(bridge, human, monkeypatch):
+    run = accepted(bridge, monkeypatch)[0]
+    pic = experience_store.save(bridge.home, "demo", run, 1, b"\x89PNG\r\n\x1a\nevidence")
+    card = dict(kind="fonts", width=1280, shot="01.png", flow="打開頁面",
+                measure=dict(value=6, limit=2, added=["Verdana"]), advisory=False)
+    experience.finish_run(bridge, run, "done", dict(
+        issues=[], repair_reason="answer", design=[card, {**card, "advisory": True}],
+        shots=[dict(name="01.png", sha256=pic["sha256"])]))
+    assert bridge.work_overview("demo")["singles"][0]["finished"]
+    result = bridge.experience_action("demo", run, "solve")
+    cards = experience_actions.correction_items(bridge, "demo", result["goal_id"])
+    assert len(cards) == 1 and cards[0]["shots"][0]["name"] == "01.png"
+    assert "Verdana" in bridge.get_goal("demo", result["goal_id"])["requirement"]

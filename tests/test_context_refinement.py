@@ -304,3 +304,16 @@ def test_existing_home_and_environment_compatibility(tmp_path, monkeypatch):
     assert setting_env("ENABLE_REAL_AGENTS") == "1"
     monkeypatch.setenv("CCC_MCP_ENABLE_REAL_AGENTS", "0")
     assert setting_env("ENABLE_REAL_AGENTS") == "0"
+
+
+def test_pending_pm_review_does_not_block_a_separate_task(bridge, human):
+    bridge.authorize_project_local("demo")
+    bridge.create_task("demo", "First, awaiting review")
+    execution = dispatch(bridge)["execution_id"]
+    run_execution(bridge, execution)
+    other = bridge.create_task("demo", "Independent change", new_stream=True)["id"]
+    approve(bridge, other)
+    result = bridge.dispatch_agent("demo", other, "claude", "SD/RD", bridge.latest("demo")["version"],
+                                   "Independent work", adapter="fake")
+    assert result["execution_id"]
+    assert [r["execution_id"] for r in bridge.context_sync_status("demo")["pending_reports"]] == [execution]

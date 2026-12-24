@@ -294,7 +294,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 {"goal_run_id": run_id, "from": row["status"], "to": new, "reason": reason,
                  "detail": detail})
         if new == "PASSED" and transaction is None:
-            self.after_acceptance(row["project_id"], "goal", row["goal_id"])
+            if not self.store.one("SELECT 1 FROM experience_runs WHERE kind='goal' AND source=?", (run_id,)):
+                self.after_acceptance(row["project_id"], "goal", row["goal_id"])
         return True
 
     # ---- starting ----------------------------------------------------------------------------------
@@ -2602,11 +2603,11 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         what the whole goal has used, what the final verification found, and what to do next."""
         row = self._owned(project_id, run_id)
         summary = self._goal_run_row_view(row)
-        if row["status"] == "PASSED":
+        if row["status"] in ("PASSED", "VERIFYING") or row["reason"] in ("VERIFICATION_NEEDS_PERSON", "FINAL_ACCEPTANCE_NEEDED"):
             from .experience import delivery_state
 
             check = self.experience(project_id, "goal", row["goal_id"])
-            if check:
+            if check and self.store.one("SELECT 1 FROM experience_runs WHERE id=? AND source=?", (check["id"], run_id)):
                 summary["experience"] = check
                 summary["delivery_state"] = delivery_state(row["status"], check)
         version = self._plan_version_row(row)

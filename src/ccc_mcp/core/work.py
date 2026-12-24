@@ -39,7 +39,7 @@ OPEN_GOAL_STATES = frozenset({
 })
 _FILLER = re.compile(
     r"^(?:please\s+|can you\s+|could you\s+|help me\s+|i (?:want|need) (?:you )?to\s+|i would like to\s+"
-    r"|let'?s\s+|幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+(?![\s，,]*[的之])",
+    r"|let'?s\s+|幫我|請你|請|麻煩你|麻煩|我想要|我想|我要|可以幫我|能不能幫我)+(?![\s，,]*[的之們])",
     re.IGNORECASE,
 )
 

@@ -263,3 +263,62 @@ def test_project_score_checks_existing_files_without_reading_contents(bridge):
     assert result["score"] <= 40
     (sub / "package-lock.json").write_text("{}")
     assert bridge.project_security_score("demo")["score"] == result["score"] + 15
+
+
+def test_resumed_codex_session_beats_new_folders_and_later_non_quota_writes(codex):
+    import os
+
+    for i in range(usage._RECENT_FILES + 1):
+        recent = codex(f"today-{i}", count(START, 5, 2, 5, 2, (12, 65)))
+        os.utime(recent, (START + i, START + i))
+    other = count(START + 101, 3, 1, 3, 1, (55, 90))
+    other["payload"]["rate_limits"]["limit_id"] = "another-model"
+    source = codex("ongoing", count(START + 100, 1, 1, 1, 1, (25, 71)), other)
+    resumed = source.parent.parent / "14" / source.name
+    resumed.parent.mkdir()
+    source.rename(resumed)
+    os.utime(resumed, (START + 101, START + 101))
+    os.utime(recent, (START + 102, START + 102))
+    result = usage.codex_quota()
+    assert result["captured_at"] == START + 100
+    assert [100 - w["used_percent"] for w in result["windows"]] == [75, 29]
+    assert usage.codex_turn("ongoing", START)["quota"] == result
+
+
+def test_claude_refresh_preserves_a_recent_measurement_until_reset_or_recovery(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    now = START
+    percent = 19
+
+    def fake(argv, **kwargs):
+        if argv[1] == "--version":
+            return SimpleNamespace(stdout=b"2.1.352 (Claude Code)")
+        if percent is None:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        rows = [{"kind": k, "percent": percent, "resets_at": stamp(START + s)}
+                for k, s in [("session", 380), ("weekly_all", 60000)]]
+        return SimpleNamespace(stdout=json.dumps({"type": "assistant", "usage_report": {
+            "rate_limits": {"limits": rows}}}).encode())
+
+    monkeypatch.setattr(usage, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda name: "test-claude")
+    monkeypatch.setattr(usage.subprocess, "run", fake)
+    plan = usage.ClaudePlan()
+    plan.refresh()
+    percent = None
+    now += 301
+    plan.refresh()
+    plan.refresh()
+    stale = plan.merge(None)["windows"]
+    assert all(w["stale"] and w["captured_at"] == START and w["used_percent"] == 19 for w in stale)
+    status = dict(kind="five_hour", status="allowed", captured_at=now, resets_at=START + 1234)
+    assert plan.merge({"windows": [status]})["windows"][0] == status
+    now += 80
+    assert [w["kind"] for w in plan.merge(None)["windows"]] == ["weekly"]
+    now += 220
+    assert plan.merge(None) is None
+    percent = 30
+    plan.refresh()
+    assert plan.merge(None)["windows"][0]["used_percent"] == 30

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 import zlib
 from contextlib import contextmanager
@@ -175,7 +176,7 @@ def mac_convert(app, source, out, cancelled):
         argv = ["/usr/bin/osascript", "-e", script, str(source), str(out)]
         if starter:
             argv.append(starter)
-        result = run_process(argv, source.parent, "", 18, cancelled, env=os.environ.copy())
+        result = run_process(argv, source.parent, "", 38, cancelled, env=os.environ.copy())
         if starter and result and result[0].strip() == "pathless saved empty replaced":
             replaced = starter
         exported = True
@@ -262,6 +263,26 @@ def mac_cache():
 
 
 @contextmanager
+def queued_export(lock, cancelled):
+    """Serialize Office across workers. Waiting is cancellable and outside the conversion timeout."""
+    end = time.monotonic() + 540
+    while not cancelled():
+        guard = portalocker.Lock(lock, timeout=.5, check_interval=.1)
+        try:
+            guard.acquire()
+        except portalocker.exceptions.LockException:
+            if time.monotonic() >= end:
+                raise RenderError("timeout") from None
+            continue
+        try:
+            yield
+        finally:
+            guard.release()
+        return
+    raise RenderError("stopped")
+
+
+@contextmanager
 def staging(app, suffix, original, cancelled):
     """Mac desktop apps remember access to paths. Never give them a random folder per sheet."""
     if sys.platform not in ("darwin", "win32") or app == "LibreOffice":
@@ -287,7 +308,7 @@ def staging(app, suffix, original, cancelled):
     if original.resolve() in (source, out):
         raise RenderError("document_render")
     try:
-        with portalocker.Lock(lock, timeout=65):
+        with queued_export(lock, cancelled):
             if cancelled():
                 raise RenderError("stopped")
             if source.is_symlink() or out.is_symlink():
@@ -322,7 +343,9 @@ def export(path, cancelled, *, prepare=shutil.copyfile, unavailable=None):
         with zipfile.ZipFile(path) as book:
             if any("/charts/" in name for name in book.namelist()):
                 choices.append(choices.pop(choices.index(("Keynote", None))))
-    for app, exe in choices[:2]:
+    pending = choices[:2]
+    while pending:
+        app, exe = pending.pop(0)
         if cancelled():
             raise RenderError("stopped")
         try:
@@ -366,6 +389,15 @@ def export(path, cancelled, *, prepare=shutil.copyfile, unavailable=None):
                 ):
                     raise RenderError("office_permission") from exc
                 if sys.platform == "darwin" and isinstance(exc, AgentProcessError):
+                    # After an interrupted export PowerPoint can reject even a fresh,
+                    # validated copy at Open. Do not restart the user's app, remove
+                    # locks or use Keynote (which can omit native charts).
+                    if app == "PowerPoint" and "(-9074)" in diagnostic and pending:
+                        impress = [item for item in choices if item[0] == "LibreOffice"]
+                        if impress:
+                            validate(path)
+                            pending = impress[:1]
+                            continue
                     raise RenderError("office_export") from exc
         if sys.platform == "darwin" and app in OFFICE.values():
             raise RenderError("office_export")

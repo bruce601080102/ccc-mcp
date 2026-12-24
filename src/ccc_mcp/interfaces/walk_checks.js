@@ -1,5 +1,5 @@
 // Run once for the current viewport. Do not return markup, form values or offscreen text.
-() => {
+(compareStyles = false) => {
   const W = innerWidth, H = innerHeight, doc = document.documentElement;
   const groups = new Map(), styles = new Map();
   const css = e => {
@@ -16,6 +16,12 @@
     if (!groups.has(key)) groups.set(key, {issue: {...issue, count: 0, targets: []}, score});
     const result = groups.get(key).issue;
     result.count++;
+    // Bind proposed CSS changes to selectors that actually match the affected box.
+    if (element && !type.startsWith("design_")) {
+      const scope = result.scope ||= [];
+      for (const key of [element.localName, ...Array.from(element.classList, v=>"."+v), element.id && "#"+element.id])
+        if (key && key.length <= 64 && scope.length < 16 && !scope.includes(key)) scope.push(key);
+    }
     if (clippedTargets) {
       for (const t of clippedTargets) {
         if (!result.targets.some(a => a.tag === t.tag && a.label === t.label)) result.targets.push(t);
@@ -33,12 +39,22 @@
     if (!result.targets.some(t => t.tag === tag && t.label === target.label && t.side === target.side))
       result.targets.push(target);
   }
-  function visible(e, r) {
-    if (!r.width || !r.height || r.bottom <= 0 || r.top >= H || r.right <= 0 || r.left >= W ||
+  // A Range retains the full text width even inside a clipped live region.
+  function concealed(p,s) {
+    if (s.width === "0px" && s.height === "0px" && s.display !== "contents" &&
+        p !== doc && p !== document.body) return true;
+    if (s.clip !== "auto" && /^rect\((?:0(?:px)?[, ]*){4}\)$/.test(s.clip)) return true;
+    if (/^inset\(50%(?: 50%){0,3}\)$/.test(s.clipPath)) return true;
+    if (s.overflowX !== "hidden" && s.overflowX !== "clip") return false;
+    const b = p.getBoundingClientRect();
+    return b.width <= 1 && b.height <= 1;
+  }
+  function visible(e, r, whole = false) {
+    if (!r.width || !r.height || (!whole && (r.bottom <= 0 || r.top >= H)) || r.right <= 0 || r.left >= W ||
         css(e).visibility !== "visible") return false;
     for (let p = e; p; p = p.parentElement) {
       const s = css(p);
-      if (Number(s.opacity) === 0 || s.display === "none" || s.contentVisibility === "hidden") return false;
+      if (Number(s.opacity) === 0 || s.display === "none" || s.contentVisibility === "hidden" || concealed(p,s)) return false;
       if (p !== e && p !== document.body && p !== doc && s.overflow !== "visible") {
         const b = p.getBoundingClientRect();
         if ((s.overflowX !== "visible" && (r.right <= b.left || r.left >= b.right)) ||
@@ -109,7 +125,7 @@
   }
   function overflow(e, r, text) {
     const extra = Math.max(-r.left, r.right - W);
-    if (extra < .5) return;
+    if (extra < .5 || e.closest('[aria-hidden="true" i]')) return;
     let box = clipped.get(e);
     for (let p = e.parentElement; !box && p && p !== document.body && p !== doc; p = p.parentElement) {
       if (["scroll","auto"].includes(css(p).overflowX)) return;
@@ -174,9 +190,14 @@
       ) < 12);
     });
   }
+  // Keep optional design hints separate from usability defects and their ten-item budget.
+  const limits = {spacing:8, innerSpace:48, offGrid:.5, grid:4, fonts:2, sizes:8, colors:8, minOffset:2, offset:3, row:3, glass:3,
+    chroma:32, minAlpha:.25, minGlow:6, heroWidth:.6, sample:2500};
+  const sampled=[];
   for (const e of document.querySelectorAll("body, body *")) {
     const r = e.getBoundingClientRect();
     if (!visible(e, r)) continue;
+    if (sampled.length<limits.sample) sampled.push(e);
     overflow(e, r);
     if (W <= 375 && e.matches("button, a[href], input, select, textarea, [role=button], [role=checkbox], [role=radio]") &&
         !e.matches(":disabled,[aria-disabled=true]") && css(e).pointerEvents !== "none") {
@@ -214,7 +235,11 @@
     record("target_size", name(e), r, Math.round(r.width*10)/10 + "×" + Math.round(r.height*10)/10 + "px",
            "24×24px", 24 / Math.min(r.width, r.height), e);
   }
-  if (doc.scrollWidth > W && !clipped.size) {
+  if (doc.scrollWidth > W && !clipped.size && [...document.body.querySelectorAll("*")].some(e => {
+    const r = e.getBoundingClientRect();
+    return r.right > W && r.width && r.height && !e.closest('[aria-hidden="true" i]') &&
+      visible(e, {...r.toJSON(), left: Math.min(W-1,r.left)}, true);
+  })) {
     record("overflow", "html", doc.getBoundingClientRect(), doc.scrollWidth + "px", W + "px", doc.scrollWidth - W, doc);
   }
   const ranked = [...groups.values()].sort((a, b) => b.score - a.score);
@@ -223,5 +248,113 @@
     (seen.has(issue.type) ? rest : first).push(issue);
     seen.add(issue.type);
   }
-  return first.concat(rest).slice(0, 10);
+  const spaces=new Map();
+  const counts = {spacing:new Map(), fonts:new Map(), sizes:new Map(), colors:new Map()};
+  const hints = new Map(), siblings = new Map(), rows = new Map();
+  const rgb = s => (s.match(/[\d.]+/g)||[]).map(Number);
+  function colored([r,g,b,a=1]) {
+    return a >= limits.minAlpha && Math.max(r,g,b)-Math.min(r,g,b) >= limits.chroma;
+  }
+  const remember = (key,v) => counts[key].set(v,(counts[key].get(v)||0)+1);
+  function hint(key,e,value,limit,advisory=false) {
+    const r=e.getBoundingClientRect(), raw=name(e).trim().replace(/\s+/g," ");
+    const label=raw.length>32 ? raw.slice(0,31).trimEnd()+"…" : raw;
+    const side=r.left+r.width/2 < W/3 ? "left" : r.left+r.width/2 > 2*W/3 ? "right" : "center";
+    const width=Math.max(0,Math.min(W,r.right)-Math.max(0,r.left));
+    const height=Math.max(0,Math.min(H,r.bottom)-Math.max(0,r.top));
+    const coverage=Math.round(100*width*height/(W*H));
+    // A treatment across the first screen is more noticeable than a count for the whole site.
+    const score=key in counts ? Math.min(18,10*value/limit) :
+      20 + coverage + (r.top < H/2 ? 5 : 0) + (key==="hero" || key==="gradient" ? 4 : 0);
+    if (hints.get(key)?.score >= score) return;
+    hints.set(key,{score,coverage,type:"design_"+key,text:label,value:String(value),limit:String(limit),
+      x:Math.round(r.left),y:Math.round(r.top),advisory,
+      targets:[{tag:e.localName,label,side}]});
+  }
+  let glass=0;
+  for (const e of sampled) {
+    const s=css(e), r=e.getBoundingClientRect(), parent=e.parentElement;
+    const text=[...e.childNodes].some(n=>n.nodeType===3 && n.data.trim());
+    if (text || e.matches("input,textarea,select")) {
+      remember("fonts",s.fontFamily.split(",")[0].replace(/["']/g,"").toLowerCase());
+      remember("sizes",Math.round(parseFloat(s.fontSize))+"px");
+      if (s.backgroundClip==="text" && s.backgroundImage.includes("gradient(")) hint("gradient_text",e,1,0,true);
+      if (e.matches("button,a,[role=button],li,h1,h2,h3,span") &&
+          /^\p{Extended_Pictographic}/u.test(e.innerText?.trim()||"")) hint("emoji",e,1,0,true);
+    }
+    // Resolved auto margins are viewport leftovers, not authored spacing steps.
+    const computed=e.computedStyleMap?.();
+    for (const prop of ["margin-top","margin-right","margin-bottom","margin-left","padding-top","padding-right",
+                         "padding-bottom","padding-left","row-gap","column-gap"]) {
+      if (computed?.get(prop)?.value==="auto") continue;
+      const v=s.getPropertyValue(prop);
+      // Compare siblings within a component. Large section breaks and fractional
+      // layout leftovers are not a set of competing spacing choices.
+      const size=parseFloat(v);
+      if (!v.endsWith("px") || !Number.isInteger(size) || size<=0 || size>limits.innerSpace) continue;
+      if (!spaces.has(e.parentElement)) spaces.set(e.parentElement,new Map());
+      const group=spaces.get(e.parentElement);
+      group.set(v,(group.get(v)||0)+1);
+    }
+    const colors=[s.backgroundColor];
+    if (text) colors.push(s.color);
+    for(const edge of ["Top","Right","Bottom","Left"]) {
+      if (parseFloat(s["border"+edge+"Width"])) colors.push(s["border"+edge+"Color"]);
+    }
+    for(const v of colors) if(colored(rgb(v))) remember("colors","#"+rgb(v).slice(0,3).map(x=>x.toString(16).padStart(2,"0")).join(""));
+    if (s.display==="block" && !["absolute","fixed"].includes(s.position) && parent &&
+        !/flex|grid/.test(css(parent).display)) {
+      const last=siblings.get(parent);
+      if(last && last.bottom<=r.top && last.width>0) {
+        const diff=Math.abs(r.left-last.left);
+        if (diff>=limits.minOffset && diff<=limits.offset) hint("alignment",e,diff+"px","0px");
+      }
+      siblings.set(parent,r);
+    }
+    if (s.backgroundImage.includes("gradient(")) {
+      const stops=(s.backgroundImage.match(/rgba?\([^)]+\)/g)||[]).map(rgb).filter(colored);
+      if (stops.some(([r,g,b])=>b>r && r>g && r>b*.45) &&
+          stops.some(([r,g,b])=>b>g && b>r && r<=b*.45)) hint("gradient",e,1,0,true);
+    }
+    if ([s.boxShadow,s.textShadow].some(shadow=>
+        [...shadow.matchAll(/(rgba?\([^)]+\)) -?[\d.]+px -?[\d.]+px ([\d.]+)px/g)]
+        .some(m=>colored(rgb(m[1])) && +m[2]>=limits.minGlow))) hint("glow",e,1,0,true);
+    if (s.backdropFilter?.includes("blur(") && ++glass>=limits.glass) hint("glass",e,glass,limits.glass-1,true);
+    if (e.matches("article,div,li,section") && e.querySelector(":scope > :is(svg,img,i,[role=img])")
+        && e.querySelector(":scope > :is(h2,h3,h4)") && e.querySelector(":scope > p")) {
+      const row=rows.get(parent)||new Map(), top=Math.round(r.top);
+      row.set(top,(row.get(top)||0)+1);
+      rows.set(parent,row);
+      if (row.get(top)>=limits.row) hint("cards",e,row.get(top),limits.row-1,true);
+    }
+    if (s.textAlign==="center" && r.width>=W*limits.heroWidth && r.top<H/2 &&
+        e.querySelector(":scope > h1") && e.querySelector(":scope > p") &&
+        [...e.children].every(c=>css(c).textAlign==="center")) hint("hero",e,1,0,true);
+  }
+  for (const group of spaces.values()) {
+    if (group.size>counts.spacing.size &&
+        [...group.keys()].filter(v=>parseFloat(v)%limits.grid!==0).length > group.size*limits.offGrid)
+      counts.spacing=group;
+  }
+  // In an existing site a new footer can be below both first screens. Only
+  // include its computed palette and typefaces, never offscreen text or controls.
+  if (compareStyles) {
+    let remaining=limits.sample;
+    for (const e of document.querySelectorAll("body *")) {
+      if (--remaining < 0) break;
+      const r=e.getBoundingClientRect();
+      if ((r.bottom>0 && r.top<H) || !visible(e,r,true)) continue;
+      const s=css(e), text=[...e.childNodes].some(n=>n.nodeType===3 && n.data.trim());
+      if (text) remember("fonts",s.fontFamily.split(",")[0].replace(/["']/g,"").trim().toLowerCase());
+      for (const v of [s.backgroundColor, ...(text ? [s.color] : [])])
+        if (colored(rgb(v))) remember("colors","#"+rgb(v).slice(0,3).map(x=>x.toString(16).padStart(2,"0")).join(""));
+    }
+  }
+  for (const [key,items] of Object.entries(counts)) {
+    if (items.size<=limits[key]) continue;
+    const values=[...items.keys()].sort((a,b)=>items.get(b)-items.get(a));
+    hint(key,document.body,items.size,limits[key]);
+    Object.assign(hints.get(key),{scope:"page",text:"",targets:[],values:values.slice(0,64)});
+  }
+  return first.concat(rest).slice(0,10).concat([...hints.values()].sort((a,b)=>b.score-a.score));
 }

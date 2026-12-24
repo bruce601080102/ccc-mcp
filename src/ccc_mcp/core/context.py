@@ -1789,17 +1789,30 @@ class ContextHub:
             content["path_policy"] = "Already in the selected repository. All file and test paths are relative to it."
         budget_omitted = []
         from .delivery_intent import compact_intent, intent
-        from .visual_delivery import VISUAL_IDS, brief, formats, phase_formats, preferences
+        from .visual_delivery import (
+            VISUAL_IDS,
+            brief,
+            direction,
+            external_inspection,
+            formats,
+            illustrated_deck,
+            original_deck,
+            phase_formats,
+            preferences,
+            requested_artwork,
+            task_direction,
+            team_focus,
+        )
 
         requirement = content.get("task", {}).get("requirement", "")
         # Never route from the goal background or handoff history embedded in a phase.
         phase = self._phase_run_of_task(project_id, task_id) if task_id else None
         if phase:
-            goal, _, spec, _ = self._bound_phase(phase)
+            goal, _, spec, active_plan = self._bound_phase(phase)
             targets = phase_formats(spec, goal["requirement"])
             scope = "\n".join([spec.get("title", ""), spec.get("scope", ""), *(spec.get("outputs") or [])])
         else:
-            targets = formats(requirement)
+            targets = formats(requirement, root=root)
             scope = requirement
         agent = "chatgpt" if role == "PM" else self.get_project_settings(project_id)["roles"][role]["provider"]
         automatic = automatic_guides_allowed(scope) and (not phase or automatic_guides_allowed(goal["requirement"]))
@@ -1811,12 +1824,155 @@ class ContextHub:
             guides = visual_guides(self.home, groups, required_skill, provider=skill_provider or agent)
             preferred = [g["id"] for g in guides]
             content["visual_formats"] = targets
+            if phase:
+                points = direction(goal["requirement"], active_plan)
+                if points:
+                    content["design_direction"] = points
+            original = goal["requirement"] if phase else requirement
+            artwork = "slides" in targets and illustrated_deck(original) and not required_skill
+            reader_preview = False
             if not phase or "Visual delivery:" not in requirement:
-                content["visual_brief"] = brief(targets, requirement)
+                points = (task_direction(self, project_id, task_id, requirement)
+                          if task_id and not phase and role != "SA" else content.get("design_direction", []))
+                # Local one-off decks have an independent reader after acceptance.
+                # Keep maker-owned previews when they are part of the requested deliverable.
+                reader_preview = bool(
+                    not phase and task_id and targets == ["slides"]
+                    and (self._task_flow(project_id, task_id) or {}).get("project_chat")
+                    and not re.search(r"渲染|逐頁|預覽|截圖|縮圖|render|preview|screenshots?|thumbnails?",
+                                      requirement, re.I)
+                )
+                content["visual_brief"] = brief(
+                    targets, requirement, planning=role == "SA" and not phase,
+                    points=() if phase or (maker and artwork) else points, reader=reader_preview,
+                    external=reader_preview or external_inspection(goal["requirement"] if phase else requirement))
+            if focus := team_focus(role, targets):
+                content["visual_focus"] = focus
+                if "slides" in targets:
+                    from .visual_delivery import art_medium, medium_focus, relative_date_hint
+
+                    content["visual_focus"] += relative_date_hint(original)
+                    content["visual_focus"] += (
+                        " Project purpose and task identifiers are internal context. Never borrow a "
+                        "brand or title from them unless the brief or project material confirms it.")
+                    if not required_skill and (maker or role in {"REVIEW", "QA"}):
+                        if medium := art_medium(original):
+                            content["visual_focus"] += medium_focus(medium, role)
+                if (not phase and task_id and targets == ["slides"] and role != "SA"
+                        and (self._task_flow(project_id, task_id) or {}).get("project_chat")):
+                    content["visual_focus"] += (
+                        " Analyst layout suggestions are optional. Respect approved decisions.")
+                if reader_preview:
+                    content["visual_focus"] += (
+                        " The host reader checks final renders after review. Never block solely on that pending check.")
+            if (maker and targets == ["slides"] and focus and not required_skill
+                    and (reader_preview or (phase and "Final preview assigned externally." in requirement))
+                    and not external_inspection(original)):
+                from .delivery_runtime import draft_hint
+
+                content["visual_focus"] += draft_hint()
+            if "ui" in targets and focus:
+                from .visual_delivery import identity_focus, interaction_focus, visual_identity
+
+                content["visual_focus"] += interaction_focus(original, role)
+                if visual_identity(original):
+                    content["visual_focus"] += identity_focus(role)
+            if artwork and focus:
+                from .visual_delivery import creative_handoff, editorial_focus, introduction_focus
+
+                if role in {"QA", "REVIEW"}:
+                    content["visual_focus"] += (
+                        " Respect explicit wording constraints. Distinguish verifiable promises about names, "
+                        "materials, services or outcomes from invitations, aspirations and metaphors. "
+                        "Do not demand a rewrite for tone alone. For unsupported claims identify the exact "
+                        "promise and ask for a local edit preserving the layout and unrelated artwork.")
+                elif maker or role in {"SA", "SD"}:
+                    content["visual_focus"] += introduction_focus(original)
+                if role in {"SA", "SD"}:
+                    content["visual_focus"] += creative_handoff(role, ())
+                elif maker:
+                    if not art_medium(original):
+                        content["visual_focus"] += editorial_focus(original)
+                    content["visual_focus"] += creative_handoff(role, points)
+
+            if "slides" in targets and requested_artwork(original) and focus:
+                content["visual_focus"] += (
+                    " Original artwork is explicit. Show a recognizable close-up of the physical process "
+                    "with working parts. A chart with trim or a row of shapes cannot meet it.")
+            if "slides" in targets and focus and original_deck(original) and not required_skill:
+                from .delivery_runtime import illustration_hint
+                from .visual_delivery import composition_brief
+
+                # The planner and the one-off analyst already get the question in their brief.
+                if maker or role in {"QA", "REVIEW"} or (phase and role in {"SA", "SD"}):
+                    content["visual_focus"] = (composition_brief(original, role).strip() + " "
+                                               + content["visual_focus"])
+                if maker:
+                    content["visual_focus"] += illustration_hint()
+                if maker and artwork and not art_medium(original) and re.search(r"[一-龥]", original):
+                    content["visual_focus"] += (
+                        " 先做一幅能獨立刊印的主題插畫，再排字。先用上面的 scene 畫出不規則曲線剪影，"
+                        "再加陰影面、細線肌理和關鍵構造。複用這幅畫的部件，換姿態、視角與遠近。"
+                        "遮住標題仍能認出主題與動作，別讓幾個圓形代替主角。"
+                        "插圖可以想像。不要自創名稱、規格、服務內容或成效。")
+
+            if task_id and role in {"REVIEW", "QA"} and "slides" in targets:
+                from .reader_checks import slide_inventory
+
+                build = self.store.one(
+                    "SELECT result FROM agent_executions WHERE project_id=? AND task_id=? AND "
+                    "role IN ('RD','SD/RD','SW','WR','ED') AND status='SUCCEEDED' ORDER BY rowid DESC LIMIT 1",
+                    (project_id, task_id))
+                if build and (counts := slide_inventory(workspace, json.loads(build["result"] or "{}"),
+                                                        artwork=artwork, request=original)):
+                    content["slide_objects_by_page"] = counts
+                    if any("comparison_labels" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " comparison_labels gives exact standalone label matches per requested pair on "
+                            "each page, in order. If a label is absent check for a caption or image before "
+                            "concluding a subject was omitted. A related object is not the subject. "
+                            "Preserve the comparison even when correcting an unsupported claim.")
+                    if any("check_line_labels" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " check_line_labels flags line charts with default or centred value labels. "
+                            "Inspect their clearance from data lines if a preview is available. "
+                            "This flag alone is not proof of overlap.")
+                    if any("verify_counts" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " verify_counts lists numbers paired with units absent from the request. "
+                            "Check them against supplied sources. Allow valid calculations, translations "
+                            "and explicit proposals. Remove unsupported factual promises. For example, "
+                            "the number of categories does not establish the number of available slots.")
+                    if any("interior_shapes" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " On pages with interior_shapes, check claimed illustrations against actual "
+                            "parts excluding text, frames, trim and backgrounds. basic_shapes_only describes "
+                            "geometry only. Use primitive_counts to check the actual parts and their "
+                            "arrangement. Describe a specific missing detail only when supported by evidence.")
+                    if any("repeated_columns" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (" Check flagged pages for identical columns. Keep intentional "
+                                                    "repetition. Remove accidental duplicates without inventing facts.")
+                    if any("check_foreground" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " Check each check_foreground pair. An opaque foreground_id was drawn over "
+                            "estimated letter centres in text_id. Verify placement and layer order. "
+                            "If it obscures text, move only the offending object clear of the label.")
+                    if any("check_panel_edge" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " Check panel edges. below_pt measures a box beyond its panel. For move_together "
+                            "both labels fit inside after shifting up by up_pt points. Request this local fix "
+                            "for unintended overflow, preserving all other elements. Keep deliberate overlaps. "
+                            "overlap_pt alone indicates a possible decorative overlap.")
+                    if any("possible_wrap" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (" Check possible_wrap shape IDs. These are estimates, not "
+                                                    "verified defects. Resolve narrow labels near other text.")
+                    content["visual_focus"] += (" Use slide_objects_by_page to cross-check claims. Filled text "
+                                                "shapes can be artwork too. Counts prove neither appearance "
+                                                "nor absence of artwork. Leave uncertain visuals for rendering.")
             if groups or (maker and (has_skill_path(scope) or (phase and has_skill_path(goal["requirement"])))):
                 from .delivery_runtime import runtime_hint
 
-                content["runtime_hint"] = runtime_hint(targets, provider=skill_provider or agent)
+                content["runtime_hint"] = runtime_hint(targets, provider=skill_provider or agent, artwork=artwork)
         elif required_skill:
             guides = visual_guides(self.home, (), required_skill)
         elif not automatic:
@@ -1826,7 +1982,7 @@ class ContextHub:
         else:
             guides = available_skills(self.home, exclude=VISUAL_IDS)
         if requirement:
-            content["delivery_intent"] = intent(role, visual=bool(targets),
+            content["delivery_intent"] = intent(role, visual=bool(targets), request=requirement,
                                                 has_acceptance=bool(content["task"].get("acceptance")))
         if not required_skill and scope and (skill_provider or agent) in ("claude", "codex", "gemini"):
             from .guide_delivery import reference

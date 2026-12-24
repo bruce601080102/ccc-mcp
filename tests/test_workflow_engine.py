@@ -976,3 +976,22 @@ def test_a_re_check_holds_only_what_was_sent_back_and_what_the_fix_broke():
     assert judge_gate("CR", only_what_is_rechecked(only_new, earlier), "normal")["verdict"] == "PASS"
     repeated = {"needs_revision": True, "findings": ["[major] The retry is missing"]}
     assert judge_gate("CR", only_what_is_rechecked(repeated, ["[major] The retry is missing"]), "normal")["verdict"] == "NEEDS_REVISION"
+
+
+def test_missing_facts_must_repeat_in_consecutive_failed_reviews():
+    from unittest.mock import Mock
+
+    from ccc_mcp.core.task_inputs import repeated_question
+
+    store = Mock()
+    miss = dict(detail=json.dumps({"blocking":[{"claim":"尚未提供售價及幣別"}]}), verdict="REVISE")
+    for previous in (None, {**miss, "verdict":"PASS"}, {**miss, "detail":"{}"}, miss):
+        store.all.return_value = [miss, previous] if previous else [miss]
+        assert bool(repeated_question(store,"a","b",2,"各附價格")) == (previous == miss)
+
+
+def test_group_request_title_does_not_drop_part_of_pronoun():
+    from ccc_mcp.core.titles import short_title
+
+    assert short_title("幫我們的兒童才藝班做簡報") == "兒童才藝班做簡報"
+    assert short_title("請幫我們把首頁改版") == "把首頁改版"

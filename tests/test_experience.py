@@ -287,10 +287,12 @@ def test_submit_waits_for_the_result_and_readonly_keeps_the_verdict(bridge, huma
     assert report["status"] == "done" and len(calls) == 2
     if delay is None:
         assert report["repair_reason"] == "readonly"
-        assert {i["width"] for i in report["issues"]} == {375, 1280}
-        assert all(i["type"] == "死路" and "等了 8 秒仍沒有結果" in i["observed"] for i in report["issues"])
-        desktop = next(i for i in report["issues"] if i["width"] == 1280)
-        assert desktop["steps"] == "按下送出" and desktop["expected"] == "看到報名成功"
+        issue, = report["issues"]
+        assert issue["type"] == "死路" and "等了 8 秒仍沒有結果" in issue["observed"]
+        assert issue["steps"] == "按下送出" and issue["expected"] == "看到報名成功"
+        assert {(i["width"], i["shot"]) for i in [issue, *issue["also"]]} == {
+            (1280, "03.png"), (375, "04.png")}
+        assert len(report["flows"]) == 2 and all(f["status"] == "沒完成" for f in report["flows"])
         assert bridge.get_task_status("demo", TASK)["state"] == experience.DELIVERED
     else:
         assert not report["issues"]
@@ -338,8 +340,10 @@ def test_same_issue_retains_all_paths_without_counting_duplicates(bridge, human,
         session.report["shots"].append(dict(name=name, flow=str(n), stage="check", width=width))
         for _ in range(2):
             session.add_issue(dict(shot=name, type="死路", observed="未完成", steps="按送出", expected="收到結果"))
-    assert len(session.report["issues"]) == 2
-    assert session.report["issues"][0]["also"] == [{"shot":"01.png", "flow":"1"}]
+    assert len(session.report["issues"]) == 1
+    assert session.report["issues"][0]["also"] == [
+        {"shot":"01.png", "flow":"1", "width":1280}, {"shot":"02.png", "flow":"2", "width":375}
+    ]
 
 
 def test_timeout_preserves_flushed_steps_and_screenshots(bridge, human, monkeypatch):
@@ -483,6 +487,17 @@ def test_experience_cards_group_visual_issues_and_hide_measurements():
         page.evaluate("showMultiple()")
         assert "在這 3 種操作下都看得到：" in card.inner_text()
         assert card.locator("li").all_inner_texts() == ["填姓名", "送出", "選場次"]
+        for locale in ["en", "zh-TW"]:
+            page.evaluate("""lang => {
+                window.cccI18n.setLocale(lang);
+                document.body.innerHTML = window.cccExperience.direction(
+                  ["「上班族」 「安靜」 · 留白", "「上班族」 「安靜」 · 降低彩度"], String) +
+                  window.cccExperience.html("demo", {documents:["deck.pptx"], web:false, reason:"load",
+                    issues:[], shots:[], steps:[], status:"incomplete"}, String);
+            }""", locale)
+            assert page.locator("li").all_inner_texts() == ["留白", "降低彩度"]
+            body = page.locator("body").inner_text()
+            assert body.count("上班族") == 1 and "本機預覽" not in body and "local preview" not in body
         instance.close()
 
 
@@ -542,3 +557,401 @@ def test_experience_clock_stops_on_live_result():
                 page.clock.run_for(2500)
                 assert page.locator("body").inner_text() == result
         instance.close()
+
+
+def test_goal_retries_document_only_delivery_even_with_mixed_plan(bridge, human, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(experience, "spawn", lambda home, run: jobs.append(run))
+    cmd = [sys.executable, "-m", "pytest"]
+    plan = plan_dict(cmd)
+    plan["phases"][0].update(scope="介面與簡報", outputs=["recruit.pptx"])
+    goal = make_ready_goal(bridge, cmd, plan=plan)["id"]
+    run = bridge.start_goal_run("demo", goal, adapter="fake", spawn=False)
+    monkeypatch.setattr(experience.visual_delivery, "delivery_outputs", lambda *a: ["recruit.pptx"])
+    assert bridge._set_goal_status(run["id"], "PASSED")
+    assert bridge.experience("demo", "goal", goal)["web"] is False
+    experience.finish_run(bridge, jobs[0], "incomplete", {"web": True, "reason": "load", "documents": ["recruit.pptx"]})
+    bridge.start_experience("demo", "goal", goal, force=True)
+    assert len(jobs) == 2
+    assert bridge.experience("demo", "goal", goal)["stage"] == "rendering"
+
+
+@pytest.mark.integration
+def test_invented_form_exercise_is_not_a_dead_end_or_repair(bridge, human, monkeypatch):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text("<h1>手沖咖啡</h1>", encoding="utf8")
+    answers = iter([
+        {"cases":[{"flow":"看咖啡種類","actions":[]}, {"flow":"不填資料直接送出","actions":[["click","送出"]]}]},
+        {"flows":[{"shot":name,"status":"沒完成","evidence":"畫面上沒有需要填寫的表單"} for name in ["03.png","04.png"]],
+         "issues":[{"shot":"03.png","type":"死路","observed":"無法測試不填資料直接送出","expected":"送出","steps":"填寫表單"}]}
+    ])
+    monkeypatch.setattr(experience_ai, "ask", lambda *a: (json.dumps(next(answers)), {}))
+    report = work(bridge, accepted(bridge, monkeypatch, "製作咖啡網頁，介紹手沖咖啡")[0])
+    assert report["status"] == "done" and not report["issues"] and "repair" not in report
+    assert [f["status"] for f in report["flows"]] == ["不適用"] * 4
+
+
+def test_correction_timeout_preserves_receipts_and_leaves_time(bridge, human, monkeypatch):
+    from ccc_mcp.infra.errors import AgentTimeout
+    from ccc_mcp.infra.telemetry import LIVE_OUTPUT
+
+    run = accepted(bridge, monkeypatch)[0]
+    session = experience_session.Session(bridge, bridge.store.one("SELECT * FROM experience_runs WHERE id=?", (run,)))
+    session.stage = "repair"
+    monkeypatch.setattr(session, "elapsed", lambda: 480)
+
+    def stalled(provider, model, prompt, images, timeout, cancelled):
+        assert timeout == 30
+        LIVE_OUTPUT.get()(0, b'{"type":"assistant","message":{"usage":{"input_tokens":12,"output_tokens":7}}}\n')
+        raise AgentTimeout("test")
+
+    monkeypatch.setattr(experience_ai, "ask", stalled)
+    with pytest.raises(experience_session.Unfinished, match="repair_timeout"):
+        session.ask("private")
+    assert session.report["repair"]["tokens"] == 19 and session.report["repair"]["unknown"]
+    log = (experience_store.folder(bridge.home, "demo", run) / "repair.jsonl").read_text(encoding="utf8")
+    assert "AgentTimeout" in log and "private" not in log
+    monkeypatch.setattr(session, "elapsed", lambda: 550)
+    with pytest.raises(experience_session.Unfinished, match="repair_timeout"):
+        session.ask("no time")
+    assert session.report["repair"]["calls"] == 1
+
+
+def test_supervisor_reconciles_cost_after_force_stop(bridge, human, monkeypatch):
+    import time
+
+    run = accepted(bridge, monkeypatch)[0]
+    report = {"repair":{"tokens":0, "seconds":0, "calls":1}, "stage":"repair", "issues":[]}
+    experience.finish_run(bridge, run, "running", report)
+    data = {"started":time.time()-47, "limit":120, "requested":{}, "provider":"claude",
+            "usage":{"canonical":{"fields":{"input_uncached":20,"output_visible":3}}}}
+    bridge.store.execute("INSERT INTO experience_calls VALUES(?,?,?,?,?,0)",
+                         ("receipt", run, "repair", "claude", json.dumps(data)))
+    bridge.store.execute("UPDATE experience_runs SET report=json_set(report,'$.stage','repair') WHERE id=?", (run,))
+    live = bridge.experience("demo", "task", TASK)["repair"]
+    assert live["seconds"] >= 47 and live["tokens"] == 23
+    experience.interrupted(bridge, run, "stopped")
+    cost = bridge.experience("demo","task",TASK)["repair"]
+    assert cost["seconds"] >= 47 and cost["tokens"] == 23 and cost["unknown"]
+
+
+@pytest.mark.integration
+def test_desktop_skips_mobile_only_click_and_empty_followup_uses_current_result(bridge, human, monkeypatch):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text("""<style>@media(min-width:600px){.mini-bar{display:none}}</style>
+        <button onclick="document.querySelector('p').innerText='總價 100'">加一份</button>
+        <button class="mini-bar">查看預購清單</button><p>總價 0</p>""", encoding="utf8")
+    events = []
+    def answer(_provider, _model, prompt, *_args):
+        if '"cases"' in prompt:
+            result = {"cases":[
+                {"flow":"看總價", "actions":[["click","加一份"],["click","查看預購清單"]]},
+                {"flow":"單一操作無效","actions":[[]]},
+                {"flow":"看合計", "actions":[["click","加一份"],["click","開啟合計"]]},
+                {"flow":"在預購清單保持預設的情況下直接送出","actions":[["click","送出"]]}]}
+        elif "畫面操作需要接續" in prompt:
+            events.append("follow")
+            result = {"actions":[]}
+        else:
+            assert "總價 100" in prompt
+            result = {"issues":[], "flows":[dict(shot=f"0{n}.png",status="完成",evidence="總價 100")
+                                          for n in range(3,7)]}
+        return json.dumps(result), {}
+    monkeypatch.setattr(experience_ai, "ask", answer)
+    r = work(bridge, accepted(bridge, monkeypatch,"做預購網頁，加一份後顯示總價")[0])
+    assert r["status"] == "done" and not r["issues"] and not r.get("attempted")
+    assert [f["status"] for f in r["flows"]].count("完成") == 4
+    assert [f["status"] for f in r["flows"]].count("不適用") == 2
+    assert [f["status"] for f in r["flows"]].count("沒驗到") == 2
+    assert events == ["follow", "follow"]
+
+
+def test_wrong_section_is_one_requirement_mismatch_with_both_screens(bridge, human, monkeypatch):
+    run = accepted(bridge, monkeypatch)[0]
+    s = experience_session.Session(bridge, bridge.store.one("SELECT * FROM experience_runs WHERE id=?", (run,)))
+    for w in (1280,375):
+        s.report["shots"].append(dict(name=str(w), flow="找地址", stage="check", width=w))
+        s.add_issue(dict(type="死路", shot=str(w), steps="看頁尾", observed="地址放在 main，沒有放在頁尾", expected="放在頁尾"))
+    issue, = s.report["issues"]
+    assert issue["type"] == "和需求不符" and issue["also"][0]["width"] == 375
+    assert experience.delivery_state("COMPLETED", dict(status="done", issues=[issue])) == experience.DELIVERED
+
+
+@pytest.mark.integration
+def test_repeated_buttons_use_current_viewport_and_misses_are_unverified(bridge, human, monkeypatch):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text("""<style>@media(max-width:400px){button{display:block}}</style>
+        <button>加一份</button><button onclick="document.querySelector('p').innerText='總價 80'">加一份</button>
+        <p>總價 0</p>""", encoding="utf8")
+
+    def answer(_provider, _model, prompt, *_args):
+        if '"cases"' in prompt:
+            return json.dumps({"cases":[
+                {"flow":"第二款", "actions":[["click","加一份",2]]},
+                {"flow":"沒有點到按鈕", "actions":[["click_at",210,350]]}]}), {}
+        assert "總價 80" in prompt and "沒有點到按鈕" not in prompt
+        return json.dumps({"issues":[], "flows":[dict(shot=f"0{i}.png", status="完成", evidence="總價 80")
+                                                  for i in [3,4]]}), {}
+
+    monkeypatch.setattr(experience_ai, "ask", answer)
+    result = work(bridge, accepted(bridge, monkeypatch)[0])
+    assert result["status"] == "done" and not result["issues"] and not result.get("attempted")
+    assert sorted(f["status"] for f in result["flows"]) == ["完成","完成","沒驗到","沒驗到"]
+
+
+def test_below_fold_is_not_an_obstruction():
+    from ccc_mcp.core.experience_scenarios import below_fold
+
+    issue = dict(type="外觀瑕疵", observed="總額在畫面下緣被切掉，沒辦法讀完")
+    assert below_fold(issue, {"可往下捲動": True})
+    assert not below_fold(issue, {})
+    assert not below_fold({**issue, "observed":"在畫面下緣被固定選單擋住看不到"}, {"可往下捲動": True})
+
+
+def test_bad_findings_are_private_and_do_not_discard_other_cards(bridge, human, monkeypatch):
+    run = accepted(bridge, monkeypatch)[0]
+    s = experience_session.Session(bridge, bridge.store.one("SELECT * FROM experience_runs WHERE id=?", (run,)))
+    s.report["shots"].append(dict(name="03.png", flow="看地址", stage="check", width=1280))
+    good = dict(shot="03.png", type="看不懂", steps="看地址", observed="地址不完整", expected="補上路名")
+    s._reply = json.dumps({"issues": [good], "password": "test_secret", "contact": "test@example.org"})
+    for change in (dict(shot="x"), dict(type="other"), dict(steps=[]), dict(expected=None), {}):
+        s.add_issue({**good, **change})
+    assert [i["observed"] for i in s.report["issues"]] == ["地址不完整"]
+    log = (experience_store.folder(bridge.home, "demo", run) / "answers.jsonl").read_text("utf-8")
+    assert "test_secret" not in log and "test@example.org" not in log
+    records = [json.loads(line) for line in log.splitlines()]
+    assert [i["field"] for i in records] == ["shot", "type", "steps", "expected"]
+    assert all(i["raw"] and i["rejected"] for i in records)
+    assert "_reply" not in s.report
+
+
+def test_interrupted_check_labels_task_and_offers_measured_correction(bridge, human, monkeypatch):
+    run = accepted(bridge, monkeypatch)[0]
+    data = dict(reason="answer", shots=[], issues=[], design=[dict(
+        kind="fonts", advisory=False, flow="打開頁面", width=1280, shot="01.png", measure=dict(value=6, limit=2))])
+    experience.finish_run(bridge, run, "incomplete", data)
+    assert bridge.work_overview("demo")["singles"][0]["check_incomplete"]
+    assert len(bridge.deferred_issues("demo")) == 1
+    goal = bridge.experience_action("demo", run, "solve")["goal_id"]
+    assert goal and bridge.deferred_issues("demo")[0]["solver"] == goal
+
+
+def test_real_goal_schedules_once_before_final_checks_and_binds_page_hash(bridge, human, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(experience, "spawn", lambda home, run: jobs.append(run))
+    cmd = [sys.executable, "-m", "pytest"]
+    plan = plan_dict(cmd)
+    plan["phases"][0].update(scope="製作簡報", outputs=["recruit.pptx", "報名頁"])
+    goal = make_ready_goal(bridge, cmd, plan=plan)["id"]
+    run = bridge.start_goal_run("demo", goal, adapter="fake", spawn=False)
+    row = dict(bridge._goal_run(run["id"]), adapter="real")
+    monkeypatch.setattr(experience.visual_delivery, "delivery_outputs", lambda *a: ["recruit.pptx"])
+    monkeypatch.setattr(bridge, "_ledger", lambda _: [{}])
+    assert bridge.check_goal_outputs(row, [{}])
+    assert bridge.check_goal_outputs(row, [{}])
+    assert len(jobs) == 1
+    root = Path(bridge.goal_root("demo", goal))
+    file = root / "recruit.pptx"
+    file.write_bytes(b"v1")
+    from ccc_mcp.core.reader import hashes
+    name = file.name
+    photo = experience_store.save(bridge.home, "demo", jobs[0], 1, b"\x89PNG\r\n\x1a\npage")
+    report = dict(ledger_count=1, reading=[dict(name=name, complete=True, seen=["1"], hash=hashes(root,[name])[name])],
+                  shots=[dict(document=name,name="01.png",sha256=photo["sha256"])])
+    experience.finish_run(bridge, jobs[0], "done", report)
+    assert not bridge.check_goal_outputs(row, [{}])
+    for expected in (1, 0):
+        checks = [dict(kind="slides", evidence=[])]
+        experience.add_preview_evidence(bridge, row, checks, root)
+        assert len(checks[0]["evidence"]) == expected
+        file.write_bytes(b"changed")
+    bridge._set_goal_status(run["id"], "PASSED")
+    assert len(jobs) == 1
+
+
+@pytest.mark.integration
+def test_web_observer_receives_one_output_contract(bridge, human, monkeypatch):
+    guide = experience_session.guide()
+    assert "JSON Lines" not in guide and '"screenshot":' not in guide
+    assert "和需求不符" in guide and "1280" in guide and "375" in guide
+    browser(bridge, monkeypatch)
+    (Path(bridge.project("demo")["root"]) / "index.html").write_text("<p>Store</p>", encoding="utf8")
+    run = accepted(bridge, monkeypatch, "做一個網站，在頁尾放地址")[0]
+    bridge.revoke_project_local("demo")
+    issues = [dict(shot="98.png"), dict(type="unknown", shot="03.png", steps="s", observed="o", expected="e"),
+              dict(type="看不懂", shot="03.png", steps=[], observed="o", expected="e"),
+              dict(type="外觀瑕疵", shot="04.png", observed=[], expected="e", steps="s")]
+    for shot, phrase in [("03.png", "主內容出現「地址資料」，頁尾只有版權"), ("04.png", "「地址資料」在 main，未放到頁尾")]:
+        issues.append(dict(screenshot=shot, steps=["看頁尾"], type="和需求不符", observed=phrase, expected="改放頁尾"))
+    answers = iter([dict(cases=[dict(flow="找地址", actions=[])]),
+                    dict(issues=issues, flows=[dict(shot=f"0{n}.png",status="沒完成",evidence="沒有地址") for n in [3,4]])])
+    monkeypatch.setattr(experience_ai, "ask", lambda *args: (json.dumps(next(answers)), {}))
+    report = work(bridge, run)
+    assert report["status"] == "done" and len(report["issues"]) == 1
+    card = report["issues"][0]
+    assert card["type"] == "和需求不符" and card["also"][0]["width"] == 375
+
+
+@pytest.mark.integration
+def test_skip_link_is_keyboard_only_but_missed_touch_flow_is_named():
+    from playwright.sync_api import sync_playwright
+
+    from ccc_mcp.core.experience_scenarios import keyboard_only, pointer_action
+
+    chrome = find_chrome()
+    if not chrome:
+        pytest.skip("Chrome or Edge required")
+    assets = Path(walk.__file__).parent / "webui_static"
+    with sync_playwright() as pw:
+        instance = walk.launch_browser(pw, chrome, real_environment())
+        page = instance.new_page(viewport={"width":375, "height":900})
+        page.set_content('<a href="#order" style="position:absolute;top:-100px">跳到預購清單</a>'
+                         '<a href="#order">看清單</a><button aria-label="加入咖啡豆">加入預購</button>')
+        assert keyboard_only({"flow":"前往清單", "actions":[["click","跳到預購清單"]]}, page)
+        assert not keyboard_only({"flow":"前往清單", "actions":[["click","看清單"]]}, page)
+        assert pointer_action(page, ["click","加入預購",1])[0] == "click_at"
+        for name in ("i18n.js", "experience.js"):
+            page.add_script_tag(path=str(assets / name))
+        step = page.evaluate("""() => {
+            window.cccI18n.setLocale("zh-TW");
+            const flows = ["用鍵盤跳到清單","確認總價"].map(flow=>({width:375,status:"沒驗到",flow}));
+            return window.cccExperience.step({status:"done",issues:[],flows}, s=>s);
+        }""")
+        assert "手機畫面沒驗到：確認總價" in step and "鍵盤" not in step
+        instance.close()
+
+
+def test_immediate_replay_probe_is_scoped_to_an_explicit_game_action():
+    from ccc_mcp.core.experience_scenarios import replay_actions
+
+    steps = [["click", "開始"], ["click", "投籃"], ["click", "重玩"]]
+    request = "做一個投籃遊戲，重玩後立即開始"
+    assert replay_actions(request, steps) == steps + [["click", "投籃"]]
+    assert replay_actions(request, replay_actions(request, steps)) == steps + [["click", "投籃"]]
+    for other in ("做投籃遊戲，重玩後回到選單", "按重玩後立即開始投籃", "遊戲重玩後直接開始"):
+        assert replay_actions(other, steps) == steps
+    assert replay_actions(request, [*steps, ["click", "開始"]])[-1] == ["click", "開始"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("enabled", [True, False])
+def test_immediate_replay_checks_playability_after_reset(bridge, human, monkeypatch, enabled):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text(f"""
+        <button onclick="play.disabled=false">開始</button>
+        <button id="play" disabled onclick="statusText.textContent='已投籃'">投籃</button>
+        <button onclick="statusText.textContent='零分';play.disabled={json.dumps(not enabled)}">重玩</button>
+        <p id="statusText">零分</p>""", encoding="utf8")
+    run = accepted(bridge, monkeypatch, "做網頁投籃遊戲，重玩後直接開始")[0]
+    bridge.revoke_project_local("demo")
+    seen = []
+
+    def answer(_provider, _model, prompt, *_args):
+        if '"cases"' in prompt:
+            return json.dumps({"cases": [{"flow": "重玩", "actions": [
+                ["click", "開始"], ["click", "投籃"], ["click", "重玩"], ["read"]]}]}), {}
+        evidence = json.loads(prompt[prompt.rindex('{"需求":'):])["證據"]
+        flows = []
+        for name, item in evidence.items():
+            assert ("已投籃" in item["screen"]) == enabled
+            assert ("重玩後再試一次但無法執行的動作" in item) != enabled
+            seen.append(item["width"])
+            flows.append({"shot": name, "status": "完成" if enabled else "沒完成",
+                          "evidence": "已投籃" if enabled else "投籃按鈕停用"})
+        return json.dumps({"flows": flows, "issues": []}), {}
+
+    monkeypatch.setattr(experience_ai, "ask", answer)
+    result = work(bridge, run)
+    assert result["status"] == "done" and sorted(seen) == [375, 1280]
+    assert bool([i for i in result["issues"] if i["type"] == "死路"]) != enabled
+
+
+@pytest.mark.integration
+def test_three_game_scenarios_keep_mobile_replay_within_action_limit(bridge, human, monkeypatch):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text("""
+        <button onclick="reset()">開始</button><button onclick="play()">投籃</button>
+        <button onclick="reset()">重玩</button><p id="score">等待</p>
+        <script>let n = 0;
+        function reset(){n=0;score.textContent='開始投籃'}
+        function play(){score.textContent='出手次數'+(++n)}
+        onkeydown = e => {if(e.code==='Space'){e.preventDefault();play()}}</script>""", encoding="utf8")
+    run = accepted(bridge, monkeypatch, "做網頁投籃遊戲，重玩後直接開始")[0]
+    bridge.revoke_project_local("demo")
+    start = [["click", "開始"]]
+    play = [["click", "投籃"]]
+    seen = {}
+
+    def answer(_provider, _model, prompt, *_args):
+        if '"cases"' in prompt:
+            return json.dumps({"cases": [
+                {"flow": "投三次", "actions": start + play * 3 + [["read"]]},
+                {"flow": "用空白鍵出手", "actions": start + [["press", "Space"]] * 3 + [["read"]]},
+                {"flow": "重玩", "actions": start + play * 3 + [["click", "重玩"]] + play}]}), {}
+        evidence = json.loads(prompt[prompt.rindex('{"需求":'):])["證據"]
+        for entry in evidence.values():
+            seen[entry["width"], entry["flow"]] = entry["screen"]
+        return json.dumps({"flows": [{"shot": name, "status": "完成", "evidence": "已看到次數"}
+                                     for name in evidence], "issues": []}), {}
+
+    monkeypatch.setattr(experience_ai, "ask", answer)
+    result = work(bridge, run)
+    assert result["status"] == "done"
+    for width in (1280, 375):
+        assert "出手次數1" in seen[width, "重玩"]
+        assert "出手次數3" in seen[width, "投三次"]
+    assert "出手次數3" in seen[1280, "用空白鍵出手"]
+    assert (375, "用空白鍵出手") not in seen
+    assert not any(step["action"] == ["read"] for step in result["steps"])
+
+
+def test_selection_before_cancel_is_evidence_and_capture_gap_never_requests_repair(bridge, human, monkeypatch):
+    browser(bridge, monkeypatch)
+    root = Path(bridge.project("demo")["root"])
+    (root / "index.html").write_text("""
+        <button onclick="document.querySelector('section').hidden=false">選擇</button>
+        <section hidden>暗房放相 1/23 NT$1680
+        <button onclick="this.parentElement.hidden=true">取消選擇</button></section>""", encoding="utf8")
+    gap = "截圖只拍到取消之後回到的列表畫面，無法確認選好的場次名稱、日期與金額有顯示。"
+
+    def answer(_provider, _model, prompt, *_args):
+        if '"cases"' in prompt:
+            return json.dumps({"cases": [{"flow": "選好再取消", "actions": [
+                ["click", "選擇"], ["click", "取消選擇"]]}]}), {}
+        data = json.loads(prompt[prompt.rindex('{"需求":'):])["證據"]
+        assert len(data) == 2
+        for obs in data.values():
+            assert "暗房放相" in obs["取消前新增內容"] and "暗房放相" not in obs["screen"]
+        return json.dumps({
+            "issues": [dict(type="卡住", shot=s, steps="選好再取消", observed=gap, expected="列出金額") for s in data],
+            "flows": [dict(shot=s, status="沒完成", evidence=gap) for s in data]}), {}
+
+    monkeypatch.setattr(experience_ai, "ask", answer)
+    result = work(bridge, accepted(bridge, monkeypatch)[0])
+    assert result["status"] == "done" and not result["issues"] and not result.get("attempted")
+    assert sorted(f["status"] for f in result["flows"]) == ["沒驗到", "沒驗到"]
+
+
+def test_nested_web_plan_recovers_only_complete_cases_and_never_repairs_edits():
+    import json
+
+    import pytest
+
+    from ccc_mcp.core.experience_session import Unfinished, _unpack_cases, parse_answer
+
+    a = {"flow": "混合試算", "actions": [["click", "彩色"]]}
+    b = {"flow": "調整選項", "actions": [["click", "精細"]]}
+    c = {"flow": "清空", "actions": [["click", "重設"]]}
+    nested = {"cases": [a, {"cases": [b, c]}]}
+    raw = json.dumps(nested)[:-2]
+    assert _unpack_cases(nested) == parse_answer(raw, planning=True) == {"cases": [a, b, c]}
+    with pytest.raises(Unfinished):
+        parse_answer(raw)
+    for invalid in [raw[:-4], json.dumps({"edits": [nested]})[:-2], json.dumps({"cases": [a]})[:-2]]:
+        with pytest.raises(Unfinished):
+            parse_answer(invalid, planning=True)

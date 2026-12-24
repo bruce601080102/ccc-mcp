@@ -845,6 +845,7 @@ window.cccGoals = function (ctx) {
   }
 
   function issuesHtml(goal, run, sendsBox) {
+    const fixes = window.cccExperience.requiredFixes(run.experience);
     const all = run.issues || [];
     const inflight = all.filter((item) => item.state === "sent" || item.state === "planned");
     const tried = all.filter((item) => item.state === "tried");
@@ -859,14 +860,14 @@ window.cccGoals = function (ctx) {
     // Keep the card column stable even before the first issue arrives.
     if (!sendable.length && !inflight.length) {
       return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
-        <h3 id="goal-issues-title">${T("Nothing here for you to solve")}</h3>
+        <h3 id="goal-issues-title">${fixes ? esc(fixes) : T("Nothing here for you to solve")}</h3>
         ${fyiHtml(fyi)}${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>`;
     }
     // The stage these came from was replaced by a new plan. Urgency, "holds the stage" and "accept" would all
     // be about a stage that no longer exists, so they are only kept to be read.
     if (run.stage_replaced && (run.revision || run.reason === "STAGE_REPLACED")) {
       return `<aside class="goal-issues" aria-labelledby="goal-issues-title">
-        <h3 id="goal-issues-title">${T("Nothing here for you to solve")}</h3>
+        <h3 id="goal-issues-title">${fixes ? esc(fixes) : T("Nothing here for you to solve")}</h3>
         ${fyiHtml(fyi)}${addCardHtml()}${accepted}${solvedHtml(goal, solved)}</aside>`;
     }
     const accept = (item) => item.role === "host_test" ? ""
@@ -1116,7 +1117,24 @@ window.cccGoals = function (ctx) {
     const problemText = (item) => UI.translate(item.code === "REUSED_ID"
       ? "Phase {phase} already ran and cannot run again, but the new plan still uses that name."
       : "Phase {phase} already passed, but the new plan changed it.").replace("{phase}", item.phase);
-    if (live && (run.status === "WAITING_USER" || run.status === "PAUSED")) {
+    const xp = run.experience;
+    const fixes = window.cccExperience.requiredFixes(xp);
+    if (fixes && !live && !rev && (has("accept") || run.status === "PASSED")) {
+      title = fixes;
+      tone = "attention";
+      if (xp.solver) {
+        buttons = [button("Open the correction task",via(".xp .xp-next [data-xp=solver]"),true)];
+      } else if (xp.expired || xp.dismissed) {
+        buttons = [button("Run first-use check again",via(".xp [data-xp=retry]"),true)];
+      } else if (!xp.documents && xp.repair_reason === "readonly") {
+        buttons = [button("Allow corrections",via(".xp .xp-next [data-xp=repair]"),true)];
+      } else {
+        buttons = [button("Create correction task",via(".xp .xp-next [data-xp=solve]"),true)];
+        text = "Bring the issues and screenshots into a new task. You can review the plan first.";
+      }
+      if (has("accept")) buttons.push(button("Review and accept the result",via('[data-grun-act="accept"]'),false));
+      shown = 1;
+    } else if (live && (run.status === "WAITING_USER" || run.status === "PAUSED")) {
       tone = "working"; title = "The Delivery PM is writing a new plan";
       text = design ? "The design could not pass review. Checking it against your request and keeping completed stages."
         : run.split?.asked
@@ -1182,6 +1200,14 @@ window.cccGoals = function (ctx) {
           <ul>${check.outputs.map(item => `<li data-no-i18n>${esc(item)}</li>`).join("")}</ul></details>
           ${run.budget.minutes.left <= 0 ? `<p class="muted">${T("You can record results now. Final checks will wait for more time.")}</p>` : ""}`;
         buttons = [button("Record successful checks", via('[data-phase-act="accept"]'), true)];
+      } else if (!rev && has("accept")) {
+        const unseen = run.detail?.problems?.some(p => p.code === "VISUAL_UNVERIFIED");
+        title = unseen ? "Visual review is incomplete" : "Your decision is needed";
+        text = unseen ? "Run the first-use check again to verify the rendered pages."
+          : run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks."
+          : "Everything the computer can check has passed. Some criteria only you can judge.";
+        buttons = [button(run.detail?.exception ? "Review remaining checks" : "Review and accept the result", via('[data-grun-act="accept"]'), true)];
+        shown = 1;
       } else if (!rev && run.reason === "TIME_BUDGET") {
         title = "Time is up. Progress saved.";
         text = "Continue from this point when ready. Completed stages will not run again.";
@@ -1471,14 +1497,6 @@ window.cccGoals = function (ctx) {
         buttons = [...(rerun ? [button("Run this step with the new tool", via('[data-grun-act="run-handoff"]'), true)] : []),
           button("Copy ChatGPT handoff prompt", 'id="goal-next-copy"', !rerun),
           ...(has("automate") ? switches.map(([name, label]) => button(label, via(`[data-grun-act="automate"][data-tool="${name}"]`), false)) : [])];
-      } else if (has("accept")) {
-        const unseen = run.detail?.problems?.some(p => p.code === "VISUAL_UNVERIFIED");
-        title = unseen ? "Visual review is incomplete" : "Your decision is needed";
-        text = unseen ? "The rendered work has not been fully checked. Inspect the layout, text and interactions before accepting."
-          : run.detail?.exception ? "The listed test failures were accepted as exceptions. Confirm the remaining checks."
-          : "Everything the computer can check has passed. Some criteria only you can judge.";
-        lead = `<p>${T(text)}</p><div class="goal-next-actions">${button("Review remaining checks", via('[data-grun-act="accept"]'), true)}</div>`;
-        text = "";
       } else if (run.reason === "PRE_IMPLEMENTATION_REVIEW" && has("resume") && sendBackRole(goal, runs)) {
         title = "The design still needs a decision";
         text = "The team tried twice. No code changed in this stage. A different approach needs your approval before work starts.";
@@ -1627,7 +1645,7 @@ window.cccGoals = function (ctx) {
     // The same thing in everyday words first; the team's own words stay one click away.
     // the plain version words the stop, not a plan that failed afterwards: that card says why itself
     // nor a plan that is waiting: the stop it would reword belongs to the stage that plan replaces
-    const plain = !question && !live && !failedPlan && !run.revision && !run.stage_replaced && run.status === "WAITING_USER" ? run.plain : null;
+    const plain = !fixes && !question && !live && !failedPlan && !run.revision && !run.stage_replaced && run.status === "WAITING_USER" ? run.plain : null;
     if (plain && extra) {
       if (plain.status === "ok") {
         const mark = { must: "❗", important: "❗", info: "ℹ️", no_action: "⚪" };
@@ -1893,13 +1911,15 @@ window.cccGoals = function (ctx) {
 
   function planHtml(plan, goal, busy) {
     const body = plan.plan;
+    const summary = goal.design_direction?.length ? window.cccExperience.summaryWithoutDirection(body.summary) : body.summary;
     return `
       <section class="goal-plan">
         <h2 id="goal-plan-heading" tabindex="-1">${T("The plan")} <small>${T("Version")} ${esc(plan.version)} · ${esc(body.phases.length)} ${T("phases")}</small></h2>
         ${goalRunUi.canRestart(goal.goal_run) ? `<div class="goal-buttons">
           <button id="goal-restart-to-edit" class="btn" type="button">${T("Restart to edit roles")}</button>
         </div>` : ""}
-        <p>${esc(body.summary)}</p>
+        ${summary ? `<p>${esc(summary)}</p>` : ""}
+        ${window.cccExperience.direction(goal.design_direction, esc)}
         <div class="goal-cols">
           <div><h3>${T("In scope")}</h3>${listHtml(body.in_scope)}</div>
           <div><h3>${T("Out of scope")}</h3>${listHtml(body.out_of_scope)}</div>
@@ -2113,9 +2133,9 @@ window.cccGoals = function (ctx) {
           <section class="goal-usage" data-owner="${esc(goal.id)}" data-key="plan-usage" data-morph-skip></section>` : ""}
         ${journeyHtml(goal)}
         ${reviewHtml(goal, busy)}
+        ${nextHtml(goal, runs, busy)}
         ${deliveryHtml(goal, busy)}
         ${executionHtml(goal, busy, feedback)}
-        ${nextHtml(goal, runs, busy)}
         ${goal.goal_run ? goalRunUi.panelHtml(goal.goal_run, goal, runs) : ""}
         ${goal.goal_run ? "" : setupRecordHtml(goal, busy)}
         ${goal.plan && !goal.live_run && !goal.goal_run && goal.state !== "CANCELLED"

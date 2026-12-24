@@ -585,6 +585,26 @@ def windows_job(process):
 OPERATOR_ROLE_PREFIX = "<<<OPERATOR ROLE INSTRUCTIONS sha256:"
 
 
+def _fold_analyst_document(report, plan):
+    """Keep the entire report except an exact copy already in the approved plan."""
+    if not isinstance(report, str) or not isinstance(plan, str):
+        return report
+    header, sep, payload = report.partition("\n{")
+    if not sep:
+        return report
+    try:
+        obj = json.loads("{" + payload)
+    except (ValueError, RecursionError):
+        return report
+    doc = obj.get("document") if isinstance(obj, dict) else None
+    if not isinstance(doc, str) or len(doc) < 128 or doc not in plan:
+        return report
+    field = '"document":' + canonical(doc)
+    if payload.count(field) != 1 or "{" + payload.strip() != canonical(obj):
+        return report
+    return header + sep + payload.replace(field, '"document":"[see content.approved_plan.content]"', 1)
+
+
 def dispatch_payload(package, instruction):
     """Deduplicate the model input without altering the stored evidence or user prompts."""
     content = dict(package.get("content") or {})
@@ -623,6 +643,27 @@ def dispatch_payload(package, instruction):
             content["reports"] = reports
         if approved in (text, "Requirement:\n" + text):
             content["approved_plan"] = {**plan, "content": "[identical to content.task.requirement]"}
+        elif isinstance(approved, str) and approved.startswith("Requirement:\n" + text):
+            content["approved_plan"] = {**plan, "content": "See content.task.requirement." + approved[len("Requirement:\n" + text):]}
+        elif isinstance(approved, str) and approved.startswith("Approved phase (fixed"):
+            # Keep the approved criteria and analyst notes. Only fold the exact
+            # phase text, never a similar or amended version of the request.
+            header, sep, body = approved.partition("\n\n")
+            if sep and body.startswith(text + "\n\nAcceptance criteria:\n"):
+                content["approved_plan"] = {
+                    **plan, "content": header + sep + "See content.task.requirement." + body[len(text):]}
+        if "SA-REPORT.md" in reports:
+            reports["SA-REPORT.md"] = _fold_analyst_document(
+                reports["SA-REPORT.md"], (content.get("approved_plan") or {}).get("content"))
+    # Keep the role's visual responsibility next to its action, not buried in the
+    # context between reports. Leave custom dispatches and the audit copy intact.
+    if content.get("visual_focus"):
+        instruction += "\n" + content.pop("visual_focus")
+    if package.get("target_agent") == "claude" and package.get("role") in ("SA", "SD", "RD", "SD/RD"):
+        instruction += ('\nStart the structured report with both required strings: "summary" and '
+                        '"next_action" (next step for the following role or host, even when done). '
+                        'Use one valid JSON object for StructuredOutput. Keep each field separate. '
+                        'Never use XML parameter tags, even in a retry.')
     if package.get("focused_file"):
         # Only transport and accounting fields. Never trim the task, decisions, limits or review feedback.
         package = {k: v for k, v in package.items() if k not in (

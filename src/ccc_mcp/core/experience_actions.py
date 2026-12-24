@@ -11,7 +11,7 @@ from .workspace import allowed_path
 
 STALE = "This check changed. Open the latest result before continuing."
 RESTORE = "Restore the previous files before checking again."
-PRIORITY = {"死路": 4, "卡住": 3, "看不懂": 2, "外觀瑕疵": 1}
+PRIORITY = {"死路": 4, "和需求不符": 4, "卡住": 3, "看不懂": 2, "外觀瑕疵": 1}
 
 
 def receipt(hub, project, change):
@@ -152,6 +152,8 @@ def restore(hub, row, data, act, choice):
     kept = any(c.get("kept") for c in data["edits"])
     if data.pop("undoing", False) and not kept:
         data.update(issues=data.pop("initial", data["issues"]), undone=True, backlog={})
+        if "initial_design" in data:
+            data["design"] = data.pop("initial_design")
         data.pop("unconfirmed", None)
     data.update(restored=not kept, repaired=False, backlog={})
     if data.get("undone") is not True:
@@ -219,7 +221,7 @@ def prepare_repair(hub, row, run):
     for shot in old["shots"]:
         raw = hub.experience_picture(row["project_id"], row["id"], shot["name"])
         experience_store.save(hub.home, row["project_id"], run, int(shot["name"][:2]), raw)
-    return {**{k: old[k] for k in ("cases", "issues", "shots", "steps", "flows", "fingerprint") if k in old},
+    return {**{k: old[k] for k in ("cases", "issues", "design", "shots", "steps", "flows", "fingerprint") if k in old},
             "force": True, "stage": "repair", "resume": True}
 
 
@@ -261,9 +263,15 @@ def groups(issues):
     return sorted(result, key=lambda g: -PRIORITY.get(g[0]["type"], 0))
 
 
+def marked_for_repair(item):
+    # Explicit document measurements and grounding override the category default.
+    if item.get("document") and item.get("severity"):
+        return item["severity"] == "must"
+    return item.get("severity") == "must" or item["type"] != "外觀瑕疵"
+
+
 def needs_correction(item):
-    return item["type"] == "死路" or (item.get("document") and
-            (item.get("severity") == "must" or item["type"] != "外觀瑕疵"))
+    return item["type"] in ("死路", "和需求不符") or (item.get("document") and marked_for_repair(item))
 
 
 def list_status(report):
@@ -271,12 +279,19 @@ def list_status(report):
         return {}
     if report.get("reason") == "restore":
         return {"finished": False, "needs_user": "restore"}
+    if report["status"] == "incomplete":
+        return {"check_incomplete": True}
     if report.get("unconfirmed"):
         return {}
     issues = report.get("issues", [])
     if any(needs_correction(i) for i in issues):
         return {"finished": False, "needs_user": "experience"}
-    return {"small_issues": len(groups(issues))} if issues else {}
+    if not issues:
+        return {}
+    result = {"small_issues": len(groups(issues))}
+    if any(marked_for_repair(i) for i in issues):
+        result["corrections"] = True
+    return result
 
 
 def group_key(row, item):
@@ -286,6 +301,28 @@ def group_key(row, item):
     return digest(json.dumps([row["kind"], row["work_id"], item["type"], detail,
                               item.get("measure", {}).get("type"), item.get("shot") if item.get("measure") else None],
                              ensure_ascii=False).encode())[:16]
+
+
+def actionable(data):
+    """A failed design correction can be handed off without blocking acceptance."""
+    interrupted = data.get("reason") == "answer"
+    items = [] if interrupted else list(data.get("issues", []))
+    if not (interrupted or data.get("repair_reason") or data.get("repaired")) or data.get("undone"):
+        return items
+    labels = {"fonts":"字體種類", "sizes":"字級", "spacing":"間距", "colors":"顏色", "alignment":"對齊差距"}
+    for card in data.get("design", []):
+        kind = card["kind"]
+        if card.get("advisory") or card.get("document") or kind not in labels:
+            continue
+        m = card["measure"]
+        added = "、".join(map(str, m.get("added", [])))
+        desc = f'{labels[kind]}超出建議範圍（{m["value"]}，建議上限 {m["limit"]}）'
+        if added:
+            desc += f"。只調整新增的部分（{added}）"
+        items.append(dict(type="外觀瑕疵", severity="note", observed=desc, expected="沿用原本樣式，保留內容與功能",
+                          flow=card["flow"], steps=card["flow"], shot=card["shot"], width=card["width"],
+                          also=[dict(width=int(w), shot=s, flow=card["flow"]) for w,s in card.get("also", {}).items()]))
+    return items
 
 
 def correction_items(hub, project, goal):
@@ -308,7 +345,7 @@ def correction_items(hub, project, goal):
     cards = {}
     for row in rows:
         data = json.loads(row["report"])
-        for group in groups(data.get("issues", [])):
+        for group in groups(actionable(data)):
             key = group_key(row, group[0])
             if data["backlog"].get(key, {}).get("solver") != goal or key in cards:
                 continue
@@ -324,7 +361,7 @@ def correction_items(hub, project, goal):
 def deferred(hub, project):
     # Project just the latest evidence. Rechecks replace, rather than append to, the list.
     rows = hub.store.all(
-        "SELECT * FROM experience_runs r WHERE (? IS NULL OR project_id=?) AND (status IN ('done','reused') OR (status='incomplete' AND json_type(report,'$.reading')='array')) "
+        "SELECT * FROM experience_runs r WHERE (? IS NULL OR project_id=?) AND (status IN ('done','reused') OR (status='incomplete' AND (json_type(report,'$.reading')='array' OR json_extract(report,'$.reason')='answer'))) "
         "AND rowid=(SELECT rowid FROM experience_runs x WHERE x.project_id=r.project_id AND x.kind=r.kind "
         "AND x.work_id=r.work_id ORDER BY started DESC,rowid DESC LIMIT 1) "
         "AND NOT EXISTS (SELECT 1 FROM task_deletions WHERE project_id=r.project_id AND task_id=r.work_id) "
@@ -334,7 +371,7 @@ def deferred(hub, project):
         data = json.loads(row["report"])
         if data.get("unconfirmed") or data.get("pending"):
             continue
-        for group in groups(data.get("issues", [])):
+        for group in groups(actionable(data)):
             i = group[0]
             key = group_key(row, i)
             mark = data.get("backlog", {}).get(key, {})

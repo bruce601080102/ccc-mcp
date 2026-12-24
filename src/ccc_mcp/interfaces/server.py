@@ -12,7 +12,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from .. import __version__
-from ..core.chat import CHAT_ENV
+from ..core.chat import CCC_TOOLS, CHAT_ENV
 from ..core.models import (
     AgentReport,
     ContextPatch,
@@ -116,6 +116,14 @@ class JWTVerifier:
             return None
 
 
+class _ProjectChatServer(MCPServer):
+    """Register only tools the chat can actually use, including for noninteractive clients."""
+
+    def add_tool(self, fn, name=None, **options):
+        if (name or fn.__name__) in CCC_TOOLS:
+            super().add_tool(fn, name=name, **options)
+
+
 def create_server(
     home=None,
     host="127.0.0.1",
@@ -140,12 +148,16 @@ def create_server(
         if verifier
         else None
     )
-    server = MCPServer(
+    server_type = _ProjectChatServer if os.environ.get(CHAT_ENV) else MCPServer
+    server = server_type(
         "ccc-mcp",
         version=__version__,
         token_verifier=verifier,
         auth=auth,
-        instructions="WORK INTAKE: decide what the user's message is before calling any tool. "
+        instructions=("Project chat. Only consult project records as needed. The console handles task "
+                      "and goal creation. Never ask the user to switch modes or start a workflow yourself."
+                      if os.environ.get(CHAT_ENV) else
+                      "WORK INTAKE: decide what the user's message is before calling any tool. "
         "In a fresh conversation needing prior decisions or solutions, use get_context(project_id, query=topic). "
         "Respect a requested mode within existing permissions. For new work, briefly name the chosen route "
         "and give one reason specific to the request (discussion, a single deliverable, or dependent stages). "
@@ -246,7 +258,7 @@ def create_server(
         "Default chat response: use the user's language and at most six short bullets covering outcome, "
         "who performed each role, changes, observed tests or untested status, committed Context version "
         "or pending refinement, and next action/blocker. Keep raw reports and audit details in files; "
-        "show them in chat only when requested. No wide tables, repeated IDs or full raw JSON by default.",
+        "show them in chat only when requested. No wide tables, repeated IDs or full raw JSON by default."),
     )
     readonly = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
     mutation = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)

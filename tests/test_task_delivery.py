@@ -188,3 +188,50 @@ def test_assertion_then_missing_output_cannot_loop(bridge, human, monkeypatch):
     bridge.store.execute("UPDATE agent_executions SET instruction=? WHERE id=?", (calls[0], source))
     assert bridge._flow_advance("demo", pointer)["escalated"]
     assert len(calls) == 1
+
+
+def test_agent_skipping_its_own_run_does_not_cancel_host_verification(bridge, human, monkeypatch, tmp_path):
+    import sys
+
+    bridge.authorize_project_local("demo")
+    bridge.save_workflow("demo", ["RD"], name="Builder", select=True)
+    request = "實作總計，只改程式。驗收由主機跑 python3 check.py，不需要自行跑測試，不連網。"
+    task = bridge.start_project_request("demo", request, adapter="fake")["workstream"]["id"]
+    root = tmp_path / "runner"
+    root.mkdir()
+    (root / "check.py").write_text("print('host-checked')", encoding="utf8")
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._implementation_workspace", lambda *_: root)
+    monkeypatch.setattr(bridge, "_only_documents_changed", lambda *_: False)
+    source = bridge.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"]
+    run_execution(bridge, source)
+    result = bridge.run_configured_test_command("demo", task)
+    assert result["command"] == [sys.executable, "check.py"]
+    assert result["executed_by_host"] and result["passed"] and "host-checked" in result["stdout"]
+    for blocked in ("不要由主機跑 python3 check.py，不需要自行跑測試",
+                    "由主機跑 python3 check.py，不需要自行跑測試，但不要執行",
+                    "由主機跑 python3 check.py --extra，不需要自行跑測試",
+                    "由主機跑 python3 check.py，不需要自行跑測試，禁止執行"):
+        assert script_check(root, blocked) is None
+
+
+def test_colloquial_deck_request_checks_the_archive_instead_of_empty_pytest(bridge, human, monkeypatch, tmp_path):
+    bridge.authorize_project_local("demo")
+    bridge.save_workflow("demo", ["RD"], name="Builder", select=True)
+    request = "幫我們做一份 pptx 招生簡報 recruit.pptx，參考 sample.pptx。"
+    assert outputs(request) == ["recruit.pptx"]
+    assert not outputs("不要做一份 sample.pptx。做一個讀取 sample.pptx 的程式。")
+    task = bridge.start_project_request("demo", request, adapter="fake")["workstream"]["id"]
+    root = tmp_path / "deck"
+    root.mkdir()
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._implementation_workspace", lambda *_: root)
+    source = bridge.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"]
+    run_execution(bridge, source)
+    path = root / "recruit.pptx"
+    path.write_bytes(b"invalid")
+    invalid = bridge.run_configured_test_command("demo", task)
+    assert invalid.get("structural_only") and not invalid["passed"]
+    with ZipFile(path, "w") as book:
+        book.writestr("ppt/presentation.xml", "<presentation/>")
+        book.writestr("ppt/slides/slide1.xml", "<sld/>")
+    checked = bridge.run_configured_test_command("demo", task)
+    assert checked["passed"] and checked["command"] == ["artifact-check", path.name]

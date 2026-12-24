@@ -200,3 +200,21 @@ def test_a_run_reports_how_far_it_is_and_the_tasks_page_data_lists_it(machine):
     # an ordinary chat is never listed
     new_chat_via(bridge)
     assert bridge.work_overview("demo")["skill_runs"] == []
+
+
+def test_project_chat_only_advertises_and_accepts_its_own_tools(machine, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from ccc_mcp.core.chat import CCC_TOOLS, CHAT_ENV
+    from ccc_mcp.interfaces.server import create_server
+
+    bridge, _, _ = machine
+    monkeypatch.setenv(CHAT_ENV, "CHAT-test")
+    server = create_server(bridge.home, enable_writes=True)
+    assert "start_goal" not in server.instructions and "start_project_request" not in server.instructions
+    assert {tool.name for tool in asyncio.run(server.list_tools())} == set(CCC_TOOLS)
+    with pytest.raises(ToolError, match="start_goal"):
+        asyncio.run(server.call_tool("start_goal", {}))
+    monkeypatch.delenv(CHAT_ENV)
+    regular = create_server(bridge.home, enable_writes=True)
+    assert "start_goal" in {tool.name for tool in asyncio.run(regular.list_tools())}

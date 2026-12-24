@@ -90,6 +90,7 @@ def test_a_retry_without_any_key_does_not_make_a_second_goal(work):
 
 def test_a_missing_title_is_derived_without_filler_words(work):
     assert suggest_title("please help me build a login page\nmore detail") == "build a login page"
+    assert suggest_title("幫我們的兒童才藝班做簡報") == "幫我們的兒童才藝班做簡報"
     assert suggest_title("幫我開發會員登入功能") == "開發會員登入功能"
     started = work.start_goal_work("demo", "Please build a CSV export for reports")
     assert started["title"] == "build a CSV export for reports"

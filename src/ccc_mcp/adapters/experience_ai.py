@@ -17,13 +17,17 @@ def _claude(exe, model, text, images):
             "--disable-slash-commands", "--no-session-persistence", "--tools", "",
             "--system-prompt", SYSTEM, "--input-format", "stream-json", "--output-format",
             "stream-json", "--verbose", "--effort", "low"]
+    if model:
+        argv.extend(["--model", model])
+    return argv, image_message(text, images)
+
+
+def image_message(text, images):
     content = [{"type": "text", "text": text}]
     for image in images:
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                     "data": base64.b64encode(image).decode()}})
-    if model:
-        argv.extend(["--model", model])
-    return argv, json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
 def _codex(exe, model, text, images, directory):

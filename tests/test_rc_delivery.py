@@ -377,3 +377,65 @@ def test_native_outline_offsets_include_frontmatter_blank_lines_and_ignore_fence
     assert result["index_only"] and "5 Field guide | 6 Steps | 10 Safety | 11 Checks" in result["content"]
     assert "Not a heading" not in result["content"]
     assert reference(guide, "Use lens for the map") == guide
+
+
+def test_goal_dispatch_folds_only_the_identical_phase_and_keeps_approval_and_evidence():
+    from ccc_mcp.core.phase_repair import PhaseRepairMixin
+    from ccc_mcp.core.phase_runner import phase_requirement
+
+    goal = dict(id="G", title="Safety", requirement="Prepare a presentation on safe cycling")
+    phase = dict(id="P", title="Cycling", scope="做簡報", outputs=["cycling.pptx"])
+    task = phase_requirement(goal, phase, reader=True)
+    original = PhaseRepairMixin().phase_requirement_text(goal, phase, reader=True)
+    assert "assigned externally" in original and "headless renderer" not in original
+    header = "Approved phase (fixed; the analyst's notes below cannot change it)\n\n"
+    tail = "\n\nAcceptance criteria:\n- C1 preserve all labels\nAnalyst's notes: approved example"
+    for changed in (False, True):
+        plan = header + original + ("\nKeep units." if changed else "") + tail
+        package = dict(content=dict(task=dict(requirement=task), approved_plan=dict(content=plan)))
+        wire = dispatch_payload(package, "Build")["context_package"]["content"]
+        sent = wire["approved_plan"]["content"]
+        assert (sent == plan) == changed
+        assert wire["task"]["requirement"] == original and sent.startswith(header) and sent.endswith(tail)
+        assert package["content"]["approved_plan"]["content"] == plan
+
+
+def test_approved_chart_does_not_displace_the_requested_artwork_in_dispatch():
+    from ccc_mcp.core.visual_delivery import team_focus
+
+    for role, expected in [("SA", "acceptance"), ("SD/RD", "editable parts"), ("REVIEW", "slide objects")]:
+        focus = team_focus(role, ["slides"])
+        package = {"role": role, "content": {"task": {"requirement": "畫出海岸潮汐變化"},
+                   "approved_plan": {"content": "比較時段"}, "visual_focus": focus}}
+        wire = dispatch_payload(package, "Follow the approved plan.")
+        assert expected in wire["instruction"]
+        assert json.dumps(wire).count(focus) == 1
+        assert wire["context_package"]["content"]["approved_plan"]["content"] == "比較時段"
+        assert package["content"]["visual_focus"] == focus
+
+
+def test_team_claude_builder_handoff_requests_both_required_report_fields():
+    package = {"role": "RD", "target_agent": "claude", "content": {"task": {"requirement": "Add a CLI"}}}
+    wire = dispatch_payload(package, "Build")
+    assert '"summary"' in wire["instruction"] and '"next_action"' in wire["instruction"]
+    for role in ("SA", "SD"):
+        assert '"next_action"' in dispatch_payload({**package, "role": role}, "Analyze")["instruction"]
+    for other in ({"target_agent": "codex"}, {"report_schema": "clarification_request"}):
+        assert dispatch_payload({**package, **other}, "Build")["instruction"] == "Build"
+
+
+def test_dispatch_folds_only_verbatim_analyst_notes_and_keeps_risks():
+    from ccc_mcp.infra.security import canonical
+
+    doc = "一段含有換行與引號的長文件\n" * 14
+    report = "# SA-REPORT.md\n\n" + canonical({"document": doc, "risks": ["仍須核對"], "needs_revision": True})
+    for note in (doc, doc[:-2] + "不同"):
+        package = {"content": {"task": {"requirement": "設計報表"},
+                               "approved_plan": {"content": "核准的內容\n" + note},
+                               "reports": {"SA-REPORT.md": report}}}
+        content = dispatch_payload(package, "Implement")["context_package"]["content"]
+        wire = json.loads(content["reports"]["SA-REPORT.md"].split("\n\n")[1])
+        assert (wire["document"] == doc) == (note != doc)
+        assert wire["risks"] == ["仍須核對"] and wire["needs_revision"]
+        assert content["approved_plan"]["content"].endswith(note)
+        assert package["content"]["reports"]["SA-REPORT.md"] == report

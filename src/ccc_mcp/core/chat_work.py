@@ -152,24 +152,43 @@ def latest_work(hub, project, chat):
 def requirement(hub, project, chat, text):
     if re.match(r"另開|新話題|換個話題|忽略前文|new topic|ignore (?:the )?previous", text, re.I):
         return text
-    # Keep complete recent exchanges where possible. Exclude tool logs, commands and failed turns.
+    from .chat_route import pending
+
+    offered = pending(hub, project, chat["id"])
+    # Do not lose the originating request in a long series of short clarifications.
+    window = 8
+    if offered:
+        count = hub.store.one(
+            "SELECT COUNT(*) AS n FROM chat_turns WHERE chat_id=? AND status='DONE' AND rowid >= "
+            "COALESCE((SELECT MAX(rowid) FROM chat_turns WHERE chat_id=? AND status='DONE' "
+            "AND discussion IS NULL),0)", (chat["id"], chat["id"]))
+        window = max(window, count["n"])
     rows = hub.store.all(
         "SELECT e.kind,e.text,e.turn_id FROM chat_events e WHERE e.chat_id=? AND e.project_id=? "
         "AND e.kind IN ('user','text') AND e.turn_id IN (SELECT id FROM chat_turns WHERE chat_id=? "
-        "AND status='DONE' ORDER BY created DESC LIMIT 8) ORDER BY e.seq", (chat["id"], project, chat["id"]))
+        "AND status='DONE' ORDER BY created DESC,rowid DESC LIMIT ?) ORDER BY e.seq",
+        (chat["id"], project, chat["id"], window))
     turns = {}
     for row in rows:
         turn = turns.setdefault(row["turn_id"], {"user": "", "answer": ""})
         turn["user" if row["kind"] == "user" else "answer"] += row["text"]
     history = []
     for n, turn in enumerate(reversed(turns.values())):
-        if n >= 3 and not re.search(r"決定|保留|必須|不要|採用|選擇|must|keep|decided|do not", turn["user"], re.I):
+        if not offered and n >= 3 and not re.search(r"決定|保留|必須|不要|採用|選擇|must|keep|decided|do not", turn["user"], re.I):
             continue
         user = turn["user"]
-        if len(user) > 1200:
+        if not offered and len(user) > 1200:
             user = user[:600] + " … " + user[-600:]
-        history.append({"user": user, "answer": turn["answer"][-1800:] if n < 2 else ""})
+        history.append({"user": user, "answer": turn["answer"][-(6000 if offered else 1800):] if n < (3 if offered else 2) else ""})
     work = latest_work(hub, project, chat)
+    # If the user stopped an unintended implementation, retain their clarification,
+    # never the interrupted assistant's commands, conclusions or permissions.
+    if offered and offered.get("legacy"):
+        stopped = hub.store.one(
+            "SELECT prompt FROM chat_turns WHERE chat_id=? AND status='STOPPED' AND created > "
+            "(SELECT created FROM chat_turns WHERE id=?) ORDER BY created DESC LIMIT 1", (chat["id"], offered["turn"]))
+        if stopped:
+            history.insert(0, {"user": stopped["prompt"][:1200], "answer": ""})
     if not history and not work:
         return text
     background = canonical({"conversation": history[::-1], "work": work})
@@ -221,6 +240,15 @@ def continue_task(hub, project, chat, key, text, seq):
 def dispatch(hub, project, chat_id, body):
     chat = hub._chat(project, chat_id)
     text, mode, seq = body.get("text"), body.get("mode"), body.get("after")
+    proposal = body.get("proposal")
+    if proposal is not None:
+        if not isinstance(proposal, str) or text or mode not in ("goal", "task"):
+            raise BridgeError("This conversation changed. Refresh it before sending again.")
+        text = ("請依照已確認的討論範圍規劃，等我核准後再改檔。" if mode == "goal" else
+                "請依照已確認的討論範圍執行單次任務。")
+        if hub.get_project_settings(project)["language"] not in ("zh-TW", "ch"):
+            text = ("Plan the agreed scope. Wait for approval before editing." if mode == "goal" else
+                    "Start a single task for the agreed scope.")
     local = body.get("local_tools", True)
     keep_roles = body.get("use_roles", False)
     if not isinstance(keep_roles, bool):
@@ -236,6 +264,12 @@ def dispatch(hub, project, chat_id, body):
         last = hub.store.one("SELECT COALESCE(MAX(seq),0) AS seq FROM chat_events WHERE chat_id=?", (chat_id,))
         if seq != last["seq"]:
             raise BridgeError("This conversation changed. Refresh it before sending again.")
+        if proposal is not None:
+            from .chat_route import pending
+
+            offer = pending(hub, project, chat_id)
+            if not offer or not offer.get("ready") or proposal != offer["turn"] or mode != offer["route"]:
+                raise BridgeError("This conversation changed. Refresh it before sending again.")
         if reason := hub._chat_blocker(project):
             raise BridgeError(reason)
         if mode == "continue":
@@ -245,7 +279,11 @@ def dispatch(hub, project, chat_id, body):
         else:
             request = requirement(hub, project, chat, text)
         if mode == "goal":
+            from .titles import short_title
+
             result = hub.start_goal_work(project, request, auto_plan=True, workflow="auto",
+                                         title=short_title(chat["title"]) if proposal else None,
+                                         request_key="chat-" + proposal if proposal else None,
                                          chat_team=goal_team(hub, project, chat, keep_roles),
                                          confirm_new=body.get("confirm_new", False))
             if result.get("status") == "needs_choice":
@@ -255,11 +293,12 @@ def dispatch(hub, project, chat_id, body):
             key = hub.start_project_request(project, request, new_stream=True, local_tools=local,
                                             chat_team=(chat, keep_roles))["workstream"]["id"]
         stamp = now()
-        turn = "TURN-" + uuid.uuid4().hex[:12]
+        turn = proposal or "TURN-" + uuid.uuid4().hex[:12]
         with hub.store.transaction() as conn:
-            conn.execute("INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,created,finished) "
-                         "VALUES(?,?,?,'DONE',?,'[]',?,?)", (turn, chat_id, project, text, stamp, stamp))
-            hub._chat_event(conn, project, chat_id, turn, "user", text)
+            if not proposal:
+                conn.execute("INSERT INTO chat_turns(id,chat_id,project_id,status,prompt,files,created,finished) "
+                             "VALUES(?,?,?,'DONE',?,'[]',?,?)", (turn, chat_id, project, text, stamp, stamp))
+                hub._chat_event(conn, project, chat_id, turn, "user", text)
             hub._chat_event(conn, project, chat_id, turn, "work", key)
             conn.execute("UPDATE chats SET updated=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?",
                          (stamp, text.splitlines()[0][:60], chat_id))

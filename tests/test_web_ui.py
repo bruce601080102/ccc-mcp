@@ -1663,3 +1663,33 @@ def test_claude_winget_update_uses_only_the_known_package(tmp_path, monkeypatch)
     assert cli_updates._command("claude", binary, "winget") == [
         "winget.exe", "upgrade", "--id", "Anthropic.ClaudeCode", "--exact", "--disable-interactivity",
     ]
+
+
+def test_console_local_analyst_advances_without_chatgpt_and_keeps_project_roles(tmp_path, client, human, monkeypatch):
+    from test_task_handoff import report
+
+    from ccc_mcp.core.visual_delivery import task_direction
+
+    hub = client.app.state.bridge
+    hub.create_project("venue", str(tmp_path / "venue"), profile="chatgpt-only")
+    hub.authorize_project_local("venue")
+    hub.configure_workflow("venue", "classic")
+    hub.configure_workflow_selection("venue", "fixed")
+    hub.configure_role("venue", "SA", "claude")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = "/api/projects/venue/work/tasks"
+    text = "做給讀者的安靜活動網頁"
+    assert client.post(url, json=dict(requirement=text, local_analysis="codex")).status_code == 400
+    response = client.post(url, json=dict(requirement=text, local_analysis="claude"))
+    assert response.is_success, response.text
+    key = response.json()["id"]
+    assert task_direction(hub, "venue", key, text) == []
+    first = hub.store.one("SELECT * FROM agent_executions WHERE task_id=?", (key,))
+    point = "讓「讀者」感受「安靜」，只留一個活動入口。"
+    hub.finish_execution(first["id"], report={**report(document=text), "summary": "設計方向：" + point})
+    assert task_direction(hub, "venue", key, text) == [point]
+    assert hub.auto_advance_low_risk(first["id"])["advanced"]
+    step = hub.store.one("SELECT * FROM agent_executions WHERE role='SD/RD' AND task_id=?", (key,))
+    assert step["agent"] == "claude" and step["status"] == "QUEUED"
+    assert hub.get_project_settings("venue")["roles"]["SD/RD"]["provider"] == "chatgpt"

@@ -695,7 +695,8 @@ class TaskHub:
                     (project_id, existing[-1]["id"]),
                 )
             )
-            if reuse and self.context_sync_status(project_id)["pending_reports"]:
+            if reuse and any(r["task_id"] == existing[-1]["id"]
+                             for r in self.context_sync_status(project_id)["pending_reports"]):
                 raise PermissionDenied(
                     "PM must compact pending agent reports before starting the next project round"
                 )
@@ -753,6 +754,10 @@ class TaskHub:
                     )
                     self.pin_repository(conn, project_id, "task", task_id, repository)
                     event(conn, project_id, task_id, None, "CREATED", "PM created requirement")
+                from .design_checks import capture
+
+                if not goal_id:
+                    capture(conn, project_id, "task", task_id, self._repository_root(project_id, repository), requirement)
                 # A new work round is a new thing being done, so it gets a new name.
                 self._save_task_title(conn, project_id, task_id, given or short_title(requirement),
                                       "given" if given else "derived")
@@ -1137,6 +1142,18 @@ class TaskHub:
             return {"advanced": False, "reason": "SA and non-delivery roles require PM review"}
         if self.get_project_access(row["project_id"])["mode"] != "read-write":
             return {"advanced": False, "reason": "Project is not authorized for writes"}
+        if chat_analysis and row["adapter"] != "interactive":
+            from .task_inputs import question
+
+            analysis = (decode(row, "result").get("result") or {}).get("report") or {}
+            task = self.task(row["project_id"], row["task_id"])
+            if analysis.get("needs_revision") and task["state"] in {"NEEDS_REVISION", "AWAITING_PM_DECISION"}:
+                ask = question(analysis, task["requirement"])
+                if ask:
+                    index = json.loads(row["options"])["flow_step"]
+                    return {"advanced": False, **self._flow_escalate(
+                        row["project_id"], row["task_id"], flow, index, "MISSING_INPUT",
+                        {"question": ask, "reanalyze": True}, row["adapter"], "success")}
         if self.task(row["project_id"], row["task_id"])["state"] in {
             "BLOCKED", "FAILED", "NEEDS_REVISION",
         } and not (
@@ -1202,8 +1219,7 @@ class TaskHub:
             if task["state"] != "AWAITING_PM_DECISION" or report.get("needs_revision"):
                 return {"advanced": False, "reason": "Analysis requires a decision"}
             # The analyst may supply implementation notes, never expand the request or waive a gate.
-            plan = (self._requirement_plan(task) + "\n\nAnalyst notes within the requested scope:\n"
-                    + (report.get("document") or report["summary"]) + "\n" + report["next_action"])
+            plan = self._local_analysis_plan(task, report)
         result = self.advance_project(
             row["project_id"],
             patch, plan_content=plan,
@@ -1858,7 +1874,7 @@ class TaskHub:
             workspace_mode = project_settings["workspace_mode"]
             if project_settings["workflow_mode"] == "agent-required" and role != "SA":
                 pending = self.context_sync_status(project_id)["pending_reports"]
-                if pending:
+                if any(r["task_id"] == task_id for r in pending):
                     raise PermissionDenied(
                         "Agent-required workflow has unrefined reports. PM must cite the original "
                         "AgentReport, propose_context_patch, and commit_context_patch before the next role."
@@ -1883,7 +1899,7 @@ class TaskHub:
                 if prior is None:
                     files_before = self._files_now(project_id, workspace_mode, task_id)
                 live = self.store.all(
-                    f"SELECT options FROM agent_executions WHERE project_id=? AND role NOT IN ({_READ_ONLY_SQL}) "
+                    f"SELECT task_id,options FROM agent_executions WHERE project_id=? AND role NOT IN ({_READ_ONLY_SQL}) "
                     "AND id != ? "
                     "AND status IN ('QUEUED','RUNNING')",
                     (project_id, replace_handoff or ""),
@@ -1894,7 +1910,9 @@ class TaskHub:
                         json.loads(r["options"]).get("workspace_mode") == "project" for r in live
                     )
                 ):
-                    raise BridgeError("Project-mode implementation is exclusive within a project")
+                    owner = next(r for r in live if workspace_mode == "project" or
+                                 json.loads(r["options"]).get("workspace_mode") == "project")
+                    raise BridgeError(f"Project-mode implementation is exclusive within a project: {owner['task_id']}")
             mcp_servers = self.effective_mcp_servers(project_id)
             guidance = {}
             if phase:
@@ -4512,7 +4530,7 @@ class TaskHub:
             raise BridgeError("Task must be awaiting PM review")
         if self.get_project_settings(project_id)["workflow_mode"] == "agent-required":
             pending = self.context_sync_status(project_id)["pending_reports"]
-            if pending:
+            if any(r["task_id"] == task_id for r in pending):
                 raise PermissionDenied(
                     "Agent-required workflow still has unrefined reports. PM must commit a "
                     "provenance-backed ContextPatch before the task can be accepted."

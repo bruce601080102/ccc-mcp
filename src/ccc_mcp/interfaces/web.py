@@ -1188,6 +1188,10 @@ async def task_status(request: Request):
     result = await run(
         bridge.get_task_status, request.path_params["project_id"], request.path_params["task_id"]
     )
+    from ..core.visual_delivery import task_direction
+
+    result["design_direction"] = await run(task_direction, bridge, request.path_params["project_id"],
+                                            request.path_params["task_id"], result.get("requirement", ""))
     return JSONResponse(result)
 
 
@@ -1874,15 +1878,26 @@ async def work_task(request: Request):
     """A new standalone task must never replace another unfinished task's requirements."""
     bridge = bridge_of(request)
     project = request.path_params["project_id"]
-    body = _only(await _body(request), "requirement", "working_directory", "local_tools")
+    body = _only(await _body(request), "requirement", "working_directory", "local_tools", "local_analysis")
     text = body.get("requirement")
     local = body.get("local_tools", True)
     if not isinstance(text, str) or not text.strip() or len(text) > 100000 or not isinstance(local, bool):
         raise BridgeError("Describe what you want first.")
     if reason := await run(bridge._chat_blocker, project):
         raise BridgeError(reason)
+    team = None
+    if body.get("local_analysis"):
+        # Re-read the roster. Pin the existing local analyst only for this task.
+        preview = await run(bridge.work_provider_choice, project, text.strip())
+        provider = preview["provider"]
+        if (not preview.get("local_analysis") or provider != body["local_analysis"]
+                or provider not in ("codex", "claude", "gemini", "copilot")):
+            raise BridgeError("This step has changed. Refresh the task before continuing.")
+        settings = await run(bridge.get_project_settings, project)
+        analyst = settings["roles"]["SA"]
+        team = (dict(tool=provider, model=analyst.get("model"), effort=analyst.get("effort")), True)
     result = await run(bridge.start_project_request, project, text.strip(), new_stream=True,
-                       local_tools=local, working_directory=body.get("working_directory"))
+                       local_tools=local, working_directory=body.get("working_directory"), chat_team=team)
     return JSONResponse({"id": result["workstream"]["id"]})
 
 
@@ -1938,6 +1953,9 @@ async def goal_get(request: Request):
     bridge = bridge_of(request)
     project_id = request.path_params["project_id"]
     goal = await run(bridge.get_goal, project_id, request.path_params["goal_id"])
+    from ..core.visual_delivery import direction
+
+    goal["design_direction"] = direction(goal["requirement"], (goal.get("plan") or {}).get("plan"))
     goal["role_settings"] = await run(bridge.goal_role_settings, project_id, goal)
     goal["reading_settings"] = await run(bridge.reading_settings, project_id)
     if (not goal.get("plan") or goal.get("reading_update")) and goal.get("state") != "CANCELLED":
@@ -2452,7 +2470,7 @@ async def chat_get(request: Request):
 async def chat_work(request: Request):
     from ..core.chat_work import dispatch
 
-    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools", "work_id", "use_roles")
+    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools", "work_id", "use_roles", "proposal")
     return JSONResponse(await run(dispatch, bridge_of(request), request.path_params["project_id"],
                                   request.path_params["chat_id"], body))
 
@@ -2546,14 +2564,15 @@ async def chat_settings_update(request: Request):
 
 @endpoint
 async def chat_send(request: Request):
-    body = _only(await _body(request), "text", "attachments", "network", "continue_turn", "edit")
+    body = _only(await _body(request), "text", "attachments", "network", "continue_turn", "edit", "confirm_chat", "smart")
     if "network" in body and type(body["network"]) is not bool:
         raise BridgeError("Check this chat’s network permission and try again.")
     attached = body.get("attachments")
     return JSONResponse(await run(
         bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
         body.get("text"), True, attached if isinstance(attached, list) else None,
-        network=body.get("network"), continue_turn=body.get("continue_turn"), edit=body.get("edit")))
+        network=body.get("network"), continue_turn=body.get("continue_turn"), edit=body.get("edit"),
+        confirm_chat=body.get("confirm_chat"), smart=body.get("smart", False)))
 
 
 @endpoint

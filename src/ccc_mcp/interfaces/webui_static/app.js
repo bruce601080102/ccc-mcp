@@ -47,7 +47,14 @@
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
-    if (res.status === 401) sessionExpired();
+    if (headers["X-CCC-UI-Token"] === TOKEN) {
+      if (res.status === 401) sessionExpired();
+      else if (res.ok && TOKEN && document.getElementById("session-expired")) {
+        document.getElementById("session-expired").remove();
+        document.body.classList.remove("session-unavailable");
+        document.querySelector(".sidebar-foot .status-dot")?.classList.add("on");
+      }
+    }
     // Text that looks like a secret is a warning, not a wall: the person decides, and is not made to rewrite it.
     if (!res.ok && data?.secret_warning && method === "POST" && !opts.secretConfirmed) {
       if (await confirmSecret(data.error, data.found)) return api(path, { ...opts, body: { ...opts.body, confirm_secret: true }, secretConfirmed: true });
@@ -55,6 +62,7 @@
     if (!res.ok) {
       const err = new Error(UI.error(data?.error || ("Request failed: " + res.status), res.status));
       err.status = res.status;
+      err.blockingTask = /^Project-mode implementation is exclusive within a project: (TASK-\d+)$/.exec(data?.error)?.[1];
       err.path = "/api" + path;
       throw err;
     }
@@ -324,6 +332,7 @@
       hint.id = "modal-hint-" + index;
       hint.closest(".field").querySelector("input, textarea, select").setAttribute("aria-describedby", hint.id);
     });
+    overlay.dataset.route = location.hash;
     mountModal(overlay);
     const cancel = overlay.querySelector("#modal-cancel");
     overlay.addEventListener("click", (e) => { if (e.target === overlay && !cancel.disabled) closeModal(); });
@@ -348,7 +357,20 @@
       } catch (err) {
         if (!overlay.isConnected) { toast(err.message, true); return; }
         error.hidden = false;
-        error.textContent = UI.error(err.message);
+        error.textContent = err.blockingTask ? err.message : UI.error(err.message);
+        if (err.blockingTask && parseRoute().view === "task") {
+          const stop = document.createElement("button");
+          stop.className = "btn small danger";
+          stop.type = "button";
+          stop.textContent = UI.translate("Stop {task}").replace("{task}", err.blockingTask);
+          stop.onclick = () => {
+            const base = overlay.dataset.resumeBase;
+            if (!base) return;
+            closeModal();
+            confirmStopTask(base.replace(/[^/]+$/, err.blockingTask), route);
+          };
+          if (overlay.dataset.resumeBase) error.append(" ", stop);
+        }
         if (!overlay.contains(document.activeElement)) error.focus();
 
       } finally {
@@ -1872,6 +1894,7 @@
       type === "cancel_requested" ? "Stop requested" :
       type === "task_cancelled" ? "Task stopped" : type === "system_note" ? "Sent on by ccc-mcp" : "System update";
     let summary = event.summary || "";
+    if (type === "agent_completed" && role === "SA") summary = window.cccExperience.summaryWithoutDirection(summary) || summary;
     if (type === "agent_started") summary = "Execution dispatched; waiting for the result.";
     const closedNote = closedByUserEvent ? (event.summary || "").replace(/^Closed by the user:?\s*/, "") : "";
     if (closedByUserEvent) summary = UI.translate("You closed this task. It was not verified by host tests.") + (closedNote ? `\n${UI.translate("Your note:")} ${closedNote}` : "");
@@ -2309,16 +2332,16 @@
     const documentsOnly = Boolean(lastHostTest?.detail?.documents_only);      // nothing a code test could say
     const showRunButton = !testsPassed && !documentsOnly && !testsRunning && canRunTests && !runningExecution;
     const checkItems = [
-      [testsPassed || documentsOnly, documentsOnly ? "Only documents changed: no code test is needed" : testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
+      [testsPassed || documentsOnly, documentsOnly ? "Only documents changed: no code test is needed" : testsPassed ? "The host tests passed" : testsRunning ? "The host tests are running" : lastHostTest?.detail?.no_tests_collected ? "The host ran the test command but collected no tests, so nothing was verified." : lastHostTest ? "The last host test run did not pass" : "The host tests have not been run yet. A test you ran yourself in a terminal does not count."],
       [reviewPassed, reviewPassed ? "The reviewer passed the latest changes" : reviewWantsFix ? "The reviewer asked for more changes" : "The reviewer has not looked at the latest changes yet"],
-      [false, status.saved_handoff ? "Record the review result in the project" : "ChatGPT (the PM) records the result in the project"],
+      [false, workflow.project_chat || status.saved_handoff ? "Record the review result in the project" : "ChatGPT (the PM) records the result in the project"],
     ];
     // The last step did not run because its tool's sign-in is gone: say that and what to press, not "see the record".
     const lastExecution = (status.executions || []).at(-1);
     const signInTool = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.sign_in : null;
     // The tool could not use the model it was given: say which, and offer another model.
     const badModel = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.bad_model : null;
-    const testCard = testCardState && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}${testsRunning ? `<p class="note-muted" role="status">${testProgress} ${esc(afterTest)}</p>` : `<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate("\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p>`}</div>` : "";
+    const testCard = testCardState && !workflow.pending_decision?.question && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}${testsRunning ? `<p class="note-muted" role="status">${testProgress} ${esc(afterTest)}</p>` : `<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate(workflow.project_chat ? "The review result will be recorded automatically." : "\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p>`}</div>` : "";
     const driftCard = driftSteps.length && !terminal ? `<div class="task-next drift-card" role="alert"><strong>${esc(UI.translate("A fixed rule changed for this task"))}</strong>
       <p>${esc(UI.translate("Work stopped before the next step because ccc-mcp's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
       <ul class="drift-steps">${driftSteps.map((step) => `<li><span class="pill warning" data-no-i18n>${esc(step.name)}</span> <small class="mono">${esc(step.step_id)}</small> <button class="btn small primary" type="button" data-drift-review="${esc(step.step_id)}">${esc(UI.translate("Review the change"))}</button></li>`).join("")}</ul></div>` : "";
@@ -2337,7 +2360,11 @@
     const fixerNote = !fixerTool ? "" : fixerTool === "chatgpt"
       ? fill("{role} is done by ChatGPT in this task: after pressing, go back to your ChatGPT conversation and type “continue”.", { role: roleTitle(flowSteps[fixer]) })
       : fill("{role} uses {tool} in this task (chosen when it started): it runs on this computer by itself.", { role: roleTitle(flowSteps[fixer]), tool: { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" }[fixerTool] || fixerTool });
-    const gateCard = gateDecision ? `<div class="task-next waiting gate-decision"><strong>${esc(UI.translate("{role} did not pass the work: you decide").replace("{role}", gateRole))}</strong>
+    const gateCard = gateDecision?.question ? `<form id="task-input" data-decision="${gateDecision.role === "SA" ? "proceed" : "retry"}" class="task-next waiting gate-decision">
+      <label for="task-answer"><strong>${esc(fill(gateDecision.question.prompt, gateDecision.question))}</strong></label>
+      <textarea required id="task-answer" rows="3"></textarea>
+      <button class="btn primary" type="submit">${esc(UI.translate("Send and continue"))}</button>
+      </form>` : gateDecision ? `<div class="task-next waiting gate-decision"><strong>${esc(UI.translate("{role} did not pass the work: you decide").replace("{role}", gateRole))}</strong>
       <p>${esc(UI.system(gateDecision.reason, "Gate decision needed"))}</p>
       <div class="gate-decision-actions">${gateChoices.map(([decision, style, label]) => `<button class="${style}" type="button" data-gate-decision="${decision}">${esc(UI.translate(label))}</button>`).join("")}</div>
       <ul class="gate-effects">${gateChoices.map(([, , label, effect]) => `<li><strong>${esc(UI.translate(label))}</strong>：${esc(UI.translate(effect))}</li>`).join("")}</ul>
@@ -2427,7 +2454,7 @@
       signature: taskSignature(status, timeline),
       pill: { text: UI.translate(displayState), tone: stateTone },
       actions,
-      hideRedo: !doneRoles.size,
+      hideRedo: !doneRoles.size || Boolean(gateDecision?.question),
       steps: steps.map(([, done]) => done),
       nextText: (secretStop ? `secret:${lastExecution.id}:${matches.length}|` : "") + (signInTool ? `signin:${signInTool}:${restartDefault}|` : "") + (badModel ? `model:${badModel.model}:${restartDefault}|` : "") + (testCard ? `tests:${testCardState}:${control.host_test_stage || ""}|` : "") + (waitingNote ? `waiting:${waitingKind}:${upcomingIndex}:${runningExecution?.id || ""}:${stepTool(upcomingIndex)}|` : "") + (handoff.next_action && !terminal ? handoff.next_action + (gateDecision ? `|${gateDecision.escalation_id}` : "") + (driftSteps.length ? `|drift:${driftSteps.map((step) => step.step_id).join(",")}` : "") : ""),
       hasGateDecision: Boolean(gateDecision) || driftSteps.length > 0 || Boolean(waitingNote) || Boolean(testCard) || Boolean(reviewCard) || Boolean(signInCard) || Boolean(badCard) || Boolean(secretCard),
@@ -2442,6 +2469,7 @@
       paused: Boolean(control.paused && canMessage),
       restartPicker: flowSteps ? `<fieldset class="restart-picker" ${canCompose ? "" : "disabled"}><legend>${esc(UI.translate("Who should redo it?"))}</legend><div class="restart-chips">${flowSteps.map((role, index) => `<label class="restart-chip"><input type="radio" name="restart-step" value="${index}" data-role="${esc(role)}" ${index === restartDefault ? "checked" : ""}><span class="restart-chip-body"><span class="chat-avatar av-${roleAvatarTone(role)}" aria-hidden="true">${roleAvatarIcon(role).replace('width="18" height="18"', 'width="16" height="16"')}</span><span class="restart-chip-name"><i>${index + 1}</i><span data-no-i18n>${esc(roleTitle(role))}</span></span></span></label>`).join("")}</div></fieldset>` : "",
       next: driftCard + reviewCard + (signInCard || badCard || secretCard || testCard + (testsRunning && testCard ? "" : gateCard || (waitingNote ? `<div class="task-next waiting ${waitingKind}"><strong>${esc(UI.translate(waitingNote[0]))}</strong><p>${esc(UI.translate(waitingNote[1]))}</p>${["pm","handoff"].includes(waitingKind) ? `<div data-handoff-id="${esc(handoffId)}"><a class="btn small" href="#/settings/chatgpt">${esc(UI.translate("Connect ChatGPT"))}</a></div>` : ""}${waitingKind === "running" && runningExecution ? window.cccAlive.html(id, taskId, UI, esc) : ""}${["running", "pm"].includes(waitingKind) && canSwitch && stepTool(upcomingIndex) ? `<button class="btn small" type="button" data-change-tool>${esc(UI.translate("Use another AI for this step (now {tool})").replace("{tool}", TOOL_NAMES[stepTool(upcomingIndex)] || stepTool(upcomingIndex)))}</button>` : ""}${waitingKind === "retry" && canMessage ? `<button class="btn small primary" type="button" id="task-resume-dispatch">${esc(UI.translate("Start it again"))}</button>` : ""}</div>` : handoff.next_action && !terminal ? `<div class="task-next ${control.paused ? "paused" : ""}"><strong>${esc(UI.translate(control.paused ? "Paused: waiting for you" : "Next step"))}</strong><p>${esc(UI.system(handoff.next_action, "Details are available in the technical record."))}</p>${control.paused && canMessage ? `<button class="btn small primary" type="button" id="task-resume-inline">${esc(UI.translate("Continue work"))}</button>` : ""}</div>` : ""))),
+      designDirection: window.cccExperience.direction(status.design_direction, esc),
       experienceStep: window.cccExperience.step(status.experience, esc),
       results: `${window.cccExperience.html(id, status.experience, esc)}${deliverableCard}${touchesCode ? `<section class="task-results">
       <div class="task-result-card"><h2>${esc(UI.translate("Changed files and diff"))}</h2>${changesUi.html(`${id}/${taskId}`, changes)}</div>
@@ -2524,6 +2552,14 @@
     }
   }
 
+  function confirmStopTask(taskBase, refresh) {
+    showModal({
+      title: "Stop this task?", body: "Stopping prevents further agent work. Changes already made to files will not be rolled back.",
+      fields: [{ type: "textarea", label: "Reason (optional)", placeholder: "Why are you stopping this task?" }], danger: true,
+      confirmLabel: "Stop task", onSubmit: async ([reason]) => { await api(`${taskBase}/stop`, { method: "POST", body: { reason } }); toast("Stop requested."); refresh(); },
+    });
+  }
+
   function confirmResumeDispatch(taskBase, refresh) {
     showModal({
       title: "Start the next step again?", body: "The hand-over to the next step was interrupted. This starts that step now, with the context already saved. Nothing else is re-sent.",
@@ -2534,6 +2570,7 @@
         refresh();
       },
     });
+    document.getElementById("modal-overlay").dataset.resumeBase = taskBase;
   }
 
   async function renderTaskDetail() {
@@ -2576,6 +2613,7 @@
       <header class="task-workspace-head">${parts.head}</header>
       <div class="conversation-progress" aria-label="${esc(UI.translate("Task progress"))}">${parts.progress}</div>
       <div data-xp-progress>${parts.experienceStep}</div>
+      <div data-task-direction ${parts.designDirection ? "" : "hidden"}>${parts.designDirection}</div>
       <nav class="tabs task-main-tabs" role="tablist" aria-label="${esc(UI.translate("Task views"))}">
         <button class="tab ${taskDetailPane === "conversation" ? "active" : ""}" data-task-pane="conversation" role="tab" aria-selected="${taskDetailPane === "conversation"}">${esc(UI.translate("Work conversation"))}</button>
         <button class="tab ${taskDetailPane === "results" ? "active" : ""}" data-task-pane="results" role="tab" aria-selected="${taskDetailPane === "results"}">${esc(UI.translate("Results"))}</button>
@@ -2776,15 +2814,24 @@
         onSubmit: async ([note]) => { await api(`${taskBase}/close`, { method: "POST", body: { note } }); toast("The task is closed."); await refresh(); },
       }); });
       const stopTask = document.getElementById("task-stop");
-      if (stopTask) stopTask.onclick = () => showModal({
-        title: "Stop this task?", body: "Stopping prevents further agent work. Changes already made to files will not be rolled back.",
-        fields: [{ type: "textarea", label: "Reason (optional)", placeholder: "Why are you stopping this task?" }], danger: true,
-        confirmLabel: "Stop task", onSubmit: async ([reason]) => { await api(`${taskBase}/stop`, { method: "POST", body: { reason } }); toast("Stop requested."); refresh(); },
-      });
+      if (stopTask) stopTask.onclick = () => confirmStopTask(taskBase, refresh);
       document.querySelectorAll("[data-drift-review]").forEach((button) => { button.onclick = () => {
         const step = (data.contract?.steps || []).find((item) => item.step_id === button.dataset.driftReview);
         if (step) reviewContractDrift(taskBase, step, refresh);
       }; });
+      const inputForm = document.getElementById("task-input");
+      if (inputForm) inputForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const note = inputForm.querySelector("textarea").value.trim();
+        if (!note) return toast("Please provide the missing information before continuing.");
+        const button = inputForm.querySelector("button");
+        const decision = inputForm.dataset.decision;
+        button.disabled = true;
+        try {
+          await api(`${taskBase}/gate-decision`, { method: "POST", body: { decision, note } });
+          refresh();
+        } finally { button.disabled = false; }
+      };
       document.querySelectorAll("[data-gate-decision]").forEach((button) => { button.onclick = () => {
         const decision = button.dataset.gateDecision;
         const copy = {
@@ -2830,6 +2877,11 @@
         el.classList.toggle("running", index === next.current && next.currentKind === "running");
         el.classList.toggle("waiting", index === next.current && next.currentKind === "waiting");
       });
+      if (parts.designDirection !== next.designDirection) {
+        const panel = root.querySelector("[data-task-direction]");
+        panel.hidden = !next.designDirection;
+        panel.innerHTML = next.designDirection;
+      }
       if (parts.experienceStep !== next.experienceStep) root.querySelector("[data-xp-progress]").innerHTML = next.experienceStep;
       const slot = root.querySelector(".task-next-slot");
       const nextBody = slot?.querySelector(".task-next p");
@@ -3977,6 +4029,8 @@
   function routeView() {
     renderGen += 1;
     captureTokenFromHash();
+    const dialog = document.getElementById("modal-overlay");
+    if (dialog?.dataset.route !== undefined && dialog.dataset.route !== location.hash) closeModal();
     const r = parseRoute();
     refreshConnectDot();
     if (["tasks", "task", "goal", "chat", "settings"].includes(r.view)) {

@@ -10,11 +10,55 @@ import sys
 import time
 
 from ..infra.errors import BridgeError
-from . import experience_actions, experience_store, visual_delivery
+from . import experience_actions, experience_meter, experience_store, visual_delivery
 
 DEADLINE = 600
 ACTIVE = "EXPERIENCE_RUNNING"
 DELIVERED = "DELIVERED_WITH_ISSUES"
+
+
+def add_preview_evidence(hub, run, checks, root):
+    """Only attach proof for this revision and unmodified files with actual pictures."""
+    from ..adapters.reader_export import RenderError
+    from .experience_session import assets
+    from .reader import hashes
+
+    row = experience_actions.latest(hub, run["project_id"], "goal", run["goal_id"])
+    if not row or row["source"] != run["id"] or row["status"] not in ("done", "reused"):
+        return
+    data = json.loads(row["report"])
+    if data.get("unconfirmed") or data.get("undone") or data.get("ledger_count") != len(hub._ledger(run["id"])):
+        return
+    shots = data.get("shots", [])
+    for check in checks:
+        kind = check["kind"]
+        if kind == "ui":
+            if (not data.get("web", True) or not data.get("flows") or data.get("web_assets") != assets(root)
+                    or any(f.get("status") == "沒驗到" for f in data["flows"])):
+                continue
+            seen = [s for s in shots if not s.get("document")]
+            if not {375, 1280} <= {s["width"] for s in seen}:
+                continue
+        else:
+            files = [f for f in data.get("reading", []) if f["name"].lower().endswith(
+                (".pptx", ".key") if kind == "slides" else (".docx", ".pdf", ".pages", ".xlsx", ".numbers"))]
+            if not files or any(not f.get("complete") or not f.get("seen") or f.get("skipped") for f in files):
+                continue
+            expected = {f["name"]: f["hash"] for f in files}
+            try:
+                if hashes(root, expected) != expected:
+                    continue
+            except RenderError:
+                continue
+            seen = [s for s in shots if s.get("document") in expected]
+            if any(len({s["name"] for s in seen if s["document"] == f["name"]}) != len(f["seen"]) for f in files):
+                continue
+        try:
+            for shot in seen:
+                hub.experience_picture(row["project_id"], row["id"], shot["name"])
+        except (BridgeError, OSError):
+            continue
+        check["evidence"].append({"execution": row["id"], "views": len(seen), "reported": len(seen)})
 
 
 def delivery_state(state, report):
@@ -70,12 +114,11 @@ def interrupted(hub, run, reason):
             except (BridgeError, OSError):
                 reason = "restore"
         report.update(reason=reason, seconds=round(time.time() - row["started"], 2))
-        if report.get("stage") == "rechecking" and report.get("initial"):
+        if report.get("stage") == "rechecking" and "initial" in report:
             report.update(issues=report["initial"], unconfirmed=True)
-        for stage in ("check", "repair"):
-            if report.get(stage) and hub.store.one(
-                    "SELECT 1 FROM experience_calls WHERE run_id=? AND stage=? AND seconds=0", (run, stage)):
-                report[stage]["unknown"] = True
+            if "initial_design" in report:
+                report["design"] = report.pop("initial_design")
+        experience_meter.reconcile(hub, row, report, reason)
         finish_run(hub, run, "incomplete", report)
         experience_store.finish(hub.home, row["project_id"], run)
 
@@ -94,19 +137,44 @@ class ExperienceHub:
             requirement = task["requirement"]
             event = self.store.one("SELECT max(seq) n FROM task_events WHERE project_id=? AND task_id=? "
                                    "AND new_state='COMPLETED'", (project, work))
-            return requirement, str(event["n"]), "ui" in visual_delivery.kinds(requirement)
+            return requirement, str(event["n"]), "ui" in visual_delivery.formats(
+                requirement, root=self.task_root(project, work))
         if kind == "goal":
             row = self.store.one("SELECT r.*,g.requirement FROM goal_runs r JOIN goals g "
                                  "ON r.project_id=g.project_id AND r.goal_id=g.id "
                                  "WHERE r.project_id=? AND r.goal_id=? AND NOT EXISTS (SELECT 1 FROM goal_deletions d "
                                  "WHERE d.project_id=g.project_id AND d.goal_id=g.id) ORDER BY r.created DESC LIMIT 1",
                                  (project, work))
-            if not row or row["status"] != "PASSED":
+            if not row or not (row["status"] in ("PASSED", "VERIFYING") or
+                               row["status"] == "WAITING_USER" and row["reason"] in ("VERIFICATION_NEEDS_PERSON", "FINAL_ACCEPTANCE_NEEDED")):
                 return None
             phases = json.loads(self._plan_version_row(row)["content"])["phases"]
             return row["requirement"], row["id"], ("ui" in visual_delivery.kinds(row["requirement"])
                                                     or any("ui" in visual_delivery.phase_kinds(p) for p in phases))
         raise BridgeError("Unknown delivery")
+
+    def check_goal_outputs(self, run, ledger):
+        """Kick off one check per delivered revision. The worker wakes verification on exit."""
+        project, goal = run["project_id"], run["goal_id"]
+        if run["adapter"] == "fake" or not ledger or self.get_project_access(run["project_id"])["mode"] != "read-write":
+            return False
+        last = experience_actions.latest(self, project, "goal", goal)
+        if last and last["source"] == run["id"]:
+            data = json.loads(last["report"])
+            if last["status"] == "running":
+                if time.time() - last["started"] < DEADLINE + 30:
+                    return True
+                interrupted(self, last["id"], "timeout")
+                return False
+            if data.get("ledger_count") == len(ledger):
+                return False
+        request = self.store.one("SELECT requirement FROM goals WHERE project_id=? AND id=?", (project, goal))
+        if not visual_delivery.delivery_outputs(self, project, "goal", goal, run["id"], request["requirement"]):
+            return False
+        self._set_goal_status(run["id"], "VERIFYING", expect=("RUNNING",), kind="goal_run_verifying")
+        self.after_acceptance(project, "goal", goal)
+        started = experience_actions.latest(self, project, "goal", goal)
+        return bool(started and started["source"] == run["id"] and started["status"] == "running")
 
     def after_acceptance(self, project, kind, work):
         try:
@@ -153,17 +221,16 @@ class ExperienceHub:
             if old.get("pending") or old.get("reason") == "restore":
                 raise BridgeError(experience_actions.RESTORE)
         report = {"force": force, "stage": "local", "issues": [], "shots": [], "steps": []}
+        if kind == "goal":
+            report["ledger_count"] = len(self._ledger(source))
+        paths = visual_delivery.delivery_outputs(self, project, kind, work, source, requirement)
         if last and last["source"] == source and last["status"] != "skipped":
-            outputs = old.get("outputs", [])
-            documents = old.get("documents", [])
-            visual = old.get("web", True)
-        else:
-            paths = visual_delivery.delivery_outputs(self, project, kind, work, source, requirement)
-            documents = [p for p in paths if p.lower().endswith(visual_delivery.READABLE)]
-            outputs = [p for p in paths if p not in documents]
-            if documents and not outputs and kind == "task" and not re.search(
-                    r"網站|網頁|website|web ?page|\.html?\b", requirement, re.I):
-                visual = False
+            # A manual delivery can fall outside the original timestamp window after an edit.
+            paths = sorted(set(paths).union(old.get("documents", []), old.get("outputs", []) if not paths else []))
+        documents = [p for p in paths if p.lower().endswith(visual_delivery.READABLE)]
+        outputs = [p for p in paths if p not in documents]
+        if documents and not outputs:
+            visual = False
         if repair:
             report = experience_actions.prepare_repair(self, last, run)
         if outputs:
@@ -207,13 +274,15 @@ class ExperienceHub:
                     item["issue_id"] = experience_actions.group_key(row, item)
             if data.get("repair_reason") == "readonly":
                 data["needs_write"] = self.get_project_access(project)["mode"] != "read-write"
-            if data.get("backlog") and data.get("issues"):
+            if data.get("backlog") and experience_actions.actionable(data):
                 items = [i for i in self.deferred_issues(project) if i.get("check_id") == row["id"]]
                 if not any(i["state"] == "waiting" for i in items):
                     data["solver"] = next((i["solver"] for i in items if i.get("solver")), None)
                     data["dismissed"] = not data["solver"]
         else:
             data["started"] = row["started"]
+            if data.get("stage") == "repair":
+                experience_meter.reconcile(self, row, data)
         owner = data.get("evidence", row["id"])
         if status != "running" and data.get("shots") and not experience_store.folder(self.home, project, owner).is_dir():
             data.update(expired=True, shots=[])

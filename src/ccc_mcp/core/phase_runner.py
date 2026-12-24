@@ -215,7 +215,7 @@ def phase_task_id(goal_id, phase_id):
     return identifier(f"{goal_id}-{phase_id}")
 
 
-def phase_requirement(goal, phase, handoff=None):
+def phase_requirement(goal, phase, handoff=None, *, reader=False):
     """The Task's requirement text. `handoff` is the context package of the phases that already
     passed (Stage C): reference material, never a change to this phase's scope or criteria."""
     outputs = "\n".join(f"- {item}" for item in phase["outputs"]) or "- (none stated)"
@@ -233,10 +233,16 @@ def phase_requirement(goal, phase, handoff=None):
         "next_action with exactly what you need from them, as short numbered questions in the language of the "
         "requirement. The person sees only your report."
     )
-    from .visual_delivery import brief, phase_formats
+    from .visual_delivery import brief, external_inspection, phase_formats, slide_output
 
-    if visual := brief(phase_formats(phase, goal["requirement"]), phase["scope"]):
+    targets = phase_formats(phase, goal["requirement"])
+    delegated = reader and targets == ["slides"] and slide_output(phase["outputs"])
+    external = delegated or external_inspection(goal["requirement"])
+    if visual := brief(targets, goal["requirement"] + " " + phase["scope"], external=external, reader=delegated):
         text += "\nVisual delivery: " + visual + " Put evidence in the report summary."
+        if delegated:
+            text += (" Final reader check renders all slides. Batch file generation and local checks. "
+                     "Use concise reusable layout helpers, inspect a short summary, avoid dumping XML or base64.")
     # PM summaries can omit the difference between doing something and being ready to do it.
     # Keep explicit transition contracts next to the evidence request, outside handoff material.
     transitions = dict.fromkeys(
@@ -944,7 +950,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         overrides = (
             json.loads(owner["role_overrides"] or "{}") if owner else saved.get("roles", {})
         )
-        requirement = phase_requirement(goal, phase, handoff)
+        requirement = phase_requirement(goal, phase, handoff, reader=bool(owner))
         access, test_command, flow_id, choice, _ = self.check_phase_runnable(
             project_id, goal, phase, adapter, requirement, version=version, role_overrides=overrides,
             allow_chatgpt=bool(owner and owner["allow_chatgpt"]))
@@ -1096,7 +1102,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 first = next((i for i, step in enumerate(steps) if step["role"] in BUILDER_ROLES), 0)
                 frozen = {**frozen, "steps": steps[first:]}
             if requirement is None:
-                requirement = phase_requirement(goal, phase, run["handoff"])
+                requirement = phase_requirement(goal, phase, run["handoff"], reader=bool(run["goal_run_id"]))
                 acceptance = [item["statement"] for item in json.loads(run["criteria"])]
             try:
                 created = self.create_task(

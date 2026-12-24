@@ -14,7 +14,9 @@ _PART = r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*"
 _FILE = re.compile(
     rf"(?<![A-Za-z0-9_./\\-])((?:{_PART}/)*{_PART}[.]{_EXT})(?![A-Za-z0-9_/-]|[.]\w)", re.I)
 _QUOTED = re.compile(rf"[`「『\"]([\w][\w ./-]*[.]{_EXT})[`」』\"]", re.I)
-_ACTION = re.compile(r"交付|製作|輸出|產生|建立|新增|生成|匯出|deliver|create|build|produce|export|write|save", re.I)
+_ACTION = re.compile(
+    r"交付|製作|做(?:一|個|个|份|張|张|套|出|成)|輸出|產生|建立|新增|生成|匯出|"
+    r"deliver|create|build|produce|export|write|save", re.I)
 _SOURCE = re.compile(
     rf"(?:新增|建立|交付|產生|生成|輸出|\b(?:create|write|add|deliver|generate)\b)\s*[`「『\"]?"
     rf"((?:{_PART}/)*{_PART}[.](?:py|go|js|mjs|jsx|ts|tsx|java|cs|rs|rb|php|swift|kt|c|cpp|h|sh))"
@@ -105,6 +107,12 @@ def script_check(root, requirement):
     """A user-named, existing local Python check, with no flags, substitutions or extra arguments."""
     candidates = set()
     for line in re.split(r"[。；;\n]", requirement):
+        # A host assignment can be followed by a separate instruction to the agent.
+        # Keep negatives in the command clause, including a prohibition after its name.
+        if len(re.findall(r"python3?\s+", line, re.I)) == 1:
+            line = re.sub(
+                r"((?:由|交給)主機(?:來|負責)?(?:跑|執行)\s*python3?\s+[\w/-]+\.py[，,])"
+                r"\s*(?:不需要?|不用)自行(?:跑|執行)測試(?=\s*[,，、！!]|\s*$)", r"\1", line, flags=re.I)
         if re.search(r"不要|不得|禁止|勿|不執行|不需|不用|避免|\b(?:not|never|avoid|skip)\b", line, re.I):
             continue
         for match in re.finditer(

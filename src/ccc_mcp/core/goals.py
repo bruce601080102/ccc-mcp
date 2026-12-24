@@ -302,7 +302,7 @@ class GoalHub:
         """Tools for this goal and the actual roles in its saved plan, for the console.
         `start_problems` lists, in plain codes, what would stop the run from starting (read-only)."""
         row = self.store.one(
-            "SELECT role_settings FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"])
+            "SELECT role_settings,requirement FROM goals WHERE project_id=? AND id=?", (project_id, goal["id"])
         )
         from . import delivery
 
@@ -338,7 +338,7 @@ class GoalHub:
 
                     sensitive, design = change_signals(phase["title"] + " " + phase["scope"])
                     if saved.get("automatic_team"):
-                        a, b = change_signals(goal["requirement"])
+                        a, b = change_signals(row["requirement"])
                         sensitive, design = sensitive or a, design or b
                     if sensitive or design or phase["risk"] == "high":
                         reasons[phase_id] = "full_sensitive" if sensitive else "full_design" if design else "high"
@@ -743,6 +743,9 @@ class GoalHub:
                     (project_id, goal_id, title, requirement, request_key, creator, stamp, stamp, canonical(settings)),
                 )
                 self.pin_repository(conn, project_id, "goal", goal_id, repository)
+                from .design_checks import capture
+
+                capture(conn, project_id, "goal", goal_id, self._repository_root(project_id, repository), requirement)
                 if user_defaults:
                     from .delivery import grant_key
 
@@ -1460,7 +1463,7 @@ class GoalHub:
                 "Use one focused phase when safe. Keep all acceptance checks and the selected team.")
         from .delivery_intent import intent
         from .output_checks import script_check
-        from .visual_delivery import brief, formats
+        from .visual_delivery import brief, external_inspection, formats
 
         preferences = [content.get("planning_preference", ""), intent("PM")]
         check = script_check(self.goal_root(project_id, goal["id"]), goal["requirement"])
@@ -1475,8 +1478,14 @@ class GoalHub:
             preferences.append("Use the smallest safe scope per phase. Explain risk in scope with concrete "
                                "consequences. Separate destructive changes from read-only or visual work. "
                                "Never treat a display label as credential handling.")
-        if visual := brief(formats(goal["requirement"]), goal["requirement"]):
-            preferences.append("Name each visual deliverable in its phase outputs and plan rendered acceptance checks. " + visual)
+        targets = formats(goal["requirement"])
+        delegated = targets == ["slides"] or external_inspection(goal["requirement"])
+        if visual := brief(targets, goal["requirement"], planning=True, external=delegated, reader=delegated):
+            preferences.append("Name visual outputs. Use existing relevant tests. For a standalone visual artifact "
+                               "without a requested or existing suite use reviewer_check for structure, data "
+                               "and rendered acceptance. Never invent a test path. " + visual)
+            if targets == ["slides"]:
+                preferences.append("Final reader checks render every slide automatically. Assign source, layout and data checks to the maker. Keep the plan concise.")
         if any(preferences):
             content["planning_preference"] = " ".join(preferences).strip()
         from .recall import attach
@@ -1516,7 +1525,7 @@ class GoalHub:
             "phase a short unique id, its scope, what it delivers (outputs), the ids of the phases it "
             "depends on (no cycles; an empty list for none), the workflow to use (one id from "
             f"context_package.content.workflows; {team_rule}; only a workflow with goal_ready true can run a phase, "
-            "because a phase is accepted on host tests of what a developer changed), a risk "
+            "so the phase can deliver files and verify its criteria), a risk "
             "level, and acceptance criteria.\n"
             "Check each scope against the original requirement. Preserve explicit preferences and supported "
             "workflows. Do not make a suggested implementation mandatory if it conflicts with acceptance.\n"
@@ -1704,6 +1713,13 @@ class GoalHub:
                 from .goal_plan import normalize_proposal_ids
 
                 normalize_proposal_ids(proposed)
+                # Only fresh proposals. The user sees this alongside the proposed scope
+                # before approval. A revision, imported plan or resumed run stays untouched.
+                from .visual_delivery import propose_visual_scope
+
+                source = self.store.one("SELECT requirement FROM goals WHERE project_id=? AND id=?",
+                                        (project_id, run["goal_id"]))
+                propose_visual_scope(proposed, source["requirement"], self.get_project_settings(project_id)["language"])
             if context:
                 from .review_revision import scoped_plan
 

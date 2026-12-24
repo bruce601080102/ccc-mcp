@@ -81,7 +81,10 @@ SOFTWARE.
       const windows = data[tool]?.windows || [];
       const valid = w => !expired(w);
       const blocked = windows.find(w => valid(w) && w.status === "rejected");
-      const item = !failed && !blocked && (tool === "gemini" ? windows.map(w => w.kind) : ["five_hour", "weekly"]).map(kind => windows.find(w => w.kind === kind && valid(w) && Number.isFinite(w.used_percent))).find(Boolean);
+      const item = !blocked && (tool === "gemini" ? windows.map(w => w.kind) : ["five_hour", "weekly"]).map(kind => windows.find(w => w.kind === kind && valid(w) && Number.isFinite(w.used_percent))).find(Boolean);
+      const at = item?.captured_at || data[tool]?.captured_at;
+      const stamp = at && (failed || item?.stale || Date.now() - at * 1000 >= 300000)
+        ? " · " + esc(fill("as of {time}", {time: when(at)})) : "";
       const left = item && Math.min(100, Math.max(0, Math.round(100 - item.used_percent)));
       const status = blocked || windows.find(w => valid(w) && w.status);
       const missing = failed ? "Local usage unavailable" : windows.length && !windows.some(valid) ? "Reset · no new report"
@@ -91,7 +94,7 @@ SOFTWARE.
       return `<span class="meter-tool"><svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" class="${tool}">${logos[tool]}</svg>
         <b>${tool === "gemini" ? "Gemini" : tool === "codex" ? "Codex" : "Claude"}</b>
         ${item ? `<span class="meter-track"><i class="${left <= 15 ? "low" : ""}" style="width:${left}%"></i></span>
-          <span>${tool === "gemini" ? esc(item.kind) : t(item.kind === "weekly" ? "Week" : "5h")} · ${fill("{left}% left", {left})}</span>` : `<span>${tool === "gemini" && missing === "See /stats model" && Number.isFinite(data.gemini?.last_tokens) ? esc(fill("Last run · {n} tokens", {n: short(data.gemini.last_tokens)})) : t(missing)}</span>`}</span>`;
+          <span>${tool === "gemini" ? esc(item.kind) : t(item.kind === "weekly" ? "Week" : "5h")} · ${fill("{left}% left", {left})}${stamp}</span>` : `<span>${tool === "gemini" && missing === "See /stats model" && Number.isFinite(data.gemini?.last_tokens) ? esc(fill("Last run · {n} tokens", {n: short(data.gemini.last_tokens)})) : t(missing)}</span>`}</span>`;
     }
     function copilotMeter(full) {
       const windows = copilot?.windows || [];
@@ -131,22 +134,38 @@ SOFTWARE.
       if (summary !== previous) details.firstChild.innerHTML = previous = summary;
       if (details.open) {
         details.lastChild.innerHTML = `<strong>${t("Quota remaining")}</strong>
-          ${["codex", "claude", "gemini"].filter(tool => tool !== "gemini" || tool in data).map(tool => `<h3>${tool === "gemini" ? "Gemini CLI (Beta)" : tool === "codex" ? "Codex" : "Claude Code"}</h3>${quotaHtml(failed ? null : data[tool], tool, failed ? "Local usage unavailable" : tool === "claude" ? "No report yet. Updates when Claude Code reports limits during a chat or task here." : "No report yet")}`).join("")}
+          ${["codex", "claude", "gemini"].filter(tool => tool !== "gemini" || tool in data).map(tool => `<h3>${tool === "gemini" ? "Gemini CLI (Beta)" : tool === "codex" ? "Codex" : "Claude Code"}</h3>${quotaHtml(data[tool], tool, failed ? "Local usage unavailable" : tool === "claude" ? "No report yet. Updates when Claude Code reports limits during a chat or task here." : "No report yet")}`).join("")}
           <h3>GitHub Copilot</h3>${copilotMeter(true)}
           ${space ? `<div class="meter-chat"><strong>${esc(space)}</strong>
             <small>${t("Turn totals include cached input. Chat space measures how much more fits in this conversation. Neither tells you your remaining plan quota.")}</small></div>` : ""}`;
       }
+    }
+    function updateReports(incoming, fromChat = false) {
+      // Chat options and the independent footer request can arrive in either order.
+      const next = {...incoming};
+      for (const tool of ["codex", "claude"]) {
+        if ((fromChat || next[tool]) && data[tool]?.captured_at > (next[tool]?.captured_at || 0)
+            && Date.now() - data[tool].captured_at * 1000 < 600000) next[tool] = data[tool];
+      }
+      data = next;
+      failed = false;
     }
     async function refresh() {
       if (pending || document.hidden || Date.now() - last < 30000) return;
       pending = true;
       refreshCopilot();
       try {
-        data = await api("/agent-usage");
-        failed = false;
+        updateReports(await api("/agent-usage", {timeout: 27000}));
         const panel = document.getElementById("chat-claude-quota");
         if (panel && root.isConnected) panel.innerHTML = quotaHtml(data.claude, "claude", "No limit figures yet: they appear after a message is answered.");
-      } catch (_) { failed = true; }
+      } catch (error) {
+        failed = true;
+        if (error.status === 401 || error.status === 403) data = {};
+        for (const tool of ["codex", "claude", "gemini"]) {
+          if (data[tool]) data[tool] = {...data[tool], windows: data[tool].windows?.filter(
+            w => Date.now() - (w.captured_at || data[tool].captured_at) * 1000 < 600000)};
+        }
+      }
       finally { last = Date.now(); pending = false; render(); }
     }
     const toggle = () => { render(); if (details.open) refresh(); };
@@ -164,9 +183,7 @@ SOFTWARE.
       context(tool, raw, usage, model) {
         if (usage && usage !== chatReports) {
           chatReports = usage;
-          const keepPlan = data.claude?.captured_at > (usage.claude?.captured_at || 0);
-          data = keepPlan ? {...usage, claude: data.claude} : usage;
-          failed = false;
+          updateReports(usage, true);
         }
         space = "";
         if (tool && raw) {

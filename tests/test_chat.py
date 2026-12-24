@@ -28,6 +28,9 @@ if "--version" in argv:
 if "--help" in argv:
     print("--json"); sys.exit(0)
 prompt = sys.stdin.read()
+if "--input-format" in argv and json.loads(prompt).get("type") == "control_request":
+    print(json.dumps(dict(type="control_response", response=dict(subtype="success", response=dict(models=[])))))
+    sys.exit(0)
 said = prompt.split("The person says:\n")[-1].strip()
 with open(os.environ["CHAT_LOG"], "a") as log:
     log.write(json.dumps({{"tool": os.path.basename(sys.argv[0]), "argv": argv, "prompt": prompt, "cwd": os.getcwd()}}) + "\n")
@@ -415,6 +418,8 @@ def test_local_first_job_avoids_empty_history_but_preserves_explicit_requests(cl
     say(client, new_chat(client, tool), "離線修正命令列工具")
     first = calls()[-1]
     assert "get_work_overview" not in first["prompt"] and "mark_deferred_solved" not in " ".join(first["argv"])
+    say(client, new_chat(client, tool), "離線修正 SQLite，不讀專案外的指引。原紀錄不變，資料變動及結果紀錄要同一交易完成。")
+    assert "mark_deferred_solved" not in " ".join(calls()[-1]["argv"])
     say(client, new_chat(client, tool), "離線查看專案設定")
     last = calls()[-1]
     assert "get_work_overview" in last["prompt"] and "mark_deferred_solved" in " ".join(last["argv"])
@@ -981,6 +986,45 @@ def test_rename_chat_keeps_native_session_and_survives_editing_first_message(cli
     assert result.json()["title"] == "Sales reports" and result.json()["session_id"] is None
 
 
+def test_chat_file_links_use_named_folders_or_unique_outputs_of_this_chat(client, tmp_path, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    root = tmp_path / "repo"
+    for folder in ("references", "other", ".private"):
+        (root / folder).mkdir()
+        for name in ("Guide-1.5.pdf", "test.key", "報告.xlsx"):
+            (root / folder / name).write_bytes(b"data")
+    shown = []
+    monkeypatch.setattr("ccc_mcp.interfaces.screenshots.reveal", shown.append)
+
+    def answer(chat, chunks, files):
+        turn = hub.send_chat_message("demo", chat, "Make a report", spawn=False)["turns"][-1]["id"]
+        for chunk in chunks:
+            hub._add_chat_event("demo", chat, turn, "text", chunk)
+        hub._finish_chat_turn("demo", chat, turn, "DONE", files=files)
+        return lambda name: client.post(f"{BASE}/{chat}/file", json={"turn": turn, "path": name, "action": "reveal"})
+
+    chat = new_chat(client)
+    answer(new_chat(client), ["Other"], ["other/報告.xlsx"])
+    link = answer(chat, ["佐證 PDF（`references/`）\n- `Guide-1.", "5.pdf`\n- `test.key`\n- `mistake/報告.xlsx`"], [])
+    assert link("Guide-1.5.pdf").status_code == 200
+    assert shown == [root / "references" / "Guide-1.5.pdf"]
+    for name in ("test.key", "mistake/報告.xlsx", "references/Guide-1.5.pdf"):
+        assert link(name).status_code == 400
+    assert answer(chat, ["`.private/` `Guide-1.5.pdf`"], [])("Guide-1.5.pdf").status_code == 400
+    assert answer(chat, ["`報告.xlsx`"], [])("報告.xlsx").status_code == 400
+    answer(chat, ["Created"], ["references/報告.xlsx"])
+    link = answer(chat, ["[下載](報告.xlsx)"], [])
+    assert link("報告.xlsx").status_code == 200
+    assert shown[-1] == root / "references" / "報告.xlsx"
+    answer(chat, ["Created"], ["other/報告.xlsx"])
+    assert link("報告.xlsx").status_code == 400
+    ambiguous = answer(chat, ["`references/` `other/` `Guide-1.5.pdf`"], [])
+    assert ambiguous("Guide-1.5.pdf").status_code == 400
+    assert len(shown) == 2
+
+
 def test_chat_file_tickets_are_single_use_scoped_and_rechecked(client, tmp_path, monkeypatch):
     hub = client.app.state.bridge
     hub.authorize_project_local("demo")
@@ -1093,3 +1137,181 @@ def test_stopping_a_chat_skips_large_file_hashes_and_preserves_the_source_edits(
     assert "large files" in saved["events"][-1]["text"]
     recorded = hub.latest("demo")["snapshot"]["workspace_changes"]
     assert [item["path"] for item in recorded] == ["app.py"]
+
+
+@pytest.mark.parametrize("needs_revision", [False, True])
+def test_local_analyst_requests_facts_and_resumes_once(client, monkeypatch, needs_revision):
+    from test_task_handoff import report
+
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "full")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    url = f"{BASE}/{new_chat(client)}"
+    response = client.post(url + "/work", json=dict(mode="task", text="冬季新品（甲、乙，各附價格）",after=0))
+    key = response.json()["id"]
+    first = hub.store.one("SELECT * FROM agent_executions WHERE task_id=?", (key,))
+    hub.finish_execution(first["id"], report={**report(), "summary":"售價與幣別尚待確認", "needs_revision": needs_revision})
+    hub.auto_advance_low_risk(first["id"])
+    assert hub.pending_flow_decision("demo", key)["question"]["items"] == "甲、乙"
+    assert not hub.store.one("SELECT 1 FROM agent_executions WHERE role!='SA'")
+    hub.resolve_flow_gate("demo", key, "proceed", "台幣 70、80 元")
+    step = hub.store.one("SELECT * FROM agent_executions WHERE id!=?", (first["id"],))
+    assert step["role"] == ("SA" if needs_revision else "SD")
+    assert "台幣 70、80 元" in step["instruction"]
+    assert not hub.pending_flow_decision("demo", key)
+
+
+
+def test_standalone_detection_keeps_requests_for_project_records():
+    from ccc_mcp.core.chat import needs_work_history
+
+    assert not needs_work_history("離線修正資料庫，保留交易紀錄與原始記錄")
+    for text in ("查詢資料庫修改前的紀錄", "離線讀取上次結果紀錄，設計資料表", "看之前的結果紀錄",
+                 "先看專案紀錄再修改 SQLite", "讀取紀錄", "read project history offline"):
+        assert needs_work_history(text)
+
+
+def test_suggested_work_survives_restart_and_clarifications_without_write_tools(client, monkeypatch, tmp_path):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda tool: tool)
+    chat = new_chat(client, "claude", model="claude-haiku-5-5")
+
+    def reply(prompt, answer, status="DONE"):
+        turn = hub.send_chat_message("demo", chat, prompt, spawn=False)["turns"][-1]["id"]
+        hub._add_chat_event("demo", chat, turn, "text", answer)
+        hub._finish_chat_turn("demo", chat, turn, status)
+        return turn
+
+    first = reply("先規劃雲端與地端部署", "需要地端設定。\n[[ccc:goal]]")
+    hub = CCCMCP(hub.home)
+    saved = hub.get_chat("demo", chat)
+    assert saved["suggestion"] == {"turn": first, "route": "goal"}
+    assert saved["events"][-1]["text"] == "需要地端設定。"
+    incomplete = {"proposal": first, "mode": "goal", "after": saved["events"][-1]["seq"]}
+    assert client.post(f"{BASE}/{chat}/work", json=incomplete).status_code == 400
+    assert not hub.get_chat("demo", new_chat(client))["suggestion"]
+    second = reply("地端也是 都一樣", "已記下。")
+    assert hub.store.one("SELECT discussion FROM chat_turns WHERE id=?", (second,))["discussion"] == "goal"
+    args = hub.chat_command({**hub._chat("demo", chat), "discussion": True}, tmp_path, tmp_path / "out")
+    assert set(args[args.index("--tools") + 1].split(",")) == {"Read", "Glob", "Grep"}
+    assert not json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]
+    reply("還有嗎", "好。\n[[ccc:chat]]", "STOPPED")
+    assert hub.get_chat("demo", chat)["suggestion"] == {"turn": second, "route": "goal"}
+    assert client.post(f"{BASE}/{chat}/messages", json={"text": "好", "confirm_chat": first}).status_code == 400
+    third = reply("縮小範圍", "只需一項修改。\n[[ccc:task]]")
+    assert hub.get_chat("demo", chat)["suggestion"] == {"turn": third, "route": "task"}
+    reply("取消規劃", "好的。\n[[ccc:chat]]")
+    assert not CCCMCP(hub.home).get_chat("demo", chat)["suggestion"]
+    assert not hub.list_goals("demo") and not hub.list_tasks("demo")
+
+
+def test_old_failed_goal_offer_keeps_followup_read_only(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    chat = new_chat(client)
+    turn = hub.send_chat_message("demo", chat, "請規劃", spawn=False)["turns"][0]["id"]
+    hub._add_chat_event("demo", chat, turn, "text", "要用哪一種做法（直接改或建立 GOAL）？")
+    hub._finish_chat_turn("demo", chat, turn, "DONE")
+    hub.store.execute("UPDATE chat_turns SET next_mode=NULL WHERE id=?", (turn,))
+    assert hub.get_chat("demo", chat)["suggestion"]["legacy"]
+    nxt = hub.send_chat_message("demo", chat, "地端也是", spawn=False)["turns"][-1]["id"]
+    assert hub.store.one("SELECT discussion FROM chat_turns WHERE id=?", (nxt,))["discussion"] == "goal"
+
+
+def test_last_detail_waits_for_confirmation_and_dispatches_once_after_restart(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    chat = new_chat(client, "claude", model="claude-haiku-5-5")
+    replies = iter(["地端呢？\n[[ccc:goal]]", "兩邊相同。\n[[ccc:goal-ready]]"])
+
+    def answer(self, current, turn, root):
+        assert turn["discussion"] == "goal"
+        result = next(replies)
+        self._add_chat_event("demo", chat, turn["id"], "text", result)
+        return "DONE", None, result
+
+    planned = []
+    monkeypatch.setattr(CCCMCP, "_run_chat_cli", answer)
+    monkeypatch.setattr(CCCMCP, "request_goal_plan", lambda self, project, goal: planned.append(goal))
+    first = hub.send_chat_message("demo", chat, "請建立 Goal，雲端用 staging，先問我地端", smart=True, spawn=False)
+    hub.run_chat_turn(first["turns"][-1]["id"])
+    assert not planned and not hub.list_goals("demo")
+    hub = CCCMCP(hub.home)
+    turn = hub.send_chat_message("demo", chat, "地端也是 都一樣", smart=True, spawn=False)["turns"][-1]["id"]
+    worker = CCCMCP(hub.home)
+    worker.run_chat_turn(turn)
+    again = CCCMCP(hub.home)
+    assert not planned and not again.list_goals("demo")
+    record = again.get_chat("demo", chat)
+    assert record["suggestion"] == {"turn": turn, "route": "goal", "ready": True}
+    url = f"{BASE}/{chat}/work"
+    body = {"mode": "goal", "proposal": turn, "after": record["events"][-1]["seq"]}
+    for changed in ({"mode": "task"}, {"proposal": "stale"}, {"after": 0}):
+        assert client.post(url, json={**body, **changed}).status_code == 400
+    assert not planned
+    assert client.post(url, json=body).is_success
+    item, = again.list_goals("demo")
+    assert planned == [item["id"]]
+    saved = again.get_goal("demo", item["id"])
+    assert "地端也是" in saved["requirement"] and "staging" in saved["requirement"]
+    assert "[[ccc:" not in saved["requirement"]
+    assert again.goal_role_settings("demo", saved, preflight=False)["planner"]["model"] == "claude-haiku-5-5"
+    record = again.get_chat("demo", chat)
+    assert not record["suggestion"] and len(record["turns"]) == 2
+    assert kinds(record)[-1] == ("work", item["id"])
+    assert client.post(url, json=body).status_code == 400
+    assert len(again.list_goals("demo")) == len(planned) == 1
+
+
+@pytest.mark.parametrize("request_text,detail,smart", [
+    ("請建立 Goal，先問我地端", "先不要規劃", True),
+    ("請建立 Goal，先問我地端", "地端也一樣", False),
+    ("只討論分階段工作", "地端也一樣", True),
+    ("請問如何建立 Goal？", "地端也一樣", True),
+])
+def test_route_tag_alone_cannot_authorize_planning(client, monkeypatch, request_text, detail, smart):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: True))
+    chat = new_chat(client)
+    one = hub.send_chat_message("demo", chat, request_text, smart=True, spawn=False)["turns"][-1]["id"]
+    hub._add_chat_event("demo", chat, one, "text", "補充資料？\n[[ccc:goal]]")
+    hub._finish_chat_turn("demo", chat, one, "DONE")
+    two = hub.send_chat_message("demo", chat, detail, smart=smart, spawn=False)["turns"][-1]["id"]
+    monkeypatch.setattr(hub, "_run_chat_cli", lambda *args: ("DONE", None, "ok\n[[ccc:goal-ready]]"))
+    monkeypatch.setattr(hub, "start_goal_work", lambda *args, **kw: pytest.fail("unexpected work"))
+    hub.run_chat_turn(two)
+    assert not hub.list_goals("demo")
+
+
+def test_single_task_proposal_needs_current_confirmation_and_no_extra_message(client, monkeypatch):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.save_workflow("demo", ["RD"], name="One", select=True)
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "_flow_start", lambda *args: None)
+    chat = new_chat(client)
+    target = f"{BASE}/{chat}/work"
+    proposals = []
+    for prompt in ("新增清單篩選", "保留現有排序"):
+        turn = hub.send_chat_message("demo", chat, prompt, smart=True, spawn=False)["turns"][-1]["id"]
+        hub._add_chat_event("demo", chat, turn, "text", "只修改清單。\n[[ccc:task-ready]]")
+        hub._finish_chat_turn("demo", chat, turn, "DONE")
+        current = hub.get_chat("demo", chat)
+        proposals.append({"mode": "task", "proposal": turn, "after": current["events"][-1]["seq"]})
+    assert not hub.list_tasks("demo")
+    assert client.post(target, json=proposals[0]).status_code == 400
+    result = client.post(target, json=proposals[1])
+    assert result.is_success, result.text
+    task = hub.task("demo", result.json()["id"])
+    assert "保留現有排序" in task["requirement"] and "新增清單篩選" in task["requirement"]
+    assert client.post(target, json=proposals[1]).status_code == 400
+    saved = hub.get_chat("demo", chat)
+    assert not saved["suggestion"] and len(saved["turns"]) == 2
+    assert len(hub.list_tasks("demo")) == 1 and not hub.list_goals("demo")

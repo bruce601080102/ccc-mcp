@@ -339,6 +339,7 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 .task-next.paused strong, .task-next.paused p { grid-column: 1; }
 .task-next.paused .btn { grid-column: 2; grid-row: 1 / span 2; }
 @media (max-width: 640px) { .task-next.paused { grid-template-columns: 1fr; row-gap: 8px; } .task-next.paused .btn { grid-column: 1; grid-row: auto; justify-self: start; } }
+#task-input textarea { display: block; width: 100%; margin: 10px 0; }
 .gate-decision { max-height: 42vh; overflow: auto; }
 .gate-findings { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 12.5px; }
 .gate-findings li { overflow-wrap: anywhere; }
@@ -1061,6 +1062,8 @@ tr:last-child td { border-bottom: none; }
 .goal-plan h3 { margin: 16px 0 6px; font-size: 13px; }
 .goal-plan h4 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
 .goal-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 24px; }
+.goal-phases, .goal-criteria { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.goal-verify code { min-width: 0; white-space: pre-wrap; }
 .goal-phases { display: grid; gap: 12px; margin: 14px 0; padding: 0; list-style: none; counter-reset: phase; }
 .goal-phase { padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
 .goal-phase-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -1193,7 +1196,7 @@ tr:last-child td { border-bottom: none; }
 .goal-phase-run { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .phase-evidence h4 { margin: 12px 0 4px; font-size: 12px; }
 @media (max-width: 640px) { .phase-run { padding: 14px; } .phase-meter { grid-template-columns: 1fr; } }
-.goalrun-verification { margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
+.goalrun-verification { overflow-wrap: anywhere; margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
 .goalrun-phases .goal-phase { gap: 6px; }
 
 /* ---- Tasks: work groups and single tasks ------------------------------------------------------ */

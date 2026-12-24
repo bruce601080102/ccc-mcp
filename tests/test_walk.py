@@ -151,7 +151,9 @@ def test_shot_measures_contrast_inherited_background_clipping_and_target_size(br
     assert checks["overflow"]["value"] == "45px" and checks["overflow"]["x"] == 0
     assert checks["target_size"]["value"] == "18×18px" and checks["target_size"]["text"] == "關閉"
     assert rows[4]["checks"] == []
-    assert len(rows[6]["checks"]) == 10
+    checks = rows[6]["checks"]
+    assert len([c for c in checks if not c["type"].startswith("design_")]) == 10
+    assert [c["type"] for c in checks if c["type"].startswith("design_")] == ["design_colors"]
 
 
 @pytest.mark.integration
@@ -366,3 +368,19 @@ def test_overflow_identifies_clipped_controls_and_text_instead_of_the_wrapper(br
     assert "PRIVATE" not in str(form) and "週六上午" not in str(form)
     assert paragraph[0]["text"].startswith("這是一段會被截掉")
     assert heading[0]["text"].startswith("重要提醒")
+
+
+@pytest.mark.integration
+def test_clipped_live_region_cannot_become_an_overflow_repair(bridge, human):
+    root = Path(bridge.project("demo")["root"])
+    common = """<!doctype html><style>body{margin:0}p{position:absolute;left:350px;white-space:nowrap}
+    .visually-hidden{width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+    .sr-only{width:1px;height:1px;clip-path:inset(50%)}</style>"""
+    actions = [["width", 375]]
+    for i, attrs in enumerate(('class="visually-hidden" aria-live="polite"', 'class="sr-only"',
+                               'aria-hidden="true"', 'style="width:0;height:0"', 'style="opacity:0"', '')):
+        path = f"page{i}.html"
+        (root/path).write_text(common + f'<p {attrs}><span>已加入台灣阿里山日曬咖啡豆</span></p>', encoding="utf8")
+        actions.extend([["open", path], ["shot"]])
+    rows = _walk_pages(bridge, actions)
+    assert [any(c["type"] == "overflow" for c in row["checks"]) for row in rows[2::2]] == [False]*5 + [True]

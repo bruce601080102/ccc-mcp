@@ -4,8 +4,8 @@ The console shows these as a drop-down so nobody has to know a model id by heart
 
 * Codex has a real catalog: `codex debug models` prints every model with its display name and
   the reasoning levels that model accepts.
-* Claude Code has no list command. Its `--help` text names the model aliases it accepts
-  ('opus', 'sonnet', ...) and the effort levels, so those are read from that text.
+* Claude Code returns aliases and pinned versions in the session initialization response.
+  Older CLIs fall back to the examples in their help.
 
 Anything the CLI does not answer (not installed, older version, unexpected output) falls back to a
 short built-in list and says so (`source`), so the console never ends up with an empty drop-down it
@@ -48,9 +48,14 @@ _renewals: list[threading.Thread] = []
 
 
 def _run(argv):
+    # A control request is not a user message. EOF terminates this non-persistent
+    # process. Never log the response: it also carries account metadata.
+    init = "--input-format" in argv
+    request = {"type": "control_request", "request_id": "catalog", "request": {"subtype": "initialize"}}
     result = subprocess.run(
-        argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False,
-        stdin=subprocess.DEVNULL, cwd=Path.home(),
+        argv, capture_output=True, encoding="utf-8", errors="replace", timeout=7 if init else COMMAND_TIMEOUT,
+        check=False, cwd=Path.home(), stdin=None if init else subprocess.DEVNULL,
+        input=json.dumps(request) + "\n" if init else None,
     )
     if result.returncode != 0:
         raise BridgeError(f"{Path(argv[0]).name} exited with status {result.returncode}")
@@ -101,8 +106,58 @@ def _claude_choice(name):
     return {"id": name, "label": label, "description": "", "efforts": [], "effort_notes": {}, "default_effort": ""}
 
 
+def _claude_versions(text):
+    """Keep only model choices and capabilities from our own initialization reply."""
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "control_response":
+            continue
+        result = event.get("response")
+        if not isinstance(result, dict) or result.get("request_id") != "catalog" or result.get("subtype") != "success":
+            continue
+        data = result.get("response")
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            continue
+        entries = {}
+        for item in data["models"]:
+            if not isinstance(item, dict):
+                continue
+            name = _text(item.get("value"))
+            resolved = _text(item.get("resolvedModel"))
+            if name == "default" or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/+-]{0,159}", name):
+                continue
+            label = _text(item.get("displayName"))[:100]
+            levels = item.get("supportedEffortLevels")
+            choices = [name]
+            if resolved != name and re.fullmatch(r"claude-[a-zA-Z0-9_.-]{1,153}", resolved):
+                choices.append(resolved)
+            for code in choices:
+                choice = _claude_choice(code)
+                if label and (code == resolved or name.startswith("claude-") or not resolved):
+                    choice["label"] = label
+                choice["advertised"] = True
+                if item.get("supportsEffort") is False:
+                    choice["supports_effort"] = False
+                elif isinstance(levels, list):
+                    choice["efforts"] = [e for e in FALLBACK["claude"]["efforts"] if e in levels]
+                entries[code] = choice
+        return list(entries.values())
+    return []
+
+
 def _claude(executable):
-    aliases, efforts = parse_claude_help(_run([executable, "--help"]))
+    try:
+        text = _run([executable, "--safe-mode", "--print", "--verbose", "--input-format", "stream-json",
+                     "--output-format", "stream-json", "--no-session-persistence", "--strict-mcp-config",
+                     "--mcp-config", '{"mcpServers":{}}', "--tools", "", "--setting-sources", ""])
+        if models := _claude_versions(text):
+            return models, FALLBACK["claude"]["efforts"].copy()
+    except (BridgeError, OSError, subprocess.SubprocessError):
+        text = ""
+    aliases, efforts = parse_claude_help(text if "--model <model>" in text else _run([executable, "--help"]))
     if not aliases and not efforts:
         raise BridgeError("Claude Code's help did not name models or effort levels")
     # --help shows examples, not an exhaustive catalog. Keep both the rolling alias and the pinned ID.

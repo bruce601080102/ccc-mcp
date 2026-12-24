@@ -285,6 +285,15 @@ def run_execution(bridge, execution_id):
                         note(execution_id, "Issue updates unavailable")
                         progress = None
                 resources = audit["resources"] = inventory(package)
+                if (row["agent"] == "claude" and row["adapter"] == "real" and not row["role_ref"]
+                        and row["role"] == "REVIEW" and package.get("report_schema", "agent_report") == "agent_report"
+                        and package.get("content", {}).get("slide_objects_by_page")):
+                    from .adapters.slide_proof import review
+
+                    images = review(bridge, project_id, task_id, root, cwd, package["content"], cancelled)
+                    if images:
+                        adapter.review_images = images
+                        resources["draft_pages"] = len(images)
                 required = bridge._required_tools(project_id, phase["goal_id"]) if phase and implementation else {}
                 if required:
                     resources["required"] = required

@@ -374,3 +374,45 @@ def test_each_adapter_module_can_be_the_first_one_imported(module):
     done = subprocess.run([sys.executable, "-c", f"import {module}"], check=False, capture_output=True,
                           text=True, timeout=60)
     assert done.returncode == 0, done.stderr[-800:]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_claude_builder_missing_next_step_keeps_findings_and_never_approves(monkeypatch, exit_code):
+    monkeypatch.setattr("ccc_mcp.adapters.agents.claude.probe", lambda *args: "claude.exe")
+    candidate = dict(summary="edited", findings=["boundary"], needs_revision=True, risks=["encoding"])
+    message = ("Failed to provide valid structured output after 5 attempts — last StructuredOutput error: "
+               "Output does not match required schema: root: must have required property 'next_action'")
+    error = dict(type="result", is_error=True, errors=[message])
+    part = dict(type="tool_use", name="StructuredOutput", input=candidate)
+
+    def run(*args):
+        data = {"type": "assistant", "message": {"content": [part]}}
+        raw = json.dumps(data) + "\n" + json.dumps(error)
+        if exit_code:
+            raise AgentProcessError(exit_code, raw, "")
+        return raw, ""
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.claude.run_process", run)
+
+    def send(role="RD", stop=False):
+        return ClaudeCodeAdapter().run({"role": role, "language": "zh-TW"}, "Build", Path.cwd(), 10, lambda: stop)
+
+    result = send()
+    assert result["findings"] == ["boundary"] and result["risks"] == ["encoding"]
+    assert result["needs_revision"] and "下一步" in result["next_action"]
+    for role in ("REVIEW", "SA"):
+        with pytest.raises(BridgeError):
+            send(role)
+    with pytest.raises(BridgeError):
+        send(stop=True)
+    part["name"] = "Read"
+    with pytest.raises(BridgeError):
+        send()
+    part["name"] = "StructuredOutput"
+    error["errors"] = ["Not logged in"]
+    with pytest.raises(BridgeError):
+        send()
+    error["errors"] = [message]
+    candidate.pop("summary")
+    with pytest.raises(BridgeError):
+        send()

@@ -104,7 +104,9 @@ def test_document_reuse_and_partial_invalidation(bridge, reader_job):
     assert len(calls) == 3 and len(r["shots"]) == 4
     assert [f["name"] for f in r["reading"] if f.get("reused")] == ["b.pdf"]
     assert len(r["issues"]) == 2 and r["issues"][1]["also"][0]["shot"] == "04.png"
-    assert repeat(True)["status"] == "done" and len(calls) == 5
+    retried = repeat(True)
+    assert retried["status"] == "done" and len(calls) == 3
+    assert all(f.get("reused") for f in retried["reading"])
 
 
 @pytest.mark.parametrize("failure", ["office_missing", "document_render", "document_fonts"])
@@ -322,15 +324,19 @@ def test_mac_denied_once_does_not_keep_prompting(mac_export, tmp_path, monkeypat
     assert attempts == ["Excel"]
 
 
-def test_mac_exports_never_share_contents(mac_export, tmp_path, monkeypatch):
+@pytest.mark.parametrize("second", ["two.docx", "two.pptx"])
+def test_mac_exports_never_share_contents(mac_export, tmp_path, monkeypatch, second):
     import time
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     barrier = Barrier(2)
+    intervals = []
 
     def convert(app, exe, source, out, cancelled):
+        start = time.monotonic()
         time.sleep(0.08)
+        intervals.append((start, time.monotonic()))
         out.write_bytes(b"%PDF-" + source.read_bytes())
 
     def export(name):
@@ -341,10 +347,12 @@ def test_mac_exports_never_share_contents(mac_export, tmp_path, monkeypatch):
 
     monkeypatch.setattr(reader_export, "convert", convert)
     with ThreadPoolExecutor(2) as executor:
-        assert list(executor.map(export, ["one.docx", "two.docx"])) == [
+        assert list(executor.map(export, ["one.docx", second])) == [
             b"%PDF-one.docx",
-            b"%PDF-two.docx",
+            b"%PDF-" + second.encode(),
         ]
+    first, last = sorted(intervals)
+    assert first[1] <= last[0]
 
 
 @pytest.mark.parametrize(
@@ -432,6 +440,7 @@ def test_unverified_issue_has_no_picture(bridge, reader_job, monkeypatch):
     monkeypatch.setattr(experience_ai, "ask", ask)
     r = work(bridge, run)
     assert r["status"] == "done" and len(r["issues"]) == 2
+    assert all(i["severity"] == "note" and not experience_actions.needs_correction(i) for i in r["issues"])
     assert all(i["shot"] is None and i["flow"] == "位置未確認" for i in r["issues"])
     assert r["reading"][0]["tasks"][0]["page"] == "位置未確認"
     assert all(not i["pictures"] for i in bridge.deferred_issues("demo"))
@@ -1406,3 +1415,337 @@ def test_office_never_adds_a_blank_to_an_occupied_window(monkeypatch, tmp_path, 
     entry = json.loads((tmp_path / "documents.jsonl").read_text())
     assert ("replaced" in entry) == (name != "Book1")
     assert not entry["missing"]
+
+
+@pytest.mark.parametrize("term", ["無介面", "无界面", "無圖形介面", "無頭", "不開視窗", "headless UI"])
+def test_preview_tool_is_not_an_output(term):
+    phase = dict(scope=f"使用工作區內的{term}渲染工具檢視成品", outputs=["recruit.pptx"])
+    assert visual_delivery.phase_kinds(phase) == ["slides"]
+    assert "ui" in visual_delivery.kinds("製作網頁並使用無介面工具檢查")
+
+
+def test_reader_retry_reclassifies_and_missing_entry_falls_back(bridge, reader_job):
+    run, _, calls = reader_job
+    bridge.store.execute("UPDATE experience_runs SET report=json_set(report,'$.web',1) WHERE id=?", (run,))
+    first = work(bridge, run)
+    assert first["status"] == "done" and not first["web"] and len(calls) == 2
+    bridge.store.execute("UPDATE experience_runs SET report=json_set(report,'$.web',1) WHERE id=?", (run,))
+    retry = bridge.start_experience("demo", "task", TASK, force=True)
+    assert not bridge.experience("demo", "task", TASK)["web"]
+    assert work(bridge, retry)["status"] == "done" and len(calls) == 2
+
+
+def test_contrast_all_lines_and_repeated_headings():
+    lines = [dict(text=label, upright=True, x=.1, top=y-.03, y=y, end=.49, size=16, bold=True, ratio=value)
+             for label, y, value in [("冬季新品", .1, 2.1), ("社區手作陶藝課", .2, 4.24), ("上課時間", .4, 2.65)]]
+    data = dict(text=lines, images=[], blank=False)
+    assert [checks.contrast_limit(dict(size=s,bold=b)) for s,b in
+            [(14,False),(13.99,True),(14,True),(18,False)]] == [4.5,4.5,3,3]
+    report = {"issues":[]}
+    for n in range(1,4):
+        shot = dict(document="a.pptx", flow=f"第 {n} 頁", name=f"{n}.png")
+        for pos, message, bounds in checks.page_checks(data, slide={}):
+            reader.issue(report, shot, pos, message, page=data, bounds=bounds)
+        reader.consolidate(report)
+    assert [i["printed"] for i in report["issues"]] == ["冬季新品", "上課時間"]
+    assert all(len(i["also"]) == 2 and i["severity"] == "must" for i in report["issues"])
+
+
+def test_explicit_size_applies_only_to_matching_text():
+    lines = [dict(text=s, size=10, x=.1, end=.5, y=y, ratio=6) for s,y in
+             [("價格含稅，數量有限",.95), ("訂購期限至下週五",.25)]]
+    data = dict(text=lines, images=[])
+    report = {"issues":[]}
+    req = "請在最後一頁底部用 10 點小字註明「價格含稅，數量有限」。"
+    for line in lines:
+        reader.issue(report, dict(document="a", name="1", flow="1"), "文字", "字太小",
+                     request=req, bounds=checks.box(line), page=data)
+    reader.blocked_information(report, {"name":"a"}, req)
+    first, second = report["issues"]
+    assert first["severity"] == "note" and first["specified"] == "10"
+    assert not second.get("specified")
+
+
+def test_reader_claim_needs_a_printed_anchor_and_matching_subject():
+    page = dict(text=[dict(text="熱可可 80 元")])
+    req = "冬季新品（熱可可、桂花拿鐵、柚子美式，各附價格）"
+    item = dict(quote="熱可可", observed="熱可可與柚子美式兩頁數字不同")
+    assert not reader.grounded_claim(item, page, req)
+    item.update(observed="幣別沒有說明")
+    assert reader.grounded_claim(item, page, req)
+    assert not reader.grounded_claim({**item, "quote":"不存在"}, page, req)
+
+
+def test_reader_requires_printed_text_and_a_real_conflict_for_reuse():
+    page = dict(text=[dict(text="親子班 週日 14:00")])
+    request = "親子班上課時間，請列出每堂課的地點"
+    item = dict(quote="親子班", observed="沒有列出地點", requirement="請列出每堂課的地點")
+    assert reader.confirmed_claim(item, page, request)
+    for change in (dict(quote="入門班"),dict(observed="沒有矛盾，但沒有地點"),
+                   dict(observed="沒有地點和費用"), dict(requirement="請填入售價")):
+        assert not reader.confirmed_claim({**item,**change}, page, request)
+    local = dict(document="a", from_reader=False)
+    good = dict(document="a", from_reader=True, verified_claim=True)
+    assert reader.reusable_issues([local,good,dict(document="a",from_reader=True)]) == [local,good]
+
+
+def test_pptx_line_recovers_original_spacing_without_joining_unrelated_labels():
+    from ccc_mcp.core.reader_checks import printed_lines
+    left = dict(text="冬季新品", x=.07, end=.16, y=.33, ink="#999999", bold=True, size=20,ratio=2)
+    right = dict(left,text="WIN TER",x=.17,end=.27)
+    source = ["冬季新品  WINTER"]
+    lines = printed_lines([left,right],source)
+    assert len(lines) == 1 and lines[0]["text"] == "冬季新品 WINTER" and lines[0]["end"] == .27
+    for change in (dict(ink="#888888"),dict(size=21),dict(y=.43)):
+        assert len(printed_lines([left,{**right,**change}],source)) == 2
+    assert len(printed_lines([left,right],["冬季新品","WINTER"])) == 2
+
+
+def test_different_entities_with_unconfirmed_comparison_are_not_a_contradiction():
+    page = dict(text=[dict(text="美術 週三 16:00")])
+    other = dict(text=[dict(text="音樂 週六 10:00")])
+    item = dict(quote="美術", other_quote="音樂", observed="兩者時段不同，無法判斷是否矛盾")
+    assert reader.disclaimed_conflict(item["observed"])
+    assert not reader.confirmed_claim(item, page, "介紹三門課", other)
+    assert not reader.disclaimed_conflict("同一門課的開課日期互相矛盾")
+
+
+def test_slide_review_inventory_uses_delivery_order_and_only_returns_counts(tmp_path):
+    import zipfile
+
+    from ccc_mcp.core.reader_checks import slide_inventory
+
+    root = tmp_path / "project"
+    root.mkdir()
+    with zipfile.ZipFile(root / "作品.pptx", "w") as deck:
+        deck.writestr("ppt/presentation.xml", '<p xmlns:r="ref"><sldIdLst><sldId r:id="b"/>'
+                      '<sldId r:id="a"/></sldIdLst><sldSz cx="100" cy="100"/></p>')
+        deck.writestr("ppt/_rels/presentation.xml.rels", '<rels><r Id="a" Target="slides/slide1.xml"/>'
+                      '<r Id="b" Target="slides/slide2.xml"/></rels>')
+        deck.writestr("ppt/slides/slide1.xml", "<slide><sp><t>private</t></sp><chart/></slide>")
+        deck.writestr("ppt/slides/slide2.xml", "<slide><grpSp><sp/><sp/><pic/></grpSp></slide>")
+    (tmp_path / "outside.pptx").write_bytes((root / "作品.pptx").read_bytes())
+    (root / "broken.pptx").write_bytes(b"broken")
+    assert slide_inventory(root, {"changed_files": ["broken.pptx", "../outside.pptx"]}) == {}
+    assert slide_inventory(root, {"untracked_files": ["作品.pptx"]}) == {"作品.pptx": {
+        1: {"text_shapes": 0, "other_shapes": 2, "pictures": 1, "charts": 0},
+        2: {"text_shapes": 1, "other_shapes": 0, "pictures": 0, "charts": 1},
+    }}
+    pages = slide_inventory(root, {"untracked_files": ["作品.pptx"]}, artwork=True)["作品.pptx"]
+    assert "interior_shapes" not in pages[1]
+    assert pages[2]["interior_shapes"] == 0
+
+
+def test_slide_wrap_risk_in_a_single_line_metric_caption():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import wrap_risks
+
+    def measure(width, height, text):
+        doc = ET.fromstring(
+            '<sld><cSld><spTree><sp><nvSpPr><cNvPr id="8"/></nvSpPr>'
+            f'<spPr><xfrm><ext cx="{width * 12700}" cy="{height * 12700}"/></xfrm></spPr>'
+            f'<txBody><bodyPr wrap="square"/><p><r><rPr sz="2000"/><t>{text}</t>'
+            '</r></p></txBody></sp></spTree></cSld></sld>')
+        return list(wrap_risks(doc))
+
+    caption = "10 → 11 月　+16 人（+50%）"
+    assert measure(281, 32, caption) == [{"shape_id": 8, "available_pt": 267, "estimated_pt": 268}]
+    assert not measure(340, 32, caption)
+    assert measure(281, 65, caption)[0]["possible_orphan"]
+    assert not measure(281, 65, caption[:-1] + "人")
+    assert not measure(281, 32, "10 → 11 月")
+    assert measure(440, 92, "字" * 21 + "。")[0]["possible_orphan"]
+    assert not measure(460, 92, "字" * 21 + "。")
+    headline = "1 月 31 日前報名，可免費試上一次"
+    assert measure(315, 65, headline)[0]["possible_orphan"]
+    assert not measure(335, 65, headline)
+    assert not measure(450, 98, "字" * 22)
+
+
+def test_only_explicit_illustration_requests_check_sparse_chart_slides():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import artwork_hint
+    from ccc_mcp.core.visual_delivery import requested_artwork
+
+    assert requested_artwork("請用自製原生圖形介紹潮汐")
+    assert not requested_artwork("使用原生圖表，不要插圖")
+    assert not requested_artwork("不要自製圖形，沿用既有風格")
+    assert artwork_hint(ET.fromstring("<sld><sp/><sp><t>標題</t></sp><chart/></sld>"))
+    for content in ("<sp/><sp/>", "<pic/>", "<sp><custGeom/></sp>"):
+        assert artwork_hint(ET.fromstring(f"<sld>{content}</sld>")) is None
+
+
+def test_repeated_columns_require_same_heading_and_body_in_source_and_render():
+    from ccc_mcp.core.reader_checks import expected_result, page_checks
+    from ccc_mcp.core.slide_geometry import repeated_columns
+
+    def column(x, heading, body):
+        return [(x, 10, x + 20, 20, heading), (x, 30, x + 20, 40, body)]
+
+    left = column(0, "出發前", "確認行李清單")
+    right = column(25, "出發前", "確認行李清單")
+    assert not list(repeated_columns(left + column(25, "回程前", "確認行李清單")))
+    assert not list(repeated_columns(left + column(25, "出發前", "列印登機證")))
+    assert not list(repeated_columns(left[:1] + right[:1]))
+    assert not list(repeated_columns(left + column(10, "出發前", "確認行李清單")))
+    hits = list(repeated_columns(left + right + column(50, "出發前", "確認行李清單")))
+    assert hits == [["出發前", "確認行李清單"]]
+    slide = {"geometry": [{"repeated_column": hits[0]}]}
+    data = {"text": [dict(text=t, x=.1, end=.35, y=.2, size=18, ratio=6) for t in hits[0]], "images": []}
+    assert not list(page_checks(data, slide))
+    data["text"] *= 2
+    [(_, msg, _)] = list(page_checks(data, slide))
+    assert "確認行李清單" in msg and "合併" in expected_result({"observed": msg})
+
+
+def test_reviewer_receives_repeated_column_warning_without_copy():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import has_repeated_columns
+
+    def column(x, title):
+        return "".join(
+            f'<sp><spPr><xfrm><off x="{x}" y="{y}"/><ext cx="20" cy="8"/></xfrm></spPr>'
+            f'<t>{text}</t></sp>' for y, text in [(10, title), (20, "搭乘接駁巴士")]
+        )
+
+    def page(title):
+        return ET.fromstring(f'<sld><cSld><spTree>{column(0, "報到")}{column(35, title)}</spTree></cSld></sld>')
+
+    assert has_repeated_columns(page("報到")) is True
+    assert has_repeated_columns(page("回程")) is False
+
+
+def test_artwork_hint_ignores_background_and_edge_decoration():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import artwork_hint
+
+    def shape(x, y, size):
+        return (f'<sp><spPr><xfrm><off x="{x}" y="{y}"/>'
+                f'<ext cx="{size}" cy="{size}"/></xfrm></spPr></sp>')
+
+    trim = shape(0, 0, 100) + "".join(shape(x, 1, 3) + shape(x, 95, 3) for x in range(5, 95, 4))
+    single = trim + shape(40, 40, 20)
+    assert artwork_hint(ET.fromstring(f"<sld>{single}</sld>"), (100, 100))["unlabelled_shapes"] == 1
+    scene = single + shape(45, 33, 10) + shape(42, 59, 15)
+    assert artwork_hint(ET.fromstring(f"<sld>{scene}</sld>"), (100, 100)) is None
+    panels = (shape(5, 5, 90) + shape(10, 10, 80)).replace(
+        "<spPr>", '<spPr><prstGeom prst="rect"/>')
+    assert artwork_hint(ET.fromstring(f"<sld>{panels}</sld>"), (100, 100))["unlabelled_shapes"] == 0
+
+
+def test_pptx_authoring_contrast_uses_only_known_backgrounds():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import contrast_risks
+
+    def risks(color, under="", alpha=""):
+        doc = ET.fromstring(
+            '<sld><cSld><bg><bgPr><solidFill><srgbClr val="2E7D5B"/></solidFill></bgPr></bg>'
+            f'<spTree>{under}<sp><nvSpPr><cNvPr id="4"/></nvSpPr><spPr><xfrm>'
+            '<off x="10" y="10"/><ext cx="100" cy="30"/></xfrm><noFill/></spPr>'
+            f'<txBody><p><r><rPr sz="1800"><solidFill><srgbClr val="{color}">{alpha}</srgbClr>'
+            '</solidFill></rPr><t>電話</t></r></p></txBody></sp></spTree></cSld></sld>')
+        return list(contrast_risks(doc))
+
+    assert risks("F2A541") == [{"shape_id": 4, "ratio": 2.436, "minimum": 3}]
+    assert not risks("FFFFFF")
+    assert not risks("F2A541", alpha='<alpha val="75000"/>')
+    assert not risks("F2A541", under="<pic/>")
+    panel = '<sp><spPr><xfrm><off x="0" y="0"/><ext cx="200" cy="200"/></xfrm></spPr></sp>'
+    assert not risks("F2A541", under=panel)
+
+
+def test_deck_preflight_catches_wrapped_caption_and_panel_overhang():
+    from xml.etree import ElementTree as ET
+
+    from ccc_mcp.core.slide_geometry import panel_risks, wrap_risks
+
+    def shape(number, x, y, w, h, *lines):
+        body = "".join(f'<p><r><rPr sz="2000"/><t>{text}</t></r></p>' for text in lines)
+        return (f'<sp><nvSpPr><cNvPr id="{number}"/></nvSpPr><spPr><xfrm>'
+                f'<off x="{12700 * x}" y="{12700 * y}"/><ext cx="{12700 * w}" cy="{12700 * h}"/>'
+                f'</xfrm><prstGeom prst="roundRect"/><solidFill/></spPr>'
+                f'<txBody><bodyPr wrap="square" lIns="0" rIns="0"/>{body}</txBody></sp>')
+
+    panel = shape(1, 0, 0, 500, 180)
+    def pair(offset=0, extra=""):
+        title = shape(2, 30, 30 - offset, 200, 65, "電話")
+        number = shape(3, 30, 100 - offset, 200, 90, "02-1234")
+        labels = (title + number).replace("<solidFill/>", "<noFill/>")
+        doc = ET.fromstring(f"<sld><cSld><spTree>{panel}{labels}{extra}</spTree></cSld></sld>")
+        return list(panel_risks(doc))
+
+    assert pair() == [{"shape_id": 3, "panel_id": 1, "below_pt": 10, "move_together": [2, 3], "up_pt": 20}]
+    assert not pair(20)
+    assert "move_together" not in pair(extra=shape(4, 50, 5, 120, 35))[0]
+    brush = shape(2, 35, 132, 12, 72)
+    body = shape(3, 10, 10, 288, 100, "月度統計", "三個月間增加 28 人次（60 − 32）。")
+    caption = shape(4, 260, 112, 209, 57, "依觀察結果決定是否延續")
+    full = ET.fromstring(f"<sld><cSld><spTree>{panel}{brush}{body}{caption}</spTree></cSld></sld>")
+    assert list(panel_risks(full)) == [{"shape_id": 2, "panel_id": 1, "below_pt": 24}]
+    assert [i["shape_id"] for i in wrap_risks(full) if i["possible_orphan"]] == [3, 4]
+    ok = shape(2, 35, 82, 12, 72) + shape(4, 260, 112, 209, 57, "決定是否延續")
+    fit = ET.fromstring(f"<sld><cSld><spTree>{panel}{ok}</spTree></cSld></sld>")
+    assert not list(panel_risks(fit)) and not list(wrap_risks(fit))
+    art = shape(5, 260, 173, 104, 97).replace("roundRect", "ellipse")
+    outside = shape(6, 260, 181, 104, 97).replace("roundRect", "ellipse")
+    card = ET.fromstring(f"<sld><cSld><spTree>{panel}{art}{outside}</spTree></cSld></sld>")
+    assert list(panel_risks(card)) == [{"shape_id": 5, "panel_id": 1, "overlap_pt": 7}]
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_reader_handles_spaced_field_names_without_guessing_between_two_answers(
+        bridge, reader_job, monkeypatch, duplicate):
+    ask = experience_ai.ask
+
+    def spaced(*args):
+        raw, usage = ask(*args)
+        response = json.loads(raw)
+        response[" tasks"] = response.pop("tasks")
+        if duplicate:
+            response["tasks"] = []
+        return json.dumps(response), usage
+
+    monkeypatch.setattr(experience_ai, "ask", spaced)
+    run, _, calls = reader_job
+    result = work(bridge, run)
+    if duplicate:
+        assert result["status"] == "incomplete" and result["reason"] == "answer"
+    else:
+        assert result["status"] == "done" and len(calls) == 2
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    ("(-9074)", "LibreOffice"), ("(-1743)", "office_permission"),
+    ("(-1712)", "office_timeout"), ("(-1234)", "office_export"),
+])
+def test_powerpoint_open_failure_respects_permission_and_timeout(mac_export, tmp_path, monkeypatch, error, expected):
+    from ccc_mcp.infra.errors import AgentProcessError
+
+    deck = tmp_path / "draft.pptx"
+    deck.write_bytes(b"unchanged")
+    calls = []
+    monkeypatch.setattr(reader_export, "candidates", lambda suffix: [
+        ("PowerPoint", None), ("LibreOffice", "soffice")])
+    monkeypatch.setattr(reader_export, "validate", lambda path: calls.append("validate"))
+
+    def convert(app, exe, source, out, cancelled):
+        calls.append(app)
+        assert source != deck and source.read_bytes() == deck.read_bytes()
+        if app == "PowerPoint":
+            raise AgentProcessError(1, "", error)
+        out.write_bytes(b"%PDF-test")
+
+    monkeypatch.setattr(reader_export, "convert", convert)
+    if expected == "LibreOffice":
+        assert reader_export.export(deck, lambda: False) == ("LibreOffice", b"%PDF-test")
+        assert calls == ["PowerPoint", "validate", "LibreOffice"]
+    else:
+        with pytest.raises(reader_export.RenderError, match=expected):
+            reader_export.export(deck, lambda: False)
+        assert calls == ["PowerPoint"]
+    assert deck.read_bytes() == b"unchanged"

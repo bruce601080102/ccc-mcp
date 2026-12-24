@@ -341,8 +341,12 @@ class GoalVerifyMixin:
         from .visual_delivery import visual_check
 
         visual = visual_check(self, run, goal_run_plan, root)
+        if visual:
+            from .experience import add_preview_evidence
+
+            add_preview_evidence(self, run, visual, root)
         if any(not check["evidence"] for check in visual):
-            problems.append({"code": "VISUAL_UNVERIFIED", "detail": "Rendered review is missing. Inspect the output before accepting."})
+            problems.append({"code": "VISUAL_UNVERIFIED", "detail": "Run the first-use check again to verify the rendered pages."})
         base = self._verification_base(run)
         now_tree = tree_digest(root)
         # A manual report does not attest to unrelated edits made while the operator was away.
@@ -633,7 +637,11 @@ class GoalVerifyMixin:
         if current and last["status"] in ("PASSED", "NEEDS_PERSON"):
             root = self.goal_root(run["project_id"], run["goal_id"])
             current = tree_digest(root)["digest"] == last["evidence"]["tree"]["digest"]
+        if current and any(p["code"] == "VISUAL_UNVERIFIED" for p in last["evidence"].get("problems", [])):
+            current = False
         if not current:
+            if self.check_goal_outputs(run, ledger):
+                return {"status": "VERIFYING", "acted": None, "waiting_for": "experience"}
             return self._run_verification(run, plan)
         return self._act_on_verification(run, plan, last)
 
