@@ -372,3 +372,25 @@ def test_reader_keeps_draft_proofing_separate_from_final_inspection(monkeypatch)
     assert not delivery_runtime.draft_hint()
     monkeypatch.setattr(delivery_runtime.shutil, "which", lambda *args, **kwargs: "pdftoppm")
     assert "View each page" in delivery_runtime.draft_hint()
+
+
+@pytest.mark.parametrize("request_text", ["設計一個咖啡店網頁", "製作一份招生簡報", "Build a queue worker"])
+def test_single_skill_keeps_normal_creative_guidance_and_never_falls_back(bridge, human, request_text):
+    from ccc_mcp.infra.errors import BridgeError
+
+    path = guide(bridge.home / "skills", "brand-guide", "Keep this instruction in full.")
+    task = bridge.create_task("demo", request_text)["id"]
+    approve(bridge)
+
+    def package(**options):
+        return bridge.build_handoff("demo", "RD", task, skill_provider="claude", **options)["content"]
+
+    default = package()
+    selected = package(task_skill="brand-guide")
+    for key in ("visual_formats", "visual_brief", "visual_focus", "delivery_intent"):
+        assert selected.get(key) == default.get(key)
+    limited = package(task_skill="brand-guide", token_budget=100)
+    assert limited["available_skills"][0]["content"] == "Keep this instruction in full."
+    path.unlink()
+    with pytest.raises(BridgeError, match="Required developer tools"):
+        package(task_skill="brand-guide")

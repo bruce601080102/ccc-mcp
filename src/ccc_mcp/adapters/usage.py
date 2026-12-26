@@ -222,6 +222,8 @@ class ClaudeUsage:
 
     def __init__(self):
         self.last_call = None
+        self.performance = {}
+        self.compacted = False
         self.total = None
         self.window = 0
         self.limits = {}
@@ -232,14 +234,28 @@ class ClaudeUsage:
             kind = data.get("type")
         except (ValueError, AttributeError):
             return
+        if kind == "system" and data.get("subtype") == "compact_boundary":
+            self.compacted = True
         if kind == "assistant" and isinstance((data.get("message") or {}).get("usage"), dict):
             self.last_call = data["message"]["usage"]
         elif kind == "result":
+            # Native elapsed time includes tool work. API duration can overlap across requests.
+            self.performance = {key: data[key] for key in ("duration_ms", "duration_api_ms", "num_turns")
+                                if type(data.get(key)) is int and data[key] >= 0}
             if isinstance(data.get("usage"), dict):
                 self.total = data["usage"]
-            for model in (data.get("modelUsage") or {}).values():
-                if isinstance(model, dict):
-                    self.window = max(self.window, int(_number(model.get("contextWindow"))))
+            models = data.get("modelUsage")
+            if isinstance(models, dict) and models:
+                counts = []
+                for model in models.values():
+                    if isinstance(model, dict):
+                        self.window = max(self.window, int(_number(model.get("contextWindow"))))
+                        count = model.get("thinkingTokens")
+                        if type(count) is int and count >= 0:
+                            counts.append(count)
+                # Already included in output. Never add it to the bill a second time.
+                if len(counts) == len(models) and self.total and sum(counts) <= _number(self.total.get("output_tokens")):
+                    self.performance["thinking_tokens"] = sum(counts)
         elif kind == "rate_limit_event" and isinstance(data.get("rate_limit_info"), dict):
             info = data["rate_limit_info"]
             name = str(info.get("rateLimitType") or "other")

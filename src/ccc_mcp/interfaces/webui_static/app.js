@@ -29,6 +29,8 @@
 
   async function api(path, opts) {
     opts = opts || {};
+    // Only a request sent after this warning appeared can prove we reconnected.
+    const priorWarning = document.getElementById("session-expired");
     const headers = { "X-CCC-UI-Token": TOKEN };
     let body = opts.body;
     if (body !== undefined) {
@@ -49,8 +51,8 @@
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
     if (headers["X-CCC-UI-Token"] === TOKEN) {
       if (res.status === 401) sessionExpired();
-      else if (res.ok && TOKEN && document.getElementById("session-expired")) {
-        document.getElementById("session-expired").remove();
+      else if (res.ok && TOKEN && priorWarning?.isConnected) {
+        priorWarning.remove();
         document.body.classList.remove("session-unavailable");
         document.querySelector(".sidebar-foot .status-dot")?.classList.add("on");
       }
@@ -2375,7 +2377,10 @@
       fixed: "The project's chosen workflow", pm: "Picked by ChatGPT (the PM) for this task",
       auto: "Picked by ccc-mcp from the task text", goal_plan: "Set by the goal's plan",
     }[workflow.selected_by];
-    const workflowLine = workflow.name ? `<p class="task-workflow"${workflow.reason ? ` title="${esc(workflow.reason)}"` : ""}><strong>${esc(UI.translate("Workflow"))}</strong> <span data-no-i18n>${esc(UI.translate(workflow.name))}</span>${selectionNote ? ` <small>· ${esc(UI.translate(selectionNote))}</small>` : ""}</p>` : "";
+    const delivered = [...new Set(workflow.skill_deliveries || [])].map(roleTitle);
+    const skillLine = workflow.required_skill ? ` · ${esc(UI.translate("Required Skill"))} <span data-no-i18n>${esc(workflow.required_skill)}</span>${
+      delivered.length ? ` · ${esc(UI.translate("Full Skill instructions sent to"))} ${esc(delivered.join(" / "))}` : ""}` : "";
+    const workflowLine = workflow.name ? `<p class="task-workflow"${workflow.reason ? ` title="${esc(workflow.reason)}"` : ""}><strong>${esc(UI.translate("Workflow"))}</strong> <span data-no-i18n>${esc(UI.translate(workflow.name))}</span>${selectionNote ? ` <small>· ${esc(UI.translate(selectionNote))}</small>` : ""}${skillLine}</p>` : "";
     const canMessage = !terminal && !control.stop_requested;
     const pauseButton = canMessage ?
       `<button class="btn small" id="task-pause-resume">${esc(UI.translate(control.paused ? "Continue work" : "Pause work"))}</button>` : "";

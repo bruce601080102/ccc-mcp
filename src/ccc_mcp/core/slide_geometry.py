@@ -146,7 +146,7 @@ def contrast_risks(doc):
                 break
 
 
-def artwork_hint(doc, canvas=None):
+def artwork_hint(doc, canvas=None, *, material=False):
     """An inspection hint for requested illustrations, never a pass/fail decision."""
     parts = 0
     primitives = {}
@@ -177,6 +177,12 @@ def artwork_hint(doc, canvas=None):
                 primitives["polygon"] = primitives.get("polygon", 0) + 1
     if doc.find(".//{*}pic") is not None:
         return
+    if material and parts and parts == sum(primitives.values()):
+        return {"unlabelled_shapes": parts, "basic_shapes_only": True, "primitive_counts": primitives,
+                "inspect": "Check the requested medium on the main subject at reading size. Even many flat "
+                           "primitives can look like a placeholder. If the material is missing, build the "
+                           "subject with distinctive contours, tonal variation and marks following its form. "
+                           "Do not add noise over labels or obscure meaningful geometry. Keep deliberate stylization."}
     if 2 <= parts == sum(primitives.values()) and parts < 12:
         return {"unlabelled_shapes": parts, "basic_shapes_only": True, "primitive_counts": primitives,
                 "inspect": "Only simple polygons, arrows or ellipses. Can the requested subject be identified "
@@ -239,6 +245,40 @@ def _line_centres(shape, bounds):
     for sample in samples:
         for dy in (-.22, 0, .22):
             yield x + sample, cy + dy * height
+
+
+def divider_risks(doc):
+    """Long thin rules can strike through a caption even when drawn behind a transparent text box."""
+    rules, labels = [], []
+    for shape in doc.findall("./{*}cSld/{*}spTree/{*}sp"):
+        meta = shape.find("./{*}nvSpPr/{*}cNvPr")
+        rect = shape_bounds(shape)
+        if (not rect or meta is None or not meta.get("id") or meta.get("hidden") in ("1", "true")
+                or shape.find("./{*}spPr/{*}xfrm[@rot]") is not None):
+            continue
+        left, top, right, bottom = rect
+        number = int(meta.get("id"))
+        props = shape.find("{*}spPr")
+        if (0 < bottom - top <= 3 * 12700 and right - left >= 40 * 12700
+                and props.find("./{*}prstGeom[@prst='rect']") is not None and _luminance(props) is not None):
+            rules.append((number, left, (top + bottom) / 2, right))
+            continue
+        body = shape.find("./{*}txBody/{*}bodyPr")
+        run = shape.find("./{*}txBody/{*}p/{*}r")
+        if (body is None or body.get("anchor", "t") != "t" or body.get("vert", "horz") != "horz"
+                or body.find("{*}normAutofit") is not None or props.find("{*}noFill") is None
+                or run is None or not (run.findtext("{*}t") or "").strip()):
+            continue
+        font = run.find("{*}rPr")
+        if font is None or not font.get("sz"):
+            continue
+        em = int(font.get("sz")) * 127
+        y = top + int(body.get("tIns", 45720))
+        labels.append((number, left, right, y + .2 * em, y + em))
+    for label, left, right, start, end in labels:
+        for line, x, y, x2 in rules[:160]:
+            if start <= y <= end and min(x2, right) - max(x, left) >= .9 * (right - left) > 0:
+                yield {"text_id": label, "rule_id": line}
 
 
 def foreground_risks(doc):
@@ -400,9 +440,10 @@ def suspect_boxes(path):
 
 
 if __name__ == "__main__":
-    check_art = sys.argv[2:] == ["--artwork"]
+    material = sys.argv[2:] == ["--artwork", "--material"]
+    check_art = material or sys.argv[2:] == ["--artwork"]
     if len(sys.argv) != 2 and not check_art:
-        sys.exit("Usage: python -I slide_geometry.py FILE.pptx [--artwork]")
+        sys.exit("Usage: python -I slide_geometry.py FILE.pptx [--artwork [--material]]")
     try:
         result = list(suspect_boxes(sys.argv[1]))
         with zipfile.ZipFile(sys.argv[1]) as book:
@@ -415,11 +456,12 @@ if __name__ == "__main__":
                                            "Try above/below positions, or label key points separately."))
                 if re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", name):
                     doc = ET.fromstring(book.read(name))
+                    result.extend(dict(page=name, check_divider=risk) for risk in divider_risks(doc))
                     result.extend(dict(page=name, check_foreground=risk) for risk in foreground_risks(doc))
                     result.extend(dict(page=name, possible_wrap=risk) for risk in wrap_risks(doc))
                     result.extend(dict(page=name, text_contrast=risk) for risk in contrast_risks(doc))
                     result.extend(dict(page=name, check_panel_edge=risk) for risk in panel_risks(doc))
-                    if check_art and (hint := artwork_hint(doc, canvas)):
+                    if check_art and (hint := artwork_hint(doc, canvas, material=material)):
                         result.append(dict(page=name, **hint))
     except (OSError, zipfile.BadZipFile, ET.ParseError, KeyError, AttributeError, TypeError, ValueError):
         sys.exit("Could not inspect the deck. Check the file path and PPTX structure.")

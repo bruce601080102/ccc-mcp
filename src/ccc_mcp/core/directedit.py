@@ -229,7 +229,7 @@ class DirectEditHub:
             row = self._workspace_edit(project_id, edit_id)
             return self._apply_workspace_edit(project_id, row)
 
-    def _apply_workspace_edit(self, project_id, row):
+    def _apply_workspace_edit(self, project_id, row, *, chat_receipt=False):
         edit_id = row["id"]
         receipt = self.store.one(
             "SELECT authorization_id FROM project_write_receipts WHERE edit_id=?", (edit_id,)
@@ -254,12 +254,21 @@ class DirectEditHub:
         if row["status"] == "APPLIED" or actual_sha != row["before_sha256"]:
             raise VersionConflict("Project file changed; refusing to overwrite it")
         self.store.execute("UPDATE workspace_edits SET status='APPLYING' WHERE id=?", (edit_id,))
-        atomic_write(target, row["content"])
+        if chat_receipt and row["before_sha256"] is None:
+            try:
+                atomic_write(target, row["content"], exclusive=True)
+            except OSError:
+                self.store.execute("UPDATE workspace_edits SET status='FAILED' WHERE id=?", (edit_id,))
+                raise
+        else:
+            atomic_write(target, row["content"])
         self.store.execute(
             "UPDATE workspace_edits SET status='APPLIED',applied_at=? WHERE id=?", (now(), edit_id)
         )
         applied = self.get_workspace_edit(project_id, edit_id)
-        self.record_workspace_context_change(project_id, applied)
+        # The chat worker records its receipt and conversation in one context version.
+        if not chat_receipt:
+            self.record_workspace_context_change(project_id, applied)
         return applied
 
     def _edit_batch(self, project_id, edit_id):

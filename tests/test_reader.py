@@ -47,7 +47,7 @@ def reader_job(bridge, human, monkeypatch):
     monkeypatch.setattr(reader_pdf, "pages", pages)
 
     def ask(provider, model, prompt, images, *args):
-        assert provider == "claude" and model == "haiku"
+        assert provider == "claude" and model == "claude-haiku-5-5"
         assert "PRIVATE SOURCE" not in prompt and "店長" in prompt
         assert images == [PNG + b"\x01", PNG + b"\x02"]
         calls.append(prompt)
@@ -266,6 +266,17 @@ def test_pdf_offline_browser_render():
             assert first["png"].startswith(PNG[:8]) and first["png"] != second["png"]
             assert any(t["ratio"] and t["ratio"] < 2 for t in first["text"])
             assert "Second" in "".join(t["text"] for t in second["text"])
+        # A small marker touches only the first glyph's baseline. The second
+        # label genuinely has low contrast against its entire background.
+        p.set_content("""<svg width="400" height="250" style="-webkit-print-color-adjust:exact">
+            <rect x="17" y="57" width="5" height="4" fill="black"/>
+            <text x="20" y="60" font-size="28">Label</text>
+            <rect x="10" y="100" width="200" height="66" fill="#444"/>
+            <text x="20" y="145" font-size="28" fill="#333">Faint</text></svg>""")
+        with reader_pdf.pages(browser, p.pdf(print_background=True)) as (_, draw):
+            lines = draw(1)["text"]
+            ratios = {t["text"][0]: t["ratio"] for t in lines}
+            assert ratios["L"] > 15 and 1 < ratios["F"] < 2
         browser.close()
 
 
@@ -1749,3 +1760,100 @@ def test_powerpoint_open_failure_respects_permission_and_timeout(mac_export, tmp
             reader_export.export(deck, lambda: False)
         assert calls == ["PowerPoint"]
     assert deck.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_reader_visual_score_requires_model_receipt_and_reuses_page_evidence(
+        bridge, reader_job, monkeypatch, verified):
+    ask = experience_ai.ask
+
+    def rated(*args):
+        from ccc_mcp.core import visual_review
+
+        assert visual_review.RUBRIC in args[2]
+        raw, usage = ask(*args)
+        response = json.loads(raw)
+        response["visual"] = [[2, "右側圖表對得很整齊", 9]] * 6
+        usage["reported_models"] = ["claude-haiku-5-5" if verified else "another-model"]
+        return json.dumps(response), usage
+
+    monkeypatch.setattr(experience_ai, "ask", rated)
+    run, _, calls = reader_job
+    result = work(bridge, run)
+    assert len(result["issues"]) == 2 and result["status"] == "done"
+    for file in result["reading"]:
+        rating = file["visual_review"]
+        if verified:
+            assert rating["total"] == 90 and rating["items"][0]["picture"] == 2
+        else:
+            assert rating is None
+    again = work(bridge, bridge.start_experience("demo", "task", TASK, force=True))
+    assert len(calls) == 2
+    for old, new in zip(result["reading"], again["reading"]):
+        assert new["reused"] and old["visual_review"] == new["visual_review"]
+
+
+@pytest.mark.parametrize("state", ["ready", "busy", "open", "restarted", "cancelled", "again", "cleanup"])
+def test_inventory_recovery_is_before_open_only_and_bounded(monkeypatch, tmp_path, state):
+    source = tmp_path / "source.pptx"
+    with zipfile.ZipFile(source, "w") as deck:
+        deck.writestr("ppt/presentation.xml", "<test/>")
+    calls = []
+    process = [11, 12]
+
+    @contextmanager
+    def stage(*args):
+        yield tmp_path / "copy.pptx"
+
+    def convert(app, exe, path, out, cancelled):
+        calls.append(app)
+        if state == "cleanup":
+            raise reader_export.RenderError("office_busy")
+        if len(calls) == 1 or state == "again":
+            raise reader_export.OfficeNotReady(process)
+        out.write_bytes(b"%PDF-ok")
+
+    def inventory(app):
+        if state == "busy":
+            raise TimeoutError()
+        return ["user.pptx"] if state == "open" else []
+
+    monkeypatch.setattr(reader_export, "candidates", lambda _: [("PowerPoint", None), ("Keynote", None)])
+    monkeypatch.setattr(reader_export, "staging", stage)
+    monkeypatch.setattr(reader_export, "convert", convert)
+    monkeypatch.setattr(reader_export.time, "sleep", lambda _: None)
+    monkeypatch.setattr(reader_office, "inventory", inventory)
+    monkeypatch.setattr(reader_office, "identity", lambda app: [1, 2] if state == "restarted" else process)
+
+    def cancelled():
+        return state == "cancelled" and bool(calls)
+
+    if state == "ready":
+        assert reader_export.export(source, cancelled) == ("PowerPoint", b"%PDF-ok")
+    else:
+        with pytest.raises(reader_export.RenderError, match="stopped" if state == "cancelled" else "office_busy"):
+            reader_export.export(source, cancelled)
+    assert calls == ["PowerPoint"] * (2 if state in ("ready", "again") else 1)
+
+
+@pytest.mark.parametrize("rows", ["兩", "2", "三"])
+def test_reader_line_break_is_not_missing_content(rows):
+    shot = dict(document="lesson.pptx", name="01.png", flow="第 1 頁")
+    report = {"issues": []}
+    note = f"標題「高山植物生長高度」被切成{rows}行，閱讀不便。"
+    for suffix in ("", "最後一句文字被切斷，讀者看不到完整內容。"):
+        reader.issue(report, shot, "上方", note + suffix, "外觀瑕疵", "讓標題好讀")
+    reader.consolidate(report)
+    wrapped, truncated = report["issues"]
+    assert wrapped["severity"] == "note" and not wrapped.get("layout")
+    assert truncated["severity"] == "must" and truncated["layout"] == "clip"
+
+
+def test_repeated_checkboxes_do_not_mask_actual_missing_glyphs():
+    data = dict(images=[], text=[])
+    for text in ("□ 已完成", "□　待處理"):
+        data["text"].append(dict(text=text, x=0.1, y=0.2, end=0.4, size=20, ratio=10, upright=True))
+    assert not list(checks.page_checks(data))
+    for broken in ("目□地", "□□文字", "�資料"):
+        data["text"][1]["text"] = "□　待處理 " + broken
+        assert any("方框" in problem for _, problem, _ in checks.page_checks(data))

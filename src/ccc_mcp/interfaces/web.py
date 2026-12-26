@@ -1878,7 +1878,7 @@ async def work_task(request: Request):
     """A new standalone task must never replace another unfinished task's requirements."""
     bridge = bridge_of(request)
     project = request.path_params["project_id"]
-    body = _only(await _body(request), "requirement", "working_directory", "local_tools", "local_analysis")
+    body = _only(await _body(request), "requirement", "working_directory", "local_tools", "local_analysis", "required_skill")
     text = body.get("requirement")
     local = body.get("local_tools", True)
     if not isinstance(text, str) or not text.strip() or len(text) > 100000 or not isinstance(local, bool):
@@ -1897,7 +1897,8 @@ async def work_task(request: Request):
         analyst = settings["roles"]["SA"]
         team = (dict(tool=provider, model=analyst.get("model"), effort=analyst.get("effort")), True)
     result = await run(bridge.start_project_request, project, text.strip(), new_stream=True,
-                       local_tools=local, working_directory=body.get("working_directory"), chat_team=team)
+                       local_tools=local, working_directory=body.get("working_directory"), chat_team=team,
+                       required_skill=body.get("required_skill"))
     return JSONResponse({"id": result["workstream"]["id"]})
 
 
@@ -2470,8 +2471,17 @@ async def chat_get(request: Request):
 async def chat_work(request: Request):
     from ..core.chat_work import dispatch
 
-    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools", "work_id", "use_roles", "proposal")
+    body = _only(await _body(request), "text", "mode", "after", "confirm_new", "local_tools", "work_id", "use_roles", "proposal", "required_skill")
     return JSONResponse(await run(dispatch, bridge_of(request), request.path_params["project_id"],
+                                  request.path_params["chat_id"], body))
+
+
+@endpoint
+async def chat_review(request: Request):
+    from ..core.chat_review import handle
+
+    body = _only(await _body(request), "action", "links", "path", "turn", "id", "frame")
+    return JSONResponse(await run(handle, bridge_of(request), request.path_params["project_id"],
                                   request.path_params["chat_id"], body))
 
 
@@ -2817,6 +2827,7 @@ ROUTES = [
     Route("/api/projects/{project_id}/chats", chats_create, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_get, methods=["GET"]),
     Route("/api/projects/{project_id}/chats/{chat_id}", chat_settings_update, methods=["POST"]),
+    Route("/api/projects/{project_id}/chats/{chat_id}/reviews", chat_review, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/file", chat_file, methods=["POST"]),
     Route("/chat-download", chat_download, methods=["POST"]),
     Route("/api/projects/{project_id}/chats/{chat_id}/rename", chat_rename, methods=["POST"]),
@@ -2888,7 +2899,14 @@ def _goal_watchdog(bridge, stop):
                 bridge.wake_goal_run(row["id"])
     except Exception:
         pass  # Never disable normal worker recovery if a legacy record is unreadable.
+    from ..core import review_handoff
+
+    idle = set()
     while not stop.wait(GOAL_WATCHDOG_SECONDS):
+        try:
+            idle = review_handoff.watch(bridge, idle)
+        except Exception:
+            pass
         try:
             bridge.retry_dead_workers()
         except Exception:

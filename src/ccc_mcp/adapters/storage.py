@@ -650,6 +650,15 @@ CREATE TABLE IF NOT EXISTS chat_turns (
  status TEXT NOT NULL CHECK(status IN ('RUNNING','DONE','FAILED','STOPPED')), prompt TEXT NOT NULL,
  files TEXT NOT NULL, error TEXT, worker TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
  created TEXT NOT NULL, finished TEXT);
+-- Local visual evidence is a derivative of a completed chat turn. Never replay it
+-- into a generation prompt, a chat export or another project.
+CREATE TABLE IF NOT EXISTS chat_reviews (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL REFERENCES chat_turns(id) ON DELETE CASCADE,
+ chat_id TEXT NOT NULL, path TEXT NOT NULL, fingerprint TEXT NOT NULL, report TEXT NOT NULL,
+ UNIQUE(chat_id,path,fingerprint));
+CREATE TABLE IF NOT EXISTS chat_review_images (
+ review_id INTEGER NOT NULL REFERENCES chat_reviews(id) ON DELETE CASCADE,
+ frame INTEGER NOT NULL, png BLOB NOT NULL, PRIMARY KEY(review_id,frame));
 CREATE TABLE IF NOT EXISTS chat_events (
  seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, chat_id TEXT NOT NULL, turn_id TEXT NOT NULL,
  kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
@@ -851,8 +860,27 @@ class Store:
             conn.close()
 
     @contextmanager
+    def worker_writes(self):
+        """Keep one writer per worker thread, never a transaction across events or model calls."""
+        if getattr(self._transaction_state, "writer", None) is not None:
+            yield
+            return
+        with self.connect() as writer:
+            self._transaction_state.writer = writer
+            try:
+                yield
+            finally:
+                self._transaction_state.writer = None
+
+    def _writer(self):
+        writer = getattr(self._transaction_state, "writer", None)
+        # A SQLite connection context commits or rolls back this one operation.
+        # A nested operation must never commit its caller's pending changes.
+        return writer if writer is not None and not writer.in_transaction else self.connect()
+
+    @contextmanager
     def transaction(self):
-        with self.connect() as conn:
+        with self._writer() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._transaction_state.active = True
             try:
@@ -870,7 +898,7 @@ class Store:
 
         Opening a connection makes SQLite read the whole schema again, which costs a hundred times more
         than a read does, and putting one page together takes hundreds of reads. Only `all` and `one` use
-        it; every write still opens its own. Each read still sees what has been committed by then."""
+        it. Writes use a separate connection. Each read still sees what has been committed by then."""
         if getattr(self._transaction_state, "reader", None) is not None:
             yield
             return
@@ -893,7 +921,7 @@ class Store:
         return rows[0] if rows else None
 
     def execute(self, query, args=()):
-        with self.connect() as conn:
+        with self._writer() as conn:
             conn.execute(query, args)
 
 

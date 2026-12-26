@@ -126,6 +126,11 @@
   function overflow(e, r, text) {
     const extra = Math.max(-r.left, r.right - W);
     if (extra < .5 || e.closest('[aria-hidden="true" i]')) return;
+    // An illustration can draw beyond its own canvas. Still check the canvas,
+    // visible overflow, text, foreignObject and interactive marks.
+    if (e.ownerSVGElement && e.matches("path,rect,circle,ellipse,polygon,polyline,line,g") &&
+        !e.closest('a,[tabindex],[role=button],[role=link]') &&
+        ["hidden","clip"].includes(css(e.ownerSVGElement).overflowX)) return;
     let box = clipped.get(e);
     for (let p = e.parentElement; !box && p && p !== document.body && p !== doc; p = p.parentElement) {
       if (["scroll","auto"].includes(css(p).overflowX)) return;

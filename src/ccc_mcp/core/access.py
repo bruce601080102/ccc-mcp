@@ -474,8 +474,12 @@ class ProjectAccessHub:
             )
         return access
 
-    def write_authorized_project_file(self, project_id, path, content, expected_sha256=None, *, fresh=False):
+    def write_authorized_project_file(self, project_id, path, content, expected_sha256=None, *, fresh=False,
+                                      chat_grant=None):
         access = self._require_project_write(project_id)
+        if chat_grant is not None:
+            if chat_grant != access["authorization_id"] or not fresh:
+                raise PermissionDenied("Project authorization changed before writing; read and retry")
         # Reuse durable before/after storage and recovery, but authority is the project grant,
         # not a fictitious per-edit human approval. No task or context change is necessary.
         previous = self.store.one(
@@ -513,5 +517,5 @@ class ProjectAccessHub:
                     (access["identity"], access["authorized_at"], edit["id"]),
                 )
             return self._apply_workspace_edit(
-                project_id, self._workspace_edit(project_id, edit["id"])
+                project_id, self._workspace_edit(project_id, edit["id"]), chat_receipt=chat_grant is not None
             )

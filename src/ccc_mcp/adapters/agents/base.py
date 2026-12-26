@@ -22,7 +22,7 @@ from ...core.models import (
 )
 from ...core.plain_model import EnvironmentFix, PlainNote, TranslationNote
 from ...infra.errors import AgentCancelled, AgentProcessError, AgentTimeout, BridgeError
-from ...infra.security import canonical, redact
+from ...infra.security import canonical, digest, redact
 from ...infra.telemetry import (
     ACTIVE_AUDIT,
     INHERITED_FDS,
@@ -605,6 +605,38 @@ def _fold_analyst_document(report, plan):
     return header + sep + payload.replace(field, '"document":"[see content.approved_plan.content]"', 1)
 
 
+def _fold_handoff(content):
+    """Point to exact, still-visible evidence. Never rely on another turn's context."""
+    plan = (content.get("approved_plan") or {}).get("content")
+    task = content["task"]
+    criteria = task.get("acceptance")
+    if (isinstance(plan, str) and plan.startswith("Approved phase (fixed")
+            and isinstance(criteria, list) and criteria and all(isinstance(x, str) and x for x in criteria)):
+        block = plan.partition("\n\nAcceptance criteria:\n")[2].partition("\n\n")[0]
+        lines = block.splitlines()
+        # Keep the IDs, order and exact wording together in the approved plan.
+        if (len(lines) == len(criteria) and all(line.startswith("- ") and line.partition(": ")[2] == item
+                                               for line, item in zip(lines, criteria))):
+            pointer = "[see content.approved_plan.content, Acceptance criteria]"
+            if len(canonical(criteria)) > len(pointer) + 16:
+                content["task"] = {**task, "acceptance": [pointer]}
+    shared = content.get("shared_context") or {}
+    summary = shared.get("summary")
+    if not isinstance(summary, str) or len(summary) < 120:
+        return
+    reports = content.get("reports") or {}
+    sources = {"approved_plan.content": plan}
+    for name in ("SA-REPORT.md", "SD-REPORT.md", "IMPLEMENTATION.md", "REVIEW.md"):
+        sources[f"reports.{name}"] = reports.get(name)
+    for source, body in sources.items():
+        if isinstance(body, str) and summary in body:
+            start = body.index(summary)
+            first = body.count("\n", 0, start) + 1
+            last = first + summary.count("\n")
+            content["shared_context"] = {**shared, "summary": f"[see content.{source}, lines {first}-{last}]"}
+            break
+
+
 def dispatch_payload(package, instruction):
     """Deduplicate the model input without altering the stored evidence or user prompts."""
     content = dict(package.get("content") or {})
@@ -653,6 +685,11 @@ def dispatch_payload(package, instruction):
                 content["approved_plan"] = {
                     **plan, "content": header + sep + "See content.task.requirement." + body[len(text):]}
         if "SA-REPORT.md" in reports:
+            if (package.get("explicit_verdict") and package.get("role") == "REVIEW"
+                    and content.get("visual_formats") == ["slides"]):
+                from ...core.task_quality import review_report
+
+                reports["SA-REPORT.md"] = review_report(reports["SA-REPORT.md"])
             reports["SA-REPORT.md"] = _fold_analyst_document(
                 reports["SA-REPORT.md"], (content.get("approved_plan") or {}).get("content"))
     # Keep the role's visual responsibility next to its action, not buried in the
@@ -664,15 +701,47 @@ def dispatch_payload(package, instruction):
                         '"next_action" (next step for the following role or host, even when done). '
                         'Use one valid JSON object for StructuredOutput. Keep each field separate. '
                         'Never use XML parameter tags, even in a retry.')
-    if package.get("focused_file"):
-        # Only transport and accounting fields. Never trim the task, decisions, limits or review feedback.
+    if package.get("focused_file") or package.get("role") in ("SA", "SD", "RD", "SD/RD", "REVIEW", "QA"):
+        # Only transport and accounting fields. Keep unknown operator settings.
+        drop_settings = not set(package.get("agent_settings") or {}) - {"model", "provider", "effort", "quota_fallback"}
         package = {k: v for k, v in package.items() if k not in (
-            "estimated_tokens", "token_budget", "agent_settings", "source_document_refs", "git_revision",
-            "repository_reference", "target_agent", "budget_exceeded")}
+            "estimated_tokens", "target_agent")}
+        if drop_settings:
+            package.pop("agent_settings", None)
+        if package.get("focused_file"):
+            for key in ("token_budget", "source_document_refs", "git_revision", "repository_reference", "budget_exceeded"):
+                package.pop(key, None)
+        elif not package.get("budget_exceeded") and not package.get("budget_omitted"):
+            # Content of these task-local reports is already in the same message.
+            # Keep references to other sources and to anything removed for budget.
+            prefix = f".ccc-mcp/tasks/{package.get('task_id')}/"
+            embedded = {prefix + name: digest(body.encode()) for name, body in
+                        (package["content"].get("reports") or {}).items()
+                        if isinstance(body, str) and body and (content.get("reports") or {}).get(name) == body}
+            refs = [ref for ref in package.get("source_document_refs") or ()
+                    if not (isinstance(ref, dict) and set(ref) == {"path", "sha256"}
+                            and ref["sha256"] and embedded.get(ref["path"]) == ref["sha256"])]
+            if refs:
+                package["source_document_refs"] = refs
+            else:
+                package.pop("source_document_refs", None)
+        from ...core.context import sync_workflow
+
         sync = content.get("context_sync") or {}
-        if not sync.get("needs_pm_refinement") and not sync.get("pending_reports"):
+        if (sync.get("needs_pm_refinement") is False and sync.get("pending_reports") == []
+                and not set(sync) - {"needs_pm_refinement", "pending_reports", "workflow", "context_version"}
+                and sync.get("workflow") == sync_workflow(package.get("language"))
+                and sync.get("context_version") == package.get("context_version")):
             content.pop("context_sync", None)
         if shared:
             content["shared_context"] = {k: v for k, v in shared.items() if v != []}
-        content["task"] = {k: v for k, v in task.items() if k not in ("created", "project_id")}
-    return {"context_package": {**package, "content": content}, "instruction": instruction}
+        if task.get("project_id") == package.get("project_id"):
+            content["task"] = {k: v for k, v in task.items() if k != "project_id"}
+        _fold_handoff(content)
+    payload = {"context_package": {**package, "content": content}, "instruction": instruction}
+    if content.pop("author_request_last", False) and isinstance(text, str) and text:
+        # The wire format is sorted by key. Keep the original brief together at
+        # the end without repeating it or dropping approved scope or corrections.
+        content["task"] = {**content["task"], "requirement": "[see user_request]"}
+        payload["user_request"] = text
+    return payload

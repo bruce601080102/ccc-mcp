@@ -1223,11 +1223,13 @@ def task_create(
     ctx: typer.Context,
     requirement: str,
     acceptance: Annotated[list[str] | None, typer.Option()] = None,
+    require_skill: Annotated[str | None, typer.Option(
+        "--require-skill", help=t("指定本機開發必用的已安裝技能", "Require an installed Skill for local development"))] = None,
     working_directory: Annotated[str | None, typer.Option(
         "--working-directory", help="Relative Git repository path")] = None,
 ):
     project = project_id(ctx)
-    output(bridge(ctx).create_task(project, requirement, acceptance,
+    output(bridge(ctx).create_task(project, requirement, acceptance, required_skill=require_skill,
                                    working_directory=request_directory(ctx, project, working_directory)))
 
 

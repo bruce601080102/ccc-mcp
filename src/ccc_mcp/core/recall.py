@@ -162,3 +162,29 @@ def attach(hub, project, query, content, **kwargs):
     found = recall(hub, project, query, **kwargs)
     if found:
         content["project_references"] = {"policy": _POLICY, "matches": found}
+
+
+def session_reference(hub, chat, turn_id, content):
+    """An unchanged reference in the immediately preceding native turn can be reused once."""
+    from ..infra.security import digest
+
+    key = digest(content.encode())
+    session = chat["session_id"]
+    if not session or not chat.get("model"):
+        return content, key
+    row = hub.store.one(
+        "SELECT e.text FROM chat_turns t JOIN chat_events e ON e.turn_id=t.id AND e.chat_id=t.chat_id "
+        "WHERE t.id=(SELECT id FROM chat_turns WHERE chat_id=? AND id<>? ORDER BY created DESC,rowid DESC LIMIT 1) "
+        "AND t.status='DONE' AND e.kind='usage' ORDER BY e.seq DESC LIMIT 1", (chat["id"], turn_id))
+    if row:
+        try:
+            previous = json.loads(row["text"])
+            context = previous.get("context") or {}
+            if (previous.get("tool") == "claude" and previous.get("model") == chat["model"]
+                    and previous.get("references") == [digest(session.encode()), key]
+                    and previous.get("turn", {}).get("input", 0) > 0
+                    and 0 < context["used"] < context["window"] // 2):
+                return ("Reuse the previous turn's unchanged project references. " + _POLICY), None
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass
+    return content, key

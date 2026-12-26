@@ -36,7 +36,11 @@ Each model shows **Test chat** and **Edit**. **More checks and options** holds t
 
 ### Using GitHub Copilot models
 
-Open **GitHub account** under the model list. Sign-in uses GitHub's device flow with **your own OAuth app**: register one on GitHub with *device flow* turned on, paste its Client ID, press **Sign in with GitHub**, and enter the code shown on the page GitHub opens. ccc-mcp does not ship a client ID of its own and never borrows someone else's. Then add a model whose provider is *GitHub Copilot*; it needs no address or key.
+Expand **GitHub account** below the model list. Choose **Sign in with GitHub**, enter the one-time code on GitHub and authorize the connection. Select a GitHub Copilot model available to your account. No separate URL or key is needed. If your organization requires its own OAuth app, open the advanced settings and supply its device-flow client ID.
+
+### Reuse VS Code settings
+
+Open **Import VS Code Copilot JSON** below the model list. Paste a `customendpoint` model group or array, or import just the supported proxy settings from `settings.json`. Paste only the parts you need and remove unrelated credentials first. Test the connection and tool calling after import.
 
 ### Network (advanced)
 

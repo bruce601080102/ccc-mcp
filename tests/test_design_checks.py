@@ -365,6 +365,9 @@ def test_mirrored_pages_and_minor_inconsistent_indents():
     for delta in (.02, .05, .49, .55):
         findings = reader_layout.design_findings({1:page(.05), 2:page(.05+delta)}, True)
         assert any(item[1] == "margins" for item in findings) == (delta <= .05)
+    for delta, expected in ((.015000001, set()), (.0153, {("1.53%", "1.5%")})):
+        findings = reader_layout.design_findings({1:page(.05), 2:page(.05+delta)}, True)
+        assert {(value, limit) for _, kind, _, value, limit in findings if kind == "margins"} == expected
 
 
 def test_test_only_html_work_does_not_get_design_brief():

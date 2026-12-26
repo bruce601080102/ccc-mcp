@@ -2963,3 +2963,57 @@ html { scroll-padding-bottom: 64px; }
 .xp-preview::backdrop { background: #0009; }
 .xp-preview img { display: block; margin-top: 8px; max-width: 100%; max-height: 80vh; }
 @media (max-width: 500px) { .xp { padding: 14px; } .xp-row > div { display: flex; gap: 6px; flex-wrap: wrap; } }
+
+/* Visual evidence and comparisons, shared by chat, tasks and goals */
+.chat-output-file:has(.vr-start) { flex-wrap:wrap; row-gap:6px; }
+.chat-output-file .vr-start { border:1px solid var(--control); padding:4px 10px; margin-inline-start:4px; border-radius:999px; background:var(--accent-bg); color:var(--accent); font:600 13px/1.5 var(--font); }
+.vr-extra { margin-block:12px; }
+.vr-dialog.modal { width:min(850px,95vw); max-width:95vw; max-height:90dvh; margin:auto; color:var(--text); background:var(--surface); padding:0; overflow:auto; }
+.vr-dialog::backdrop { background:rgba(0,15,13,.54); backdrop-filter:blur(8px); }
+.vr-dialog header { position:sticky; z-index:2; top:0; display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid var(--border); background:var(--surface); }
+.vr-dialog header h2 { display:inline; font-size:20px; }
+.vr-dialog header span { margin-inline-start:10px; color:var(--muted); font-size:13px; }
+.vr-content { padding:20px 22px; font-size:14px; line-height:1.55; overflow-wrap:anywhere; }
+.vr-selects, .vr-body, .vr-proofs, .vr-legend { display:flex; gap:16px; }
+.vr-selects label, .vr-body > div, .vr-proofs figure { flex:1; min-width:0; }
+.vr-content select { display:block; margin-top:6px; width:100%; text-overflow:ellipsis; }
+.vr-body { margin:14px 0 22px; align-items:center; }
+.vr-radar { display:block; width:min(100%,390px); height:auto; margin:auto; font:600 14px var(--font); text-anchor:middle; fill:var(--text); }
+.vr-grid { stroke:var(--control); stroke-width:1; fill:none; }
+.vr-main { stroke:var(--accent); fill:var(--accent); }
+.vr-old { stroke:var(--pill-warning-ink); fill:var(--pill-warning-ink); }
+.vr-radar polygon { stroke-linejoin:round; }
+.vr-main polygon, .vr-old polygon { stroke-width:2.6; fill-opacity:.16; }
+.vr-old polygon { stroke-dasharray:6 4; fill-opacity:.045; }
+.vr-core { fill:var(--surface); stroke:var(--border); }
+.vr-total { font-size:23px; font-weight:750; font-variant-numeric:tabular-nums; }
+.vr-max { font-size:11px; fill:var(--muted); }
+.vr-legend { justify-content:center; flex-wrap:wrap; gap:5px 14px; color:var(--accent); font-size:13px; }
+.vr-legend span, .vr-axis small, .vr-prior figcaption { color:var(--pill-warning-ink); }
+.vr-legend > *::before { display:inline-block; width:16px; margin-right:5px; vertical-align:middle; content:""; border-top:2px solid; }
+.vr-legend span::before { border-top-style:dashed; }
+.vr-delta { text-align:center; margin-top:6px; font-weight:650; font-variant-numeric:tabular-nums; }
+.vr-axis { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; padding:12px 0; border-bottom:1px solid var(--rule); font-variant-numeric:tabular-nums; }
+.vr-axis b, .vr-new figcaption { color:var(--accent); }
+.vr-axis small { font-size:inherit; }
+.vr-content .muted, .vr-proofs small { display:block; font-size:13px; margin:8px 0 0; color:var(--muted); }
+.vr-proofs { flex-wrap:wrap; }
+.vr-proofs figure { margin:0; padding:12px; background:var(--raised); border-radius:12px; border:1px solid var(--border); }
+.vr-proofs figcaption { font-weight:600; }
+.vr-picture { border:0; padding:0; background:transparent; cursor:zoom-in; width:100%; display:block; margin-top:10px; }
+.vr-picture img { width:100%; display:block; height:210px; object-fit:contain; }
+.vr-proofs .vr-wide { flex:0 0 100%; }
+.vr-wide .vr-picture { cursor:zoom-out; }
+.vr-wide img { height:auto; }
+.vr-content h3 { margin:24px 0 4px; }
+.vr-notes { border-bottom:1px solid var(--border); padding:14px 0; }
+.vr-notes p { margin:6px 0; }
+.vr-notes .btn { margin-inline-end:5px; }
+@media (max-width:680px) {
+  .vr-dialog header, .vr-content { padding:12px; }
+  .vr-dialog header span { display:block; margin:2px 0 0; }
+  .vr-selects, .vr-body, .vr-proofs { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+  .vr-axis { font-size:13px; padding:8px 0; }
+  .vr-proofs .vr-wide img { max-height:none; }
+  .chat-output-file .vr-start { min-height:36px; }
+}

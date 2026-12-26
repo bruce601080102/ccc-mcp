@@ -11,6 +11,20 @@ _MISSING = re.compile(
 _PRICES = re.compile(r"售價|價格|定價|價錢|幣別|金額|prices?|currency", re.I)
 
 
+def _missing_price(sentence, request):
+    # A pending decision about parsing a price field is not a request for product prices.
+    if not _PRICES.search(sentence) or not _MISSING.search(sentence):
+        return False
+    field = r"欄位|小數|格式|科學記號|解析|四捨五入|\b(?:field|decimal|format|parse|rounding)\b"
+    if (re.search(r"匯入|匯出|讀取|解析|轉檔|程式|\.py\b|\b(?:import|export|parse|function|csv)\b", request, re.I)
+            and re.search(field, sentence, re.I)):
+        return bool(re.search(
+            r"(?:未提供|待補|缺少|請提供).{0,10}(?:實際|各項|每(?:件|項|款))?(?:售價|價格|幣別)|"
+            r"(?:售價|價格|幣別)(?:與幣別)?(?:尚未提供|未提供|待補)|missing (?:actual )?prices?\b",
+            sentence, re.I))
+    return True
+
+
 def question(report, request):
     action = str(report.get("next_action") or "")
     marked = re.search(r"(?:^|\n)需要補充[：:]\s*([^\n]+)", action)
@@ -18,7 +32,7 @@ def question(report, request):
         str(report.get(k) or "") for k in ("next_action", "summary", "reason", "blocking")
     )
     missing_price = any(
-        _MISSING.search(s) and _PRICES.search(s) for s in re.split(r"[。！？；;\n]", text)
+        _missing_price(s, request) for s in re.split(r"[。！？；;\n]", text)
     )
     if (
         _PRICES.search(request)

@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 from .slide_geometry import (
     artwork_hint,
     contrast_risks,
+    divider_risks,
     foreground_risks,
     has_repeated_columns,
     line_label_risk,
@@ -147,15 +148,32 @@ def _additional_counts(shapes, supplied):
                 yield count
 
 
-def _chart_label_warnings(z, names):
+def _chart_label_warnings(z, names, *, limit=None, positions=None, baselines=None, gaps=None, ties=None):
     """Inspect local chart parts once. Never follow an external relationship."""
+    from .task_quality import baseline_labels, chart_positions, paired_differences, shared_points
+
     flagged = set()
+    measured = {}
+    differences = {}
+    equalities = {}
+    counts = {}
     for path in z.namelist():
         if re.fullmatch(r"ppt/charts/chart[0-9]+\.xml", path):
             xml = z.read(path)
-            if b"<!DOCTYPE" not in xml and b"\x00" not in xml and line_label_risk(ET.fromstring(xml)):
+            if b"<!DOCTYPE" in xml or b"\x00" in xml:
+                continue
+            chart = ET.fromstring(xml)
+            if baselines is not None:
+                counts[path] = baseline_labels(chart)
+            if gaps is not None and (delta := paired_differences(chart)):
+                differences[path] = delta
+            if ties is not None and (matched := shared_points(chart)):
+                equalities[path] = matched
+            if line_label_risk(chart):
                 flagged.add(path)
-    if not flagged:
+            if limit and (rows := chart_positions(chart, limit)):
+                measured[path] = rows
+    if not flagged and not measured and not counts and not differences and not equalities:
         return
     for i in sample(len(names)):
         path = names[i-1]
@@ -169,12 +187,22 @@ def _chart_label_warnings(z, names):
             if r.get("TargetMode", "Internal") != "Internal":
                 continue
             target = posixpath.normpath(posixpath.join("ppt/slides", r.get("Target", ""))).lstrip("/")
+            if target in equalities and r.get("Id") and len(ties) < 3:
+                ties.setdefault(i, {})[r.get("Id")] = equalities[target]
+            if target in differences and r.get("Id") and len(gaps) < 3:
+                gaps.setdefault(i, {})[r.get("Id")] = differences[target]
+            if target in counts and r.get("Id"):
+                baselines.setdefault(i, {})[r.get("Id")] = counts[target]
+            if positions is not None and target in measured and len(positions) < 3 and r.get("Id"):
+                positions.setdefault(i, {})[r.get("Id")] = measured[target]
             if target in flagged:
                 yield i
-                break
+                if not measured and not counts and not differences and not equalities:
+                    break
 
 
-def slide_inventory(workspace, result, *, artwork=False, request=""):
+def slide_inventory(workspace, result, *, artwork=False, request="", limit=None, compare=False, single=False,
+                    quantitative=False):
     """Bounded, numeric-only evidence for a read-only reviewer, never a visual verdict."""
     from ..infra.errors import BridgeError
     from ..infra.security import safe_path
@@ -182,8 +210,10 @@ def slide_inventory(workspace, result, *, artwork=False, request=""):
     paths = [name for key in ("changed_files", "untracked_files") for name in (result.get(key) or [])
              if isinstance(name, str) and name.lower().endswith(".pptx")]
     decks = {}
-    from .visual_delivery import comparison_pairs
+    from .task_quality import slide_probes
+    from .visual_delivery import art_medium, comparison_pairs
 
+    material = bool(single and artwork and art_medium(request))
     pairs = comparison_pairs(request)
     supplied = set(_quantities(request))
     for name in list(dict.fromkeys(paths))[:3]:
@@ -206,7 +236,12 @@ def slide_inventory(workspace, result, *, artwork=False, request=""):
                 if not all(re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", n) for n in names):
                     continue
                 pages = {}
-                check_labels = set(_chart_label_warnings(z, names))
+                positions = {}
+                baselines = {} if compare else None
+                gaps = {} if quantitative and single else None
+                ties = {} if quantitative and single else None
+                check_labels = set(_chart_label_warnings(
+                    z, names, limit=limit, positions=positions, baselines=baselines, gaps=gaps, ties=ties))
                 for page in sample(len(names)):
                     xml = z.read(names[page - 1])
                     if b"<!DOCTYPE" in xml or b"\x00" in xml:
@@ -216,6 +251,8 @@ def slide_inventory(workspace, result, *, artwork=False, request=""):
                     text = sum(any(t.text for t in sp.iterfind(".//{*}t")) for sp in shapes)
                     pages[page] = {"text_shapes": text, "other_shapes": len(shapes) - text,
                                    "pictures": len(doc.findall(".//{*}pic")), "charts": len(doc.findall(".//{*}chart"))}
+                    if single and request:
+                        pages[page].update(slide_probes(shapes, request, quantitative or limit is not None or compare))
                     filled = sum(sp.find("./{*}spPr/{*}solidFill") is not None and
                                  any(t.text for t in sp.iterfind(".//{*}t")) for sp in shapes)
                     if pairs:
@@ -225,15 +262,27 @@ def slide_inventory(workspace, result, *, artwork=False, request=""):
                             [plain(a) in labels, plain(b) in labels] for a, b in pairs]
                     if page in check_labels and pages[page]["charts"]:
                         pages[page]["check_line_labels"] = True
+                    if pages[page]["charts"] == 1:
+                        ref = doc.find(".//{*}chart").get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+                        if ties and ref in ties.get(page, {}):
+                            pages[page]["shared_points"] = ties[page][ref]
+                        if gaps and ref in gaps.get(page, {}):
+                            pages[page]["first_minus_second"] = gaps[page][ref]
+                        if ref in positions.get(page, {}):
+                            pages[page]["series_positions"] = positions[page][ref]
+                        if baselines and ref in baselines.get(page, {}):
+                            pages[page]["baseline_labels"] = baselines[page][ref]
                     if filled:
                         pages[page]["filled_text_shapes"] = filled
                     if request and (extra := list(itertools.islice(_additional_counts(shapes, supplied), 4))):
                         pages[page]["verify_counts"] = extra
-                    if canvas and (hint := artwork_hint(doc, canvas)):
+                    if canvas and (hint := artwork_hint(doc, canvas, material=material)):
                         pages[page]["interior_shapes"] = hint["unlabelled_shapes"]
                         if hint.get("basic_shapes_only"):
                             pages[page]["basic_shapes_only"] = True
                             pages[page]["primitive_counts"] = hint["primitive_counts"]
+                    if single and (dividers := list(itertools.islice(divider_risks(doc), 3))):
+                        pages[page]["check_divider"] = dividers
                     if foreground := list(itertools.islice(foreground_risks(doc), 3)):
                         pages[page]["check_foreground"] = foreground
                     if contrast := list(itertools.islice(contrast_risks(doc), 3)):
@@ -485,7 +534,14 @@ def page_checks(data, slide=None, titles=(), sheet=None):
     page = plain("".join(t["text"] for t in text))
     if intentional_blank(data):
         return
-    missing = re.search(r"[□�]{2,}|[?？]{3,}|[一-鿿]?[□�][一-鿿]", page)
+    # Keep the spaces until we distinguish repeated checkbox labels from missing glyphs.
+    glyphs = page
+    if "□" in page:
+        lines = [t["text"] for t in text]
+        checkbox = re.compile(r"^\s*□\s+(?=[^□�\s])")
+        if sum(bool(checkbox.match(line)) for line in lines) >= 2:
+            glyphs = plain("".join(checkbox.sub("", line) for line in lines))
+    missing = re.search(r"[□�]{2,}|[?？]{3,}|[□�][一-鿿]", glyphs)
     if missing:
         yield "文字區", "有些字顯示成方框或問號，請確認字型是否齊全。", None
     for bounds in data["images"]:

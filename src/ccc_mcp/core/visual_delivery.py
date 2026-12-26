@@ -35,6 +35,7 @@ _SKILLS = {
 }
 VISUAL_IDS = frozenset(name for names in _SKILLS.values() for name in names)
 _ACTION = re.compile(
+    r"做\s*[\d一二三四五六七八九十百兩两]+\s*[頁页份張张個个套]|"
     r"設計|设计|製作|制作|做[一個份張套个]|幫我做|做(?=簡報|投影片|海報|網頁|圖表|ppt|ui)|產[出生]|生成|新增|修正|重做|建立|排版|改[善版]|優化|优化|"
     r"(?:簡報|投影片)[，、：,:\s]*(?:請)?(?:寫明|列出|寫上|附上)|"
     r"改成|做成|繪圖|翻新|重繪|美化|調整|呈現|顯示|繪製|畫一|整理成|轉成|输出|輸出|匯出|"
@@ -67,6 +68,10 @@ def formats(text, *, output=False, root=None):
             and not re.search(r"改版|改成|修改.{0,10}版面|(?:製作|設計|建立).{0,18}網頁|修改.{0,24}\.html", text)):
         return []
     text = _DATA_ONLY.sub(" ", text)
+    # An unchanged function interface is a compatibility constraint. Retain
+    # independent UI markers (e.g. a web form in the very same request).
+    if re.search(r"\.(?:py|go|rs|java|rb|cpp|cs)(?![a-z0-9_])|函式|函數|方法|\bapi\b", text, re.I):
+        text = re.sub(r"(?:保留|維持|保持|沿用|不變更)(?:原有|現有|既有|公開)?[介界]面(?=[，。；、\s]|不變|$)", "", text)
     # Recognising a topic without seeing a logo is a design criterion, not a logo order.
     text = re.sub(r"(?:不看|不靠|沒有|without(?: its| the)?)\s*logo\b", "", text, flags=re.I)
     # Headless is a property of the preview tool, not a second deliverable.
@@ -97,6 +102,15 @@ def formats(text, *, output=False, root=None):
                            or re.search(r"UI\s*/?\s*UX|\.(?:pptx|xlsx|docx|key|pages)\b", text, re.I)):
         return []
     found = [key for key, pattern in _PATTERNS.items() if pattern.search(text)]
+    if "ui" in found and "graphic" in found:
+        # A visual reference for a site does not order an additional poster.
+        rest = re.sub(
+            r"(?:(?<![圖图影肖])像|如同|仿照|好比|猶如)[^，。、；\n]{0,18}?(?:海報|海报|資訊圖)|"
+            r"(?:海報|海报|資訊圖)(?:風格|風|感|式)|"
+            r"\b(?:like (?:an? )?(?:[\w-]+ ){0,3}(?:poster|infographic)|(?:poster|infographic)[- ](?:like|style))\b",
+            "", text, flags=re.I)
+        if not _PATTERNS["graphic"].search(rest):
+            found.remove("graphic")
     # A chart in a dashboard or deck is part of that deliverable.
     if len(found) > 1 and "graphic" in found and not re.search(r"poster|logo|海報|海报|商標|資訊圖|infographic", text, re.I):
         found.remove("graphic")
@@ -149,7 +163,16 @@ def _web_source(name):
 READABLE = (".pdf", ".xlsx", ".docx", ".pptx", ".numbers", ".pages", ".key")
 
 
+def private_preview(name, requirement):
+    """Keep an author's scratch render out of delivery, unless explicitly requested."""
+    parts = name.replace("\\", "/").split("/")
+    return (any(part.startswith(".") and part not in (".", "..") for part in parts[:-1])
+            and name.replace("\\", "/") not in (requirement or "").replace("\\", "/"))
+
+
 def reader_target(name, requirement):
+    if private_preview(name, requirement):
+        return False
     if not name.lower().endswith(READABLE) or Path(name).name.startswith(("~$", ".")):
         return False
     if name.lower().endswith(".key") and not re.search(r"keynote|簡報|投影片|presentation|slides?", requirement, re.I):
@@ -295,7 +318,9 @@ def original_deck(request):
         return True
     request = re.sub(r"(?:避免|不要|別用|拒絕|不套用)(?:像|有|套用|用)?\s*(?:AI\s*)?(?:範本|模板|套版)感?", "", request, flags=re.I)
     return not re.search(
-        r"沿用|套用|既有|修改|更新|只改|保留原|範本|模板|原有|修正|修復|修補|依照原|不改版|"
+        r"沿用|套用|修改|更新|只改|保留原|範本|模板|修正|修復|修補|依照原|不改版|"
+        r"(?:原有|既有)(?:的)?(?:[^，。、；：\n]{0,8}?)"
+        r"(?:版型|風格|字體|配色|母片|頁面|檔案|簡報|投影片|排版|設計|格式|樣式|圖稿|圖表|品牌|視覺|架構|pptx?|keynote)|"
         r"\b(?:edit|revise|update|template|existing|repair|fix|preserve|amend)\b", request, re.I)
 
 
@@ -321,6 +346,71 @@ def art_medium(request):
     return ""
 
 
+_ILLUSTRATION = re.compile(
+    r"插畫|插圖|繪本|插画|插图|绘本|剖面圖|剖面图|剖視圖|剖视图|分解圖|分解图|爆炸圖|爆炸图|"
+    r"\b(?:illustrations?|illustrated|cutaways?|cross[- ]section(?:al)? (?:drawing|diagram)s?|exploded views?)\b",
+    re.I)
+
+
+_DECISION = re.compile(
+    r"圖表|图表|數據|数据|趨勢|走勢|統計|財報|成長率|指標|預測|比較.{0,12}(?:方案|變化|差異)|"
+    r"損益|收支平衡|成本|回本|省多少|反轉|臨界|分界點|交叉點|"
+    r"\b(?:charts?|plots?|metrics|trends?|forecasts?|statistics|data visualization|quantitative|"
+    r"break[ -]?even|costs?|profit|crossover|tipping point)\b", re.I)
+
+
+def decision_graphics(request):
+    """A numerical comparison can also call for a particular illustration style."""
+    return bool(_DECISION.search(request))
+
+
+def evidence_deck(request):
+    """When the drawing is a comparison, avoid commissioning separate decorative scenes."""
+    if (not original_deck(request) or art_medium(request) or requested_artwork(request)
+            or any(_MEDIUM.fullmatch(part.strip()) for part in re.split(r"[，。；,;\n]", request))
+            or _ILLUSTRATION.search(request)):
+        return False
+    return decision_graphics(request)
+
+
+def situated_graphics(request):
+    """A quantitative brief can also specify a visual world, even without naming a medium."""
+    return bool(re.search(
+        r"風格|風貌|質感|氣質|氛圍|情境|意象|視覺|調性|專業感|現場感|風情|負空間|圖錄|刊物|像.{1,12}一樣|"
+        r"风格|质感|氛围|视觉|专业感|\b(?:aesthetic|inspired|motif|look and feel|style|evoke|atmosphere)\b",
+        request, re.I))
+
+
+def material_execution(request, role):
+    """Respect the scope of editability. A label requirement does not dictate the art medium."""
+    if not art_medium(request):
+        return ""
+    if role in {"SA", "SD"}:
+        return (" State exactly which elements must stay editable. Keep inferred techniques out of "
+                "the requirements. Describe how the medium helps the audience read the subject.")
+    if role in {"REVIEW", "QA"}:
+        return (" Test the requested medium at reading size, independently of construction method. "
+                "Confirm meaningful edges, continuity and legibility survive revisions. Never require "
+                "a specific technique, object or feature suggested only by a prior role. "
+                "Test color and craft separately: cover the words and ignore the palette. Identify "
+                "where physical marks or material structure visibly describe the subject. A tint "
+                "alone fails an explicit texture request even on recheck. For visual exercises solve "
+                "from the picture before checking the answer. Cite the distinguishing marks and location.")
+    if role not in {"RD", "SD/RD", "SW", "WR", "ED"}:
+        return ""
+    return (
+        " Separate artwork from labels. A request for editable TEXT alone does not require editable "
+        "art. For a material illustration prefer an original high-resolution image drawn locally, "
+        "with native text placed separately. Design its light, contours and surface at large scale. "
+        "Build subject-specific detail into the illuminated and shadow areas. Downsample and inspect "
+        "the picture alone before placing it: a palette, grain overlay or default primitives alone "
+        "cannot deliver a material illustration. If editable artwork or vector output is specified, "
+        "use layered curves instead. Test the most detailed area at projection size before reuse. "
+        "Make the material visible without breaking outlines, joins or other explanatory details. "
+        "When revising, change the drawing technique if necessary rather than layering cosmetic "
+        "patches over a failed illustration. Keep unaffected work intact.")
+
+
 def medium_focus(medium, role):
     if role in {"REVIEW", "QA"}:
         return (f" Check the requested medium «{medium}» on the actual pages at normal size. If absent, "
@@ -329,7 +419,8 @@ def medium_focus(medium, role):
     if role in {"SA", "SD", "PM"}:
         return f" Preserve «{medium}» as part of the request. Name one observable feature of that medium."
     return (f" Make «{medium}» recognizable at thumbnail size. Let the material shape the main subject's "
-            "silhouette, light and negative space. Keep its edges distinct against the background. "
+            "silhouette, light and negative space. Make a finished illustration before composing text. "
+            "Choose physical marks specific to the medium and follow the form with them. Use live labels. "
             "For charts, put expressive marks in the margins clear of data and labels. "
             "Keep numbers with units. Preserve unrelated work on revisions.")
 
@@ -337,8 +428,10 @@ def medium_focus(medium, role):
 def illustrated_deck(request):
     if not original_deck(request):
         return False
-    return requested_artwork(request) or bool(art_medium(request)) or bool(re.search(r"招生|品牌|故事|招募|推廣|海報|展覽|活潑|插畫|創意|封面|宣傳|旅遊|行銷|新品|繪本|科普|解說|圖解|親子|導覽|示範|教學|"
-                          r"\b(?:illustrated|creative|explain|field guide|playful|pitch|brand|launch|recruitment|storytelling)\b",
+    if _ILLUSTRATION.search(request):
+        return True
+    return requested_artwork(request) or bool(art_medium(request)) or bool(re.search(r"招生|品牌|故事|招募|推廣|海報|展覽|活潑|創意|封面|宣傳|旅遊|行銷|新品|科普|解說|圖解|親子|導覽|示範|教學|"
+                          r"\b(?:creative|explain|field guide|playful|pitch|brand|launch|recruitment|storytelling)\b",
                           request, re.I))
 
 
@@ -399,7 +492,7 @@ def composition_brief(request, role):
     continuity = bool(re.search(
         r"累積|積壓|順延|庫存|結轉|餘額|期初|期末|在途|滾動|累計|"
         r"\b(?:backlog|inventory|rolling|balance|carry.?over|cumulative)\b", request, re.I))
-    if quantitative or continuity:
+    if quantitative or continuity or (decision_graphics(request) and not process):
         aim = ("Which measured difference changes the decision? Start the handoff with the reader's "
                "answer in one sentence, including quantity, unit and baseline when known.")
         direction = (
@@ -509,6 +602,7 @@ def visual_identity(request):
                  r"\b(?:existing|preserve|fix|text.only|no (?:graphics|images|illustrations))\b", request, re.I):
         return False
     return bool(re.search(r"品牌|形象|主視覺|有個性|美感|手繪|風格化|插畫|自製圖形|光影|實體操作感|材質感|"
+                          r"抽象圖案|負空間|海報風|像[^，。；\n]{0,18}海報|\b(?:negative space|poster[- ]style)\b|"
                           r"\b(?:brand(?:ed|ing)?|illustrat(?:ed|ion)|visual identity|art direction)\b",
                           request, re.I))
 
@@ -580,27 +674,34 @@ def identity_focus(role):
     return ""
 
 
-def team_focus(role, targets):
+def team_focus(role, targets, *, single_deck=False):
     """Give the maker creative ownership and ask reviewers for observable evidence."""
     if not set(targets).intersection({"ui", "slides", "pdf", "word"}):
         return ""
     if "slides" in targets:
         if role in {"SA", "SD"}:
+            workspace = ("Keep working files private inside the project. " if single_deck else
+                         "No outside writes, even for scratch files. For a deck alone, plan inline code in the workspace. ")
             return ("Keep the plan short. Give the reader's decision, the facts to compare and the "
                     "evidence of success. Leave layout, slide count, visual metaphor, headlines and "
                     "implementation open unless required. Never dictate a design in acceptance. "
                     "Distinguish user facts from optional ideas. Leave slide order open. "
-                    "No outside writes, even for scratch files. For a deck alone, plan inline code in the workspace. "
-                    "For metrics, match population and reporting period. A subset cannot use an overall "
+                    + workspace + "For metrics, match population and reporting period. A subset cannot use an overall "
                     "total as its baseline. Distinguish observations from future measures.")
         if role in {"RD", "SD/RD", "SW", "WR", "ED"}:
+            method = (
+                "Unless the user restricts intermediate files, develop repeatable artwork and layout in "
+                "a fresh private scratch folder inside the authorized workspace. Inspect the saved result, "
+                "refine the affected part and remove only your own scratch files before delivery."
+                if single_deck else
+                "For a deck alone, pipe inline code to the interpreter from the workspace. No script file. Revise in place.")
             return ("You are the author and art director. Start with the original request and approved constraints. "
                     "Use your own strongest concept. Make each page answer a different reader question "
                     "at a glance. Write natural headlines in the reader's language. Make essential details "
-                    "large and clear. Build requested artwork from editable parts alongside charts. Allow for CJK width. All text incl. captions >=16pt unless "
+                    "large and clear. Keep text and data as editable parts. Honor any further editability requirements. "
+                    "Allow for CJK width. All text incl. captions >=16pt unless "
                     "specified. No meta captions. Combine repeated facts. Never infer counts from limits. "
-                    "Only write inside the workspace, even if a handoff suggests a temporary directory. "
-                    "For a deck alone, pipe inline code to the interpreter from the workspace. No script file. Revise in place.")
+                    "Only write inside the workspace, even if a handoff suggests a temporary directory. " + method)
         if role in {"QA", "REVIEW"}:
             return ("Check the actual output against the visual request. Locate the subject-specific artwork "
                     "in the slide objects or an authorized in-project source. Check captions against the "
@@ -651,12 +752,15 @@ def team_focus(role, targets):
 def story(request, summary):
     """Share the analyst's verified audience, mood and subject across all design decisions."""
     result = []
-    basis = re.search(r"(?m)^\s*設計依據\s*[:：](.*)$", summary or "")
+    # Some analysts return one paragraph, even when asked for one line per idea.
+    summary = re.sub(r"(?<=[。；.!?])[^\S\n]*(?=(?:設計依據|設計方向|Design direction)\s*[一二三123ABC]?\s*[:：])",
+                     "\n", summary or "", flags=re.I)
+    basis = re.search(r"(?m)^\s*設計依據\s*[:：](.*)$", summary)
     anchors = []
     if basis:
         anchors = [q for q in re.findall(r"「([^」]{1,48})」", basis[1]) if q in request][:3]
-    for line in (summary or "").splitlines():
-        match = re.fullmatch(r"\s*(?:(?:[-*]|\d+[.)、])\s*)?(?:設計方向|Design direction)\s*(?:[一二三123])?\s*[:：]\s*(.{3,180})", line, re.I)
+    for line in summary.splitlines():
+        match = re.fullmatch(r"\s*(?:(?:[-*]|\d+[.)、])\s*)?(?:設計方向|Design direction)\s*[一二三123ABC]?\s*[:：]\s*(.{3,180})", line, re.I)
         if not match:
             continue
         point = match[1].strip()
@@ -768,13 +872,26 @@ def _period_hint(request):
     return ""
 
 
-def brief(targets, request="", *, external=False, planning=False, points=(), reader=False):
+def brief(targets, request="", *, external=False, planning=False, points=(), reader=False, single_maker=False):
     if not targets:
         return ""
     scoped = [t for t in targets if t in {"ui", "slides", "word", "pdf"}]
     design = _OTHER_DESIGN
     if scoped:
         design = DESIGN + "".join(_SPECS[t] for t in _kinds(scoped))
+        if single_maker and not planning and targets == ["slides"]:
+            design = (
+                "Respect the existing brand and explicit constraints. Never control desktop windows. "
+                "Let the subject determine the artwork, typography and whitespace. Imagine two ways "
+                "to tell this story, choose one that would make little sense for another subject. "
+                "Carry its distinctive visual language through the evidence and closing pages. "
+                "Choose the medium freely within the brief. Build texture into the subject itself. "
+                "Disable default shape outlines and shadows unless intentional. "
+                "Vary distance, density and composition to match the reader's changing task. "
+                "Make an exercise solvable before revealing its answer. Keep production notes off the slide. "
+                "A reader should learn something from the image even with all text covered. "
+                "Use natural spoken copy, strong text contrast and room for font fallback. "
+                "Keep one unit per series, no invented categories. ")
         if planning:
             if scoped == ["slides"]:
                 # A maker's palette, grid or drawing technique is not a user acceptance criterion.
@@ -838,7 +955,7 @@ def brief(targets, request="", *, external=False, planning=False, points=(), rea
         text += " Reopen saved files and reconcile figures. Prefer native editable elements."
     if "slides" in targets:
         text += _period_hint(request)
-        text += (" Show stories with editable scenes, trends with scaled charts, procedures with illustrated steps. "
+        text += (" Show stories with original scenes, trends with scaled charts, procedures with illustrated steps. "
                  "Link each proposed change to evidence and a way to check it without inventing targets. "
                  "Verify contrast, slide geometry and enumerated data including units. Never invent facts.")
     if "sheet" in targets:

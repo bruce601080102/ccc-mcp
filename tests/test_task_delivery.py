@@ -235,3 +235,101 @@ def test_colloquial_deck_request_checks_the_archive_instead_of_empty_pytest(brid
         book.writestr("ppt/slides/slide1.xml", "<sld/>")
     checked = bridge.run_configured_test_command("demo", task)
     assert checked["passed"] and checked["command"] == ["artifact-check", path.name]
+
+
+@pytest.mark.parametrize("brief", [
+    "做 3 頁 16:9 的簡報 deck.pptx，文字可編輯。",
+    "做四頁的簡報 deck.pptx",
+    "做一份交接簡報，檔名由你決定。",
+])
+def test_document_delivery_selects_file_validation_without_empty_pytest(bridge, human, monkeypatch, tmp_path, brief):
+    bridge.authorize_project_local("demo")
+    bridge.save_workflow("demo", ["RD"], name="Builder", select=True)
+    task = bridge.start_project_request("demo", brief, adapter="fake")["workstream"]["id"]
+    run_execution(bridge, bridge.store.one("SELECT id FROM agent_executions WHERE task_id=?", (task,))["id"])
+    root = tmp_path / "only"
+    root.mkdir()
+    monkeypatch.setattr("ccc_mcp.adapters.test_runner._implementation_workspace", lambda *_: root)
+    monkeypatch.setattr(bridge, "_single_task_changes", lambda *_: ["deck.pptx"])
+    if "deck.pptx" in brief:
+        assert outputs(brief) == ["deck.pptx"]
+    (root / "deck.pptx").write_bytes(b"broken")
+    report = bridge.run_configured_test_command("demo", task)
+    assert report["command"] == ["artifact-check", "deck.pptx"]
+    assert report["passed"] is False
+
+
+def test_document_fallback_excludes_mixed_changes_fixtures_and_tools():
+    from ccc_mcp.core.output_checks import delivered_documents
+
+    assert delivered_documents(["report.pdf"], "需要 PDF 報告") == ["report.pdf"]
+    assert not outputs("不要做 3 頁 deck.pptx，參考 existing.pdf")
+    assert not delivered_documents([], "需要 PDF 報告")
+    assert not delivered_documents(["report.pdf", "parse.py"], "需要 PDF 報告")
+    assert not delivered_documents(["fixtures/report.pdf"], "需要 PDF 報告")
+    assert not delivered_documents(["report.pdf"], "做一個解析 PDF 的程式")
+    assert not delivered_documents(["report.pdf"], "做一份簡報")
+    assert not delivered_documents(["report.pdf"], "請交付 another.pdf")
+    assert not delivered_documents(["report.pdf"], "需要 PDF 和 Word 文件")
+
+
+def test_numbered_slide_requests_get_both_visual_and_document_checks():
+    from ccc_mcp.core.task_quality import guidance
+    from ccc_mcp.core.visual_delivery import formats
+
+    for request in ("做 4 頁投影簡報", "做兩頁投影片，後排也要看得清楚"):
+        assert "slides" in formats(request)
+        assert "distant viewers" in guidance("RD", requirement=request)
+        assert "distant viewers" not in guidance("REVIEW", requirement=request)
+    assert "distant viewers" not in guidance("RD", requirement="做 4 頁簡報給主管自行閱讀")
+
+
+def test_single_task_skill_checks_effective_team_and_is_scoped_to_one_round(bridge, human):
+    from test_visual_routing import guide
+
+    from ccc_mcp.infra.errors import BridgeError
+
+    bridge.authorize_project_local("demo")
+    guide(bridge.home / "skills", "proof")
+    bridge.configure_role("demo", "SD/RD", "chatgpt")
+    with pytest.raises(BridgeError, match="local developer"):
+        bridge.create_task("demo", "Update parser", required_skill="proof", workflow="classic")
+    assert not bridge.list_tasks("demo")
+    bridge.configure_role("demo", "SD/RD", "codex")
+    task = bridge.create_task("demo", "Update parser", required_skill="proof", workflow="classic")["id"]
+    assert bridge.get_task_status("demo", task)["brief"]["workflow"]["required_skill"] == "proof"
+    other = bridge.create_task("demo", "Update help", new_stream=True, workflow="classic")["id"]
+    assert bridge.get_task_status("demo", other)["brief"]["workflow"]["required_skill"] is None
+
+
+@pytest.mark.parametrize("strip", ["empty", "excerpt", None])
+def test_worker_checks_single_task_skill_before_editing(bridge, human, strip):
+    import json
+
+    from test_visual_routing import guide
+
+    bridge.authorize_project_local("demo")
+    bridge.configure_role("demo", "RD", "codex")
+    bridge.save_workflow("demo", ["RD"], name="Writer", select=True)
+    guide(bridge.home / "skills", "proof", "Do not truncate this.")
+    result = bridge.start_project_request("demo", "Fix a typo", adapter="fake", required_skill="proof")
+    key = result["workstream"]["id"]
+    row = bridge.store.one("SELECT id,package FROM agent_executions WHERE task_id=?", (key,))
+    if strip:
+        package = json.loads(row["package"])
+        if strip == "empty":
+            package["content"]["available_skills"] = []
+        else:
+            package["content"]["available_skills"][0]["excerpt"] = True
+        bridge.store.execute("UPDATE agent_executions SET package=? WHERE id=?", (json.dumps(package), row["id"]))
+    run_execution(bridge, row["id"])
+    saved = bridge.store.one("SELECT status,result,error FROM agent_executions WHERE id=?", (row["id"],))
+    brief = bridge.get_task_status("demo", key)["brief"]
+    if strip:
+        assert saved["status"] == "FAILED" and "Required developer tools" in saved["error"]
+        assert not brief["workflow"]["skill_deliveries"]
+    else:
+        assert saved["status"] == "SUCCEEDED", saved["error"]
+        evidence = json.loads(saved["result"])["invocation"]["resources"]
+        assert evidence["required"] == {"skill": "proof"} and evidence["included"] == ["proof"]
+        assert brief["workflow"]["skill_deliveries"] == ["RD"]

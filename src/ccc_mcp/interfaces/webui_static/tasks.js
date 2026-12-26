@@ -326,6 +326,13 @@ window.cccTasks = function (ctx) {
           </select></div>` : ""}
         <label class="work-security" hidden><input type="checkbox" id="work-local-tools" checked>
           <span>${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</span></label>
+        <details id="single-required" hidden data-morph-skip>
+          <summary>${T("Require a Skill for this task")}</summary>
+          <p class="hint">${T("Each local developer gets the full instructions. If they are unavailable, work pauses before editing.")}</p>
+          <label for="single-skill">${T("Required Skill")}</label>
+          <select id="single-skill"><option value="">${T("Choose automatically")}</option></select>
+          <div class="hint" role="status" id="single-skill-status"></div>
+        </details>
         <details id="work-goal-settings">
           <summary>${T("Full GOAL settings")}</summary>
           <div class="work-team">
@@ -565,6 +572,21 @@ window.cccTasks = function (ctx) {
     const directory = document.getElementById("work-repository");
     const securityBox = document.getElementById("work-security");
     const localTools = document.getElementById("work-local-tools");
+    const singleBox = document.getElementById("single-required");
+    const singleSkill = document.getElementById("single-skill");
+    singleBox.ontoggle = async () => {
+      if (!singleBox.open || singleBox.dataset.loaded) return;
+      const note = document.getElementById("single-skill-status");
+      singleBox.dataset.loaded = "yes";
+      try {
+        const items = await api("/skills");
+        for (const item of items) if (item.id !== singleSkill.value) singleSkill.add(new Option(item.id, item.id));
+        note.textContent = items.length ? "" : UI.translate("No Skills installed.");
+      } catch {
+        delete singleBox.dataset.loaded;
+        note.textContent = UI.translate("Could not load installed tools. Reopen the list to retry.");
+      }
+    };
     const advise = () => {
       const text = request.value.trim();
       const configured = (securityBox.checked && "The security review runs after all stages pass.") ||
@@ -590,6 +612,7 @@ window.cccTasks = function (ctx) {
       document.getElementById("work-local-note").hidden = manual;
       if (directory) directory.closest(".work-directory").hidden = route === "chat";
       localTools.closest("label").hidden = route !== "task";
+      singleBox.hidden = route !== "task";
       startButton.textContent = UI.translate(info ? info[2] : "Start");
       document.getElementById("work-cost").textContent = !route ? "" : UI.translate(route === "chat"
         ? "Uses AI quota. Chat works in the project folder and can edit files."
@@ -600,7 +623,7 @@ window.cccTasks = function (ctx) {
     // Unsent requests stay in this browser. Only an explicit start creates a project record.
     const draftKey = "ccc-work-draft:" + JSON.stringify([project, projects.find(p => p.id === project)?.root]);
     const status = document.getElementById("work-draft-status");
-    const fields = [routing, mode, teamSelect, securityBox, localTools, mcp, skill, directory, limitInput].filter(Boolean);
+    const fields = [routing, mode, teamSelect, securityBox, localTools, mcp, skill, singleSkill, directory, limitInput].filter(Boolean);
     const notice = (message) => {
       const value = message ? UI.translate(message) : "";
       if (status.textContent !== value) status.textContent = value;
@@ -647,12 +670,13 @@ window.cccTasks = function (ctx) {
           } else if (typeof value === "string") {
             if (field.options && !Array.from(field.options).some(o => o.value === value)) {
               // Keep explicit requirements visible for validation, never silently substitute defaults.
-              if (!value || ![mcp, skill, teamSelect, directory].includes(field)) continue;
+              if (!value || ![mcp, skill, singleSkill, teamSelect, directory].includes(field)) continue;
               field.add(new Option(value, value));
             }
             field.value = value;
           }
         }
+        if (singleSkill.value) singleBox.open = true;
         if (mcp.value || skill.value) requiredBox.open = true;
         if (teamSelect.value !== "auto" || mcp.value || skill.value || securityBox.checked) settings.open = true;
         checkMode();
@@ -791,7 +815,8 @@ window.cccTasks = function (ctx) {
         const working_directory = document.getElementById("work-repository")?.value || undefined;
         if (route === "task") {
           const task = await api(`${base}/work/tasks`, { method: "POST", body: {
-            requirement: text, working_directory, local_tools: localTools.checked, local_analysis: localAnalysis
+            requirement: text, working_directory, local_tools: localTools.checked, local_analysis: localAnalysis,
+            required_skill: singleSkill.value || undefined
           } });
           submitted();
           if (!stale(gen)) open(task);

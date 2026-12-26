@@ -26,6 +26,25 @@ def test_stops_at_the_budget_even_when_actions_fail(bridge):
 
 
 @pytest.mark.integration
+def test_nested_field_caption_with_help_text_still_requires_an_exact_unique_name(bridge, human):
+    if not find_chrome():
+        pytest.skip("Chrome or Edge required for a real walkthrough")
+    page = Path(bridge.project("demo")["root"]) / "form.html"
+    page.write_text("""<meta charset=utf-8>
+        <label for=arrive><span>報到日</span><input type=date id=arrive
+          onchange="document.querySelector('p').textContent=this.value"><small>含當日</small></label>
+        <label><span>地點</span><input><small>填城市</small></label>
+        <label><span>地點</span><input><small>填地址</small></label><p></p>""", encoding="utf-8")
+    stream = io.StringIO()
+    actions = [["open", page.name], ["fill", "報到日", "2027-06-02"], ["read"],
+               ["fill", "報到", "other"], ["fill", "含當日", "other"], ["fill", "地點", "other"]]
+    walk.run(bridge, "demo", map(json.dumps, actions), stream, env=real_environment())
+    rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert not rows[1].get("error") and "2027-06-02" in rows[2]["screen"]
+    assert [row["error"] for row in rows[3:]] == ["missing", "missing", "ambiguous"]
+
+
+@pytest.mark.integration
 def test_try_a_page_with_an_empty_profile_and_save_its_evidence(bridge, human):
     if not find_chrome():
         pytest.skip("Chrome is required for a real walkthrough")

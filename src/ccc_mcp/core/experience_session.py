@@ -13,7 +13,15 @@ from ..infra.errors import AgentTimeout, BridgeError
 from ..infra.security import digest, redact, reject_secrets
 from ..infra.telemetry import LIVE_OUTPUT, token_counts
 from ..interfaces import walk
-from . import design_checks, experience_actions, experience_store, reader, repair_scope, run_policy
+from . import (
+    design_checks,
+    experience_actions,
+    experience_store,
+    reader,
+    repair_scope,
+    run_policy,
+    visual_review,
+)
 from .experience import DEADLINE, finish_run
 from .experience_meter import RECHECK_RESERVE, REPAIR_SECONDS, Progress, rejected
 from .experience_scenarios import (
@@ -114,12 +122,48 @@ def _unpack_cases(value):
     return {"cases": cases}
 
 
-def parse_answer(text, *, reading=False, planning=False):
+def _detached_related(text, error):
+    """An issue can close one brace early. Only move it across a complete list of shot names."""
+    if error.msg != "Expecting ',' delimiter" or text[error.pos:error.pos+1] != ":":
+        return None
+    marker = re.search(r'\}\s*,\s*"related"\s*$', text[:error.pos])
+    if not marker:
+        return None
+    shots, _ = json.JSONDecoder().raw_decode(text[error.pos + 1:].lstrip())
+    if not isinstance(shots, list) or not all(isinstance(s, str) and re.fullmatch(r"\d+\.png", s) for s in shots):
+        return None
+    prefix = text[:marker.start()]
+    head = json.loads(prefix + "}]}")
+    if (not isinstance(head, dict) or set(head) != {"flows", "issues"} or not isinstance(head["flows"], list)
+            or not isinstance(head["issues"], list) or not head["issues"] or not isinstance(head["issues"][-1], dict)
+            or set(head["issues"][-1]) != {"type", "shot", "steps", "observed", "expected"}):
+        return None
+    corrected = json.loads(prefix + text[marker.start()+1:])
+    if set(corrected) <= {"flows", "issues", "visual"}:
+        return corrected
+    return None
+
+
+def parse_answer(text, *, reading=False, planning=False, rated=False):
     text = re.sub(r"^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$", "", text.strip())
     try:
         try:
             value = json.loads(text)
         except json.JSONDecodeError as exc:
+            if rated and not reading and (recovered := _detached_related(text, exc)):
+                return recovered
+            # An optional rating can be malformed after both complete findings
+            # arrays. Only accept a complete, exact root prefix, never repair edits.
+            if rated:
+                prefix, separator, suffix = text.partition('"visual"')
+                if (separator and prefix.rstrip().endswith(",") and exc.pos > len(prefix)
+                        and re.match(r"\s*:\s*[\[{]", suffix)
+                        and not re.search(r'"(?:issues|flows|tasks|edits|actions|visual)"\s*:', suffix)):
+                    result = json.loads(prefix.rstrip()[:-1] + "}")
+                    keys = {"tasks", "issues"} if reading else {"flows", "issues"}
+                    if isinstance(result, dict) and set(result) == keys and all(
+                            isinstance(v, list) for v in result.values()):
+                        return result
             # Some planners repeat {"cases":[ ... ]} inside the array and stop
             # after the inner list. Only recover complete objects in this exact envelope.
             if (planning and exc.pos == len(text) and text.endswith("]}") and text.count('"cases"') == 2):
@@ -207,7 +251,7 @@ class Session:
         if not providers or self.adapter == "fake":
             raise Unfinished("provider")
         self.provider = self.report.get("preferred") if self.report.get("preferred") in providers else providers[0]
-        self.observer = "haiku" if self.provider == "claude" else next(
+        self.observer = visual_review.MODEL if self.provider == "claude" else next(
             (r.get("model") for r in roles.values() if r["provider"] == self.provider and r.get("model")), None)
         self.report.update(provider=self.provider, model=self.observer, effort="low",
                            stage="repair" if self.report.get("resume") else "checking")
@@ -255,7 +299,8 @@ class Session:
             result = "answer"
             try:
                 parsed = parse_answer(
-                    answer, reading=not repair and self.report.get("stage") == "reading",
+                    answer, rated=not repair and visual_review.FIELD in text,
+                    reading=not repair and self.report.get("stage") == "reading",
                     planning=not repair and self.report.get("stage") == "checking" and "cases" not in self.report,
                 )
             except Unfinished:
@@ -267,6 +312,8 @@ class Session:
                 rejected(self, "edits", parsed)
                 result = "missing_edits"
                 raise Unfinished("answer")
+            if not repair and (usage.get("reported_models") != [visual_review.MODEL] or provider != "claude"):
+                parsed.pop("visual", None)
             result = "received"
             return parsed
         except (BridgeError, OSError, StopIteration, ValueError, KeyError) as exc:
@@ -390,9 +437,10 @@ class Session:
         blocked_replay = None
         for attempt in range(3):
             failed = False
-            # settled_screen always reads the last frame, even for a read-only flow.
+            # The host settles, reads and photographs the last frame. Keep intermediate
+            # evidence, but don't spend two more actions on the same final frame.
             end = len(actions)
-            while end and actions[end - 1] == ["read"]:
+            while end and actions[end - 1] in (["read"], ["shot"]):
                 end -= 1
             for action in actions[:end]:
                 if not isinstance(action, list) or not action or action[0] in ("open", "width"):
@@ -529,15 +577,22 @@ class Session:
         if not evidence:
             self.save()
             return
-        verdict = self.ask(guide() + """
+        # A focused recheck does not represent the whole design. Never ask for a
+        # new rating of the entire page from only the repaired control.
+        rate = not focus and self.provider == "claude" and {s["width"] for s in evidence.values()} == {375, 1280}
+        fields = visual_review.FIELD if rate else ""
+        verdict = self.ask(guide() + (visual_review.RUBRIC if rate else "") + """
 圖片是操作後的結果，依代號排序。已成功點過的控制項在操作前確實存在。「操作後才出現」是已核對的變化，不可說原本就有。只評需求或畫面確實提供的操作。兩者都沒有的情境標為「不適用」，不列問題。需求明確要求但缺少的功能仍要檢查。
 請回傳單一 JSON 物件 {"flows":[{"shot":"03.png","status":"完成","evidence":"畫面明確證據"}],
-"issues":[{"type":"死路","shot":"03.png","steps":"…","observed":"…","expected":"…"}]}。
-wait 表示等了多少秒後畫面仍在處理。只用證據中的真實檔名。每一張都要有一筆 flows。issues 沒問題就傳空陣列，每筆五欄都必須是非空字串。測錯誤資料時，有擋下就算完成，說明看不懂另報。
+"issues":[{"type":"死路","shot":"03.png","steps":"…","observed":"…","expected":"…","related":[]}]""" + fields + """}。
+wait 表示等了多少秒後畫面仍在處理。只用證據中的真實檔名。每一張都要有一筆 flows。issues 沒問題就傳空陣列，每筆前五欄都必須是非空字串，related 是陣列。測錯誤資料時，有擋下就算完成，說明看不懂另報。
 重玩後要求直接開始時，分數歸零並不代表已開始。核對下一次遊戲操作是否生效，若仍要先按開始，列為和需求不符。特定寬度沒有的按鈕不算失敗，依目前畫面判斷結果。擺放位置或內容不合要求寫「和需求不符」。無法完成主要操作才報死路。同一問題在多張圖中僅寫一筆 issues，另加 related 陣列列出其餘截圖代號。
-可以往下捲動時，截圖底部沒拍到的內容不算被切掉。程式已記錄的量測不用重複報。使用繁中白話，勿寫出工具名稱。""" +
+可以往下捲動時，截圖底部沒拍到的內容不算被切掉。不同內容自然產生的高度差，沒有遮住、錯位或違反要求時不用報。程式已記錄的量測不用重複報。使用繁中白話，勿寫出工具名稱。""" +
                            json.dumps({"需求": self.request, "證據": evidence,
                                        "已記錄": self.report["issues"]}, ensure_ascii=False), pictures)
+        if rate:
+            ratings = visual_review.observations(verdict.get("visual"), list(evidence))
+            self.report["visual_review"] = visual_review.score(self.request, ratings)
         seen = set()
         unverified = set()
         waiting = {}
@@ -843,9 +898,11 @@ wait 表示等了多少秒後畫面仍在處理。只用證據中的真實檔名
                 raise
 
     def fingerprint(self, files):
-        inputs = ["settled-v4", design_checks.VERSION, self.request, self.entry, files]
-        if self.report.get("web", True) and re.search(r"重玩|再玩|重新開始|replay|restart", self.request, re.I):
-            inputs.append("replay-v1")
+        inputs = ["settled-v4", visual_review.VERSION, design_checks.VERSION, self.request, self.entry, files]
+        if self.report.get("web", True):
+            inputs.append(digest(walk.CHECKS.encode()))
+            if re.search(r"重玩|再玩|重新開始|replay|restart", self.request, re.I):
+                inputs.append("replay-v1")
         if self.report.get("documents"):
             if any(name.lower().endswith(".pptx") for name in self.report["documents"]):
                 inputs.append(reader.PPTX_CHECK)

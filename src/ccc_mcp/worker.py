@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import traceback
 from contextlib import ExitStack
 from datetime import UTC, datetime
 
@@ -11,7 +12,7 @@ import portalocker
 
 from .adapters.agents import ADAPTERS, FakeAgentAdapter
 from .adapters.git import git, revision, tracked_snapshot, working_snapshot, worktree
-from .core import delivery
+from .core import delivery, review_handoff
 from .core.evidence import warning_only
 from .core.goal_verify import tree_digest
 from .core.host_test_run import child_identity
@@ -67,6 +68,7 @@ def run_execution(bridge, execution_id):
         return
     with bridge._inprocess_worker_lock:
         bridge._inprocess_worker_ids.add(execution_id)
+    retry_review = False
     respawn = False
     try:
         with bridge.store.transaction() as conn:
@@ -286,24 +288,50 @@ def run_execution(bridge, execution_id):
                         progress = None
                 resources = audit["resources"] = inventory(package)
                 if (row["agent"] == "claude" and row["adapter"] == "real" and not row["role_ref"]
-                        and row["role"] == "REVIEW" and package.get("report_schema", "agent_report") == "agent_report"
-                        and package.get("content", {}).get("slide_objects_by_page")):
-                    from .adapters.slide_proof import review
+                        and row["role"] == "REVIEW" and package.get("report_schema", "agent_report") == "agent_report"):
+                    content = package.get("content") or {}
+                    if content.get("slide_objects_by_page") or content.get("visual_formats") == ["word"]:
+                        from .adapters.slide_proof import review, revision_evidence
 
-                    images = review(bridge, project_id, task_id, root, cwd, package["content"], cancelled)
+                        images = review(bridge, project_id, task_id, root, cwd, content, cancelled)
+                        if images:
+                            adapter.review_images = images
+                            resources["draft_pages"] = len(images)
+                            if package.get("explicit_verdict") and content.get("slide_objects_by_page"):
+                                name = next(iter(content["slide_objects_by_page"]))
+                                instruction += revision_evidence(
+                                    bridge.store, project_id, task_id, name, images, resources)
+                    elif "ui" in content.get("visual_formats", ()):
+                        from .adapters import web_proof
+
+                        instruction = web_proof.attach(
+                            bridge, project_id, task_id, cwd, content, cancelled, adapter, resources, instruction)
+                if standalone and row["agent"] == "claude":
+                    from .adapters.slide_proof import correction_pages
+
+                    images = correction_pages(
+                        bridge, project_id, task_id, root, cwd, package.get("content") or {}, cancelled)
                     if images:
-                        adapter.review_images = images
-                        resources["draft_pages"] = len(images)
+                        adapter.correction_images = images
+                        resources["correction_pages"] = len(images)
                 required = bridge._required_tools(project_id, phase["goal_id"]) if phase and implementation else {}
+                if not phase and implementation:
+                    flow = bridge._task_flow(project_id, task_id, include_legacy=True) or {}
+                    if flow.get("required_skill"):
+                        required = {"skill": flow["required_skill"]}
                 if required:
                     resources["required"] = required
                     if (row["agent"] not in ("codex", "claude", "gemini")
-                            or ("skill" in required and required["skill"] not in resources["included"])
+                            or ("skill" in required and (required["skill"] not in resources["included"]
+                                                         or required["skill"] in resources.get("excerpts", ())))
                             or ("mcp" in required and required["mcp"] not in resources["servers"])):
                         resources["blocked"] = "missing"
                         raise BridgeError("Required developer tools are unavailable. Check the provider and Skill text.")
-                    instruction += ("\nFor this step, follow the named Skill and use the named MCP server "
-                                    "for a relevant successful query before editing (a project list or status alone is insufficient): " + canonical(required))
+                    if "skill" in required:
+                        instruction += "\nFollow the required Skill supplied in available_skills: " + required["skill"]
+                    if "mcp" in required:
+                        instruction += ("\nUse the named MCP server for a relevant successful query before editing "
+                                        "(a project list or status alone is insufficient): " + required["mcp"])
                 def check_retry(pending):
                     owner = phase or bridge._phase_run_of_task(project_id, task_id)
                     if owner:
@@ -404,7 +432,13 @@ def run_execution(bridge, execution_id):
             # already-validated summary into Context.  This is guarded inside
             # auto_advance_low_risk; SA, failures, test problems, and requests for a
             # decision remain pending for PM review.
-            bridge.auto_advance_low_risk(execution_id)
+            try:
+                bridge.auto_advance_low_risk(execution_id)
+            except Exception as exc:
+                # The report was already committed. A dispatch error is not an agent failure
+                # and must never start a quota fallback or overwrite the completed report.
+                log_handoff_error(execution_id, exc)
+                retry_review = execution_id in review_handoff.waiting(bridge)
         except AgentCancelled as exc:
             bridge.finish_execution(
                 execution_id, error=str(exc), state="CANCELLED", extras={"invocation": audit}
@@ -506,6 +540,10 @@ def run_execution(bridge, execution_id):
         finally:
             with bridge._inprocess_worker_lock:
                 bridge._inprocess_worker_ids.discard(execution_id)
+    if retry_review:
+        # Reload the workflow in a fresh interpreter after releasing the source lease.
+        bridge.spawn_worker(execution_id, resume_review=True)
+        return
     if respawn:
         # Its lock is let go of now, so the worker that takes the step again can have it. The step is not finished:
         # nothing is told about an end.
@@ -516,16 +554,31 @@ def run_execution(bridge, execution_id):
     bridge.notify_phase_runner(execution_id)
 
 
+def log_handoff_error(execution_id, exc):
+    frames = traceback.extract_tb(exc.__traceback__)[-6:]
+    path = " > ".join(f"{frame.name}:{frame.lineno}" for frame in frames)
+    note(execution_id, f"handoff failed {type(exc).__name__} at {path}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True)
     parser.add_argument("--execution", required=True)
+    parser.add_argument("--resume-review", action="store_true")
     args = parser.parse_args()
     from .core.context import identifier
 
     execution_id = identifier(args.execution)
     note(execution_id, "worker started")
-    run_execution(CCCMCP(args.home), execution_id)
+    bridge = CCCMCP(args.home)
+    if args.resume_review:
+        try:
+            resumed = review_handoff.resume(bridge, execution_id)
+            note(execution_id, "review resumed" if resumed else "review not resumed")
+        except Exception as exc:
+            log_handoff_error(execution_id, exc)
+    else:
+        run_execution(bridge, execution_id)
     note(execution_id, "worker finished")
 
 

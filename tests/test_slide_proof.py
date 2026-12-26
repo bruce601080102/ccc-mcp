@@ -58,7 +58,7 @@ def test_review_images_require_local_grant_and_respect_external_inspection(tmp_p
     hub = SimpleNamespace(_phase_run_of_task=lambda *args: None)
     content = {"task": {"requirement": "做簡報"}, "slide_objects_by_page": {"課程.pptx": {"1": {}}}}
     args = (hub, "demo", "task", tmp_path, tmp_path, content, lambda: False)
-    monkeypatch.setattr(proof, "pages", lambda *a: [PNG])
+    monkeypatch.setattr(proof, "pages", lambda *a, retry_timeout: [PNG])
     monkeypatch.setattr(proof.delivery, "task_enabled", lambda *a: False)
     assert not proof.review(*args)
     monkeypatch.setattr(proof.delivery, "task_enabled", lambda *a: True)
@@ -72,7 +72,8 @@ def test_review_images_require_local_grant_and_respect_external_inspection(tmp_p
     assert not proof.review(*args)
 
 
-def test_draft_images_use_one_read_only_claude_review_without_granting_shell(tmp_path, monkeypatch):
+@pytest.mark.parametrize("widths", [(), (1280, 375)])
+def test_draft_images_use_one_read_only_claude_review_without_granting_shell(tmp_path, monkeypatch, widths):
     requests = []
 
     def run(argv, cwd, message, *args):
@@ -85,8 +86,10 @@ def test_draft_images_use_one_read_only_claude_review_without_granting_shell(tmp
     monkeypatch.setattr(claude, "run_process", run)
     adapter = claude.ClaudeCodeAdapter()
     adapter.review_images = [PNG, PNG + b"2"]
+    adapter.web_widths = widths
     result = adapter.run({"role": "REVIEW"}, "review", tmp_path, 10, lambda: False)
     assert result["summary"] == "reviewed" and len(requests) == 1
+    assert ("(1280, 375)" in requests[0][0]["text"]) == bool(widths)
     assert [base64.b64decode(i["source"]["data"]) for i in requests[0][1:]] == adapter.review_images
 
 
@@ -156,3 +159,75 @@ def test_rendered_omission_requires_an_actual_page_and_respects_accepted_finding
     for pages, accepted in [(3, {}), (4, {"123456789abc": claim})]:
         gate = judge_gate("REVIEW", report, "normal", accepted, medium="charcoal", pages=pages)
         assert gate["verdict"] == "PASS"
+
+
+def test_private_slide_retry_discards_partial_preview_and_honors_cancel(tmp_path, monkeypatch):
+    deck = tmp_path / "draft.pptx"
+    deck.write_bytes(b"input")
+    attempts = []
+
+    def convert(app, exe, source, pdf, cancelled):
+        attempts.append(pdf)
+        assert not pdf.exists()
+        pdf.write_bytes(b"draft")
+        if len(attempts) != 2:
+            raise AgentTimeout("busy")
+
+    monkeypatch.setattr(proof, "_tool", lambda name, *_: name)
+    monkeypatch.setattr(proof.reader_export, "convert", convert)
+    monkeypatch.setattr(proof.reader_export, "validate", lambda source: None)
+    monkeypatch.setattr(proof, "run_process", lambda argv, folder, *a: (folder / 'page-1.png').write_bytes(PNG))
+
+    def run(cancelled=lambda: False):
+        return proof.pages(tmp_path, tmp_path, deck.name, 1, cancelled, retry_timeout=True)
+
+    assert run() == [PNG] and len(attempts) == 2
+    assert not run() and len(attempts) == 4
+    with pytest.raises(AgentCancelled):
+        run(lambda: True)
+    assert len(attempts) == 5 and all(not p.exists() for p in attempts)
+    assert deck.read_bytes() == b"input"
+
+
+def test_word_preview_only_for_one_delivered_authorized_single_task_document(tmp_path, monkeypatch):
+    hub = SimpleNamespace(_phase_run_of_task=lambda *a: None)
+    content = {"task": {"requirement": "做一份交接表 guide.docx"}, "visual_formats": ["word"]}
+    outputs = ["guide.docx"]
+    seen = []
+    monkeypatch.setattr(proof, "delivery_outputs", lambda *args: outputs)
+    monkeypatch.setattr(proof, "pages", lambda *args: seen.append(args[2:4]) or [PNG])
+    args = hub, "demo", "task", tmp_path, tmp_path, content, lambda: False
+    monkeypatch.setattr(proof.delivery, "task_enabled", lambda *args: False)
+    assert not proof.review(*args)
+    monkeypatch.setattr(proof.delivery, "task_enabled", lambda *args: True)
+    assert proof.review(*args) == [PNG]
+    outputs.append("other.docx")
+    assert not proof.review(*args)
+    outputs.pop()
+    hub._phase_run_of_task = lambda *args: {"goal_id": "goal"}
+    assert not proof.review(*args)
+    hub._phase_run_of_task = lambda *args: None
+    content["task"]["requirement"] += "，不要渲染"
+    assert not proof.review(*args)
+    assert seen == [("guide.docx", None)]
+
+
+def test_word_review_rejects_partial_pages_and_never_opens_office(tmp_path, monkeypatch):
+    (tmp_path / "note.docx").write_bytes(b"draft")
+    monkeypatch.setattr(proof, "_tool", lambda name, *_: name)
+    monkeypatch.setattr(proof.reader_export, "validate", lambda *a: None)
+
+    def convert(app, exe, source, pdf, cancelled):
+        assert app == "LibreOffice" and source.suffix == ".docx" and source.parent != tmp_path
+        pdf.write_bytes(b"pdf")
+
+    def raster(argv, folder, *args):
+        assert argv[argv.index("-l") + 1] == "13"
+        for n in numbers:
+            (folder / f"page-{n:02}.png").write_bytes(PNG + bytes([n]))
+
+    monkeypatch.setattr(proof.reader_export, "convert", convert)
+    monkeypatch.setattr(proof, "run_process", raster)
+    for numbers in ([1, 2], [1, 3], list(range(1, 14)), []):
+        result = proof.pages(tmp_path, tmp_path, "note.docx", None, lambda: False)
+        assert result == ([PNG + bytes([1]), PNG + bytes([2])] if numbers == [1, 2] else [])

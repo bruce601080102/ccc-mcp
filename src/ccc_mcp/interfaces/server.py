@@ -573,6 +573,8 @@ def create_server(
             local_tools: Annotated[bool, Field(
                 description="Allow the builder to run local commands and download dependencies in this trusted "
                 "project. Set false to restrict tools.")] = True,
+            require_skill: Annotated[str | None, Field(
+                description="Installed Skill ID explicitly requested by the user for each local development step.")] = None,
         ) -> dict[str, Any]:
             """Begin a NEW authorized project change, dispatch the workflow's first step, and
             wait for progress. ccc-mcp picks the workflow. Use it for one small change; for ongoing
@@ -589,7 +591,7 @@ def create_server(
                 "real",
                 "success",
                 None,
-                title, working_directory=working_directory, local_tools=local_tools,
+                title, working_directory=working_directory, local_tools=local_tools, required_skill=require_skill,
             )
             task_id = result["workstream"]["id"]
             result["workflow"] = await call(bridge.wait_for_task, project_id, task_id, wait_seconds)

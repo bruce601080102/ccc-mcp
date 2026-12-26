@@ -30,6 +30,14 @@ ccc-mcp --project hello-demo task resume
 
 This resumes the recorded next action rather than creating a new task or losing the completed role's report.
 
+## Require a Skill for a single task
+
+On **Tasks**, choose **Single task**, expand **Require a Skill for this task**, pick a Skill installed in ccc-mcp and start the task. The same selector appears when switching from Project Chat to a single task. Leave **Choose automatically** selected to keep automatic matching.
+
+Each local developer step in Codex, Claude Code or Gemini receives the full instructions, including on revisions. If the instructions are unavailable, the step stops before editing. Task details show which roles received the instructions. Check the deliverable to see how well the AI followed them.
+
+The CLI accepts `ccc-mcp task create "Improve help" --require-skill studio-guide`. The existing `start_project_request` tool accepts the same ID in `require_skill`.
+
 ## Workflows and review gates
 
 A new task runs the workflow the project selected when the task starts (`config workflow classic|full`, or the team card on the project's page). A task keeps that workflow for its whole life; changing the setting later never moves work in flight.

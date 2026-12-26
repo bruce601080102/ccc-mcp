@@ -12,13 +12,13 @@ from ..adapters import reader_export, reader_pdf
 from ..adapters.reader_export import RenderError
 from ..infra.errors import BridgeError
 from ..infra.security import redact
-from . import design_checks, experience_store, reader_layout, reader_locations
+from . import design_checks, experience_store, reader_layout, reader_locations, visual_review
 from . import reader_checks as checks
 from .experience_actions import PRIORITY
 from .experience_meter import rejected
 from .workspace import allowed_path
 
-VERSION = "reader-v15-" + design_checks.VERSION
+VERSION = "reader-v17-" + design_checks.VERSION
 PPTX_CHECK = "pptx-columns-v1"
 INSTRUCTIONS = """這是操作類文件。逐頁檢查實際寫出的步驟及必要資訊，尤其是要求讀者填寫或取得卻沒定義的專用代號。
 把「可以補充的細節」留在 tasks 的作答中，例如建議提供更多範例、操作畫面或流程背景。issues 只列有直接證據的缺陷。未見到的系統畫面、未指定的軟體或其他假設情境不能當成證據。每項先確認原文是否確實矛盾、缺少必要資訊，或版面真的讓人讀不到。
@@ -32,9 +32,15 @@ PROMPT = """請用繁體中文，以原始需求指定的讀者身分第一次�
 使用圖片對應的頁碼，若是試算表就用提供的編號。每個問題要指出具體位置和影響。跨頁數字衝突只列一次，列出兩頁，歸類看不懂。
 每筆作答和問題都在 quote 抄錄該頁一段獨有的可見原文，用來核對位置。跨頁問題也填 other_quote，包含要比較的數值。正文不用寫頁碼。
 列出問題前，用上下文、總數與分項交叉驗算。能從現有資料唯一推得的資訊不算缺失。每一頁都要檢查，即使該頁沒有被選為作答題目。
-回傳一個 JSON 物件，必須同時有 issues 和 tasks 兩欄，結構如下
+"""
+
+
+def reader_prompt(rate):
+    instructions = PROMPT + (visual_review.RUBRIC if rate else "")
+    fields = visual_review.FIELD if rate else ""
+    return instructions + """回傳單一 JSON 物件，以下各欄都要填。
 {"issues":[{"type":"死路或卡住或看不懂或外觀瑕疵","page":1,"other":null,"quote":"原文","other_quote":null,"position":"右下角的圖表","observed":"問題和影響","expected":"如何改善"}],
-"tasks":[{"task":"讀者要找的事","answer":"依據與答案或找不到的原因","page":1,"quote":"原文"}]}。
+"tasks":[{"task":"讀者要找的事","answer":"依據與答案或找不到的原因","page":1,"quote":"原文"}]""" + fields + """}。
 沒有問題就用空陣列。other 是同一問題另一頁的編號或 null。請勿把這些格式說明當成發現。
 """
 
@@ -387,6 +393,8 @@ def evaluate(session, file, data):
             size += length
             batch.append(todo.pop(0))
         batches.append(batch)
+    primary = len(batches)
+    ratings = []
     extra = []
     for left, right in pairs:
         if not any(left in batch and right in batch for batch in batches):
@@ -402,7 +410,8 @@ def evaluate(session, file, data):
     if not hasattr(session, "provider"):
         session.choose()
     report["stage"] = "reading"
-    for batch in batches:
+    rate = session.provider == "claude" and not file["name"].lower().endswith((".xlsx", ".numbers"))
+    for index, batch in enumerate(batches):
         if sum(data[k]["bytes"] for k in batch) > 12_000_000:
             raise RenderError("document_size")
         directory = experience_store.folder(session.hub.home, session.project, session.run)
@@ -413,7 +422,7 @@ def evaluate(session, file, data):
             if hashlib.sha256(image).hexdigest() != shot["sha256"]:
                 raise RenderError("document_missing")
             images.append(image)
-        prompt = PROMPT
+        prompt = reader_prompt(rate and index < primary)
         if re.search(r"手冊|操作指南|操作說明|manual|how.to", session.request, re.I):
             prompt += INSTRUCTIONS
         prompt += json.dumps(
@@ -438,6 +447,9 @@ def evaluate(session, file, data):
             rejected(session, "tasks/issues", response)
             raise RenderError("answer")
         response = clean
+        if rate and index < primary:
+            # Page numbers survive reuse, even if the stored filenames change.
+            ratings.extend(visual_review.observations(response.get("visual"), batch))
         tasks = response.get("tasks")
         findings = response.get("issues")
         if (
@@ -522,6 +534,8 @@ def evaluate(session, file, data):
         consolidate(report)
         blocked_information(report, file, session.request)
         session.save()
+    if rate:
+        file["visual_review"] = visual_review.score(session.request, ratings)
     file["complete"] = True
     session.save()
 
@@ -720,7 +734,7 @@ def reuse_file(session, file, previous):
 
 def run(session, browser, documents, previous=None):
     report = session.report
-    report["reader_key"] = hashlib.sha256((VERSION + PROMPT + session.request).encode()).hexdigest()
+    report["reader_key"] = hashlib.sha256((VERSION + visual_review.VERSION + reader_prompt(True) + session.request).encode()).hexdigest()
     report["reading"] = []
     session.unavailable_apps = set()
     failures = []

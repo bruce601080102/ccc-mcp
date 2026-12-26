@@ -39,7 +39,7 @@ def safe_path(root: Path, relative: str) -> Path:
     return current
 
 
-def atomic_write(path: Path, content: str) -> None:
+def atomic_write(path: Path, content: str, *, exclusive=False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".bridge-", dir=path.parent)
     try:
@@ -47,6 +47,10 @@ def atomic_write(path: Path, content: str) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        if exclusive:
+            # Publish complete bytes only if the name is still free. Never fall back to replace.
+            os.link(temp, path)
+            return
         # Windows briefly denies rename-over when an AV scanner, search indexer or
         # sync client has the destination open; that clears on its own within ~1s.
         for attempt, delay in enumerate((0.05, 0.1, 0.2, 0.4, 0.8)):

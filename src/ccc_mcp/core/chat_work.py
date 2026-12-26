@@ -291,7 +291,7 @@ def dispatch(hub, project, chat_id, body):
             key = result["id"]
         elif mode == "task":
             key = hub.start_project_request(project, request, new_stream=True, local_tools=local,
-                                            chat_team=(chat, keep_roles))["workstream"]["id"]
+                                            required_skill=body.get("required_skill"), chat_team=(chat, keep_roles))["workstream"]["id"]
         stamp = now()
         turn = proposal or "TURN-" + uuid.uuid4().hex[:12]
         with hub.store.transaction() as conn:

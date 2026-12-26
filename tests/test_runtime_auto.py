@@ -177,3 +177,21 @@ def test_a_go_project_is_tested_with_a_go_that_is_new_enough_even_when_the_goal_
     old = bridge.auto_configure_runtime("demo", "請用 Python 開發")
     assert old["status"] == "not_found" and "go.mod asks for Go 1.20 or newer" in old["reason"]
     assert bridge.get_project_settings("demo")["runtime"]["language"] == "python"
+
+
+def test_bare_tests_folder_distinguishes_node_from_pytest(tmp_path):
+    from ccc_mcp.core.runtime_auto import test_command_from_files as detect
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    js = tests / "dashboard.test.js"
+    js.write_text("const test = require('node:test');", encoding="utf-8")
+    assert detect(tmp_path) == ("javascript", ["node", "--test"])
+    py = tests / "test_other.py"
+    py.touch()
+    assert detect(tmp_path)[0] == "python"
+    py.unlink()
+    (tmp_path / "pyproject.toml").touch()
+    assert detect(tmp_path)[0] == "python"
+    (tmp_path / "package.json").write_text('{"scripts":{"test":"node --test"}}', encoding="utf-8")
+    assert detect(tmp_path) == ("javascript", ["npm", "test"])

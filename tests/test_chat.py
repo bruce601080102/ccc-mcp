@@ -1315,3 +1315,79 @@ def test_single_task_proposal_needs_current_confirmation_and_no_extra_message(cl
     saved = hub.get_chat("demo", chat)
     assert not saved["suggestion"] and len(saved["turns"]) == 2
     assert len(hub.list_tasks("demo")) == 1 and not hub.list_goals("demo")
+
+
+@pytest.mark.parametrize("from_chat", [True, False])
+def test_single_task_requires_installed_skill_on_writer_only(client, monkeypatch, from_chat):
+    from test_task_handoff import pending_patch, report
+    from test_visual_routing import guide
+
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    hub.configure_workflow("demo", "standard")
+    for role in ("SA", "SD", "RD"):
+        hub.configure_role("demo", role, "codex")
+    monkeypatch.setattr(hub, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr(hub, "spawn_worker", lambda *args: None)
+    if from_chat:
+        url = f"{BASE}/{new_chat(client)}/work"
+        body = {"mode": "task", "text": "Add CSV export", "after": 0}
+    else:
+        url = "/api/projects/demo/work/tasks"
+        body = {"requirement": "Add CSV export"}
+    for invalid in ["missing", "../escape", ["policy"]]:
+        assert client.post(url, json={**body, "required_skill": invalid}).status_code == 400
+    assert not hub.list_tasks("demo")
+    text = "Check CSV headers.\n" * 500 + "Keep the final line."
+    guide(hub.home / "skills", "ppt-master", text)
+    result = client.post(url, json={**body, "required_skill": "ppt-master"})
+    assert result.is_success, result.text
+    key = hub.list_tasks("demo")[0]["id"]
+    assert hub.get_task_status("demo", key)["brief"]["workflow"]["required_skill"] == "ppt-master"
+    for role in ("SA", "SD", "RD"):
+        row = hub.store.one("SELECT * FROM agent_executions WHERE task_id=? AND role=?", (key, role))
+        assert row, role
+        content = json.loads(row["package"])["content"]
+        if role == "RD":
+            assert [(s["id"], s["content"]) for s in content["available_skills"]] == [("ppt-master", text)]
+            break
+        assert not any(s["id"] == "ppt-master" for s in content["available_skills"])
+        hub.finish_execution(row["id"], report=report(document="Build the CSV export"))
+        if role == "SA" and not from_chat:
+            hub.advance_project("demo", pending_patch(hub, row["id"]), "Approved plan")
+            continue
+        assert hub.auto_advance_low_risk(row["id"])["advanced"]
+
+
+def test_offline_skill_keeps_body_and_history_when_needed(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    folder = tmp_path / "repo" / ".claude" / "skills"
+    make_skill(folder, "short", "Keep the CLI compatible.")
+    make_skill(folder, "evidence", "Read get_work_overview before editing.")
+    for name, history in (("short", False), ("evidence", True)):
+        chat = new_chat(client, "claude")
+        say(client, chat, f"/{name} Fix validators.py offline.")
+        first = calls()[-1]
+        assert (folder / name / "SKILL.md").read_text(encoding="utf-8") in first["prompt"]
+        assert ("ccc-mcp" in json.loads(first["argv"][first["argv"].index("--mcp-config") + 1])["mcpServers"]) == history
+
+
+def test_named_file_work_uses_empty_project_fast_path_only_without_records(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    bridge = client.app.state.bridge
+    bridge.authorize_project_local("demo")
+
+    def has_records():
+        args = calls()[-1]["argv"]
+        return "ccc-mcp" in json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]
+
+    chat = new_chat(client, "claude")
+    say(client, chat, "修正 src/items.py 的庫存扣款")
+    assert not has_records()
+    say(client, chat, "更新 src/items.py 的註解")
+    assert has_records()  # Native follow-ups retain access.
+    for ask in ("讀取專案清單再更新 items.py", "Fix items.py using get_project_settings",
+                "Check the project records before you edit items.py", "What is items.py for?"):
+        say(client, new_chat(client, "claude"), ask)
+        assert has_records()

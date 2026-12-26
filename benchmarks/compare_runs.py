@@ -15,6 +15,39 @@ def _totals(pairs, route):
             for k in ("tokens", "seconds", "launches", "interventions", "cached")}
 
 
+def _usage_present(pair):
+    return all(run["tokens"] > 0 and run["launches"] > 0 for run in pair.values())
+
+
+def _within_token_target(pair):
+    return _usage_present(pair) and pair["ccc"]["tokens"] <= pair["direct"]["tokens"]
+
+
+def _gaps(pair):
+    """Explain each decision without ranking a failed or unmeasured delivery by speed."""
+    gaps = []
+    for name, run in pair.items():
+        if not run["passed"]:
+            gaps.append(name + "_failed")
+        if not run["timing_valid"]:
+            gaps.append(name + "_invalid_time")
+        if not run["tokens"] or not run["launches"]:
+            gaps.append(name + "_missing_usage")
+        if run["interventions"]:
+            gaps.append(name + "_assisted")
+    if gaps:
+        return sorted(gaps)
+    if pair["ccc"]["tokens"] >= pair["direct"]["tokens"]:
+        gaps.append("tokens")
+    if pair["ccc"]["seconds"] >= pair["direct"]["seconds"]:
+        gaps.append("seconds")
+    return gaps
+
+
+def _wins_both(pair):
+    return not _gaps(pair)
+
+
 def compare(rows, *, same_prompt=False, originals=None):
     prompts = {}
     verified = {}
@@ -41,6 +74,8 @@ def compare(rows, *, same_prompt=False, originals=None):
                 raise ValueError(f"Mismatched {field} for {group}")
         if row["passed"] not in {"0", "1"}:
             raise ValueError("passed must be 0 or 1")
+        if row.get("timing_valid", "1") not in {"0", "1"}:
+            raise ValueError("timing_valid must be 0 or 1")
         seconds = float(row["seconds"])
         counts = [int(row[k]) for k in ("input", "cached", "output", "launches", "interventions")]
         if not math.isfinite(seconds) or seconds <= 0 or min(counts) < 0 or counts[1] > counts[0]:
@@ -59,6 +94,7 @@ def compare(rows, *, same_prompt=False, originals=None):
             runs.append(dict(task=key[0], revision=key[1], model=key[2], checks=key[3], environment=environment,
                              trial=key[-1], route=route, request=request, calls=calls))
         pairs[key][route] = dict(passed=int(row["passed"]), seconds=seconds,
+                                 timing_valid=row.get("timing_valid", "1") == "1",
                                  tokens=counts[0] + counts[2], cached=counts[1],
                                  launches=counts[3], interventions=counts[4])
     if not pairs or any(len(pair) != 2 for pair in pairs.values()):
@@ -69,25 +105,44 @@ def compare(rows, *, same_prompt=False, originals=None):
                       prompts=verified, prompt_runs=runs)
     successful = [p for p in pairs.values() if all(run["passed"] for run in p.values())]
     result["both_passed"] = len(successful)
+    timed = [p for p in successful if all(r["timing_valid"] for r in p.values())]
+    result["timed_successes"] = len(timed)
+    measured = [p for p in successful if _usage_present(p)]
+    result["measured_successes"] = len(measured)
     for route in ("direct", "ccc"):
         result[route] = {"passed": sum(pair[route]["passed"] for pair in pairs.values())}
         if successful:
             for k in ("tokens", "cached", "seconds", "launches", "interventions"):
-                result[route][k] = statistics.median(pair[route][k] for pair in successful)
-    result["ccc_within_token_target"] = sum(p["ccc"]["tokens"] <= p["direct"]["tokens"] for p in successful)
+                subset = successful
+                if k == "seconds":
+                    subset = timed
+                elif k in ("tokens", "cached"):
+                    subset = measured
+                result[route][k] = statistics.median(pair[route][k] for pair in subset) if subset else None
+    result["ccc_within_token_target"] = sum(map(_within_token_target, successful))
+    result["strict_wins"] = sum(_wins_both(p) for p in pairs.values())
+    result["misses"] = [
+        dict(task=task, revision=revision, model=model, checks=checks, environment=env, trial=trial,
+             reasons=gaps, direct=pair["direct"], ccc=pair["ccc"])
+        for (task, revision, model, checks, env, trial), pair in sorted(pairs.items())
+        if (gaps := _gaps(pair))
+    ]
     # Medians can hide an expensive retry. Keep every failed delivery in total spend.
     for route in ("direct", "ccc"):
         result[route]["all_trials"] = _totals(pairs.values(), route)
         result[route]["matched_successes"] = _totals(successful, route)
+        result[route]["timed_successes"] = _totals(timed, route)
     groups = defaultdict(list)
     for key, pair in pairs.items():
         groups[key[:-1]].append(pair)
     result["groups"] = []
     for (task, revision, model, checks, env), trials in sorted(groups.items()):
         complete = [p for p in trials if all(r["passed"] for r in p.values())]
-        within = sum(p["ccc"]["tokens"] <= p["direct"]["tokens"] for p in complete)
+        within = sum(map(_within_token_target, complete))
         result["groups"].append(dict(task=task, revision=revision, model=model, checks=checks, environment=env,
                                      trials=len(trials), both_passed=len(complete), within_target=within,
+                                     strict_wins=sum(_wins_both(p) for p in trials),
+                                     repeated_strict_win=len(trials) >= 2 and all(map(_wins_both, trials)),
                                      repeated_success_within_target=len(trials) >= 2 and within == len(trials),
                                      direct=_totals(trials, "direct"), ccc=_totals(trials, "ccc")))
     return result

@@ -245,6 +245,8 @@ async def test_mcp_tool_schemas_and_no_fake_human_approval(bridge):
         "recover_workers",
     }
     assert required <= names and "take_screenshot" in names
+    schema = next(t.model_dump(by_alias=True)["inputSchema"] for t in tools if t.name == "start_project_request")
+    assert "require_skill" in schema["properties"] and "require_skill" not in schema.get("required", [])
     assert not {"approve", "register_project", "propose_plan", "request_approval"} & names
     read_only = create_server(bridge.home, http=True)
     readonly_names = {t.name for t in await read_only.list_tools()}
@@ -815,3 +817,17 @@ def test_remote_chat_clients_use_authenticated_mcp_and_cannot_approve(bridge, cl
         assert "approve_goal" not in names
         result = call("tools/call", {"name": "get_context", "arguments": {"project_id": "demo", "query": "invoice"}})
         assert "progress" not in result["structuredContent"]["content"]
+
+
+def test_task_create_with_required_skill(bridge, human):
+    from test_visual_routing import guide
+
+    bridge.authorize_project_local("demo")
+    bridge.configure_role("demo", "SD/RD", "codex")
+    bridge.configure_workflow("demo", "classic")
+    guide(bridge.home / "skills", "studio-guide")
+    result = CliRunner().invoke(app, ["--home", str(bridge.home), "--project", "demo", "task", "create",
+                                      "Improve help", "--require-skill", "studio-guide"])
+    assert result.exit_code == 0, result.output
+    task = bridge.list_tasks("demo")[0]["id"]
+    assert bridge.get_task_status("demo", task)["brief"]["workflow"]["required_skill"] == "studio-guide"

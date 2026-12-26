@@ -160,15 +160,39 @@ def _js_has_test_script(root):
     return isinstance(text, str) and bool(text.strip()) and "no test specified" not in text
 
 
+def _node_test_directory(root):
+    """A bare tests/ directory can contain Node's own tests, without an npm script."""
+    tests = root / "tests"
+    if not tests.is_dir() or tests.is_symlink():
+        return False
+    from .output_checks import has_python_tests
+
+    for path in tests.iterdir():
+        if (not path.name.endswith((".test.js", ".test.cjs", ".test.mjs"))
+                or path.is_symlink() or not path.is_file()):
+            continue
+        try:
+            with path.open("rb") as source:
+                header = source.read(8192)
+        except OSError:
+            continue
+        if re.search(rb"""(?:from\s+|require\s*\(\s*|import\s*)['"]node:test['"]""", header):
+            return not has_python_tests(root)
+    return False
+
+
 def test_command_from_files(root):
-    """(language, command) the project's own files point to, or None. Looks only at the file names that
-    each language's tools create, so it is the same answer a person would give by opening the folder."""
+    """(language, command) the project's own files point to, or None. Prefer manifests,
+    using a Node test import to disambiguate a bare tests/ directory."""
     for language in ("go", "rust", "csharp", "javascript", "python"):
         command, manifests = _TESTS[language]
         if not _has_manifest(root, manifests):
             continue
         if language == "javascript" and not _js_has_test_script(root):
             continue
+        if (language == "python" and not _has_manifest(root, set(manifests) - {"tests"})
+                and _node_test_directory(root)):
+            return "javascript", ["node", "--test"]
         return language, list(command)
     return None
 

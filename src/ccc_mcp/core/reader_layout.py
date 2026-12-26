@@ -9,7 +9,9 @@ from .reader_locations import excerpts, normalized
 
 MISSING = re.compile(r"找不到|看不到|無法|讀不到|未顯示|#{3,}")
 CLIPPED = re.compile(
-    r"超出|越界|邊界外|邊緣外|延伸到.{0,6}外|切掉|切斷|切到|切去|被切|裁切|裁掉|被裁|截斷|截掉|被截|"
+    # Text split across lines is still readable. Keep any independent evidence of clipping.
+    r"超出|越界|邊界外|邊緣外|延伸到.{0,6}外|切掉|切斷|切到|切去|被切(?!成\s*[數多兩二三四\d]+\s*行)|"
+    r"裁切|裁掉|被裁|截斷|截掉|被截|"
     r"遮[擋住蔽蓋]|蓋住|重疊|看不[到見]|看不全|只看得到|只顯示一部[份分]|顯示不完整|"
     r"欄寬|#{3,}|井字|井號|欄.{0,3}(?:過窄|太窄)|顯示不下"
 )
@@ -297,11 +299,13 @@ def design_findings(data, slides=False, titles=()):
             # half of the page or a new column is a layout choice.
             key = (edge, column_side if slides else None, value >= .5)
             column = margins.setdefault(key, [])
-            delta = min((abs(value - ref) for ref in column), default=1)
+            # Use the same precision for the comparison and the evidence. PDF
+            # coordinates can put a nominal 1.5% offset just over the limit.
+            delta = round(min((abs(value - ref) for ref in column), default=1), 4)
             if delta >= .20:
                 column.append(value)
             elif delta > DESIGN_LIMITS["margin"]:
-                yield n, "margins", a, f"{delta:.1%}", f"{DESIGN_LIMITS['margin']:.1%}"
+                yield n, "margins", a, f"{delta:.2%}", f"{DESIGN_LIMITS['margin']:.1%}"
         if slides:
             symbols = r"[★✓✔◆✦⚡☀🌀-🫿]"
             icons = list(info.get("icons", []))

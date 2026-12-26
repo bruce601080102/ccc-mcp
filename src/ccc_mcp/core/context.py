@@ -160,6 +160,20 @@ def _trim_to_budget(content, token_budget, keep_recent=5):
     return omitted
 
 
+def sync_workflow(language):
+    return (
+        "Agent 原始報告會永久保存；低風險的成功 SD/RD 與 REVIEW 報告會自動壓縮進共用 Context，"
+        "只有失敗、修訂或決策需要 PM 整理。已消化的 agent_results 會自動從最新工作 Context 移除，避免重複耗用 token。"
+        if language == "zh-TW"
+        else "Agent 原始报告会永久保存；低风险的成功 SD/RD 与 REVIEW 报告会自动压缩进共享 Context，"
+        "只有失败、修订或决策需要 PM 整理。已处理的 agent_results 会自动从最新工作 Context 移除，避免重复消耗 token。"
+        if language == "ch"
+        else "Raw agent reports are retained permanently. Low-risk successful SD/RD and REVIEW reports "
+        "are compacted automatically; failures, revisions, and decisions stay with the PM. Consumed agent_results are automatically removed "
+        "from the latest working Context to avoid repeated token cost."
+    )
+
+
 def context_policy(language):
     """The per-language policy text attached to every build_handoff package.
 
@@ -1670,7 +1684,7 @@ class ContextHub:
 
     @reads
     def build_handoff(self, project_id, role="PM", task_id=None, token_budget=None, *,
-                      required_skill=None, compact_skills=False, use_index=False, skill_provider=None):
+                      required_skill=None, compact_skills=False, use_index=False, skill_provider=None, task_skill=None):
         if role not in {"PM", *AGENT_ROLES}:
             raise BridgeError("Unsupported role")
         latest = self.latest(project_id)
@@ -1793,13 +1807,16 @@ class ContextHub:
             VISUAL_IDS,
             brief,
             direction,
+            evidence_deck,
             external_inspection,
             formats,
             illustrated_deck,
+            material_execution,
             original_deck,
             phase_formats,
             preferences,
             requested_artwork,
+            situated_graphics,
             task_direction,
             team_focus,
         )
@@ -1829,7 +1846,15 @@ class ContextHub:
                 if points:
                     content["design_direction"] = points
             original = goal["requirement"] if phase else requirement
-            artwork = "slides" in targets and illustrated_deck(original) and not required_skill
+            from .task_quality import supported
+
+            single = self._task_flow(project_id, task_id) if not phase and task_id and not required_skill else None
+            analytical = targets == ["slides"] and supported(single) and evidence_deck(original)
+            artwork = ("slides" in targets and not required_skill and
+                       (situated_graphics(original) if analytical else illustrated_deck(original)))
+            single_deck = bool(supported(single) and single.get("project_chat") and targets == ["slides"]
+                               and original_deck(original))
+            direct = maker and (single_deck or (targets == ["ui"] and supported(single) and single.get("project_chat")))
             reader_preview = False
             if not phase or "Visual delivery:" not in requirement:
                 points = (task_direction(self, project_id, task_id, requirement)
@@ -1844,9 +1869,10 @@ class ContextHub:
                 )
                 content["visual_brief"] = brief(
                     targets, requirement, planning=role == "SA" and not phase,
-                    points=() if phase or (maker and artwork) else points, reader=reader_preview,
+                    points=() if phase or single_deck or (maker and artwork) else points, reader=reader_preview,
+                    single_maker=single_deck and maker,
                     external=reader_preview or external_inspection(goal["requirement"] if phase else requirement))
-            if focus := team_focus(role, targets):
+            if focus := team_focus(role, targets, single_deck=single_deck):
                 content["visual_focus"] = focus
                 if "slides" in targets:
                     from .visual_delivery import art_medium, medium_focus, relative_date_hint
@@ -1875,7 +1901,14 @@ class ContextHub:
                 from .visual_delivery import identity_focus, interaction_focus, visual_identity
 
                 content["visual_focus"] += interaction_focus(original, role)
-                if visual_identity(original):
+                if direct and visual_identity(original):
+                    content["visual_focus"] += (
+                        " Design one composition from the requested medium. Let its silhouette, lettering, "
+                        "scale and empty space express the idea. Integrate the controls into the artwork. "
+                        "Give the supplied public name a visible role. Write in the subject's voice. "
+                        "Replace generic introductions and redundant instructions with the experience itself. "
+                        "Keep meaningful detail at both sizes. Compare two distinct concepts before coding.")
+                elif visual_identity(original):
                     content["visual_focus"] += identity_focus(role)
             if artwork and focus:
                 from .visual_delivery import creative_handoff, editorial_focus, introduction_focus
@@ -1888,12 +1921,14 @@ class ContextHub:
                         "promise and ask for a local edit preserving the layout and unrelated artwork.")
                 elif maker or role in {"SA", "SD"}:
                     content["visual_focus"] += introduction_focus(original)
-                if role in {"SA", "SD"}:
+                if role == "SA" or (role == "SD" and not single_deck):
                     content["visual_focus"] += creative_handoff(role, ())
                 elif maker:
-                    if not art_medium(original):
+                    if not analytical and not art_medium(original):
                         content["visual_focus"] += editorial_focus(original)
-                    content["visual_focus"] += creative_handoff(role, points)
+                    # A one-off maker already has the analyst's ideas in the report.
+                    if not single_deck or "SA-REPORT.md" not in content.get("reports", {}):
+                        content["visual_focus"] += creative_handoff(role, points)
 
             if "slides" in targets and requested_artwork(original) and focus:
                 content["visual_focus"] += (
@@ -1908,24 +1943,76 @@ class ContextHub:
                     content["visual_focus"] = (composition_brief(original, role).strip() + " "
                                                + content["visual_focus"])
                 if maker:
-                    content["visual_focus"] += illustration_hint()
-                if maker and artwork and not art_medium(original) and re.search(r"[一-龥]", original):
+                    content["visual_focus"] += illustration_hint(material=bool(single_deck and art_medium(original)))
+                if maker and artwork and not analytical and not art_medium(original) and re.search(r"[一-龥]", original):
                     content["visual_focus"] += (
                         " 先做一幅能獨立刊印的主題插畫，再排字。先用上面的 scene 畫出不規則曲線剪影，"
                         "再加陰影面、細線肌理和關鍵構造。複用這幅畫的部件，換姿態、視角與遠近。"
                         "遮住標題仍能認出主題與動作，別讓幾個圓形代替主角。"
                         "插圖可以想像。不要自創名稱、規格、服務內容或成效。")
 
+            if single_deck and focus:
+                content["visual_focus"] += material_execution(original, role)
+            if direct:
+                content["author_request_last"] = True
             if task_id and role in {"REVIEW", "QA"} and "slides" in targets:
                 from .reader_checks import slide_inventory
+                from .task_quality import before_after, chart_limit
+                from .visual_delivery import decision_graphics
 
                 build = self.store.one(
                     "SELECT result FROM agent_executions WHERE project_id=? AND task_id=? AND "
                     "role IN ('RD','SD/RD','SW','WR','ED') AND status='SUCCEEDED' ORDER BY rowid DESC LIMIT 1",
                     (project_id, task_id))
+                limit = chart_limit(original) if analytical else None
+                compare = supported(single) and before_after(original)
                 if build and (counts := slide_inventory(workspace, json.loads(build["result"] or "{}"),
-                                                        artwork=artwork, request=original)):
+                                                        artwork=artwork, request=original, limit=limit, compare=compare,
+                                                        single=supported(single),
+                                                        quantitative=single_deck and decision_graphics(original))):
                     content["slide_objects_by_page"] = counts
+                    if any("check_symbol_scale" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            " check_symbol_scale gives one-based [shape,paragraph] legend candidates. "
+                            "Count visible marks times stated unit. Check against the claimed quantity. "
+                            "Distinguish a sample or decorative motif from a quantified comparison.")
+                    if any("shared_points" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            " shared_points gives exact cached XY matches [series A, series B, x, y], "
+                            "series numbered from 1. Check inputs independently, match visible line styles "
+                            "to their labels and verify equality at the right coordinates. A shared point "
+                            "alone need not indicate a reversal. Check both sides.")
+                    if any("first_minus_second" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            " first_minus_second lists signed differences between cached series in category "
+                            "order. Confirm labels, units and inputs independently. Check that actual ties, "
+                            "direction and magnitudes agree with slide claims and visible marks.")
+                    if any("check_viewpoint" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            " check_viewpoint marks a plan-view caption. Check whether the requested "
+                            "section is ALSO visible. If only a plan view is present, report the missing "
+                            "section as major. Extra views are fine.")
+                    if any("check_conditions" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            " check_conditions rows are [shape,paragraph,possible threshold], one-based. "
+                            "In the summary give a numerical check for EACH consequence, separately from "
+                            "the main calculation. Hold all other inputs fixed and move just past the "
+                            "stated threshold. If a counterexample disproves a factual claim that informs "
+                            "a requested decision or risk, report [major] with the arithmetic and set "
+                            "needs_revision=true even when the recommended option is correct. "
+                            "Do not flag qualified possibilities or speculation about unprovided facts.")
+                    if compare:
+                        content["visual_focus"] += (
+                            " For the requested before/after visual, cite the actual before and after values "
+                            "and where each appears. baseline_labels counts possible original-state chart "
+                            "labels. Check rendered text, other terms and drawings too. A missing requested "
+                            "baseline is a major omission even when proposed alternatives are correct.")
+                    if limit and any("series_positions" in p for deck in counts.values() for p in deck.values()):
+                        content["visual_focus"] += (
+                            f" For each chart series, series_positions lists one-based categories above {limit} "
+                            "and at peak. Confirm units and scale apply. Cross-check headline claims against ALL "
+                            "qualifying categories, including ties. Separate actuals from projections. Report only "
+                            "proven contradictions, never rely on cached points alone.")
                     if any("comparison_labels" in page for pages in counts.values() for page in pages.values()):
                         content["visual_focus"] += (
                             " comparison_labels gives exact standalone label matches per requested pair on "
@@ -1952,6 +2039,10 @@ class ContextHub:
                     if any("repeated_columns" in page for pages in counts.values() for page in pages.values()):
                         content["visual_focus"] += (" Check flagged pages for identical columns. Keep intentional "
                                                     "repetition. Remove accidental duplicates without inventing facts.")
+                    if any("check_divider" in page for pages in counts.values() for page in pages.values()):
+                        content["visual_focus"] += (
+                            " For check_divider verify whether the rule crosses the first line of the "
+                            "caption in the render, even if the text was drawn last. Preserve intended typography.")
                     if any("check_foreground" in page for pages in counts.values() for page in pages.values()):
                         content["visual_focus"] += (
                             " Check each check_foreground pair. An opaque foreground_id was drawn over "
@@ -1972,7 +2063,9 @@ class ContextHub:
             if groups or (maker and (has_skill_path(scope) or (phase and has_skill_path(goal["requirement"])))):
                 from .delivery_runtime import runtime_hint
 
-                content["runtime_hint"] = runtime_hint(targets, provider=skill_provider or agent, artwork=artwork)
+                content["runtime_hint"] = runtime_hint(
+                    targets, provider=skill_provider or agent, artwork=artwork,
+                    material=bool(single_deck and artwork and art_medium(original)))
         elif required_skill:
             guides = visual_guides(self.home, (), required_skill)
         elif not automatic:
@@ -1998,6 +2091,13 @@ class ContextHub:
             from .recall import attach
 
             attach(self, project_id, scope, content, omit_task=task_id)
+        if task_skill:
+            # Preserve the normal single-task creative brief. Replace a matching
+            # optional index with the full installed body before budget trimming.
+            required_skill = task_skill
+            guides = visual_guides(self.home, (), task_skill)
+            if not guides:
+                raise BridgeError("Required developer tools are unavailable. Check the provider and Skill text.")
         content["available_skills"] = guides
         if compact_skills:
             for skill in content["available_skills"]:
@@ -2576,17 +2676,7 @@ class ContextHub:
             "context_version": latest["version"],
             "needs_pm_refinement": bool(pending),
             "pending_reports": pending,
-            "workflow": (
-                "Agent 原始報告會永久保存；低風險的成功 SD/RD 與 REVIEW 報告會自動壓縮進共用 Context，"
-                "只有失敗、修訂或決策需要 PM 整理。已消化的 agent_results 會自動從最新工作 Context 移除，避免重複耗用 token。"
-                if language == "zh-TW"
-                else "Agent 原始报告会永久保存；低风险的成功 SD/RD 与 REVIEW 报告会自动压缩进共享 Context，"
-                "只有失败、修订或决策需要 PM 整理。已处理的 agent_results 会自动从最新工作 Context 移除，避免重复消耗 token。"
-                if language == "ch"
-                else "Raw agent reports are retained permanently. Low-risk successful SD/RD and REVIEW reports "
-                "are compacted automatically; failures, revisions, and decisions stay with the PM. Consumed agent_results are automatically removed "
-                "from the latest working Context to avoid repeated token cost."
-            ),
+            "workflow": sync_workflow(language),
         }
 
     def collect_context_updates(self, project_id):

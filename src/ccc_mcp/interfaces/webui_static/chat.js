@@ -282,7 +282,7 @@ window.cccChat = function (ctx) {
           <small data-no-i18n>${esc(window.cccChatSkills.describe(skill, UI).summary)}</small></li>`).join("")}</ul>` : "";
     };
     const { recommend, routes, workerText } = ctx.intake;
-    let sending = false, pendingId = chatId, duplicate = null, allowTools = true, useRoles = false;
+    let sending = false, pendingId = chatId, duplicate = null, allowTools = true, useRoles = false, taskSkill = "";
     let focused = window.matchMedia("(max-width: 900px)").matches;
     let settingsNotice = "";
     function workCard(id) {
@@ -360,6 +360,10 @@ window.cccChat = function (ctx) {
       const picker = document.getElementById("chat-route");
       picker.value = decision.direct ? "chat" : manual;
       picker.disabled = !!decision.direct || sending;
+      const guide = document.getElementById("chat-task-skill");
+      document.getElementById("chat-task-guide").hidden = decision.route !== "task" || !!decision.existing ||
+        guide.options.length < 2;
+      guide.nextElementSibling.hidden = !guide.value;
       if (decision.choose) {
         document.getElementById("chat-role-option").hidden = true;
         document.getElementById("chat-permission").hidden = true;
@@ -404,6 +408,7 @@ window.cccChat = function (ctx) {
     // Keep raw Markdown and command text out of attributes and copy only the selected item.
     const copyValues = new Map();
     const fileValues = new Map();
+    const reviews = chatId && window.cccVisualReview?.chat(api, `${base}/chats/${encodeURIComponent(chatId)}/reviews`, esc, () => stale(gen));
     function fileLink(path, label, turn) {
       const id = String(fileValues.size);
       fileValues.set(id, {path, turn});
@@ -414,7 +419,7 @@ window.cccChat = function (ctx) {
         <button type="button" class="chat-download" data-chat-file="${id}" title="${download} · ${name}" aria-label="${download} · ${name}">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>${label || name}</span></button><button
           type="button" class="chat-reveal" data-chat-file="${id}" title="${reveal} · ${name}" aria-label="${reveal} · ${name}">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11z"/></svg></button></span>`;
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11z"/></svg></button>${reviews && !chat?.running ? reviews.button(path,turn) : ""}</span>`;
     }
     async function openFile(event) {
       const button = event.target.closest("[data-chat-file]");
@@ -631,6 +636,7 @@ window.cccChat = function (ctx) {
     function transcript() {
       copyValues.clear();
       fileValues.clear();
+      if (reviews) reviews.reset();
       workTurns.clear();
       const rows = [];
       for (const event of events) {
@@ -658,6 +664,7 @@ window.cccChat = function (ctx) {
           for (let j = start; j < i; j++) parts.push(eventHtml(rows[j]));
         }
       }
+      if (reviews && !chat.running) parts.push(reviews.remaining(fileLink));
       return parts.join("");
     }
 
@@ -743,6 +750,14 @@ window.cccChat = function (ctx) {
             </div>
             <label id="chat-permission" class="hint" hidden><input type="checkbox" id="chat-local-tools"${allowTools ? " checked" : ""}>
               ${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</label>
+            <div id="chat-task-guide" hidden>
+              <label for="chat-task-skill">${T("Require a Skill for this task")}</label>
+              <select id="chat-task-skill">
+                <option value="">${T("Choose automatically")}</option>
+                ${options.skills.filter(s => s.source === "ccc-mcp").map(s => `<option value="${esc(s.name)}"${s.name === taskSkill ? " selected" : ""} data-no-i18n>${esc(s.name)}</option>`).join("")}
+              </select>
+              <div class="hint">${T("Each local developer gets the full instructions. If they are unavailable, work pauses before editing.")}</div>
+            </div>
             <div id="chat-choice" data-morph-skip></div>
             ${clips().length ? `<div class="chat-clippings">${clips().map((text, i) => textCard(text, "draft-" + i, i)).join("")}</div>` : ""}
             ${intro ? "" : blocker}
@@ -768,6 +783,7 @@ window.cccChat = function (ctx) {
       advise();
       if (follow && (events.length || picked.goal_id)) toEnd();
       offerDialog();
+      if (reviews) reviews.discover(chat,fileValues,draw);
     };
 
     const refresh = async () => {
@@ -908,7 +924,7 @@ window.cccChat = function (ctx) {
         if (mode === "chat") {
           await api(`${url}/messages`, { method: "POST", body: { text, smart:manual === "auto" && !decision.direct, confirm_chat:(manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
         } else {
-          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text:proposal ? undefined : text, proposal:proposal?.turn, mode, after, local_tools, use_roles:useRoles, confirm_new:confirmNew, work_id:decision.existing}});
+          const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text:proposal ? undefined : text, proposal:proposal?.turn, mode, after, local_tools, use_roles:useRoles, required_skill:mode === "task" && taskSkill || undefined, confirm_new:confirmNew, work_id:decision.existing}});
           if (result.view_only) return openWork();
           if (result.status === "needs_choice") {
             duplicate = text;
@@ -920,6 +936,7 @@ window.cccChat = function (ctx) {
             return;
           }
         }
+        taskSkill = "";
         const more = drafts.get(key);
         if (promptText() === text) drafts.delete(key);
         else if (!chatId) { drafts.set(pendingId, more); drafts.delete(key); }
@@ -979,8 +996,14 @@ window.cccChat = function (ctx) {
         if (event.target === panel) panel.close();
       };
       const changes = document.querySelector(".chat-changed");
-      if (changes) changes.onclick = openFile;
+      if (changes) changes.onclick = event => {
+        const button=event.target.closest("[data-review]");
+        if (button) return reviews.open(button,draw);
+        return openFile(event);
+      };
       log().onclick = async (event) => {
+        const review = event.target.closest("[data-review]");
+        if (review) return reviews.open(review,draw);
         const resume = event.target.closest("[data-chat-resume]");
         if (resume) return ctx.confirmResumeDispatch(`${base}/tasks/${encodeURIComponent(resume.dataset.chatResume)}`, refresh);
         if (event.target.closest("[data-chat-file]")) return openFile(event);
@@ -1022,6 +1045,10 @@ window.cccChat = function (ctx) {
       if (el("chat-goal")) el("chat-goal").onchange = (event) => { picked.goal_id = event.target.value; saveSettings(false); };
       const box = el("chat-text");
       el("chat-use-roles").onchange = event => { useRoles = event.target.checked; advise(); };
+      el("chat-task-skill").onchange = event => {
+        taskSkill = event.target.value;
+        event.target.nextElementSibling.hidden = !taskSkill;
+      };
       el("chat-local-tools").onchange = event => { allowTools = event.target.checked; };
       el("chat-route").onchange = () => {
         manual = el("chat-route").value;

@@ -417,6 +417,40 @@ window.cccExperience = (() => {
         </article>`;
       }).join("");
   }
+  const reviewAxes = ["Fit for the audience","Visual focus","Distinctive character","Clarity of information","Care in the details","Helps people achieve their goal"];
+  const purposes = {identity:"Brand and impression",decision:"Making a decision",learning:"Learning and explanation",interaction:"Using the interface",general:"Balanced review"};
+  const focusKey = "ccc_visual_review_focus";
+  function savedFocus() {
+    try { return localStorage.getItem(focusKey) || ""; } catch { return ""; }
+  }
+  function visualReview(r, file, esc, button) {
+    const result = (file || r).visual_review;
+    if (result === undefined || !["done","reused"].includes(r.status)) return "";
+    const t = key => esc(tr(key));
+    const label = file ? esc(file.name) : t("Web page");
+    const previous = !file && (r.repaired || r.unconfirmed) && !r.undone;
+    if (!result || r.expired) return '<p class="muted">'+label+' · '+t("No visual score. The images or ratings could not be verified.")+'</p>';
+    const title = previous ? "Visual score before correction" : file?.skipped ? "Visual score for sampled pages" : "Visual score";
+    const focus = savedFocus();
+    const options = result.items.map((item,i) => {
+      const extra = Math.round((result.total * .9 + item.points / item.limit * 10) * 10) / 10;
+      return `<option value="${i}" ${focus===String(i)?"selected":""}>${t(reviewAxes[i])} · ${extra} / 100</option>`;
+    });
+    return `<details class="xp-rating"><summary>${t(title)} · <strong>${esc(result.total)} / 100</strong> · ${label}</summary>
+      ${window.cccVisualReview?.radar(result) || ""}
+      <p class="muted">${result.purposes.map(p=>t(purposes[p])).join(" + ")} · Claude Haiku 5.5</p>
+      <p>${t("The request sets the weight of each item. This score cannot change acceptance or trigger a correction.")}</p>
+      ${result.items.map((item,i) => {
+        const shot = r.shots.find(s=>file ? s.document===file.name && s.page===item.picture : s.name===item.picture);
+        const link = shot ? button("view",esc(file ? readingText(shot.flow) : screenName(shot.width)),shot.name) : "";
+        return `<div class="xp-flow"><div class="xp-row"><strong>${t(reviewAxes[i])} · ${esc(item.points)} / ${esc(item.limit)}</strong>${link}</div>
+          <span>${esc(item.note)}</span></div>`;
+      }).join("")}
+      <div class="xp-flow"><label>${t("Compare with a personal preference")}
+        <select data-review-focus><option value="">${t("Use only the standard score")}</option>${options.join("")}</select>
+      </label><p class="muted">${t("This optional comparison uses 90% of the standard score and 10% of the selected rating. Only this browser remembers your choice.")}</p></div>
+    </details>`;
+  }
   function html(project, r, esc) {
     if (!r) return "";
     const t = key => esc(tr(key));
@@ -478,6 +512,8 @@ window.cccExperience = (() => {
       ${r.unconfirmed && r.issues?.length ? `<p>${t("These earlier issues still need confirmation.")}</p>` : ""}
       ${skip ? "" : `<div class="xp-cost">${cost("First-use check", r.check)}${cost("Automatic correction", r.repair)}
         <div><strong>${t("Elapsed time")}</strong> ${esc(r.seconds || 0)} s</div></div>`}
+      ${visualReview(r,null,esc,button)}
+      ${(r.reading || []).map(file => visualReview(r,file,esc,button)).join("")}
       ${cards(r.issues)}
       ${designCards(r.design,esc,button,r.expired)}
       ${r.initial_design?.length ? `<details><summary>${t("Before correction: design suggestions")}</summary>${designCards(r.initial_design,esc,button,r.expired)}</details>` : ""}
@@ -512,6 +548,15 @@ window.cccExperience = (() => {
       <div class="goal-buttons">${images || (i.document && !i.shot ? "" : esc(tr("The screenshot is no longer available.")))}</div></article>`;
   }
   function bind(api, toast, promptAuthorize, showModal) {
+    document.addEventListener("change", event => {
+      if (!event.target.matches("[data-review-focus]")) return;
+      const value = event.target.value;
+      document.querySelectorAll("[data-review-focus]").forEach(select => { select.value = value; });
+      try {
+        if (value) localStorage.setItem(focusKey,value);
+        else localStorage.removeItem(focusKey);
+      } catch { /* Browser storage can be disabled. */ }
+    });
     const post = {method:"POST",body:{}};
     const endpoint = (p,id,action) => "/projects/" + encodeURIComponent(p) + "/experience/" + encodeURIComponent(id) + "/action/" + action;
     const resumeKey = "ccc_experience_resume";
@@ -657,5 +702,5 @@ window.cccExperience = (() => {
       ${basis.size ? `<p class="muted">${esc(tr("From your request"))} · ${esc([...basis].join(" "))}</p>` : ""}
       <ul>${points.map(line => `<li>${esc(line)}</li>`).join("")}</ul></section>`;
   }
-  return { requiredFixes, direction, summaryWithoutDirection, html, bind, step, slowStop, correctionCard, resume: project => resumeAI(project) };
+  return { reviewAxes, purposes, reasons, requiredFixes, direction, summaryWithoutDirection, html, bind, step, slowStop, correctionCard, resume: project => resumeAI(project) };
 })();

@@ -125,7 +125,8 @@ def test_blind_run_repairs_once_then_reuses_without_ai(bridge, human, monkeypatc
 
     def reply(provider, model, prompt, images, timeout, cancelled):
         calls.append(provider)
-        assert provider == "claude" and model == "haiku" and not cancelled()
+        assert provider == "claude" and not cancelled()
+        assert model == ("haiku" if len(calls) == 3 else "claude-haiku-5-5")
         if len(calls) == 3:
             assert "SOURCE" in prompt
             result = {"edits": [{"path":"index.html", "old":"失敗", "new":"成功"}]}

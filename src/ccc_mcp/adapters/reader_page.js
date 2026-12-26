@@ -21,11 +21,14 @@ async number => {
     draw(img,...args);
   };
   // Sample the actual background underneath glyphs before painting, including parent fills.
+  const edge=8;
   const recordInk = (x,y) => {
     const p=position(x,y);
     if (bg.size<6000 && p.x>=0 && p.y>0 && p.x<w && p.y<=h && /^#[0-9a-f]{6}$/i.test(ctx.fillStyle)) {
       const k=Math.round(p.x)+":"+Math.round(p.y);
-      bg.set(k,[ctx.fillStyle,Array.from(ctx.getImageData(p.x,p.y-1,1,1).data)]);
+      // A chart line may touch the origin without running behind the label.
+      // Save a small patch before painting. Text extraction supplies glyph scale later.
+      bg.set(k,[ctx.fillStyle,ctx.getImageData(Math.floor(p.x),Math.floor(p.y)-edge,edge,edge).data]);
     }
   };
   ctx.fillText = (s,x,y,...args) => {
@@ -43,6 +46,24 @@ async number => {
     c/=255;
     return sum+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
   },0);
+  const background = (patch, extent) => {
+    const width = Math.min(edge, Math.max(1, Math.floor(extent)));
+    const colors = new Map();
+    // Look just inside the start of the word. Accept a solid majority,
+    // otherwise preserve the original baseline sample on mixed backgrounds.
+    for (let y=0; y<width; y++) {
+      for (let x=0; x<width; x++) {
+        const i=((edge-1-y)*edge+x)*4;
+        if (patch[i+3]!==255) continue;
+        const key=(patch[i]<<16)|(patch[i+1]<<8)|patch[i+2];
+        const count=(colors.get(key)||0)+1;
+        if (count>width*width/2) return Array.from(patch.subarray(i,i+4));
+        colors.set(key,count);
+      }
+    }
+    const origin=(edge-1)*edge*4;
+    return Array.from(patch.subarray(origin,origin+4));
+  };
   const marked=new Map();
   const visit=(node,level=0)=>{
     if (!node) return;
@@ -59,9 +80,11 @@ async number => {
     const m=pdfjs.Util.transform(view.transform,t.transform), [x,y]=m.slice(4);
     let ratio=null;
     const sample=bg.get(Math.round(x)+":"+Math.round(y));
-    if (sample && sample[1][3]===255) {
+    const paper=sample && background(sample[1],m[0]>0 && Math.abs(m[1])<.01 ?
+      Math.min(t.width,t.height*.4)*view.scale : 1);
+    if (paper && paper[3]===255) {
       const f=luminance(sample[0].slice(1).match(/../g).map(hex=>parseInt(hex,16)));
-      const b=luminance(sample[1]);
+      const b=luminance(paper);
       ratio=(Math.max(f,b)+.05)/(Math.min(f,b)+.05);
     }
     const font=page.commonObjs?.has(t.fontName) ? page.commonObjs.get(t.fontName) : null;

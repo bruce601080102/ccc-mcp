@@ -1,76 +1,42 @@
-# ccc-mcp
+![ccc-mcp 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
 
-[English](README.md) · **繁體中文** · [快速開始](#快速開始) · [體驗師](#體驗師) · [四方比較](#四方比較) · [簡報](#多出來的三月) · [遊戲](#追光暗房) · [112 份實測](docs/assets/field-test/RESULTS_ZH.md) · [使用手冊](docs/ch/README.md)
+<h1 align="center">換工具也能接著做</h1>
 
-**讓 ChatGPT、Codex 和 Claude Code 接手同一個專案。** 在本機看改了哪些檔案、哪些測試已通過。換工具時，從上次停下的地方繼續。
+<p align="center"><strong>Codex · Claude Code · GitHub Copilot</strong><br>
+在本機組一支能交接、會驗收的 AI 團隊。</p>
+<p align="center">程式測試 · 資安審查 · 美感評審 · 體驗檢查</p>
+<p align="center"><a href="README.md">English</a> · <a href="#快速開始">快速開始</a> · <a href="#web-控制台">架構圖</a> · <a href="docs/ch/README.md">使用手冊</a></p>
 
-[![七題、兩個模型、兩種 Skill 設定。ccc-mcp 的 28 份作品全數通過指定檢查，含快取的總 Token 比直接用 Codex 或 Claude Code 少 10.1%。右側是本次網頁、遊戲和簡報。](docs/assets/field-test/cover-zh.jpg)](docs/assets/field-test/RESULTS_ZH.md)
+## 一條鐵道，六種設計
 
-## 四方比較
+把復古旅行海報做成訂票網站。切換班次，湖面從月夜變成夕照。選好人數，領一張紀念車票。
 
-同一份提示，直接交給 Codex 或 Claude Code，或透過 ccc-mcp、Orca、Vibe Kanban 交給相同模型。每種方式各跑 28 次（7 題 × 2 個模型 × 2 種 Skill 設定），總 Token 含快取。
+把[同一份需求](docs/assets/rail/brief.txt)分別交給原生 Claude Code、專案對話和分階段任務（Goal），思考等級都選 medium。橫著看同一模型的三種做法，點圖可放大。
 
-| 方式 | 通過 | 總 Token | 秒數 |
-|---|---:|---:|---:|
-| **ccc-mcp** | **28/28** | **3,795,382** | 2,978.77 |
-| 直接用 Codex 或 Claude Code | 27/28 | 4,221,772 | **2,809.78** |
-| Orca | 27/28 | 7,077,992 | 3,280.21 |
-| Vibe Kanban | **28/28** | 10,307,973 | 3,344.43 |
+**上排** Opus 5.5 選夕照班，四人同行。**下排** Haiku 5.5 選月夜班，一人出發。
 
-同樣通過 28 份，ccc-mcp 比 Vibe Kanban 少用 **63.2%** 的總 Token。直接用 Codex 或 Claude Code 最快，合計快了 **168.99 秒**。扣除快取讀取後，ccc-mcp 比這一組多用 15.2% 的 Token。
+| 原生<br>Claude Code | ccc-mcp<br>專案對話 | ccc-mcp<br>Goal |
+|:---:|:---:|:---:|
+| **Opus 5.5**<br>[![原生 Claude Code · Opus 5.5](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp 專案對話 · Opus 5.5](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Goal · Opus 5.5](docs/assets/rail/opus-goal-sunset.webp)](docs/assets/rail/opus-goal-sunset.webp) |
+| **Haiku 5.5**<br>[![原生 Claude Code · Haiku 5.5](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | **Haiku 5.5**<br>[![ccc-mcp 專案對話 · Haiku 5.5](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) | **Haiku 5.5**<br>[![ccc-mcp Goal · Haiku 5.5](docs/assets/rail/haiku-goal.webp)](docs/assets/rail/haiku-goal.webp) |
 
-[看排行榜](docs/assets/field-test/comparison-zh.png) · [按模型與 Skill 看結果](docs/assets/field-test/RESULTS_ZH.md) · [下載逐筆紀錄](docs/assets/field-test/metrics.csv)
-
-## 多出來的三月
-
-> 第一頁說明 2026 年 10 月 32 人、11 月 48 人、12 月 60 人，視覺比較三月人次與變化。
-
-同樣用 Claude Code 和 `ppt-master`。左邊把「三月」讀成 3 月，多留了一個待補欄位。右邊只畫了題目給的三個月，還標出人次上升、增幅放緩。
-
-| 直接用 Claude Code | 透過 ccc-mcp |
-|:---|:---|
-| [![第一頁多出 3 月空欄](docs/assets/field-test/direct-1.png)](docs/assets/field-test/direct-1.png) | [![第一頁呈現十月至十二月與兩段增幅](docs/assets/field-test/ccc-1.png)](docs/assets/field-test/ccc-1.png) |
-| [下載原始簡報](docs/assets/field-test/direct.pptx) | [下載原始簡報](docs/assets/field-test/ccc.pptx) |
-
-這份簡報，ccc-mcp 多花了 124 秒。[看第二頁和兩份簡報的用量](docs/assets/field-test/RESULTS_ZH.md#案例)
-
-## 追光暗房
-
-**第一拍命中，第二拍失手。只看底片，能看出來嗎？**
-
-等光點滑進顯影區，按空白鍵曝光。每局只能拍三次。以下四款都用 `claude-haiku-5-5`、`high` 和同一份 `design` Skill。點底片看完整畫面。
-
-| 直接用 Claude Code | ccc-mcp |
-|:---|:---|
-| [![直接用 Claude Code · 命中拍出山景，失手留下一格空白。](docs/assets/field-test/darkroom/direct-film.png)](docs/assets/field-test/darkroom/direct-desktop.png) | [![ccc-mcp · 夕陽顯出暖色，第二格的燈塔蒙上一層灰。](docs/assets/field-test/darkroom/ccc-film.png)](docs/assets/field-test/darkroom/ccc-desktop.png) |
-| 命中拍出山景，失手留下一格空白。 | 夕陽顯出暖色，第二格的燈塔蒙上一層灰。 |
-| **Orca** | **Vibe Kanban** |
-| [![Orca · 第一格亮起光暈，第二格只剩微光。](docs/assets/field-test/darkroom/orca-film.png)](docs/assets/field-test/darkroom/orca-desktop.png) | [![Vibe Kanban · 光點掠過藍色山景，得分與失手提示在下方。](docs/assets/field-test/darkroom/vk-film.png)](docs/assets/field-test/darkroom/vk-desktop.png) |
-| 第一格亮起光暈，第二格只剩微光。 | 光點掠過藍色山景，得分與失手提示在下方。 |
-
-**ccc-mcp 的顯影效果與互動最突出**。第一格的夕陽慢慢顯色，第二格的燈塔蒙上灰霧，第三格的竹林還是負片。不看分數，也知道哪一拍中了、哪一拍失手、還能再拍幾次。
-
-四款都通過 16 項操作檢查。這題 ccc-mcp 花的時間最長，直接用 Claude Code 最快，Vibe Kanban 用的 Token 最少。
-
-[下載四款離線遊戲](docs/assets/field-test/darkroom.zip) · [看手機畫面、用量和秒數](docs/assets/field-test/RESULTS_ZH.md#追光暗房)
-
-## 運作原理
-
-[![ccc-mcp 架構圖。從控制台或 MCP 提出需求，分流到專案對話、單次任務或完整 GOAL。各模式共用相關決策、解法和工具，控制台顯示進度與驗收結果。](docs/assets/readme/architecture-zh.svg)](docs/assets/readme/architecture-zh.svg)
-
-- **找對工作目錄。** 父子專案都有同名檔時，依指定路徑辨識 Git 根目錄，讓開發和驗收對準同一份程式。
-- **只帶需要的指引。** 長篇 Skill 可以先讀章節索引。指定專案內的手冊時，避免再附一份全域同名手冊。
-- **有證據才沿用。** 主機會核對檔案、工作目錄、指令、環境和依賴。條件相符，才能沿用先前通過的測試。
+[下載六份網站，自己選班次、領車票](docs/assets/rail/rail.zip) · [手機畫面與實測紀錄](docs/assets/rail/README.md)
 
 ## 快速開始
 
-先準備 [Python 3.11 以上](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads)。開啟終端機，選你的系統執行。以下把工具裝進獨立資料夾，不會改動專案的套件。
+準備好 [Python 3.11 以上](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads/)，在 Python 虛擬環境裡執行兩行指令。
+
+```bash
+python -m pip install -U ccc-mcp
+ccc-mcp ui
+```
+
+<details>
+<summary>安裝步驟（macOS、Linux、Windows）</summary>
 
 **macOS / Linux**
 
 ```bash
-git --version
-python3 --version
 python3 -m venv ~/.venvs/ccc-mcp
 source ~/.venvs/ccc-mcp/bin/activate
 python -m pip install -U ccc-mcp
@@ -80,70 +46,103 @@ ccc-mcp ui
 **Windows PowerShell**
 
 ```powershell
-git --version
-py -3 --version
 py -3 -m venv "$HOME\ccc-env"
 & "$HOME\ccc-env\Scripts\python.exe" -m pip install -U ccc-mcp
 & "$HOME\ccc-env\Scripts\ccc-mcp.exe" ui
 ```
 
-保留終端機，打開它列出的本機網址。看到「專案」和「設定」就可以繼續。下次啟動，macOS／Linux 先執行上面的 `source` 再執行 `ccc-mcp ui`，Windows 只需最後一行。
+之後在 macOS 或 Linux 先執行上面的 `source` 再執行 `ccc-mcp ui`，Windows 只要最後一行。
 
-> 上面安裝的是 PyPI 發行版。本頁展示目前原始碼。若發行版尚無某功能，從本頁 **Code → Download ZIP** 下載並解壓，在有 `pyproject.toml` 的資料夾執行相同步驟，把 `-U ccc-mcp` 換成 `-e .`。更新後重新啟動控制台。[安裝說明](docs/ch/1-install-and-sign-in.md)
+</details>
 
-### 1. 建立練習專案
+保留終端機，打開它印出的完整網址。在本機控制台的「設定」登入 [Codex 或 Claude Code](docs/ch/1-install-and-sign-in.md)，或連上 [GitHub Copilot](docs/ch/20-built-in-agent.md)。建立專案後，從「對話」送出第一個需求。
 
-在「專案」建立空白專案 `hello-demo`，或加入現有資料夾。要讓 AI 寫檔與執行指令，按「啟用寫入」，核對路徑後輸入畫面指定的確認文字。只在信任的專案開啟。Claude Code 和 Gemini CLI 的工具限制無法提供完整的系統隔離。[權限說明](docs/ch/7-reliability-and-security.md)
+<details>
+<summary>怎麼試最新版？AI 能存取哪些檔案？</summary>
 
-### 2. 選一種連線方式
+上面的指令安裝 PyPI 發行版。要試用本頁展示的最新功能，請在下載的原始碼目錄執行 `python -m pip install -e .`，再啟動 `ccc-mcp ui`。
 
-**用 Codex、Claude Code 或 Gemini CLI（選用 Beta）**　到「設定 → 本機 CLI」安裝並登入其中一個。開啟「對話」，選 `hello-demo`、建立新對話、選工具與模型。Gemini CLI 自行決定思考等級。[對話指南](docs/ch/18-chat.md)
+只替信任的資料夾啟用寫入。本機 AI 工具可以執行指令，權限可能涵蓋專案以外的檔案。模型服務會收到處理工作所需的內容，用量依你的帳號計算。[權限與資料](docs/ch/7-reliability-and-security.md)
 
-**只用 ChatGPT**　不需要安裝本機 CLI。請先確認帳號可以建立 Tunnel 和自訂 MCP 連線。
-
-1. 到 [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels) 建立 Tunnel，複製 ID 並準備 [runtime API key](https://platform.openai.com/settings/organization/api-keys)。
-2. 在本機「設定」選 `chatgpt-only`，填入 Tunnel ID 與金鑰，按「連線」。金鑰只填在本機設定，請勿貼進對話。
-3. 到 [ChatGPT Plugins](https://chatgpt.com/plugins) 新增自訂 MCP 伺服器 `ccc-mcp`，連線選 **Tunnel**，選同一個 ID，驗證選無，建立並安裝。
-4. 開新對話，用 `@ccc-mcp` 選取連線。各服務依帳號方案計算用量。[連線與排錯](docs/ch/2-connect-chatgpt.md)
-
-**用 Claude Desktop、Claude.ai、Gemini 或其他 MCP 工具**　[連到同一份專案](docs/ch/mcp-clients.md)。桌面版可在本機串接，網頁版需要 HTTPS 與 OAuth，並受帳號及地區限制。
-
-### 3. 做出第一個檔案
-
-在剛才選好的對話貼上這句，第一次不必裝 Skill。
-
-> 請在 hello-demo 建立 hello.py，執行時只印出 `Hello, World!`。執行一次，把實際輸出告訴我。
-
-打開專案資料夾，確認有 `hello.py`，並核對執行輸出。只有回覆、沒看到檔案時，先檢查專案路徑、寫入權限與連線。[第一個專案](docs/ch/3-first-project.md)
+</details>
 
 ## Web 控制台
 
-在「任務」按「新任務」，直接輸入需求。**智慧判斷**會在本機建議專案對話、單次任務或完整 GOAL，並說明原因。送出前可從「處理方式」切換，原文會保留。判斷本身不使用 AI 額度。
+**換 AI，省下重講一次的時間。** ccc-mcp 會帶入這個專案過去相關的決策和解法。打開專案就能查到改過的檔案、執行過的工具、測試結果和 Token 用量。
 
-在專案對話使用「智慧判斷」時，AI 整理好單次任務或分階段任務的提案，就會跳出視窗讓你確認範圍。按一次同意，系統會帶入討論內容，開始執行單次任務或規劃 Goal。Goal 要等你核准計畫後才會實作。按「先不要」可以繼續討論，按「查看提案」就能重新打開。關掉控制台再開，提案仍會留在原對話。判斷模式不會另外呼叫 AI。額外驗收可能增加時間與 Token。未送出的新任務草稿只保存在目前瀏覽器。
+[![架構圖。從本機控制台或 MCP 提出需求，依工作選擇三種模式，共用專案記憶與工具，再驗收交付。](docs/assets/readme/architecture-zh.svg)](docs/assets/readme/architecture-zh.svg)
 
-![本機示範專案的任務頁，多階段會員管理系統與單次搜尋功能](docs/assets/readme/tasks-zh.png)
+- **[專案對話](docs/ch/18-chat.md)**　先做一版，打開成品邊看邊改。
+- **[單次任務](docs/ch/14-ai-team-and-roles.md)**　讓團隊分工分析、實作、測試和審查。
+- **[分階段任務](docs/ch/15-goal-planner.md)**　先核准計畫，再逐段追蹤進度，最後一起驗收。
 
-- **直接改一處**　用「對話」看即時指令與檔案。輸入 `/` 可選 [Skill](docs/ch/6-skills.md)。對話本身沒有多角色審查。
-- **需要驗收**　用單次任務，設定專案測試指令，在[會議室](docs/ch/14-ai-team-and-roles.md)看角色回覆、主機結果與差異。需要時加做資安審查。
-- **跨多個階段**　用[目標](docs/ch/15-goal-planner.md)先看計畫和驗收條件，在本機核准後開始。從問題卡看阻礙，透過專案記憶或[交接](docs/ch/4-workflow.md)接續。
+用「智慧判斷」時，控制台在本機建議做法，這一步不消耗模型額度。要把討論轉成任務，確認提案就能帶著原來的需求繼續。[看完整流程](docs/ch/4-workflow.md)
 
-## 體驗師
+## 交付前，四個角度看同一張票
 
-**第一次來的人，能用手機完成報名嗎？主管看完簡報，知道要做什麼決定嗎？** 單次任務或工作流通過驗收後，ccc-mcp 會依交付內容自動安排體驗檢查。分階段目標只在最後整體驗收時檢查。
+<img src="docs/assets/readme/engineer.png" width="64" align="left" alt="">
 
-體驗師從一段全新的對話開始，依照原始需求試用成果，不會看到開發過程的討論。再次驗收時，若檔案未變且上次的檢查紀錄和畫面證據仍有效，就會沿用結果，省下重跑的時間與 Token。
+**工程師跑測試**<br>
+把夕照班從一位改成四位，票價應該從 520 元變成 2,080 元。設定專案測試後，控制台會留下實際指令、結果和改動差異。
 
-| 交付內容 | 體驗師怎麼試 |
-|---|---|
-| 本機網頁、網頁遊戲 | 在電腦和手機寬度（1280、375）實際點擊、輸入、送出，也試試保留預設選項或填錯資料。檢查文字對比、內容被切掉、按鈕太小等問題。 |
-| 簡報、Word、PDF | 看實際頁面，依讀者身分找答案，核對跨頁數字、圖表單位、操作步驟和被截斷的文字。 |
-| Excel | 看工作表，檢查公式錯誤、合計漏算，或日期欄太窄只剩一排 `#`。 |
+<br clear="left">
 
-任務和目標計畫會顯示網頁、簡報或文件的**設計方向**。交付後，控制台也會在本機檢查間距、字體和重複版面等細節，最多列出三項**設計建議**。這些建議不影響驗收，也不會單獨啟動 AI 修正。
+<img src="docs/assets/readme/guard.png" width="64" align="left" alt="">
 
-打開任務的**「成果」**，可以看問題位置、畫面證據、預期結果、時間和 Token 用量。有寫入權限且原開發工具支援時，網頁可自動修正一次，再複查受影響的流程。文件不會自動改寫，按**「建立修正任務」**就能帶入問題和證據。
+**站務員做資安審查**<br>
+訂票資料會不會出現在紀錄裡？分階段任務可加做唯讀資安審查，檢視這次改動、列出風險與分數。勾選要處理的項目，就能建立修正目標。
 
-檢查需要 Chrome 或 Edge，以及已登入的 Claude Code 或 Codex。支援 `.pptx`、`.docx`、`.xlsx` 和 `.pdf`，Office 檔案可用 Microsoft Office 或 LibreOffice 轉檔。macOS 裝有對應的 Apple 應用程式時也能看 `.key`、`.pages`、`.numbers`。每份最多看 30 頁，抽樣時會列出略過的頁面。無法顯示實際畫面時會標示**尚未驗證**。
+<br clear="left">
 
-[更多驗證案例](benchmarks/swebench-verified/README.md) · [內建助手](docs/ch/20-built-in-agent.md) · [CLI](docs/ch/8-cli-reference.md) · [變更摘要](CHANGELOG.md) · [MIT 授權](LICENSE)
+<img src="docs/assets/readme/photographer.png" width="64" align="left" alt="">
+
+**攝影師看美感**<br>
+先看到列車，還是先看到票價？在專案對話的成品旁按「評審這份作品」，用六邊圖看視覺焦點、資訊清楚度與設計細節，再[疊圖比較兩版](docs/assets/readme/review-zh.png)。
+
+<br clear="left">
+
+<img src="docs/assets/readme/passenger.png" width="64" align="left" alt="">
+
+**乘客當體驗師**<br>
+第一次來的人，用手機領得到票嗎？任務交付前，體驗師拿著原始需求，在電腦和手機寬度實際操作。卡住時，會留下截圖、重現步驟和下一步。
+
+<br clear="left">
+
+<details>
+<summary>看實際操作示範，從專案對話打開美感評審、逐頁看簡報</summary>
+
+![夜光劇場簡報的評審紀錄、六邊圖與逐頁預覽](docs/assets/readme/tour-zh.gif)
+
+</details>
+
+<details>
+<summary>哪些作品可以評審？體驗師還會試什麼？</summary>
+
+**美感評審**支援能預覽的 HTML、簡報、Word 與 PDF 等作品。按下評審才使用 Claude Code 的 Haiku 5.5，查看網頁的電腦與手機首屏，或文件的頁面。每個對話保留最近 10 個評審版本，原檔維持不變。
+
+**體驗檢查**會在單次任務和工作流通過驗收後執行，分階段任務在整體驗收時做一次。畫面和檢查條件相同，就沿用有效結果。
+
+- **網頁**會在電腦和手機寬度實際操作，試著保留預設值送出表單，也會故意填錯資料。符合條件時可自動修正一次，接著複查。
+- **簡報和文件**會檢視渲染後的頁面，核對數字、步驟和排版，每份最多看 30 頁。**試算表**會查公式錯誤、漏算的合計和顯示不全的欄位。你可以連同證據建立修正任務。
+
+請準備 Chrome 或 Edge、已登入的 Claude Code 或 Codex，以及對應的文件轉檔工具。檢查紀錄會列出實際看過的頁面。
+
+</details>
+
+## 換台電腦，也帶走整套設定
+
+在[技能與 MCP](docs/ch/6-skills.md)選一次要共用的 Skill，或把 VS Code 的 Copilot 提示檔轉成技能。[內建助手](docs/ch/20-built-in-agent.md)也能匯入 VS Code Copilot JSON 裡的自訂模型群組。
+
+到[設定 → 備份](docs/ch/5-configuration.md#個人化-harness匯出與匯入)，把技能、MCP 設定和團隊範本打包成一份 ZIP。到另一台電腦預覽、匯入，再接上當地的帳號和工具。
+
+也可以透過 MCP 從 [ChatGPT](docs/ch/2-connect-chatgpt.md) 或[其他客戶端](docs/ch/mcp-clients.md)接手同一個專案。
+
+## 一家暗房，七份委託
+
+從選課網站、暗房遊戲到經營簡報，我們把同一組委託交給四種工作方式。112 份交付中，**ccc-mcp 的 28 份都通過了各題的指定檢查**。
+
+[看成品與四方實測](docs/assets/field-test/RESULTS_ZH.md) · [下載暗房遊戲](docs/assets/field-test/darkroom.zip) · [開發故事與短片](docs/ch/why-ccc-mcp.md)
+
+---
+
+[使用手冊](docs/ch/README.md) · [其他 MCP 客戶端](docs/ch/mcp-clients.md) · [CLI](docs/ch/8-cli-reference.md) · [程式題實測](benchmarks/swebench-verified/README.md) · [更新紀錄](CHANGELOG.md) · [MIT 授權](LICENSE)

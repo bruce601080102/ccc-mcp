@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from ccc_mcp.core import role_prompt
+from ccc_mcp.core import role_prompt, task_quality
 from ccc_mcp.core.flows import step_instruction
 from ccc_mcp.infra.errors import BridgeError, ContractDriftBlocked, PermissionDenied
 from ccc_mcp.worker import run_execution
@@ -228,11 +228,17 @@ def test_built_in_workflows_are_untouched(bridge, human, flow_id):
     assert all(r["role_ref"] is None and r["role_snapshot"] is None and r["step_id"] is None
                for r in rows), flow_id
     first = rows[0]
-    assert first["instruction"] == step_instruction(
+    expected = step_instruction(
         first["role"], f"Task for {flow_id}",
         strictness=bridge.get_project_settings("demo")["review_gate"]["ar_strictness"],
         max_rounds=bridge.get_project_settings("demo")["review_gate"]["max_rounds"],
-    ), flow_id
+    )
+    # The standard and full single-task analyst gets the built-in acceptance
+    # examples brief. No custom role prompt or extra Skill should be appended.
+    if flow_id in {"standard", "full"}:
+        assert first["role"] == "SA"
+        expected += "\n" + task_quality.guidance("SA", requirement=f"Task for {flow_id}")
+    assert first["instruction"] == expected, flow_id
     assert bridge.store.one("SELECT COUNT(*) AS n FROM task_roster_pins")["n"] == 0
     assert bridge.store.one("SELECT COUNT(*) AS n FROM execution_prompts")["n"] == 0
 

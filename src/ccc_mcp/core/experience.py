@@ -226,7 +226,9 @@ class ExperienceHub:
         paths = visual_delivery.delivery_outputs(self, project, kind, work, source, requirement)
         if last and last["source"] == source and last["status"] != "skipped":
             # A manual delivery can fall outside the original timestamp window after an edit.
-            paths = sorted(set(paths).union(old.get("documents", []), old.get("outputs", []) if not paths else []))
+            prior = [name for name in old.get("documents", [])
+                     if not visual_delivery.private_preview(name, requirement)]
+            paths = sorted(set(paths).union(prior, old.get("outputs", []) if not paths else []))
         documents = [p for p in paths if p.lower().endswith(visual_delivery.READABLE)]
         outputs = [p for p in paths if p not in documents]
         if documents and not outputs:

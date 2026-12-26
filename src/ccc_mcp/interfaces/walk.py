@@ -216,6 +216,12 @@ class Walk:
         options = [controls, page.get_by_label(label, exact=True), page.get_by_placeholder(label, exact=True)]
         if not fill:
             options.append(page.get_by_text(label, exact=True))
+        elif label.strip():
+            # A wrapping label may include a separate hint after its control. Match the
+            # visible caption exactly, not an arbitrary substring of the instructions.
+            caption = self.page.get_by_text(label, exact=True).filter(visible=True)
+            wrapped = page.locator("label").filter(has=caption).locator("input,select,textarea")
+            options.append(wrapped.and_(page.get_by_label(re.compile("^" + re.escape(label.strip())))))
         for locator in options:
             visible = locator.filter(visible=True)
             count = visible.count()

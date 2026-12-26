@@ -132,6 +132,14 @@ ccc-mcp context export --out session-handoff.txt
 
 只需 `bootstrap_project` 即能取得完整恢復入口。沒有 MCP 時貼入 `context export`。兩種方式都不要求歷史聊天、ChatGPT 個人 Memory 或先前模型 Session ID。
 
+## 單次任務指定技能
+
+在「任務」選「單次任務」，展開「指定這次任務必用的技能」，選一個已安裝在 ccc-mcp 的技能，再按「開始任務」。從專案對話切到「單次任務」也能選。保留「智慧判斷」時，系統會照原有方式挑選適合的技能。
+
+這次任務每次交給 Codex、Claude Code 或 Gemini 修改檔案時，都會附上完整技能說明。讀不到時會在該步驟改檔前停下。任務頁會列出已收到說明的角色。是否照做，還要看成品和驗收結果。
+
+透過終端機建立需求可以加上 `--require-skill 技能代號`。使用 ChatGPT 時，請它呼叫 `start_project_request` 並把技能代號填在 `require_skill`。
+
 ## 工作流與審查關卡
 
 新任務使用「任務開始當下」專案所選的工作流（`config workflow classic|full`，或專案頁的團隊卡片）。任務一旦開始就固定使用該工作流，之後改設定不會影響進行中的任務。

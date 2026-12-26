@@ -671,7 +671,16 @@ class TaskHub:
     def create_task(
         self, project_id, requirement, acceptance=None, task_id=None, workflow=None, *,
         frozen_workflow=None, phase_workflow=False, title=None, goal_id=None, working_directory=None, new_stream=False, chat_team=None,
+        required_skill=None,
     ):
+        if required_skill is not None:
+            from ..adapters.skills import IDENTIFIER, visual_guides
+
+            if (not isinstance(required_skill, str) or not IDENTIFIER.fullmatch(required_skill)
+                    or not visual_guides(self.home, (), required_skill)):
+                raise BridgeError("Choose an installed Skill or leave it on automatic.")
+            if phase_workflow or goal_id:
+                raise BridgeError("Choose required tools in the GOAL settings.")
         reject_secrets([requirement, acceptance])
         given = self._clean_title(title) if title and str(title).strip() else None
         if not requirement.strip():
@@ -682,6 +691,8 @@ class TaskHub:
                           else self.choose_repository(project_id, requirement, working_directory))
             existing = self.list_tasks(project_id)
             continuous = self.get_project_access(project_id)["mode"] == "read-write"
+            if required_skill and not continuous:
+                raise BridgeError("Turn on write access for this project first")
             reuse = (
                 continuous and not new_stream and task_id is None and bool(existing)
                 and self.repository_path(project_id, "task", existing[-1]["id"]) == repository
@@ -767,11 +778,16 @@ class TaskHub:
 
                         frozen_workflow = candidate(self.freeze_workflow(conn, project_id, choice),
                                                     requirement, acceptance, self.get_project_settings(project_id))
+                    if required_skill:
+                        frozen = frozen_workflow or self.freeze_workflow(conn, project_id, choice)
+                        frozen_workflow = {**frozen, "required_skill": required_skill}
                     self._pin_task_flow(conn, project_id, task_id, choice, frozen_workflow)
                     if chat_team:
                         from .chat_work import pin_local_steps
 
                         pin_local_steps(self, conn, project_id, task_id, *chat_team)
+                    if required_skill:
+                        self._validate_skill_team(conn, project_id, task_id)
                 immutable = (
                     f"{metadata_name(self.project(project_id)['root'])}/tasks/{task_id}/"
                     f"requirements/REQ-{uuid.uuid4().hex[:16]}.md"
@@ -800,9 +816,25 @@ class TaskHub:
         result["reused"] = reuse
         return result
 
+    def _validate_skill_team(self, conn, project_id, task_id):
+        """Check the effective team, including chat overrides, before paying for analysis."""
+        flow = self._task_flow(project_id, task_id, conn, include_legacy=True)
+        writers = [step for step in flow["steps"]
+                   if writes_files(step["role"], {"read_only": step["role"] == "SD"})]
+        if not writers:
+            raise BridgeError("This team has no developer. Choose a development team or leave the Skill on automatic.")
+        for step in writers:
+            runtime = step.get("runtime_override") or step.get("runtime")
+            if not runtime:
+                row = conn.execute("SELECT content FROM role_snapshots WHERE project_id=? AND snapshot_id=?",
+                                   (project_id, step["snapshot_id"])).fetchone()
+                runtime = json.loads(row["content"])["runtime"]
+            if runtime["provider"] not in ("codex", "claude", "gemini"):
+                raise BridgeError("This Skill needs a local developer. Choose Codex, Claude Code or Gemini.")
+
     def start_project_request(
         self, project_id, requirement, acceptance=None, adapter="real", fake_scenario="success",
-        workflow=None, title=None, working_directory=None, *, local_tools=True, new_stream=False, chat_team=None,
+        workflow=None, title=None, working_directory=None, *, local_tools=True, new_stream=False, chat_team=None, required_skill=None,
     ):
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
@@ -810,7 +842,8 @@ class TaskHub:
                 f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
             )
         task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title,
-                                working_directory=working_directory, new_stream=new_stream, chat_team=chat_team)
+                                working_directory=working_directory, new_stream=new_stream, chat_team=chat_team,
+                                required_skill=required_skill)
         self._require_task_runnable(project_id, task["id"])
         if adapter == "real" and local_tools is True:
             from .delivery import task_permission
@@ -1881,7 +1914,8 @@ class TaskHub:
                     )
             # Only a writing step gets a worktree, pinning, and exclusivity enforcement.
             files_before = None      # how the files were before this Task's first writing step
-            if writes_files(role, {"read_only": read_only}, report_schema):
+            implementation = writes_files(role, {"read_only": read_only}, report_schema)
+            if implementation:
                 self.approved_plan(project_id, task_id)
                 if workspace_mode == "project":
                     self.prepare_project_workspace(project_id, task_id)
@@ -1922,6 +1956,12 @@ class TaskHub:
                     guidance = {"required_skill": required.get("skill"), "compact_skills": mode == "quick",
                                 "use_index": any(name in ("codebase-memory", "codebase-memory-mcp")
                                                  for name in mcp_servers)}
+            elif implementation:
+                pinned_skill = (self._task_flow(project_id, task_id, include_legacy=True) or {}).get("required_skill")
+                if pinned_skill:
+                    if agent not in ("codex", "claude", "gemini"):
+                        raise BridgeError("This Skill needs a local developer. Choose Codex, Claude Code or Gemini.")
+                    guidance["task_skill"] = pinned_skill
             package = self.build_handoff(
                 project_id, role, task_id, project_settings.get("context_token_budget"), skill_provider=agent, **guidance
             )
@@ -1938,6 +1978,15 @@ class TaskHub:
                 pinned = self._task_flow(project_id, task_id)
                 if pinned and pinned.get("focused_file"):
                     package["focused_file"] = pinned["focused_file"]
+            if (not phase and flow_step is not None and not role_ref and role in ("SA", "SD", "REVIEW")
+                    and agent == "claude" and adapter == "real" and report_schema == "agent_report"):
+                from .task_quality import supported
+
+                if supported(self._task_flow(project_id, task_id)):
+                    if role == "REVIEW":
+                        package["explicit_verdict"] = True
+                    else:
+                        package["acceptance_examples"] = 3 if role == "SA" else 1
             package["target_agent"] = agent
             package["read_only"] = bool(read_only)
             package["agent_settings"] = settings
@@ -2023,7 +2072,7 @@ class TaskHub:
             raise BridgeError("Unable to start worker") from None
         return {"task_id": task_id, "execution_id": execution_id, "status": "QUEUED"}
 
-    def spawn_worker(self, execution_id):
+    def spawn_worker(self, execution_id, *, resume_review=False):
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         # Record the spawn time before starting the process, so status and recovery can
         # tell a worker that is still starting from a true orphan. json_set only touches
@@ -2048,6 +2097,7 @@ class TaskHub:
                     str(self.home),
                     "--execution",
                     execution_id,
+                    *(["--resume-review"] if resume_review else []),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -2242,7 +2292,8 @@ class TaskHub:
                 latest["role"] if latest else None, previous_execution, test_result
             )
             flow_decision = self.pending_flow_decision(project_id, task_id)
-            flow_info = self._task_flow(project_id, task_id)
+            pinned = self._task_flow(project_id, task_id, include_legacy=True) or {}
+            flow_info = pinned if pinned and not pinned.get("legacy") else None
             step_row = (
                 self.store.one(
                     "SELECT json_extract(options,'$.flow_step') AS step,status FROM agent_executions "
@@ -2320,6 +2371,7 @@ class TaskHub:
                 ),
                 "workflow": {
                     "project_chat": self._project_chat_task(project_id, task_id, flow_info),
+                    "required_skill": pinned.get("required_skill"),
                     "id": flow_info["id"] if flow_info else "classic",
                     "name": flow_info["name"] if flow_info else "Classic",
                     "selected_by": flow_info.get("selected_by") if flow_info else None,
@@ -2336,6 +2388,17 @@ class TaskHub:
                     "current_step_done": bool(step_row and step_row["status"] == "SUCCEEDED"),
                 },
             }
+            if skill := pinned.get("required_skill"):
+                runs = self.store.all(
+                    "SELECT role,json_extract(result,'$.invocation.resources.included') AS guides "
+                    "FROM agent_executions WHERE project_id=? AND task_id=? AND "
+                    "json_extract(result,'$.invocation.resources.required.skill')=? AND "
+                    "json_extract(result,'$.invocation.resources.blocked') IS NULL ORDER BY created",
+                    (project_id, task_id, skill),
+                )
+                task["brief"]["workflow"]["skill_deliveries"] = [
+                    row["role"] for row in runs if skill in json.loads(row["guides"] or "[]")
+                ]
             control = self.task_control(project_id, task_id)
             if (control.get("host_test_running") and not control["stop_requested"] and not control["paused"]
                     and not self._host_test_in_progress(project_id, task_id)):
@@ -3146,28 +3209,30 @@ class TaskHub:
         return {"head": head, "files": _content_marks(root, paths)}
 
     def _only_documents_changed(self, project_id, task_id):
-        """Whether everything this one-off Task changed is a document, so that the code tests say nothing about it.
-        False whenever that cannot be told. A goal stage keeps its own rule: it was approved with its tests."""
+        changed = self._single_task_changes(project_id, task_id)
+        return bool(changed) and all(_DOCUMENT.match(path) for path in changed)
+
+    def _single_task_changes(self, project_id, task_id):
+        """Use the builder's original baseline. An unknown delta never exempts a task from tests."""
         from .goal_verify import changed_paths
 
         if task_id.endswith("-VERIFY") or self._phase_run_of_task(project_id, task_id):
-            return False
+            return []
         for row in self.store.all("SELECT options,worktree FROM agent_executions WHERE project_id=? AND task_id=? "
                                   "ORDER BY created", (project_id, task_id)):
             options = json.loads(row["options"])
             if options.get("files_before"):
                 break
         else:
-            return False
+            return []
         before = options["files_before"]
         root = (self.task_root(project_id, task_id) if options.get("workspace_mode") == "project"
                 else row["worktree"])
         if not root or revision(root) != before["head"]:       # committed since: what changed can no longer be told
-            return False
+            return []
         paths = sorted(set(changed_paths(root)) | set(before["files"]))
         now_marks = _content_marks(root, paths)
-        changed = [path for path in paths if path not in before["files"] or now_marks[path] != before["files"][path]]
-        return bool(changed) and all(_DOCUMENT.match(path) for path in changed)
+        return [path for path in paths if path not in before["files"] or now_marks[path] != before["files"][path]]
 
     def run_configured_test_command(self, project_id, task_id, *, requested=False):
         """Auto-run the project's test command before REVIEW is dispatched.
@@ -3219,6 +3284,7 @@ class TaskHub:
                 ):
                     from ..adapters.test_runner import _implementation_workspace
                     from .output_checks import (
+                        delivered_documents,
                         expected,
                         has_python_tests,
                         inspect_outputs,
@@ -3232,8 +3298,10 @@ class TaskHub:
                         command[0] = sys.executable
                     elif (found := test_command_from_files(root)) and found[0] != "python":
                         command = found[1]
-                    elif (not requested and not found and (paths := expected(self, project_id, task_id))
-                          and not has_python_tests(root)):
+                    elif (not requested and not found and not has_python_tests(root)
+                          and (paths := expected(self, project_id, task_id) or delivered_documents(
+                              self._single_task_changes(project_id, task_id),
+                              self.task(project_id, task_id)["requirement"]))):
                         failures = inspect_outputs(root, paths)
                         result = record_test_evidence(self, project_id, task_id, {
                             "executed_by_host": True, "passed": not failures, "command": ["artifact-check", *paths],

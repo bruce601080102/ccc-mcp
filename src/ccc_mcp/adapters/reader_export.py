@@ -26,6 +26,14 @@ class RenderError(Exception):
     pass
 
 
+class OfficeNotReady(RenderError):
+    """Busy at the initial document inventory only. Export has not been attempted."""
+
+    def __init__(self, process):
+        super().__init__("office_busy")
+        self.process = process
+
+
 def validate(path):
     if path.stat().st_size > LIMIT:
         raise RenderError("document_size")
@@ -146,9 +154,9 @@ def mac_ready(app, source, cache, started):
         office.audit(cache, app, None, after)
         if reason == "office_open":
             raise RenderError(reason) from exc
-        raise RenderError(
-            "office_busy" if office.busy(exc) else reason or "office_inventory"
-        ) from exc
+        if office.busy(exc) and reason in (None, "office_busy"):
+            raise OfficeNotReady(started) from exc
+        raise RenderError(reason or "office_inventory") from exc
     matches = office.copy_paths(before, source)
     if not matches:
         return before
@@ -243,7 +251,9 @@ def convert(app, exe, source, out, cancelled):
         return reader_windows.process(app, folder, cancelled)
     else:
         return mac_convert(app, source, out, cancelled)
-    run_process(argv, folder, "", 18, cancelled, env=env)
+    # Building a private font cache on a busy Mac can take longer than the export.
+    # Give one headless conversion the desktop export budget, still cancellable.
+    run_process(argv, folder, "", 38 if sys.platform == "darwin" else 18, cancelled, env=env)
 
 
 def mac_folder():
@@ -331,6 +341,22 @@ def staging(app, suffix, original, cancelled):
         raise RenderError("document_render") from exc
 
 
+def _ready_again(app, process, cancelled):
+    from . import reader_office as office
+
+    if not process or office.identity(app) != process:
+        return False
+    for _ in range(5):
+        if cancelled():
+            raise RenderError("stopped")
+        time.sleep(.2)
+    try:
+        return (not cancelled() and office.identity(app) == process and office.inventory(app) == []
+                and office.identity(app) == process)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def export(path, cancelled, *, prepare=shutil.copyfile, unavailable=None):
     suffix = path.suffix.lower()
     if suffix == ".pdf":
@@ -344,6 +370,7 @@ def export(path, cancelled, *, prepare=shutil.copyfile, unavailable=None):
             if any("/charts/" in name for name in book.namelist()):
                 choices.append(choices.pop(choices.index(("Keynote", None))))
     pending = choices[:2]
+    retried = False
     while pending:
         app, exe = pending.pop(0)
         if cancelled():
@@ -359,6 +386,14 @@ def export(path, cancelled, *, prepare=shutil.copyfile, unavailable=None):
                     pdf = out.read_bytes()
                     if pdf.startswith(b"%PDF-"):
                         return app, pdf
+        except OfficeNotReady as busy:
+            # Never retry an open, export or cleanup failure. Release the staging lock
+            # before probing and require the same app to respond with no open files.
+            if retried or app not in OFFICE.values() or not _ready_again(app, busy.process, cancelled):
+                raise
+            retried = True
+            pending.insert(0, (app, exe))
+            continue
         except (OSError, BridgeError, TimeoutError) as exc:
             if cancelled():
                 raise RenderError("stopped") from None

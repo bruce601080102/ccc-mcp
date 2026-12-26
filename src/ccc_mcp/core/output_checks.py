@@ -15,8 +15,9 @@ _FILE = re.compile(
     rf"(?<![A-Za-z0-9_./\\-])((?:{_PART}/)*{_PART}[.]{_EXT})(?![A-Za-z0-9_/-]|[.]\w)", re.I)
 _QUOTED = re.compile(rf"[`「『\"]([\w][\w ./-]*[.]{_EXT})[`」』\"]", re.I)
 _ACTION = re.compile(
-    r"交付|製作|做(?:一|個|个|份|張|张|套|出|成)|輸出|產生|建立|新增|生成|匯出|"
-    r"deliver|create|build|produce|export|write|save", re.I)
+    r"交付|製作|制作|設計(?!稿|師|圖檔|規範|文件|說明)|设计(?!稿|师|图档|规范|文件|说明)|輸出|產生|建立|新增|生成|匯出|"
+    r"做\s*(?:一|個|个|份|張|张|套|出|成|[\d一二三四五六七八九十百兩两]+\s*[頁页份張张個个套])|"
+    r"deliver|create|build|produce|export|write|save|\bdesign\b(?! (?:spec|guide|file|doc))", re.I)
 _SOURCE = re.compile(
     rf"(?:新增|建立|交付|產生|生成|輸出|\b(?:create|write|add|deliver|generate)\b)\s*[`「『\"]?"
     rf"((?:{_PART}/)*{_PART}[.](?:py|go|js|mjs|jsx|ts|tsx|java|cs|rs|rb|php|swift|kt|c|cpp|h|sh))"
@@ -93,6 +94,22 @@ def expected(bridge, project, task, *, include_sources=False):
 
 def inspect_outputs(root, paths):
     return [f"{name} ({why})" for name in paths if (why := problem(root, name))]
+
+
+def delivered_documents(changed, requirement):
+    """Unnamed document deliveries only. Never let a sample file exempt code from its tests."""
+    from .visual_delivery import formats, reader_target
+
+    if not changed or _SOURCE.search(requirement) or _FILE.search(requirement) or _QUOTED.search(requirement):
+        return []
+    # With a measured file delta, a brief may name just the document type.
+    kinds = set(formats(requirement, output=True))
+    allowed = {".pptx": "slides", ".pdf": "pdf", ".docx": "word", ".xlsx": "sheet"}
+    if not kinds or kinds != {allowed.get(Path(name).suffix.lower()) for name in changed}:
+        return []
+    if not all(reader_target(name, requirement) for name in changed):
+        return []
+    return changed
 
 
 def has_python_tests(root):

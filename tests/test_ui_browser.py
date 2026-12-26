@@ -4220,6 +4220,21 @@ def test_goal_delivery_settings_persist_only_for_this_goal(env):
         page.close()
 
 
+@pytest.fixture
+def isolated_model_settings(env):
+    """Remove test endpoints before another chat inherits one as its default."""
+    from ccc_mcp.adapters.runtime_profiles import Profiles
+
+    profiles = Profiles(env["home"])
+    original = {p["id"] for p in profiles.state()["profiles"]}
+    yield
+    added = [p for p in profiles.state()["profiles"] if p["id"] not in original]
+    # Imported models reference a network, so remove them first.
+    for profile in sorted(added, key=lambda p: p["kind"] != "model"):
+        profiles.remove(profile["id"])
+
+
+@pytest.mark.usefixtures("isolated_model_settings")
 def test_builtin_model_can_be_saved_from_the_console(env):
     page = open_page(env, "#/settings/assistant")
     page.wait_for("document.querySelector('.assistant-stepbtn[data-jump=agent-step-model]')")
@@ -4299,6 +4314,7 @@ def test_saved_report_can_be_checked_without_dispatching_or_restarting(env, tmp_
         page.close()
 
 
+@pytest.mark.usefixtures("isolated_model_settings")
 def test_import_copilot_model_and_edit_reasoning_level(env):
     page = open_page(env, "#/settings/assistant")
     try:
@@ -5991,3 +6007,132 @@ def test_chat_confirmation_uses_saved_route_once_after_reopening(env, tmp_path, 
         assert not bg.list_tasks(project)
     finally:
         page.close()
+
+
+def test_chat_review_is_opt_in_and_compares_saved_versions(env, monkeypatch, tmp_path, _template_repository):
+    from ccc_mcp.core import chat_review as review
+    from ccc_mcp.core import visual_review
+
+    project = "chat-radar"
+    bg = env["bg"]
+    root = shutil.copytree(_template_repository, tmp_path / project)
+    bg.register_project(root, project)
+    bg.authorize_project_web(project, project)
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
+    chat = bg.create_chat(project, "claude")["id"]
+    turn = bg.send_chat_message(project, chat, "Make a website index.html", spawn=False)["turns"][-1]["id"]
+    page_file = root / "index.html"
+    page_file.write_bytes(b"<p>v1</p>")
+    (root / "main.js").write_bytes(b"void 0;")
+    bg._add_chat_event(project, chat, turn, "text", "[Site](./index.html) and `main.js`")
+    bg._finish_chat_turn(project, chat, turn, "DONE", files=["index.html", "main.js"])
+    calls = []
+
+    def rate(tool, model, prompt, images, timeout, cancelled):
+        calls.append(model)
+        marks = {key: [1, "Clear page title", 5 + len(calls)] for key in visual_review.AXES}
+        return json.dumps({"visual": marks}), {"reported_models": [model]}
+
+    monkeypatch.setattr(review.walk, "find_chrome", find_chrome)
+    monkeypatch.setattr(review.experience_ai, "ask", rate)
+    monkeypatch.setattr(review, "render", lambda root, path, cancelled: ({1280: path.read_bytes(), 375: b"phone"}, 2))
+    page = open_page(env, f"#/p/{project}/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('#chat-log .vr-start')")
+        assert page.eval("return document.querySelectorAll('#chat-log .vr-start').length") == 1
+        assert not calls
+        page.eval("document.querySelector('#chat-log .vr-start').click()")
+        page.wait_for("document.querySelector('.vr-total')?.textContent==='60'")
+        page.eval("document.querySelector('.vr-dialog header button').click()")
+        page.wait_for("!document.querySelector('.vr-dialog')")
+        page_file.write_bytes(b"<p>v2</p>")
+        page.eval("document.querySelector('#chat-log .vr-start').click()")
+        page.wait_for("document.querySelector('.vr-old polygon') && document.querySelector('.vr-total').textContent==='70'")
+        assert "+10" in page.eval("return document.querySelector('.vr-delta').textContent")
+        page.eval("const s=document.querySelector('#vr-compare'); s.value=''; s.dispatchEvent(new Event('change'))")
+        page.wait_for("!document.querySelector('.vr-old') && document.querySelector('.vr-main polygon')")
+        assert calls == ["claude-haiku-5-5"] * 2
+    finally:
+        page.close()
+
+
+def test_old_success_cannot_clear_a_new_session_warning(env):
+    page = open_page(env, "#/p/demo/overview")
+    try:
+        page.wait_for("document.querySelector('#sheet .content h1, #sheet .content h2')")
+        page.eval("""
+          const send = window.fetch.bind(window);
+          const pending = new Promise(resolve => { window.releaseEarlier = resolve; });
+          window.fetch = async (url, options) => {
+            if (url === "/api/projects") {
+              const response = await send(url, options);
+              window.earlierReady = response.ok;
+              await pending;
+              const body = await response.text();
+              const late = new Response(body);
+              late.text = async () => {
+                requestAnimationFrame(() => { window.earlierReturned = true; });
+                return body;
+              };
+              return late;
+            }
+            return new Response("{}", {status:401});
+          };
+          location.hash = '#/';
+        """)
+        page.wait_for("window.earlierReady && document.querySelector('#session-expired')")
+        page.eval("window.releaseEarlier()")
+        page.wait_for("window.earlierReturned")
+        assert page.eval("return !!document.querySelector('.session-unavailable #session-expired')")
+    finally:
+        page.close()
+
+
+def test_required_task_skill_survives_navigation_and_reaches_the_saved_task(env, tmp_path, monkeypatch):
+    from test_visual_routing import guide
+
+    hub, project = env["bg"], "single-skill"
+    hub.create_project(project, str(tmp_path / project), profile="chatgpt-only")
+    hub.authorize_project_web(project, project)
+    hub.configure_workflow(project, "standard")
+    hub.configure_workflow_selection(project, "fixed")
+    for role in ("SA", "SD", "RD", "REVIEW"):
+        hub.configure_role(project, role, "codex")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda tool: tool == "codex"))
+    monkeypatch.setattr("ccc_mcp.interfaces.web.provider_login_status", lambda: {
+        "codex": {"installed": True, "logged_in": True}
+    })
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *_: None)
+    path = guide(hub.home / "skills", "studio-guide")
+    page = open_page(env, f"#/p/{project}/tasks")
+    try:
+        page.wait_for("document.querySelector('#work-text')")
+        page.eval("""
+            if (document.querySelector('#work-panel').hidden) document.querySelector('#work-new-toggle').click();
+            const input = document.querySelector('#work-text');
+            input.value = '製作一頁可用鍵盤操作的工作坊報名網頁';
+            input.dispatchEvent(new Event('input'));
+            const route = document.querySelector('#work-route');
+            route.value = 'task';
+            route.dispatchEvent(new Event('change'));
+            document.querySelector('#single-required').open = true;
+        """)
+        page.wait_for("document.querySelector('#single-skill option[value=studio-guide]')")
+        page.eval("const s=document.querySelector('#single-skill'); s.value='studio-guide';"
+                  "s.dispatchEvent(new Event('change'));")
+        page.eval(f"location.hash='#/p/{project}/chat'")
+        page.wait_for("document.querySelector('#chat-route')")
+        page.eval("const r=document.querySelector('#chat-route'); r.value='task'; r.onchange()")
+        page.wait_for("document.querySelector('#chat-task-guide:not([hidden]) #chat-task-skill option[value=studio-guide]')")
+        assert page.eval("return document.querySelector('#chat-task-skill').value") == ""
+        page.eval(f"location.hash='#/p/{project}/tasks'")
+        page.wait_for("document.querySelector('#single-skill')?.value === 'studio-guide'")
+        page.eval("document.querySelector('#work-start').click()")
+        page.wait_for("document.querySelector('.task-workflow')?.textContent.includes('studio-guide')")
+        task = hub.list_tasks(project)[0]["id"]
+        assert hub._task_flow(project, task)["required_skill"] == "studio-guide"
+    finally:
+        page.close()
+        path.unlink()
+        path.parent.rmdir()

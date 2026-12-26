@@ -35,6 +35,13 @@ def reference(guide, request):
     sections = _sections(body)
     if len(sections) < 4:
         return guide
+    # A manual that requires reading the entire file cannot safely be excerpted.
+    # Offer the optional method on demand, never pass fragments off as a guide.
+    if (not guide.get("project_reference") and guide.get("path") and len(body) >= 24000
+            and re.search(r"read (?:entirely|in full)|完整閱讀|全文閱讀", body[:700], re.I)):
+        return dict(id=guide["id"], path=guide["path"], excerpt=True, index_only=True,
+                    content="Optional method only. Use native project tools when sufficient. "
+                            "If choosing this method read the entire SKILL.md before applying it.")
     # A CLI-native visual handbook is already available on the host. Give
     # the maker a map instead of duplicating its reference tables in every
     # initial prompt. Explicit, project-owned and unstructured guides keep

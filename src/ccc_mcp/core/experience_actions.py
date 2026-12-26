@@ -221,7 +221,7 @@ def prepare_repair(hub, row, run):
     for shot in old["shots"]:
         raw = hub.experience_picture(row["project_id"], row["id"], shot["name"])
         experience_store.save(hub.home, row["project_id"], run, int(shot["name"][:2]), raw)
-    return {**{k: old[k] for k in ("cases", "issues", "design", "shots", "steps", "flows", "fingerprint") if k in old},
+    return {**{k: old[k] for k in ("cases", "issues", "design", "shots", "steps", "flows", "fingerprint", "visual_review") if k in old},
             "force": True, "stage": "repair", "resume": True}
 
 
