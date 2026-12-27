@@ -4733,6 +4733,8 @@ def test_reused_final_suite_names_the_source_on_the_progress_card(env, monkeypat
     bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
     monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    # drive_goal processes the queued roles in this test, without a competing process.
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     calls = []
 
     def observe(argv, cwd, limit, runtime):
@@ -4762,6 +4764,8 @@ def test_unseen_ui_is_identified_before_manual_acceptance(env, tmp_path, monkeyp
     bg.approve_goal_web("demo", gid, 1, saved["sha256"], f"APPROVE {gid} v1")
     monkeypatch.setattr(CCCMCP, "spawn_goal_worker", lambda *args: None)
     monkeypatch.setattr(CCCMCP, "spawn_phase_worker", lambda *args: None)
+    # drive_goal processes the queued roles in this test, without a competing process.
+    monkeypatch.setattr(CCCMCP, "spawn_worker", lambda *args: None)
     run = bg.start_goal_run("demo", gid, adapter="fake", spawn=False)
     assert drive_goal(bg, run["id"])["reason"] == "VERIFICATION_NEEDS_PERSON"
     page = open_page(env, f"#/p/demo/tasks/{gid}")

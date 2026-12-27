@@ -426,7 +426,8 @@ def test_local_resume_keeps_native_tools_and_restores_history_when_needed(bridge
         assert "--system-prompt" not in argv and "--system-prompt-snapshot" not in argv
         calls.append((argv, kwargs["stdin"].read().decode()))
         if len(calls) == 1:
-            (root / "helpers.py").write_text("x = 1\n")
+            # Only LF source qualifies for the automatic @file reference.
+            (root / "helpers.py").write_bytes(b"x = 1\n")
         route = "task" if scope == "workflow" else "chat"
         msg = {"type": "result", "session_id": "saved-session", "subtype": "success",
                "result": f"OK\n[[ccc:{route}]]"}

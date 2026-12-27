@@ -90,6 +90,7 @@ def test_web_rating_is_observational_only_and_is_reused(bridge, human, monkeypat
 
     monkeypatch.setattr(experience_ai, "ask", answer)
     report = work(bridge, accepted(bridge, monkeypatch, "做一頁網頁，教學標題 Guide")[0])
+    assert report["status"] == "done" and "visual_review" in report, (report.get("reason"), report.get("steps"))
     rating = report["visual_review"]
     assert rating["total"] == 0 and rating["items"][0]["picture"] == "04.png"
     assert not report.get("repair") and not report["issues"] and before == page.read_bytes()

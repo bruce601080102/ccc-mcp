@@ -193,6 +193,7 @@ def test_clicks_real_labels_for_small_radios_and_checkboxes_without_forcing(brid
     rows = _walk_pages(bridge, [["open", "book.html"], ["click", "13:30"], ["select", "時段", "10:00"],
                                 ["click", "15:00"], ["select", "時段", "15:00"], ["click", "通知我"],
                                 ["click", "被遮住"], ["select", "時段", "16:00"]])
+    assert all("screen" in rows[i] for i in (0, 1, 2, 5)), rows
     assert 'radio "13:30" [checked]' in rows[1]["screen"]
     assert 'radio "10:00" [checked]' in rows[2]["screen"].split("備用")[0]
     assert 'checkbox "通知我" [checked]' in rows[5]["screen"]

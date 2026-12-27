@@ -1101,7 +1101,7 @@ def test_mac_inventory_missing_user_file_blocks_export(monkeypatch, tmp_path):
         reader_export.mac_convert(
             "PowerPoint", tmp_path / "copy.pptx", tmp_path / "out.pdf", lambda: False
         )
-    entry = json.loads((tmp_path / "documents.jsonl").read_text())
+    entry = json.loads((tmp_path / "documents.jsonl").read_text(encoding="utf-8"))
     assert entry["missing"] == ["user.pptx"] and entry["after"] == ["second.pptx"]
 
 
@@ -1374,7 +1374,7 @@ def test_office_reopens_only_a_verified_replaced_startup_window(
     monkeypatch.setattr(reader_export, "run_process", export)
     reader_export.mac_convert(app, source, tmp_path / "out.pdf", lambda: False)
     assert calls == ["close", "reopen"]
-    entry = json.loads((tmp_path / "documents.jsonl").read_text())
+    entry = json.loads((tmp_path / "documents.jsonl").read_text(encoding="utf-8"))
     assert entry["before"] == entry["replaced"] == [name] and entry["replaced_by"] == app
     assert entry["after"] == [next_name] and entry["missing"] == [] and not entry["error"]
 
@@ -1406,7 +1406,7 @@ def test_office_missing_window_stays_protected_without_all_startup_evidence(
     with pytest.raises(reader_export.RenderError, match="office_lost"):
         reader_export.mac_convert("Excel", tmp_path / "copy", tmp_path / "out.pdf", lambda: False)
     assert actions == ["close"]
-    entry = json.loads((tmp_path / "documents.jsonl").read_text())
+    entry = json.loads((tmp_path / "documents.jsonl").read_text(encoding="utf-8"))
     assert entry["missing"] == [Path(name).name] and "replaced" not in entry
 
 
@@ -1423,7 +1423,7 @@ def test_office_never_adds_a_blank_to_an_occupied_window(monkeypatch, tmp_path, 
     )
     reader_export.mac_convert("Excel", tmp_path / "copy", tmp_path / "out.pdf", lambda: False)
     assert actions == ["close"]
-    entry = json.loads((tmp_path / "documents.jsonl").read_text())
+    entry = json.loads((tmp_path / "documents.jsonl").read_text(encoding="utf-8"))
     assert ("replaced" in entry) == (name != "Book1")
     assert not entry["missing"]
 
