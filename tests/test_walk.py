@@ -176,9 +176,14 @@ def test_shot_measures_contrast_inherited_background_clipping_and_target_size(br
 
 
 @pytest.mark.integration
-def test_clicks_real_labels_for_small_radios_and_checkboxes_without_forcing(bridge, human):
+def test_clicks_real_labels_for_small_radios_and_checkboxes_without_forcing(bridge, human, monkeypatch):
+    # Keep Playwright's hit-test diagnostics in captured stderr on failures.
+    monkeypatch.setenv("DEBUG", "pw:api")
     root = Path(bridge.project("demo")["root"])
-    (root / "book.html").write_text("""<style>
+    # Give the labels a defined hit area across platform fonts. The actual inputs
+    # must stay tiny, transparent and unable to receive pointer events.
+    (root / "book.html").write_text("""<!doctype html><meta charset=utf-8><style>
+    label {display:inline-block;line-height:24px;padding:4px 8px}
     input {position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
     .cover {position:absolute;inset:0;background:white}</style>
     <div role="radiogroup" aria-label="時段">
@@ -193,7 +198,7 @@ def test_clicks_real_labels_for_small_radios_and_checkboxes_without_forcing(brid
     rows = _walk_pages(bridge, [["open", "book.html"], ["click", "13:30"], ["select", "時段", "10:00"],
                                 ["click", "15:00"], ["select", "時段", "15:00"], ["click", "通知我"],
                                 ["click", "被遮住"], ["select", "時段", "16:00"]])
-    assert all("screen" in rows[i] for i in (0, 1, 2, 5)), rows
+    assert all("screen" in rows[i] for i in (0, 1, 2, 5)), [r.get("error") for r in rows]
     assert 'radio "13:30" [checked]' in rows[1]["screen"]
     assert 'radio "10:00" [checked]' in rows[2]["screen"].split("備用")[0]
     assert 'checkbox "通知我" [checked]' in rows[5]["screen"]
