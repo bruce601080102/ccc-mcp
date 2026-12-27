@@ -113,7 +113,12 @@ Choose a [workflow](docs/en/4-workflow.md) for the job at hand. Here are three r
 
 The console can suggest a mode locally without a model call. When the conversation is ready to become a task, confirm the proposal to carry the brief forward.
 
-[![Architecture. Requests arrive through the local console or MCP. Three modes share project history and tools, then verify and deliver the work.](docs/assets/readme/architecture-en.svg)](docs/assets/readme/architecture-en.svg)
+<a href="docs/assets/readme/architecture-en.svg">
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/assets/readme/architecture-en-mobile.svg">
+    <img src="docs/assets/readme/architecture-en.svg" alt="ccc-mcp architecture. Requests enter through the console or MCP. Three work modes retrieve relevant local project history and record changes. Tasks go through development, tests, review and applicable first-use checks before delivery.">
+  </picture>
+</a>
 
 ## Already using agents and Skills?
 
@@ -132,7 +137,7 @@ How does a fresh chat know which decisions matter? Read [the story behind ccc-mc
 
 | Claude Code directly | ccc-mcp |
 |:---:|:---:|
-| [![Moonlight booking in Claude Code](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | [![Moonlight booking in ccc-mcp](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) |
+| [![Sunset booking in Claude Code](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![Sunset booking in ccc-mcp](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
 
 [We tried both on desktop and mobile](docs/assets/rail/README.md). Both tickets showed the correct departure and fare, NT$680 for one passenger by moonlight and NT$2,080 for four at sunset.
 

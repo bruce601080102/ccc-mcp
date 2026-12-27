@@ -113,7 +113,12 @@ py -3 -m venv "$HOME\ccc-env"
 
 用「智慧判斷」時，控制台在本機建議做法，這一步不消耗模型額度。要把討論轉成任務，確認提案就能帶著原來的需求繼續。
 
-[![架構圖。從本機控制台或 MCP 提出需求，依工作選擇三種模式，共用專案記憶與工具，再驗收交付。](docs/assets/readme/architecture-zh.svg)](docs/assets/readme/architecture-zh.svg)
+<a href="docs/assets/readme/architecture-zh.svg">
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/assets/readme/architecture-zh-mobile.svg">
+    <img src="docs/assets/readme/architecture-zh.svg" alt="ccc-mcp 架構圖。控制台或 MCP 接收需求，三種工作模式共用本機專案記憶，按需帶入相關紀錄並寫回改動。任務經過開發、測試、審查和適用的體驗檢查後交付。">
+  </picture>
+</a>
 
 ## 已經有 AI 和 Skill，還需要什麼？
 
@@ -132,7 +137,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 | 原生 Claude Code | ccc-mcp |
 |:---:|:---:|
-| [![原生 Claude Code 的月夜班訂票畫面](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | [![ccc-mcp 的月夜班訂票畫面](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) |
+| [![原生 Claude Code 的夕照班訂票畫面](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![ccc-mcp 的夕照班訂票畫面](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
 
 [電腦和手機都實際試過](docs/assets/rail/README.md)。月夜班一人 680 元，換到夕照班四人 2,080 元，兩版票面上的時間和金額都正確。
 
