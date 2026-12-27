@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="348" height="76" viewBox="0 0 348 76" role="img" aria-labelledby="title">
+  <title id="title">Get rankings and code · 24 setups, 56 files · ZIP · 中文</title>
+  <path fill="#073c3d" stroke="#43837b" d="M9 1h263a7 7 0 0 0 14 0h53q8 0 8 8v58q0 8-8 8h-53a7 7 0 0 0-14 0H9q-8 0-8-8V9q0-8 8-8Z"/>
+  <path stroke="#89bcb1" stroke-dasharray="3 4" d="M279 12v52"/>
+  <g font-family="Helvetica Neue,Arial,PingFang TC,Microsoft JhengHei,sans-serif">
+    <text x="20" y="32" fill="#ffefca" font-size="18" font-weight="700">Get rankings and code</text>
+    <text x="20" y="56" fill="#b3dfcc" font-size="14">24 setups, 56 files · ZIP · 中文</text>
+  </g>
+  <path d="M313 24v20m-9-9 9 9 9-9m-20 11v5h22v-5" stroke="#ffcb75" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

@@ -1,0 +1,4 @@
+﻿route,turn,function,case,returned_seconds,expected_integer_ms,pass_turn,strict
+native,11,elapsed,5,107.441,107441,1,0
+native,12,p95,5,1.299,1299,1,0
+native,17,build,10,1109.266,1109266,1,0

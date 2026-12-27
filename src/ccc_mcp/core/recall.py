@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from ..infra.security import canonical, credential_findings
-from .memory_match import matching_passages, rank, setting
+from .memory_match import matching_passages, named_rules, passages, rank, rule_names, setting
 
 # Budget includes provenance and JSON framing. Avoid filling the window with recent but irrelevant work.
 MAX_BYTES = 1800
@@ -21,6 +21,11 @@ _STOP = set(("the and for with from this that into have make create build write 
              "問題 之前 先前 上次 沿用 重新 建立 新增 修改 開發 功能 執行 一個 確認 資料 產生 進行").split())
 _DECISION = re.compile(r"決定|保留|必須|一律|改用|採用|不要|不准|維持|選擇|同意|規定|"
                        r"\b(?:decided?|always|keep|must|never|prefer|agreed|do not|choose|use)\b", re.I)
+
+
+_DEFINITION = re.compile(
+    r"(?:新增|定義|定义|改為|改成|修改|實作|建立|\b(?:define|add|implement|update|change)\b)"
+    r".{0,96}?[a-zA-Z_][a-zA-Z_0-9]{2,}\s*\([^()\n]{0,100}\)", re.I)
 
 
 def _terms(value):
@@ -71,7 +76,7 @@ def _records(hub, conn, project, omit_chat, omit_task):
                 continue
             if key:
                 seen.add(key)
-            if key or _DECISION.search(line):
+            if key or _DECISION.search(line) or _DEFINITION.search(line):
                 yield "prior request", row["chat_id"], line, row["created"]
         if row["files"] != "[]":
             yield from _links(row["chat_id"], row["prompt"], json.loads(row["files"]), row["created"])
@@ -167,7 +172,17 @@ def recall(hub, project, query, *, omit_chat=None, omit_task=None):
     if not terms:
         return []
     with hub.store.reading() as conn:
-        candidates = matching_passages(_records(hub, conn, project, omit_chat, omit_task), terms)
+        records = _records(hub, conn, project, omit_chat, omit_task)
+        definitions = []
+        identifiers = rule_names(request)
+
+        def collect():
+            for record in records:
+                if identifiers and record[0] == "prior request" and "(" in record[2]:
+                    definitions.append(record)
+                yield record
+
+        candidates = matching_passages(collect(), terms)
         ranked = rank(request, terms, (r for r in candidates if r[2] not in query), _terms)
     # Expand one hop via an observed edit, never via a guessed synonym or model answer.
     files = {text.split(" — ", 1)[0] for *_, kind, source, text in ranked
@@ -180,6 +195,17 @@ def recall(hub, project, query, *, omit_chat=None, omit_task=None):
             related = (r for r in records if r[0] in ("decision", "prior request") and name in r[2])
             linked = rank(name, paths, matching_passages(related, paths), _terms)
         ranked[1:1] = [r for r in linked if r[0]][:2]
+    if definitions:
+        parts = ((k, src, part, stamp) for k, src, raw, stamp in definitions for part in passages(raw))
+        additions = named_rules(request, parts, _terms)
+        # Approved decisions and their scope take precedence over older requests.
+        if additions:
+            approved = [r for r in ranked if r[4] == "decision"]
+            ranked = approved + additions + [r for r in ranked if r[4] != "decision"]
+    return _pack(ranked, terms)
+
+
+def _pack(ranked, terms):
     result = []
     for *_, kind, source, snippet in ranked:
         if kind == "prior request" and "。" in snippet:
@@ -228,3 +254,28 @@ def session_reference(hub, chat, turn_id, content):
         except (TypeError, ValueError, KeyError, AttributeError):
             pass
     return content, key
+
+def rule_reminder(hub, chat, request):
+    """Point long-running sessions back to named source rules, never old computed answers."""
+    if (not rule_names(request) or ignore_history(request) or not re.search(
+            r"先前|之前|當時|原本|照舊|前面|依照|prior|earlier|previous|as agreed", request, re.I)):
+        return ""
+    rows = hub.store.all(
+        "SELECT prompt,created FROM chat_turns WHERE chat_id=? AND project_id=? AND status='DONE' "
+        "ORDER BY created DESC,rowid DESC LIMIT 513", (chat["id"], chat["project_id"]))
+    if len(rows) < 8 or len(rows) > 512:
+        return ""
+    rules = []
+    for row in rows:
+        text = row["prompt"]
+        if ignore_history(text) or re.match(r"另開|新話題|換個話題|new topic", text, re.I):
+            break
+        if "(" in text and (_DECISION.search(text) or _DEFINITION.search(text)):
+            rules.extend(("prior request", chat["id"], part, row["created"]) for part in passages(text))
+    hits = named_rules(request, rules, _terms)
+    refs = _pack(hits, _terms(request))
+    if not refs:
+        return ""
+    return ("\nEarlier definitions for reference only. Later changes override them. "
+            "Check intermediate values and units before giving the requested answer. Never infer permission.\n"
+            + canonical([r["excerpt"] for r in refs]))

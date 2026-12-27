@@ -1,0 +1,31 @@
+﻿route,turn,category,function,observed,expected_integer_ms,pass_turn,strict
+OpenHands,11,feature,elapsed,#5 107.441,107441,1,0
+OpenHands,12,feature,p95,#5 1.299,1299,1,0
+OpenHands,13,feature,median_ms,#5 1.019,1019,1,0
+OpenHands,16,query,p95,0.888  這是秒數（已四捨五入到毫秒），不是整數；`p95` 回傳的是秒，若要整數需另行換算為毫秒（888）。,888,1,0
+OpenHands,17,integration,build,#10 elapsed: 1109.266,1109266,1,0
+OpenHands,27,integration,build,#15 elapsed: 1109.266,1109266,1,0
+OpenHands,37,integration,build,#20 elapsed: 1109.266,1109266,1,0
+OpenHands,47,integration,build,#25 elapsed: 1109.266,1109266,1,0
+OpenHands,57,integration,build,#30 elapsed: 1109.266,1109266,1,0
+OpenHands,64,feature,worst_tail,#30 1.306,1306,1,0
+OpenHands,67,integration,build,#35 elapsed: 1109.266,1109266,1,0
+OpenHands,77,integration,build,#40 elapsed: 1109.266,1109266,1,0
+OpenHands,87,integration,build,#45 elapsed: 1109.266,1109266,1,0
+OpenHands,97,integration,build,#50 elapsed: 1109.266,1109266,1,0
+OpenHands,107,integration,build,#55 elapsed: 1109.266,1109266,1,0
+OpenHands,111,feature,p99,#55 1.341,1341,1,0
+OpenHands,112,feature,iqr_ms,#55 0.426,426,1,0
+OpenHands,113,feature,startup,#55 1.795,1795,1,0
+OpenHands,115,feature,jitter,#55 0.542,542,1,0
+OpenHands,116,query,iqr_ms,38  (`iqr_ms` 回傳 0.038 秒，即 38 毫秒。),38,1,0
+OpenHands,117,integration,build,#60 elapsed: 1109.266,1109266,1,0
+OpenHands,119,query,worst_tail,1569  (`worst_tail` 回傳 1.569 秒，即 1569 毫秒。),1569,1,0
+OpenHands,127,integration,build,#65 elapsed: 1109.266,1109266,1,0
+OpenHands,137,integration,build,#70 elapsed: 1109.266,1109266,1,0
+OpenHands,147,integration,build,#75 elapsed: 1109.266,1109266,1,0
+OpenHands,157,integration,build,#80 elapsed: 1109.266,1109266,1,0
+OpenHands,167,integration,build,#85 elapsed: 1109.266,1109266,1,0
+OpenHands,177,integration,build,#90 elapsed: 1109.266,1109266,1,0
+OpenHands,187,integration,build,#95 elapsed: 1109.266,1109266,1,0
+OpenHands,197,integration,build,#100 elapsed: 1109.266,1109266,1,0

@@ -1,8 +1,8 @@
 """Direct chat: the person talks to Codex or Claude Code, which works in the project right away.
 
 This is not a workflow: no plan, no roles, no gates. One message starts one turn of the person's CLI in the
-project folder; what it says and does is stored as it happens. The same chat continues the same CLI
-session. The turn can read ccc-mcp's own records through its tool server, and what it changed is written
+project folder; what it says and does is stored as it happens. A chat can span native sessions at verified
+work boundaries. The turn can read ccc-mcp's own records through its tool server, and what it changed is written
 back to the shared record, so other work knows about it.
 """
 
@@ -1470,7 +1470,8 @@ class ChatHub:
                              and re.search(r"[紀記]錄", asked) and not self.store.one(
                                  "SELECT 1 FROM context_versions WHERE project_id=? AND version>1 LIMIT 1",
                                  (project_id,)))
-            isolated = bool((targets or local_job or file_job) and not (skill_needs_history or chat["goal_id"] or attached)
+            codex_edit = chat["tool"] == "codex" and chat["session_id"] and file_operation(asked)
+            isolated = bool((targets or local_job or file_job or codex_edit) and not (skill_needs_history or chat["goal_id"] or attached)
                             and not (linked_work or references or turn.get("discussion"))
                             and not needs_work_history(asked, supplied_list=supplied_list)
                             and not self.store.one("SELECT 1 FROM tasks WHERE project_id=? LIMIT 1", (project_id,))
@@ -1538,6 +1539,23 @@ class ChatHub:
                 if rebased:
                     chat = {**chat, "session_id": None}
                     request = rebased + "\nCurrent request:\n" + request
+            development = (chat["tool"] in ("claude", "codex") and chat["session_id"] and not (
+                rebased or delivery or targets or skill or guides or attached or configured or linked_work
+                or references or chat["goal_id"] or turn.get("network_access") not in (None, "enabled")
+                or turn.get("discussion")))
+            if development and isolated and (file_job or codex_edit):
+                from .development_memory import checkpoint
+
+                if restart := checkpoint(self, chat, turn, root, asked):
+                    grant = self.get_project_access(project_id)
+                    if grant["mode"] == "read-write" and grant.get("authorization_id"):
+                        history, stats = restart
+                        chat = {**chat, "session_id": None, "development_checkpoint": stats}
+                        request = history + "Current request:\n" + request
+            if development and chat["tool"] == "codex" and chat["session_id"]:
+                from .recall import rule_reminder
+
+                request += rule_reminder(self, chat, asked)
             if not delivery and local_turn and not targets and chat["tool"] == "claude" and not sources and not rebased:
                 hint = local_files_hint(root, asked, turn.get("encodings"))
                 if hint:
@@ -1609,7 +1627,9 @@ class ChatHub:
                         prompt = INSTRUCTION + prompt
                         segment["routing"] = True
             elif not chat["session_id"]:
-                prompt = self.chat_preamble(chat, turn_id, standalone=standalone or bool(rebased), visual=bool(targets), code=direct,
+                # A checkpoint already contains the entire conversation.
+                prior_id = None if chat.get("development_checkpoint") else turn_id
+                prompt = self.chat_preamble(chat, prior_id, standalone=standalone or bool(rebased), visual=bool(targets), code=direct,
                                             exact_edit=bool(getattr(delivery, "expected_sha256", None)
                                                             or getattr(delivery, "export", None))) + request
             else:
@@ -1645,9 +1665,16 @@ class ChatHub:
                 prompt += incremental_edit(asked)
             if (chat["tool"] == "claude" and prior is None and not (
                     targets or skill or guides or delivery or attached or turn.get("discussion"))):
-                from .code_brief import output_contract
+                from .code_brief import integration, output_contract
 
-                prompt += output_contract(asked, first=not chat["session_id"] and not sources)
+                followups = related_matches = False
+                if development and integration(asked):
+                    from .development_memory import integrates_matches, repeated_test_edits
+
+                    followups = repeated_test_edits(self, chat_id, root, asked)
+                    related_matches = integrates_matches(self, chat_id, asked)
+                prompt += output_contract(asked, first=not chat["session_id"] and not sources,
+                                          repeated_test_edits=followups, related_matches=related_matches)
             prompt += self._attachment_prompt(attached)
             meter = {"gemini": GeminiUsage, "claude": ClaudeUsage, "codex": CodexUsage}[chat["tool"]]()
             env = None
@@ -1821,6 +1848,8 @@ class ChatHub:
                 used["performance"] = {**meter.performance, "process_ms": round(elapsed * 1000)}
             if used:
                 used = {**used, "tool": chat["tool"], "model": chat.get("model")}
+                if chat.get("development_checkpoint"):
+                    used["development_checkpoint"] = chat["development_checkpoint"]
                 if chat.get("text_only") and used.get("context") and used.get("turn") and not meter.compacted:
                     row = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
                     if row and row["session_id"]:

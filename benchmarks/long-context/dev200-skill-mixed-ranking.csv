@@ -1,0 +1,7 @@
+﻿route,mode,team,skill,score,strict,tokens,seconds,handoff_turns,handoffs,skill_read,score_rank,strict_rank,tokens_rank,seconds_rank,source,model
+project1,ccc-mcp Project chat (Haiku 1-170 + Terra 171-200),0,ponytail,200,200,29864250,1118.0255,0,0,read,1,1,1,1,provisional: dev200-skill-retest-turns.csv 1-170 + dev200-terra-171-200-repeat.csv 171-200,Claude Haiku 5.5 + GPT-6.1 Terra
+orca1,Orca,0,ponytail,199,170,59324763,1192.8943,0,0,read,2,5,2,3,archived,Claude Haiku 5.5
+native1,Claude Code,0,ponytail,199,174,61299351,1494.8582,0,0,read,2,4,3,4,archived,Claude Haiku 5.5
+hands1,OpenHands,0,ponytail,199,199,63840129,1191.5598,0,0,read,2,2,4,2,archived,Claude Haiku 5.5
+paper1,Paperclip,0,ponytail,199,168,65447530,1707.3995,0,0,read,2,6,5,5,archived,Claude Haiku 5.5
+vk1,Vibe Kanban,0,ponytail,199,177,95941502,1753.648,0,0,read,2,3,6,6,archived,Claude Haiku 5.5

@@ -1,6 +1,10 @@
 # Do longer inputs change the answer?
 
+[Terra over 200 turns](dev200-terra.md) · [Cross-chat recall with and without file access](dev200-terra-cross.md)
+
 [Home](../../README.md) · [繁體中文](README_ZH.md) · [Run data](results.csv) · [Usage by role](steps.csv) · [Handoff checks](handoffs.csv)
+
+[Latest solo and handoff comparisons](../../README.md#development-benchmarks) · [200-turn development results](dev200-c-ranking.csv) · [Offline report with 56 programs (Chinese)](chat-efficiency/rankings.html)
 
 [New 24-group comparison with explicit Skill selection, handoffs and all 48 programs](matrix24/README.md) · The tables below retain the earlier runs.
 

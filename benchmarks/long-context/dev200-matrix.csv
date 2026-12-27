@@ -1,0 +1,13 @@
+﻿route,mode,team,skill,score,strict,tokens,seconds,handoff_turns,handoffs,skill_read,score_rank,strict_rank,tokens_rank,seconds_rank
+native0,Claude Code,0,default,199,178,56467981,928.9546,0,0,not requested,2,3,3,2
+project0,ccc-mcp Project chat,0,default,199,199,47000990,816.7205,0,0,not requested,2,1,1,1
+orca0,Orca,0,default,199,175,47349759,990.8108,0,0,not requested,2,4,2,3
+vk0,Vibe Kanban,0,default,199,199,81001754,1413.651,0,0,not requested,2,1,6,5
+paper0,Paperclip,0,default,199,166,63697277,1599.8947,0,0,not requested,2,6,4,6
+hands0,OpenHands,0,default,200,170,68245073,1062.0504,0,0,not requested,1,5,5,4
+native1,Claude Code,0,ponytail,199,174,61299351,1494.8582,0,0,read,1,4,2,4
+project1,ccc-mcp Project chat,0,ponytail,199,199,72766992,1177.164,0,0,read,1,1,5,1
+orca1,Orca,0,ponytail,199,170,59324763,1192.8943,0,0,read,1,5,1,3
+vk1,Vibe Kanban,0,ponytail,199,177,95941502,1753.648,0,0,read,1,3,6,6
+paper1,Paperclip,0,ponytail,199,168,65447530,1707.3995,0,0,read,1,6,4,5
+hands1,OpenHands,0,ponytail,199,199,63840129,1191.5598,0,0,read,1,1,3,2

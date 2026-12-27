@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 508" width="1120" height="508" role="img" aria-labelledby="title desc">
+<title id="title">同一份 706 筆紀錄，少了幾次來回？</title><desc id="desc">原生用了 118,268 Token，專案對話調整前用了 229,928，調整後兩趟分別用了 76,463 和 76,257。</desc>
+<rect width="1120" height="508" fill="#0e292b" rx="22"/>
+<g font-family="Arial,PingFang TC,Microsoft JhengHei,sans-serif" fill="#f7f0da">
+<g font-size="19" font-weight="bold" fill="#98ddc7" letter-spacing="2"><text x="46" y="47">ccc-mcp  /  PROJECT CHAT</text><text x="1074" y="47" text-anchor="end">HAIKU 5.5  ·  LOW</text></g>
+<text x="44" y="110" font-size="45" font-weight="bold">同一份 706 筆紀錄，少了幾次來回？</text>
+<text x="46" y="154" font-size="25" fill="#c5d8cd">預設長題  /  每份程式都通過 34 項驗算</text>
+<path d="M46 189H1074" stroke="#54716c"/>
+<g font-size="21" fill="#c5d8cd">
+<text x="46" y="229">執行方式</text>
+<text x="905" y="229" text-anchor="end">總 Token（含快取）</text>
+<text x="1074" y="229" text-anchor="end">模型回覆</text></g>
+<g font-size="26"><text x="46" y="274">原生 Claude Code</text>
+<rect x="316" y="256" width="436" height="16" rx="3" fill="#233f40"/>
+<rect x="316" y="256" width="224.19" height="16" rx="3" fill="#e5e5d7"/>
+<text x="905" y="274" fill="#e5e5d7" text-anchor="end" font-size="30" font-weight="bold">118,268</text>
+<text x="1074" y="274" text-anchor="end" font-size="28">3 次</text></g>
+<g font-size="26"><text x="46" y="332">專案對話 · 調整前</text>
+<rect x="316" y="314" width="436" height="16" rx="3" fill="#233f40"/>
+<rect x="316" y="314" width="435.86" height="16" rx="3" fill="#f6b079"/>
+<text x="905" y="332" fill="#f6b079" text-anchor="end" font-size="30" font-weight="bold">229,928</text>
+<text x="1074" y="332" text-anchor="end" font-size="28">5 次</text></g>
+<g font-size="26"><text x="46" y="390">專案對話 · 第一趟</text>
+<rect x="316" y="372" width="436" height="16" rx="3" fill="#233f40"/>
+<rect x="316" y="372" width="144.95" height="16" rx="3" fill="#92e0c9"/>
+<text x="905" y="390" fill="#92e0c9" text-anchor="end" font-size="30" font-weight="bold">76,463</text>
+<text x="1074" y="390" text-anchor="end" font-size="28">2 次</text></g>
+<g font-size="26"><text x="46" y="448">專案對話 · 第二趟</text>
+<rect x="316" y="430" width="436" height="16" rx="3" fill="#233f40"/>
+<rect x="316" y="430" width="144.56" height="16" rx="3" fill="#92e0c9"/>
+<text x="905" y="448" fill="#92e0c9" text-anchor="end" font-size="30" font-weight="bold">76,257</text>
+<text x="1074" y="448" text-anchor="end" font-size="28">2 次</text></g>
+</g></svg>

@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "ccc-mcp"
 dynamic = ["version"]
 readme = "PYPI.md"
-description = "A local console and MCP server for sharing project context, reviewing changes and running tests with Codex and Claude Code"
+description = "Share project history across Claude Code, Codex and local models. Review changes and run tests in one local console and MCP server."
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"

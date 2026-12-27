@@ -1,0 +1,3 @@
+﻿route,probe,quality,input_including_cache,cache_read,output,tokens,seconds
+ccc0,9,failed_before_retry,14180,13568,55,14235,14.481337
+ccc1,6,failed_before_retry,13743,12416,5,13748,13.787942

@@ -423,13 +423,73 @@ def verified_edit_inputs(hub, project_id, prior_turn, hashes):
     return all(last.get(path) == (prior_turn, sha) for path, sha in hashes.items())
 
 
-def output_contract(request, *, first):
+def integration(request):
+    return re.search(r"接入|接到|接上|整合|串接|擴充|扩展|\b(?:integrate|wire|extend|hook up)\b", request, re.I)
+
+
+_SOURCE_NAME = re.compile(r"(?<![\w.-])[\w.-]+\.(?:py|js|ts|rs|go|java|cpp|cs|rb|php|sql)\b", re.I | re.ASCII)
+
+
+def match_scope(request):
+    """Distinguish the unit being aggregated from uniqueness of the input rows."""
+    # A filename such as join.py alone says nothing about the operation.
+    text = _SOURCE_NAME.sub("", request)
+    if not re.search(r"配[對对]|一[對对][一多]|[關关][聯联]|比[對对]|匹配|"
+                     r"\b(?:join|pairs?|pairing|matches|matching|one-to-one)\b", text, re.I):
+        return ""
+    if re.search(r"相[鄰邻]|[連连][續续]|[前後后]一[筆笔]|[連连]接字串|"
+                 r"\b(?:adjacent|consecutive|join strings)\b", text, re.I):
+        return ""
+    count = re.search(r"[數数]量|[個个筆条對对組组][數数]|匹配[數数]|[幾几][組组筆笔]|"
+                      r"[總总][數数]|\b(?:counts?|number|how many)\b", text, re.I)
+    total = re.search(r"加[總总]|[總总]和|求和|[總总][額额價价]|\b(?:sum|total)\b", text, re.I)
+    if not (count or total):
+        return ""
+    if re.search(r"全[域局].{0,12}(?:限制|一次|一[對对]一)|不[得可]重[複复]使用|只(?:能|可).{0,8}一次|最多.{0,8}一次|"
+                 r"\b(?:globally|at most once|only once|without replacement|no reuse)\b", text, re.I):
+        return "limited"
+    if re.search(r"去重|不重[複复]的|相同.{0,8}只算|[計计]算不同|\b(?:distinct|deduplicate|count unique)\b",
+                 text, re.I):
+        return "distinct"
+    if not count and not re.search(r"\btotal (?:matching )?(?:pairs|matches)\b", text, re.I):
+        return "sum"
+    if re.search(r"[為为]基[準准]|[與与跟對对]其他|分[別别][與与跟]|"
+                 r"\b(?:baseline|reference group|against each|per group)\b", text, re.I):
+        return "comparison"
+    return "count"
+
+
+_MATCH_CHECKS = {
+    "comparison": (
+        "If groups are compared independently, assert reference K vs A:K,B:K gives 2 pairs before filtering. "
+        "Respect distinct keys and one-use limits at the requested scope."
+    ),
+    "count": (
+        "Assert both cases independently. Two pairs sharing K give 2 if both qualify, 1 if only one does. "
+        "Check exact type. Respect distinct keys and one-use limits."
+    ),
+    "limited": (
+        "Test one record eligible twice. Enforce the stated one-use limit at its specified scope. "
+        "Do not invent a tie-break."
+    ),
+    "distinct": (
+        "Respect one-use limits. For distinct keys, test two qualifying matches sharing K: "
+        "count K once within the requested scope."
+    ),
+    "sum": (
+        "Assert two valid pairs sharing K both contribute to the sum. Check signs, unit and type. "
+        "Never pick an arbitrary winner."
+    ),
+}
+
+
+def output_contract(request, *, first, repeated_test_edits=False, related_matches=False):
     """Clarify result units and exact replies without modifying the user's input."""
     if re.search(r"(?:^|[。！？.!?\n，,])\s*(?:請?只(?:需|要)?(?:答|回(?:答|覆)?)(?:結果|一個|一个)?整[數数]"
                  r"|(?:please )?(?:reply|answer)(?: with)? (?:only an integer|an integer only))[。.！!]?\s*$",
                  request, re.I):
         return "\nIf answering with a value, give only the integer in the agreed unit, no label, markup or route line."
-    if not re.search(r"\.(?:py|js|ts|rs|go|java|cpp|cs|rb|php)\b", request, re.I):
+    if not _SOURCE_NAME.search(request):
         return ""
     hint = ""
     if first and file_operation(request):
@@ -443,20 +503,23 @@ def output_contract(request, *, first):
         hint += ("\nUse compact complete valid fixtures shared across tests. Assert the requested behavior "
                  "precisely. For extensible outputs assert named values without freezing unrelated keys "
                  "unless the contract requires the exact set. Keep existing assertions.")
-    if re.search(r"接入|接到|接上|整合|串接|擴充|扩展|\b(?:integrate|wire|extend|hook up)\b", request, re.I):
-        hint += ("\nVerify the integration against existing project tests now when allowed. "
-                 "Fix regressions at their source before replying. Never weaken checks.")
+    if integration(request):
+        if repeated_test_edits:
+            hint += ("\nCheck callers and test inputs up front. Group related edits within scope, "
+                     "then run existing project tests when allowed. Fix causes. Never weaken checks.")
+        else:
+            hint += ("\nVerify the integration against existing project tests now when allowed. "
+                     "Fix regressions at their source before replying. Never weaken checks.")
     if re.search(r"四捨五入|四舍五入|取整|整[數数]|精度|\bround(?:ed|ing)?\b", request, re.I):
         hint += ("\nCheck the return type and unit with a fractional input. When rounding to whole units, "
                  "convert to the requested unit before rounding and return an integer in that unit "
                  "unless a different representation is specified.")
-    if (re.search(r"配對|配对|一對多|一对多|一對一|一对一|關聯|关联|比對|匹配|\bjoin\b|\b(?:pairs?|pairing|matches|matching)\b", request, re.I)
-            and re.search(r"數量|数量|個數|个数|筆數|条数|對數|对数|匹配數|匹配数|幾組|幾筆|\b(?:count|number|how many)\b", request, re.I)):
-        hint += ("\nCheck the counting unit with one key shared by two distinct matches. "
-                 "Reuse established matching rules. Uniqueness within each group does not imply "
-                 "global uniqueness across groups. "
-                 "For match counts include each qualifying pair, for distinct keys count each key once. "
-                 "Respect explicit one-use limits.")
+    scope = match_scope(request)
+    if scope:
+        hint += "\n" + _MATCH_CHECKS[scope]
+    elif related_matches:
+        hint += ("\nCheck the integrated result against hand-counted pairs sharing a key across groups. "
+                 "Verify exact type and value independently of the helper.")
     return hint
 
 

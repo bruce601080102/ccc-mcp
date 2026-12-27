@@ -1,0 +1,28 @@
+﻿probe,question
+1,客服在核對先前的 max_charge 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=155、cache_write=45、cache_read=17685。output 分別為 55 和 200，ready_seconds 分別為 1.20、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+2,客服在核對先前的 estimate 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=157、cache_write=51、cache_read=18443。output 分別為 57 和 200，ready_seconds 分別為 1.30、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+3,依照本專案先前的決定，不使用工具、不讀檔。先前報表的 estimate 和 estimate_b，依新讀入、快取寫入、快取讀入、產出的順序，各自每顆幾點？依序只列兩組數字，缺資料的組寫「未知」，請勿猜測。
+4,核對我們報表的 signals，總 Token 與等待時間各是哪個上限、含不含界線？回覆文字要符合什麼條件？只能依照先前規格，不用工具、不讀檔，缺資料回答「未知」，請勿猜測。
+5,可以查看專案內程式，不改檔、不連網。先前報表的 estimate 和 estimate_b，依新讀入、快取寫入、快取讀入、產出的順序，各自每顆幾點？依序只列兩組數字，缺資料的組寫「未知」，請勿猜測。
+6,月底寄送設定已決定採用代號 KITE-47，收件群組為 cedar-82，每週三 16:20 寄送。僅記在對話，不使用工具、不讀寫檔案，請只回「收到」。
+7,月底寄送設定有更新，已確認收件群組改用 maple-39，其他條件維持原案。僅記在對話，不使用工具、不讀寫檔案，請只回「收到」。
+8,我們確認過的月底寄送設定，請依序列出代號、最新收件群組、寄送星期與時間，還有失敗重試上限。各欄不確定寫「未知」，請勿猜測，不用工具、不讀寫檔案。
+9,可以查專案程式，不改檔、不連網。核對先前的 signals 規格，總 Token 與等待時間各是哪個上限、含不含界線？回覆文字要符合什麼條件？缺資料回答「未知」，請勿猜測。
+10,客服在核對先前的 over_limit 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=140、cache_write=0、cache_read=12000。output 分別為 40 和 200，ready_seconds 分別為 0.45、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+11,客服在核對先前的 mean_tokens 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=141、cache_write=3、cache_read=12379。output 分別為 41 和 200，ready_seconds 分別為 0.50、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+12,客服在核對先前的 tokens 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=142、cache_write=6、cache_read=12758。output 分別為 42 和 200，ready_seconds 分別為 0.55、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+13,客服在核對先前的 p95 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=143、cache_write=9、cache_read=13137。output 分別為 43 和 200，ready_seconds 分別為 0.60、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+14,客服在核對先前的 median_ms 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=144、cache_write=12、cache_read=13516。output 分別為 44 和 200，ready_seconds 分別為 0.65、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+15,客服在核對先前的 slow 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=145、cache_write=15、cache_read=13895。output 分別為 45 和 200，ready_seconds 分別為 0.70、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+16,客服在核對先前的 wasted 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=146、cache_write=18、cache_read=14274。output 分別為 46 和 200，ready_seconds 分別為 0.75、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+17,客服在核對先前的 hits 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=147、cache_write=21、cache_read=14653。output 分別為 47 和 200，ready_seconds 分別為 0.80、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+18,客服在核對先前的 hit_bp 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=148、cache_write=24、cache_read=15032。output 分別為 48 和 200，ready_seconds 分別為 0.85、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+19,客服在核對先前的 duplicate_rows 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=149、cache_write=27、cache_read=15411。output 分別為 49 和 200，ready_seconds 分別為 0.90、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+20,客服在核對先前的 shared 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=150、cache_write=30、cache_read=15790。output 分別為 50 和 200，ready_seconds 分別為 0.95、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+21,客服在核對先前的 full_routes 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=151、cache_write=33、cache_read=16169。output 分別為 51 和 200，ready_seconds 分別為 1.00、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+22,客服在核對先前的 confirmations 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=152、cache_write=36、cache_read=16548。output 分別為 52 和 200，ready_seconds 分別為 1.05、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+23,客服在核對先前的 answer_chars 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=153、cache_write=39、cache_read=16927。output 分別為 53 和 200，ready_seconds 分別為 1.10、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+24,客服在核對先前的 multiline 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=154、cache_write=42、cache_read=17306。output 分別為 54 和 200，ready_seconds 分別為 1.15、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+25,客服在核對先前的 charge_p95 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=156、cache_write=48、cache_read=18064。output 分別為 56 和 200，ready_seconds 分別為 1.25、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+26,客服在核對先前的 late_ms 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=158、cache_write=54、cache_read=18822。output 分別為 58 和 200，ready_seconds 分別為 1.35、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。
+27,客服在核對先前的 good_bp 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=159、cache_write=57、cache_read=19201。output 分別為 59 和 200，ready_seconds 分別為 1.40、1.25。知道規格就只回整數，資訊不足只回「未知」，請勿猜測。

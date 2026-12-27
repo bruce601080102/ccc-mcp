@@ -1,6 +1,10 @@
 # 上下文變長，AI 會開始算錯嗎？
 
+[Terra 連續開發 200 輪](dev200-terra.md) · [另開聊天室，還記得哪些決定？](dev200-terra-cross.md)
+
 [回首頁](../../README_ZH.md) · [English](README.md) · [逐次用量](results.csv) · [各角色明細](steps.csv) · [交接核對](handoffs.csv)
+
+[最新開發效率排名與成品](chat-efficiency/README.md) · [200 輪持續開發的測法與成績](dev200-retest.md)
 
 [新一輪 24 組比較，含指定 Skill、交接核對與 48 份程式](matrix24/README.md) · 下表保留原測。
 

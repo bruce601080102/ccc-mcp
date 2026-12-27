@@ -1,0 +1,21 @@
+﻿代號,入口,模型順序,月報,倉儲,記住更正,答對,正確性排名,總Token,用量排名,秒數,速度排名
+nativec,原生 Claude Code,只用 Claude Haiku 5.5,4,5,2,9,1,166749,3,37.9771,6
+cccc,ccc-mcp,只用 Claude Haiku 5.5,4,5,2,9,1,172221,7,37.98522,7
+cccm,ccc-mcp,Claude → Codex → Claude,4,5,2,9,1,176472,8,36.8918,5
+cccr,ccc-mcp,Codex → Claude → Codex,4,5,2,9,1,198855,10,36.87399,4
+cccx,ccc-mcp,只用 Codex Terra,4,5,2,9,1,210968,19,38.1405,8
+orcam,Orca,Claude → Codex → Claude,3,4,0,7,6,164388,2,42.3619,13
+vkm,Vibe Kanban,Claude → Codex → Claude,3,4,0,7,6,167138,4,46.9945,17
+paperm,Paperclip,Claude → Codex → Claude,3,4,0,7,6,169349,6,51.7346,18
+handsm,OpenHands,Claude → Codex → Claude,3,3,0,6,9,155988,1,36.19393,1
+nativem,原生工具,Claude → Codex → Claude,3,3,0,6,9,167600,5,36.44877,2
+orcar,Orca,Codex → Claude → Codex,0,0,0,0,11,198552,9,42.47773,14
+nativer,原生工具,Codex → Claude → Codex,0,0,0,0,11,199354,11,44.58009,15
+handsr,OpenHands,Codex → Claude → Codex,0,0,0,0,11,200543,12,41.30405,12
+paperr,Paperclip,Codex → Claude → Codex,0,0,0,0,11,202072,13,45.14192,16
+paper0,Paperclip,只用 Codex Terra,0,0,0,0,11,203136,14,39.48398,11
+vkr,Vibe Kanban,Codex → Claude → Codex,0,0,0,0,11,204138,15,56.63169,19
+orca0,Orca,只用 Codex Terra,0,0,0,0,11,205910,16,38.16584,9
+nativex,原生 Codex,只用 Codex Terra,0,0,0,0,11,209090,17,36.74092,3
+vk0,Vibe Kanban,只用 Codex Terra,0,0,0,0,11,209836,18,69.96895,20
+hands0,OpenHands,只用 Codex Terra,0,0,0,0,11,213386,20,39.28643,10

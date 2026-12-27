@@ -139,3 +139,70 @@ def rank(request, terms, candidates, tokenize):
         if key not in best or item > best[key]:
             best[key] = item
     return sorted(best.values(), reverse=True)
+
+
+# Separate the function a person is asking about from names used as example inputs.
+_SYMBOL = re.compile(r"(?<![\w.])(?:[a-z_]\w*\.)*([a-z_]\w{2,})(?!\w)(?!\s*[:=])", re.ASCII)
+_CALL = re.compile(r"(?<!\w)([a-z_]\w{2,})\s*\([^()\n]{0,100}\)", re.ASCII)
+
+
+def rule_names(request):
+    return set(_SYMBOL.findall(fold(request[:2048]))) - {"the", "and", "for", "not", "with", "from"}
+
+
+def named_rules(request, candidates, tokenize):
+    """Prefer first-hand definitions, then a related rule explicitly grouped with one."""
+    names = rule_names(request)
+    if not names:
+        return []
+    direct, links = [], []
+    seen = set()
+    definitions = {}
+    for kind, source, part, stamp in candidates:
+        if kind != "prior request" or part in request:
+            continue
+        text = fold(part)
+        calls = set(_CALL.findall(text))
+        if not calls:
+            continue
+        record = (source, part, stamp)
+        for symbol in calls:
+            definitions.setdefault((source, symbol), record)
+        if names & calls:
+            if part not in seen:
+                direct.append(record)
+                seen.add(part)
+        elif names & set(_SYMBOL.findall(text)):
+            links.append((source, set(_SYMBOL.findall(text)) - calls))
+    if not direct:
+        return []
+    selected = direct[:4]
+    vocabulary = {(src, name): tokenize(_CALL.sub("", fold(record[1])))
+                  for (src, name), record in definitions.items()}
+    frequency = Counter(word for tokens in vocabulary.values() for word in tokens)
+    for source, part, _ in direct[:2]:
+        if len(selected) >= 4:
+            break
+        calls = set(_CALL.findall(fold(part))) & names
+        joined = next((refs for origin, refs in links if origin == source and calls & refs), set())
+        # Shared project vocabulary in the definitions, not common argument names.
+        terms = tokenize(_CALL.sub("", fold(part)))
+        related = []
+        for name in sorted(joined - calls):
+            item = definitions.get((source, name))
+            if not item or item in selected:
+                continue
+            common = terms & vocabulary[source, name]
+            component = any(name in symbol.split("_") for symbol in calls)
+            # Two linked definitions may be the only examples in a new project.
+            specific = any(frequency[t] * 2 < len(vocabulary) or
+                           (frequency[t] == 2 and len(vocabulary) < 5 and t not in _GENERIC)
+                           for t in common)
+            if not common or not (component or specific):
+                continue
+            constants = len(set(re.findall(r"(?<!\w)[0-9]+", item[1], re.ASCII)))
+            if constants >= 2 or component:
+                related.append(((component, constants), item))
+        if related:
+            selected.append(max(related)[1])
+    return [(1, True, 0, stamp, "prior request", src, txt) for src, txt, stamp in selected]

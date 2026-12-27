@@ -5050,7 +5050,8 @@ def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monk
 
         assert "專案對話" in type_request("如何整合前後端並保留舊資料？")
         page.eval("document.getElementById('chat-send').click()")
-        page.wait_for("document.querySelector('.chat-answer') && document.getElementById('chat-send')", 25)
+        # The answer can render while chat-options still reports the previous turn as busy.
+        page.wait_for("document.querySelector('.chat-answer') && document.querySelector('#chat-send:not(:disabled)')", 25)
         advice = type_request("那就照你說的改好")
         assert "分階段任務（GOAL）" in advice and "Token" in advice
         page.eval("const mode = document.getElementById('chat-route'); mode.value = 'task'; mode.onchange()")
