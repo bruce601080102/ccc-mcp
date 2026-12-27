@@ -684,7 +684,12 @@ def test_wrong_section_is_one_requirement_mismatch_with_both_screens(bridge, hum
 def test_repeated_buttons_use_current_viewport_and_misses_are_unverified(bridge, human, monkeypatch):
     browser(bridge, monkeypatch)
     root = Path(bridge.project("demo")["root"])
-    (root / "index.html").write_text("""<style>@media(max-width:400px){button{display:block}}</style>
+    # Native button heights vary with platform fonts. Keep both targets large
+    # enough for the mobile layout while changing their positions on resize.
+    (root / "index.html").write_text("""<style>
+        button { min-width: 64px; min-height: 32px }
+        @media(max-width:400px) { button { display: block } }
+        </style>
         <button>加一份</button><button onclick="document.querySelector('p').innerText='總價 80'">加一份</button>
         <p>總價 0</p>""", encoding="utf8")
 
