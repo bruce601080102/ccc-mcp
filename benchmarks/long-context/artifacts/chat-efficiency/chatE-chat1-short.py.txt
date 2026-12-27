@@ -1,0 +1,13 @@
+def fee(qty, member=False, night=False):
+    # B17 rules per decisions 0001-0005; 0006 is an unapproved proposal and is excluded.
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    base = qty * 27
+    if member:
+        base = -(-base * 8 // 10)  # ceil of 80%, integer yuan
+    base = max(base, 90)
+    if night:
+        base += 9 if member else 17  # surcharge added after minimum, never discounted
+    return base

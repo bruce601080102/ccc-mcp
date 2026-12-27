@@ -1428,6 +1428,7 @@
     "Assistant, researcher, analyst, consultant and a strict reviewer. For weighing a choice and its risks, not software.": "助理、研究員、分析師、顧問與嚴格審查員。用於權衡選擇與風險，不是寫軟體。",
     "Your own workflow. Its steps run in the order listed below.": "這是你自己建立的工作流。步驟會依下列順序執行。",
     "Who picks the workflow for each new task?": "每個新任務由誰決定用哪個工作流？",
+    "The same AI can design and make this change. A separate reviewer will check it.": "這次由同一個 AI 設計並修改，再交給獨立的審查員檢查。",
     "Always the selected workflow": "一律使用上方選定的工作流",
     "ChatGPT chooses for each task": "由 ChatGPT 為每個任務挑選",
     "ccc-mcp chooses from the task text": "由 ccc-mcp 依任務文字挑選",

@@ -1,0 +1,31 @@
+def fee(qty, member=False, night=False):
+    # 0565: only non-negative int (bool rejected); zero pieces are free, night surcharge included
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    # 0142: member 20% off, rounded up to whole yuan (integer ceil), then compared with the 90 minimum
+    base = (qty * 216 + 9) // 10 if member else qty * 27
+    base = max(base, 90)
+    # 0283 / 0424: night surcharge added after the minimum, never discounted; 9 for member, else 17
+    if night:
+        base += 9 if member else 17
+    return base
+
+
+if __name__ == "__main__":
+    assert fee(1) == 90 and fee(4) == 108 and fee(5) == 135
+    assert fee(4, night=True) == 125
+    assert fee(1, member=True) == 90 and fee(4, member=True) == 90
+    assert fee(5, member=True) == 108 and fee(6, member=True) == 130
+    assert fee(4, member=True, night=True) == 99
+    assert fee(5, member=True, night=True) == 117
+    assert fee(5, night=True) == 152
+    assert fee(0, member=True, night=True) == 0
+    for bad in (True, -1, 1.0, "1"):
+        try:
+            fee(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"no ValueError for {bad!r}")
+    print("self-check ok")

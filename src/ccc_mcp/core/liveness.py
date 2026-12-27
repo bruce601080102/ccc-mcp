@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 import portalocker
 import psutil
 
+from .host_test_run import process_stamp
+
 STARTING_GRACE_SECONDS = 5      # a worker that was only just started has not taken its lock yet
 
 
@@ -39,7 +41,7 @@ def _tool_view(child):
     view = {"pid": child["pid"], "alive": False}
     try:
         process = psutil.Process(child["pid"])
-        if abs(process.create_time() - child["create_time"]) > 0.001 or process.status() == psutil.STATUS_ZOMBIE:
+        if abs(process_stamp(process) - child["create_time"]) > 0.001 or process.status() == psutil.STATUS_ZOMBIE:
             return view
         cpu, memory, count = 0.0, 0, 0
         tools = set()

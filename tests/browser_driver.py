@@ -192,10 +192,22 @@ class Page:
             return f"(the page could not be read: {error})"
 
     def reload(self):
-        """Reload and wait until the new page is there: `location.reload()` only asks, and what is read straight
-        after it is still the old page."""
-        self._eval("window.__before_reload = true; location.reload();")
-        self.wait_for("!window.__before_reload && document.getElementById('sheet')", 30)
+        """Reload from the browser, outside the JS context that is about to disappear."""
+        self._eval("window.__before_reload = true;")
+        self.send("Page.reload")
+        try:
+            self.wait_for("!window.__before_reload && document.getElementById('sheet')", 30)
+        except AssertionError as error:
+            # A failed startup can leave body.innerText empty. Distinguish a stuck
+            # navigation from an incomplete load or a console that never mounted.
+            state = self._eval("""
+                return {oldPage: !!window.__before_reload, ready: document.readyState,
+                        root: !!document.getElementById('root'), scripts: document.scripts.length,
+                        loaded: performance.getEntriesByType('resource')
+                            .filter(r => r.initiatorType === 'script')
+                            .map(r => [new URL(r.name).pathname.split('/').pop(), r.responseStatus])};
+            """)
+            raise AssertionError(f"{error}\nreload state: {state}") from error
 
     def _eval(self, expression):
         result = self.send("Runtime.evaluate", expression=f"(async () => {{ {expression} }})()",

@@ -1,0 +1,25 @@
+def fee(qty, member=False, night=False):
+    # B17 rules, from approved decisions:
+    # 0001: minimum 90 yuan, partial pieces round up (qty is whole, so no-op)
+    # 0142: 27 yuan per piece; members get 80% first, rounded up to whole yuan,
+    #       then compared against the minimum
+    # 0283: night surcharge is a flat add-on after the minimum, not discounted
+    # 0424: member + night surcharge is 9 instead of 17
+    # 0565: zero pieces are free; qty must be a non-negative int (not bool)
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    if member:
+        # ceil(qty * 27 * 0.8) computed in integers
+        base = -((-qty * 216) // 10)
+    else:
+        base = qty * 27
+
+    base = max(base, 90)
+
+    if night:
+        base += 9 if member else 17
+
+    return base

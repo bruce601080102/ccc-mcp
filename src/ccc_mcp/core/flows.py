@@ -610,7 +610,37 @@ def _missing_medium(text, medium, pages):
     return False
 
 
-def judge_gate(role, report, strictness, accepted=None, *, medium="", pages=0):
+_EXCEPTION = r"[A-Z][A-Za-z0-9_]*(?:Error|Exception)"
+
+
+def _exception_conflicts(report, requirement, accepted):
+    """Only an evidenced, affirmative mismatch against one explicit error contract."""
+    expected = set(re.findall(rf"(?<![A-Za-z0-9_])({_EXCEPTION})(?![A-Za-z0-9_])", requirement))
+    if len(expected) != 1:
+        return
+    name = expected.pop()
+    raises = r"(?:拋出?|抛出?|丟出|引發|raises?|throws?)"
+    if not re.search(rf"{raises}\s*[\x60'\"]?{name}", requirement) or re.search(
+            rf"(?:不要|不得|不能|不可|不應|不會|避免|avoid|never|not)\s*{raises}", requirement, re.I):
+        return
+    for text in [*(report.get("findings") or []), *(report.get("risks") or [])]:
+        severity, claim, evidence = parse_findings([text])[0]
+        statement = re.split(r"[。！？!?]|(?<=\.)\s", claim, maxsplit=1)[0]
+        if (severity not in ("minor", "major", "blocker") or not evidence
+                or is_environment(text) or is_accepted(text, accepted)
+                or re.search(r"可能|也許|未確認|不會(?:拋|抛|丟|引發)|已修|曾經|\b(?:may|might|could|would|previously|never|not raise)\b",
+                             statement, re.I)):
+            continue
+        locations = re.findall(r"([\w.-]+\.[a-zA-Z0-9]+):[1-9]\d*", evidence)
+        mismatch = re.search(
+            rf"{raises}\s*[\x60'\"]?({_EXCEPTION})[\x60'\"]?[，,]?\s*"
+            rf"(?:而非|不是|而不是|instead of|rather than|not)\s*[\x60'\"]?{name}(?![a-zA-Z0-9_])", statement)
+        if mismatch and mismatch[1] != name and any(
+                re.search(rf"(?<![a-zA-Z0-9_.-]){re.escape(path)}(?![a-zA-Z0-9_.-])", requirement) for path in locations):
+            yield text
+
+
+def judge_gate(role, report, strictness, accepted=None, *, medium="", pages=0, requirement=""):
     """Keep the original verdict unless a first draft contradicts its own major evidence."""
     if role == "AR":
         return judge_adversarial(report, strictness, accepted)
@@ -622,6 +652,11 @@ def judge_gate(role, report, strictness, accepted=None, *, medium="", pages=0):
         # Route only the supported discrepancy. Do not promote adjacent suggestions.
         fixable = [text for text in fixable if _missing_medium(text, medium, pages)]
         revise = bool(fixable)
+    if role == "REVIEW" and not revise and requirement and not pages:
+        conflicts = dict.fromkeys(_exception_conflicts(report, requirement, accepted))
+        if conflicts:
+            fixable = [re.sub(r"^\s*\[minor\]", "[major]", item, flags=re.I) for item in conflicts]
+            revise = True
     return {
         "verdict": "NEEDS_REVISION" if revise else "PASS",
         "blocking": [

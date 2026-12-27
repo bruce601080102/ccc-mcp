@@ -1,0 +1,24 @@
+def fee(qty, member=False, night=False):
+    """B17 站收費（整數元）。
+
+    依已核准的決策：
+    - 0432：每件 27 元；會員先打八折再向上取整元，之後才比較最低收費。
+    - 0001：最低收費 90 元（未被取代）。
+    - 0863：夜間加收為總額另加，於最低收費之後計算，不折扣。
+    - 1294：僅夜間且會員時，夜間加收為 9 元；其他夜間情況為 17 元。
+    - 1725：件數為 0 時免收所有費用；件數須為非負 int（不接受 bool），否則拋 ValueError。
+    """
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    base = qty * 27
+    if member:
+        # 八折後向上取整元：ceil(base * 0.8) == (base * 8 + 9) // 10
+        base = (base * 8 + 9) // 10
+    base = max(base, 90)
+
+    if night:
+        base += 9 if member else 17
+    return base

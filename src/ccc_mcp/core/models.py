@@ -8,7 +8,8 @@ PROTOCOL_VERSION = "1"
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # Short-lived workers use only a subset of the protocol models.
+    model_config = ConfigDict(extra="forbid", defer_build=True)
 
 
 def strict_json_schema(model: type[BaseModel]) -> dict:

@@ -1,0 +1,10 @@
+def fee(qty, member=False, night=False):
+    if type(qty) is not int or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    base = -((-27 * qty * (8 if member else 10)) // 10)  # member 8 折，向上取整
+    total = max(base, 90)
+    if night:
+        total += 9 if member else 17
+    return total

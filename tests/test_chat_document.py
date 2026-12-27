@@ -118,6 +118,8 @@ def test_new_document_end_to_end(bridge, human, monkeypatch, event):
         assert len(changes) == 1 and changes[0]["edit_id"] == receipt["edit_id"]
         usage = json.loads(next(e["text"] for e in events if e["kind"] == "usage"))
         assert usage["performance"]["num_turns"] == 1 and usage["performance"]["process_ms"] >= 0
+        timing = usage["performance"]
+        assert 0 <= timing["first_event_ms"] <= timing["result_event_ms"] <= timing["process_ms"]
         assert usage["turn"]["input"] == 200
     elif event == "normal":
         assert row["status"] == "DONE" and not target.exists()
@@ -421,6 +423,7 @@ def test_local_resume_keeps_native_tools_and_restores_history_when_needed(bridge
     def start(argv, *args, **kwargs):
         if "--permission-mode" not in argv:
             return launch(argv, *args, **kwargs)
+        assert "--system-prompt" not in argv and "--system-prompt-snapshot" not in argv
         calls.append((argv, kwargs["stdin"].read().decode()))
         if len(calls) == 1:
             (root / "helpers.py").write_text("x = 1\n")
@@ -643,3 +646,212 @@ def test_sql_exclusions_preserve_write_and_validation_limits(tmp_path):
         for limit in ["，不可產生檔案", "，不能寫入", "，不要存檔", "，先驗證"]:
             assert not candidate(tmp_path, request + limit, "turn", access)
         assert not candidate(tmp_path, request, "turn", {"mode": "read-only"})
+
+
+def test_named_edit_keeps_other_functions_and_needs_whole_source_proof(tmp_path):
+    from ccc_mcp.core.chat_patch import candidate as patch
+    from ccc_mcp.infra.security import digest
+
+    head = "def first():\n    return 'a'\n\n"
+    end = "\n\n# untouched\ndef last():\n    return 'b'\n"
+    old = "def label(value):\n    return value"
+    new = "def label(value):\n    return value.strip()"
+    raw = head + old + end
+    file = tmp_path / "labels.py"
+    file.write_bytes(raw.encode())
+    grant = dict(mode="read-write", authorization_id="grant")
+    def offer(ask, scoped=True):
+        return patch(tmp_path, f"Edit only labels.py. {ask} Do not run tests.", "TURN-abcdef0123",
+                     grant, {"labels.py": digest(raw.encode())}, scoped=scoped)
+
+    edit = offer("Trim label(value).")
+    assert edit.function == "label" and not offer("Trim label(value).", scoped=False).function
+    assert not offer("Update label(value) and last().").function
+    assert not offer("Rename label.").function
+    assert not offer("Rename label(value).").function
+    assert not offer("Trim label(value) and explain why.")
+    assert not offer("修改 label(value)，並說明改動。")
+    assert edit.editor_format("Edit it") == edit.EDITOR_FORMAT
+    assert "原檔全文" in edit.editor_format("請編輯 label(value)。")
+    assert "label" not in edit.editor_format("請編輯 label(value)。")
+    assert "@labels.py" in edit.instruction() and "Target: def label\n" in edit.instruction()
+    assert "untouched" not in edit.instruction()
+
+    def apply(replacement, before=raw):
+        answer = f"{edit.marker}\n{before.rstrip()}\n=======\n{replacement}\n{edit.marker}"
+        return edit.parse(answer, tmp_path)
+
+    expected = head + new + end
+    with pytest.raises(BridgeError):
+        apply("    break")
+    assert apply("    return value.strip()") == expected
+    with pytest.raises(BridgeError):
+        apply("    return value.strip()\nother = 42")
+    assert apply(new) == expected and apply(expected.rstrip()) == expected
+    result = f"{edit.marker}\n{raw}\n=======\n{new}\n{edit.marker}"
+    framed = result.replace("\n=======\n", f"\n{edit.marker}\n=======\n")
+    assert edit.normalize_receipt(framed) == result
+    for bad in (framed.replace("untouched", "changed"), framed + result, framed + " extra",
+                framed.replace("=======", "=======\n=======\n"), framed.replace("=======", "unrelated\n=======")):
+        assert edit.normalize_receipt(bad) == bad
+        with pytest.raises(BridgeError):
+            edit.parse(bad, tmp_path)
+    assert edit.parse(result + "\n\nUpdated `label`. No tests run.", tmp_path) == expected
+    for extra in (result, "[[ccc:goal]]", "<<<<<<< SEARCH", "```python", "Note\nextra = 1"):
+        with pytest.raises(BridgeError):
+            edit.parse(result + "\n\n" + extra, tmp_path)
+    for bad in (new.replace("label", "other"), new.replace("value", "x"), "@staticmethod\n" + new,
+                expected.replace("untouched", "edited"), new + "\nextra = 1"):
+        with pytest.raises(BridgeError):
+            apply(bad)
+    with pytest.raises(BridgeError):
+        apply(new, old)
+    file.write_bytes((raw + "# new work\n").encode())
+    with pytest.raises(BridgeError):
+        apply(new)
+
+@pytest.mark.parametrize("mode", ["resume", "raw", "old", "started", "zh"])
+def test_function_editor_keeps_user_content_out_of_arguments_and_resumes_normally(bridge, human, monkeypatch, mode):
+    from ccc_mcp.core import chat
+
+    file = Path(bridge.project("demo")["root"]) / "formatting.py"
+    old = "def label(item):\n    return item\n\ndef unrelated():\n    return 92\n"
+    file.write_bytes(old.encode())
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(bridge, "_tool_installed", lambda *_: True)
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda name: name)
+    key = bridge.create_chat("demo", "claude")["id"]
+    ask = "Edit only formatting.py. Implement label(item) to trim whitespace. Do not run tests."
+    if mode == "zh":
+        ask = "請修改 formatting.py 裡的 label(item)，清掉頭尾空白。只改這個檔，不用自行跑測試。"
+    launch = chat.subprocess.Popen
+    calls = []
+    rejected = []
+
+    def start(argv, *args, **kwargs):
+        if "--permission-mode" not in argv:
+            return launch(argv, *args, **kwargs)
+        prompt = kwargs["stdin"].read().decode()
+        if mode in ("old", "started") and "--system-prompt-snapshot" in argv:
+            rejected.append(prompt)
+            assert len(rejected) == 1
+            kwargs["stderr"].write(b"error: unknown option '--system-prompt-snapshot'\n")
+            stream = io.BytesIO(b'{"type":"system"}\n' if mode == "started" else b"")
+            return SimpleNamespace(stdout=stream, returncode=1, wait=lambda **_: 1, poll=lambda: 1, pid=0)
+        calls.append(prompt)
+        if len(calls) == 1:
+            assert ask in prompt and "@formatting.py" in prompt
+            assert all(word not in " ".join(argv) for word in ("formatting.py", "trim whitespace", "unrelated"))
+            assert "[[file-" not in " ".join(argv)
+            if mode == "old":
+                assert "--system-prompt" not in argv and "--system-prompt-snapshot" not in argv
+                assert "inline code completion" in prompt
+            else:
+                assert "--system-prompt" in argv
+                host = argv[argv.index("--system-prompt") + 1]
+                assert host.startswith(chat.EDIT_GUIDANCE)
+                assert "--append-system-prompt" not in argv
+                assert argv[argv.index("--tools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
+                assert ("原檔全文" if mode == "zh" else "original file verbatim") in host
+                assert "清掉頭尾空白" not in host
+                assert "inline code completion" not in prompt and prompt.endswith(ask)
+                assert argv[argv.index("--system-prompt-snapshot") + 1] == "off"
+            marker = re.search(r"\[\[file-[a-z0-9]+\]\]", prompt).group()
+            reply = f"{marker}\n{old}=======\ndef label(item):\n    return item.strip()\n{marker}"
+            if mode == "zh":
+                reply = reply.replace("=======", f"\n{marker}\n=======")
+            if mode == "raw":
+                reply = "```python\ndef label(item):\n    return item.strip()\n```"
+        else:
+            assert "--system-prompt" not in argv and "--resume" in argv
+            assert "--system-prompt-snapshot" not in argv and "inline code completion" not in prompt
+            assert "[[file-" not in prompt and "Inline completion" not in prompt
+            assert ("app applied the verified edit" in prompt) == (len(calls) == 2)
+            assert "unrelated" not in prompt
+            reply = "Done."
+        rows = [dict(type="assistant", message=dict(content=[dict(type="text", text=reply)])),
+                dict(type="result", subtype="success", session_id="testsession", result=reply)]
+        stream = io.BytesIO(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        return SimpleNamespace(stdout=stream, returncode=0, wait=lambda **_: 0, poll=lambda: 0, pid=0)
+
+    monkeypatch.setattr(chat.subprocess, "Popen", start)
+    for text in (ask, "Explain the label change", "What if the value is empty?"):
+        turn = bridge.send_chat_message("demo", key, text, spawn=False)["turns"][-1]["id"]
+        bridge.run_chat_turn(turn)
+        if mode in ("raw", "started"):
+            assert bridge.store.one("SELECT status FROM chat_turns WHERE id=?", (turn,))["status"] == "FAILED"
+            assert file.read_text() == old and len(calls) == int(mode == "raw")
+            return
+        assert bridge.store.one("SELECT status FROM chat_turns WHERE id=?", (turn,))["status"] == "DONE"
+    assert len(calls) == 3 and file.read_text() == old.replace("return item", "return item.strip()")
+    # Recording a turn later must still associate its own request with the edit.
+    first = bridge.store.one("SELECT id FROM chat_turns WHERE chat_id=? AND prompt=?", (key, ask))
+    bridge.record_chat_work("demo", key, first["id"], ["formatting.py"], {}, "", scanned_revision="scanned")
+    doc = bridge.store.one("SELECT content FROM artifacts WHERE project_id=? AND path LIKE ?", ("demo", "%/" + key + "/CHAT.md"))
+    assert doc["content"].count(ask) == 2 and "Explain the label change" not in doc["content"]
+
+
+@pytest.mark.parametrize("size", [12, 1200, 9000])
+def test_chat_input_always_delivers_complete_utf8_and_eof(size):
+    from ccc_mcp.core.chat import _chat_input
+
+    text = "使用者的指示\n" * size
+    for pipe in (True, False):
+        with _chat_input(text, pipe=pipe) as stream:
+            assert stream.read() == text.encode("utf-8")
+            assert stream.read(1) == b""
+        assert stream.closed
+
+
+def test_chat_short_pipe_write_replays_the_entire_request_before_launch(monkeypatch):
+    from ccc_mcp.core import chat
+
+    if chat.os.name != "posix":
+        pytest.skip("Only POSIX uses a non-blocking pipe for short requests")
+    original = chat.os.fdopen
+    partial = []
+
+    def opened(fd, mode, *args, **options):
+        file = original(fd, mode, *args, **options)
+        if mode == "wb":
+            write = file.write
+
+            def short(data):
+                partial.append(data)
+                return write(data[:2])
+
+            file.write = short
+        return file
+
+    text = "請處理完整的一句話"
+    with monkeypatch.context() as m:
+        m.setattr(chat.os, "fdopen", opened)
+        with chat._chat_input(text, pipe=True) as stream:
+            assert stream.read() == text.encode() and stream.read() == b""
+    assert partial == [text.encode()]
+
+
+def test_chat_history_seek_keeps_resume_and_event_cursor_with_interleaved_chats(bridge, human):
+    store = bridge.store
+    with store.connect() as db:
+        for query, key in (
+            ("SELECT seq FROM chat_events WHERE chat_id=? AND seq>10 ORDER BY seq", "idx_chat_events_chat_seq"),
+            ("SELECT id FROM chat_turns WHERE chat_id=? ORDER BY created", "idx_chat_turns_chat"),
+        ):
+            plan = db.execute("EXPLAIN QUERY PLAN " + query, ("new",)).fetchall()
+            assert any(key in row[3] for row in plan)
+        for n, chat_id in enumerate(("first", "other", "first", "other", "first")):
+            db.execute("INSERT INTO chat_events(project_id,chat_id,turn_id,kind,text,created) "
+                       "VALUES ('demo',?,?, 'user',?,?)", (chat_id, str(n), f"message{n}", str(n)))
+    assert bridge._previous_chat_text("first", "4") == "\nUser: message0\nUser: message2"
+    assert bridge._previous_chat_text("new", "5") == ""
+    with store.reading() as reader:
+        events = reader.execute("SELECT seq FROM chat_events WHERE chat_id='first' ORDER BY seq").fetchall()
+        rest = reader.execute("SELECT text FROM chat_events WHERE chat_id=? AND seq>? ORDER BY seq",
+                              ("first", events[0][0])).fetchall()
+        assert [r[0] for r in rest] == ["message2", "message4"]
+        for i in range(3):
+            store.execute("INSERT INTO chat_events(project_id,chat_id,turn_id,kind,text,created) "
+                          "VALUES ('demo','first','5','text',?,'')", (str(i) * 6001,))
+        assert bridge._previous_chat_text("first", "6") == "1" * 5999 + "2" * 6001
+        assert reader.execute("SELECT 1").fetchone()[0] == 1

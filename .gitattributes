@@ -3,3 +3,5 @@
 # into CRLF.
 tests/fixtures/** -text
 benchmarks/toy-agents/smoke-test-evidence/** -text
+benchmarks/long-context/*.txt -text
+benchmarks/long-context/artifacts/** -text

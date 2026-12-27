@@ -1,0 +1,18 @@
+def fee(qty, member=False, night=False):
+    # B17 rules (decisions 0001-0005 applied; 0006 is only a proposal and is excluded)
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    per_piece = 27  # 0002 replaces 0001's 31
+    total = qty * per_piece
+    if member:
+        # 0002: 80% first, then round up to whole yuan (integer math, no floats)
+        total = (total * 8 + 9) // 10
+    # minimum charge 90 applies after the member discount (0001/0002)
+    total = max(total, 90)
+    if night:
+        # 0003: +17 after minimum, no discount; 0004: 9 when night and member
+        total += 9 if member else 17
+    return total

@@ -1,0 +1,18 @@
+def fee(qty, member=False, night=False):
+    # 0005: qty must be a non-negative int; bool is rejected.
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    # 0005: zero pieces are free of all charges.
+    if qty == 0:
+        return 0
+    # 0002: 27 per piece.
+    base = qty * 27
+    # 0002: member gets 20% off, rounded up to whole yuan, before minimum.
+    if member:
+        base = -(-base * 4 // 5)
+    # 0001/0002: minimum charge 90.
+    base = max(base, 90)
+    # 0003/0004: night surcharge 17 (9 for member), added after minimum, not discounted.
+    if night:
+        base += 9 if member else 17
+    return base

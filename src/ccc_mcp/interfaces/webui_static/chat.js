@@ -786,17 +786,31 @@ window.cccChat = function (ctx) {
       if (reviews) reviews.discover(chat,fileValues,draw);
     };
 
-    const refresh = async () => {
+    let watching = false;
+    const watch = async () => {
+      if (watching || !chatId || chat?.tool !== "claude" || !chat.running) return;
+      watching = true;
+      try {
+        while (!stale(gen) && chat.running) {
+          await refresh(true);
+          if (!chat.watching) break;
+        }
+      } catch { /* The ordinary refresh can reconnect. */ }
+      finally { watching = false; }
+    };
+    const refresh = async (listen = false) => {
       if (chatId) {
         const after = events.length ? events.at(-1).seq : 0;
-        const next = await api(`${base}/chats/${encodeURIComponent(chatId)}?after=${after}`);
+        const next = await api(`${base}/chats/${encodeURIComponent(chatId)}?after=${after}${listen ? "&watch=1" : ""}`);
         const wasRunning = chat?.running;
-        if (after < (events.at(-1)?.seq || 0)) return;
+        if (stale(gen) || after < (events.at(-1)?.seq || 0) || (listen && !wasRunning)) return;
         chat = next;
         const live = new Set(next.turns.map(t => t.id));
         events = events.filter(e => live.has(e.turn_id)).concat(next.events.filter(item => item.seq > after));
         if ((!next.running && (wasRunning || options.busy || options.activity || chats.some(item => item.running) ||
             Object.values(next.work || {}).some(w => w?.active))) || next.events.some(e => e.kind === "work")) {
+          // Show the answer before refreshing the sidebar and tool availability.
+          if (wasRunning && !next.running) draw();
           options = await api(`${base}/chat-options`);
           if (wasRunning || chats.some(item => item.running)) chats = await api(`${base}/chats`);
         }
@@ -804,7 +818,7 @@ window.cccChat = function (ctx) {
         options = await api(`${base}/chat-options`);
         if (chats.some(item => item.running)) chats = await api(`${base}/chats`);
       }
-      if (!stale(gen)) draw();
+      if (!stale(gen)) { draw(); if (!listen) watch(); }
     };
 
     const saveSettings = async (remember = true) => {
@@ -922,7 +936,7 @@ window.cccChat = function (ctx) {
         if (!chatId) saveMode(modeKey(pendingId), manual);
         const url = `${base}/chats/${encodeURIComponent(pendingId)}`;
         if (mode === "chat") {
-          await api(`${url}/messages`, { method: "POST", body: { text, smart:manual === "auto" && !decision.direct, confirm_chat:(manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
+          await api(`${url}/messages?receipt=1`, { method: "POST", body: { text, smart:manual === "auto" && !decision.direct, confirm_chat:(manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
         } else {
           const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text:proposal ? undefined : text, proposal:proposal?.turn, mode, after, local_tools, use_roles:useRoles, required_skill:mode === "task" && taskSkill || undefined, confirm_new:confirmNew, work_id:decision.existing}});
           if (result.view_only) return openWork();
@@ -1227,10 +1241,11 @@ window.cccChat = function (ctx) {
       .then((answer) => { models = answer.providers; })
       .catch((err) => { modelsError = err.message || String(err); })
       .finally(() => { if (!stale(gen)) draw(); });
+    watch();
     let nextCheck = 0;
     const checkedReviews = new Set();
     livePoll(gen, async () => {
-      if (sending) return;
+      if (sending || watching) return;
       if (chat?.running || (!chatId && options.busy)) await refresh();
       else if (Date.now() >= nextCheck) {
         // A saved analysis can arrive one read before the dispatch. Confirm the apparent

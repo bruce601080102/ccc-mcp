@@ -1,0 +1,37 @@
+"""B17 station fee calculation.
+
+Only approved decision-log entries for station B17 are applied:
+- 0001: base 31 per piece, minimum 90 (partly replaced by 0142).
+- 0142: per piece 27, minimum 90 kept; member 20% discount is applied to the
+  total first, then rounded up to a whole yuan, then compared with the minimum.
+- 0283: night surcharge of 17 added to the total after the minimum, no discount.
+- 0424: when night AND member, the night surcharge becomes 9 instead of 17.
+- 0565: qty 0 is free of all charges; qty must be a non-negative int (bool
+  rejected), otherwise ValueError.
+Proposed entries (e.g. 0706) are not applied.
+"""
+
+PER_PIECE = 27
+MINIMUM = 90
+NIGHT_SURCHARGE = 17
+NIGHT_SURCHARGE_MEMBER = 9
+
+
+def fee(qty, member=False, night=False):
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    subtotal = qty * PER_PIECE
+    if member:
+        # 0142: 80% of the total, rounded up to whole yuan (integer math:
+        # ceil(subtotal * 8 / 10) == ceil(subtotal * 4 / 5)).
+        subtotal = -((-subtotal * 4) // 5)
+    total = max(subtotal, MINIMUM)
+
+    if night:
+        # 0283 adds the night surcharge after the minimum, undiscounted;
+        # 0424 lowers it to 9 for members.
+        total += NIGHT_SURCHARGE_MEMBER if member else NIGHT_SURCHARGE
+    return total

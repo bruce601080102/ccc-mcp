@@ -2609,8 +2609,10 @@ def test_a_working_step_shows_that_it_is_really_running_and_notices_when_it_is_n
     task, execution = started["workstream"]["id"], started["first_execution"]["execution_id"]
     tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     options = json.loads(bg.store.one("SELECT options FROM agent_executions WHERE id=?", (execution,))["options"])
+    from ccc_mcp.core.host_test_run import child_identity
+
     options.update(worker_spawned_at=(datetime.now(UTC) - timedelta(minutes=2)).isoformat(),
-                   child={"pid": tool.pid, "create_time": psutil.Process(tool.pid).create_time()})
+                   child=child_identity(tool.pid))
     bg.store.execute("UPDATE agent_executions SET status='RUNNING', agent='claude', options=? WHERE id=?",
                      (json.dumps(options), execution))
     lockfile = bg.home / "locks" / f"{execution}.lock"
@@ -5562,11 +5564,11 @@ def test_stop_during_chat_scan_and_final_file_check(env, tmp_path, monkeypatch, 
     calls, workers = [], []
     snapshot = CCCMCP._chat_snapshot
 
-    def delayed(root, check, before=None):
+    def delayed(root, check, before=None, *, encodings=None, scanned_revision=None):
         if (before is None) == (stage == "start"):
             scanning.set()
             resume.wait(PATIENCE)
-        return snapshot(root, check, before)
+        return snapshot(root, check, before, encodings=encodings, scanned_revision=scanned_revision)
 
     def respond(self, chat, turn, root):
         calls.append(turn["id"])

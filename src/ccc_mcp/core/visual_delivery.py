@@ -36,6 +36,7 @@ _SKILLS = {
 VISUAL_IDS = frozenset(name for names in _SKILLS.values() for name in names)
 _ACTION = re.compile(
     r"做\s*[\d一二三四五六七八九十百兩两]+\s*[頁页份張张個个套]|"
+    r"(?:更新|修改)(?=[^，。；\n]{0,48}(?:查詢|使用者|用戶|互動|圖形)[介界]面)|"
     r"設計|设计|製作|制作|做[一個份張套个]|幫我做|做(?=簡報|投影片|海報|網頁|圖表|ppt|ui)|產[出生]|生成|新增|修正|重做|建立|排版|改[善版]|優化|优化|"
     r"(?:簡報|投影片)[，、：,:\s]*(?:請)?(?:寫明|列出|寫上|附上)|"
     r"改成|做成|繪圖|翻新|重繪|美化|調整|呈現|顯示|繪製|畫一|整理成|轉成|输出|輸出|匯出|"
@@ -60,7 +61,10 @@ _LAYOUT_EDIT = re.compile(
     re.I)
 
 
-def formats(text, *, output=False, root=None):
+_PROGRAM_FILE = re.compile(r"\.(?:py|go|rs|java|rb|cpp|cs|kt|ts|js|php)(?![a-z0-9_])", re.I)
+
+
+def formats(text, *, output=False, root=None, code_outputs=False):
     if not isinstance(text, str):
         return []
     if (not output and _WEB_FILE.search(text)
@@ -70,15 +74,34 @@ def formats(text, *, output=False, root=None):
     text = _DATA_ONLY.sub(" ", text)
     # An unchanged function interface is a compatibility constraint. Retain
     # independent UI markers (e.g. a web form in the very same request).
-    if re.search(r"\.(?:py|go|rs|java|rb|cpp|cs)(?![a-z0-9_])|函式|函數|方法|\bapi\b", text, re.I):
-        text = re.sub(r"(?:保留|維持|保持|沿用|不變更)(?:原有|現有|既有|公開)?[介界]面(?=[，。；、\s]|不變|$)", "", text)
+    if code_outputs or _PROGRAM_FILE.search(text) or re.search(r"函式|函數|方法|(?<![a-z])api(?![a-z])", text, re.I):
+        # Plans and acceptance criteria also refer to a callable by signature
+        # or to a source file's exported API. Match only the adjacent contract.
+        text = re.sub(
+            r"(?P<symbol>(?<![a-z0-9_])[a-z_][a-z0-9_.]{0,127}\([^()。；\n]{0,256}\)"
+            rf"|{_PROGRAM_FILE.pattern})\s*的?\s*(?:公開|對外|公共)?[介界]面",
+            r"\g<symbol> ", text, flags=re.I)
+        # A signature paired with an unchanged public interface is an API constraint.
+        text = re.sub(r"(?:函式|函數|方法|簽名|签名|參數|参数|API)\s*(?:與|与|和|及|、)\s*"
+                      r"(?:原有|現有|既有)?(?:公開|對外|公共)[介界]面(?=\s*(?:不變|不变|相容|不改))",
+                      "", text, flags=re.I)
+        # A compatibility clause may list files or data contracts before the interface.
+        # Only remove the qualified program interface, not an adjacent request for a UI.
+        text = re.sub(
+            r"(?:(?:函式|函數|(?<!應用)程式|方法|模組|套件|API)的?\s*(?:公開|對外|公共)?|"
+            r"(?:保留|維持|保持|沿用|不變更|不改動?)\s*(?:[^，。；,;\n]{1,48}[、和與及])?\s*"
+            r"(?:原有|現有|既有)?的?\s*(?:公開|對外|公共))[介界]面"
+            r"(?=[，。；、,;\s]|不變|相容|[和及與]|$)", lambda m: m[0][:-2], text, flags=re.I)
+        text = re.sub(
+            r"(?:保留|維持|保持|沿用|不變更)\s*(?:原有|現有|既有)?的?\s*(?:公開|對外|公共)?[介界]面"
+            r"(?=[，。；、,;\s]|不變|相容|[和及與]|$)", "", text)
     # Recognising a topic without seeing a logo is a design criterion, not a logo order.
     text = re.sub(r"(?:不看|不靠|沒有|without(?: its| the)?)\s*logo\b", "", text, flags=re.I)
     # Headless is a property of the preview tool, not a second deliverable.
     text = re.sub(r"(?:無|无|沒有|没有|不開啟?|不开启?|無頭|无头)\s*(?:圖形|图形|使用者|用戶|用户)?"
                   r"(?:介面|界面|視窗|窗口|UI\b)|\bheadless\s+(?:GUI|UI|interface)\b", " ", text, flags=re.I)
     text = re.sub(r"(?:網站|網頁|首頁|website|web)\s*(?=橫幅|banner)", " ", text, flags=re.I)
-    text = re.sub(r"(?:不要|不需|不用|勿|do not |don't )(?:改動?|修改|製作|動|設計|change|edit|make|create)?"
+    text = re.sub(r"(?:不要|不需|無需|不用|勿|do not |don't )(?:另外?|再)?(?:改動?|修改|製作|做|建立|開發|動|設計|change|edit|make|create)?"
                   rf"\s*(?:ui(?:/ux)?|簡報|介面|slides?|pdf|pptx?|網頁|{_PAGE_TERMS})", " ", text, flags=re.I)
     # A page of a report and an interactive page are different deliverables.
     document = r"(?:報告|簡報|投影片|頁碼|頁數|印刷|列印|文件|試算表|工作表|excel|xlsx?|word|pdf|docx?|pptx?|readme)"
@@ -133,7 +156,8 @@ def slide_output(outputs):
 def phase_formats(phase, requirement=""):
     data = phase if isinstance(phase, dict) else vars(phase)
     outputs = data.get("outputs") or []
-    found = formats(" ".join((data.get("title", ""), data.get("scope", ""))))
+    code_outputs = any(_PROGRAM_FILE.search(item) for item in outputs)
+    found = formats(" ".join((data.get("title", ""), data.get("scope", ""))), code_outputs=code_outputs)
     # "報名頁" can be one slide of a presentation. Preserve real mixed deliveries.
     deck = slide_output(outputs)
     for item in outputs:

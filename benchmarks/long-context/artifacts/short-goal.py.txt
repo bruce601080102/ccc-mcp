@@ -1,0 +1,10 @@
+def fee(qty, member=False, night=False):
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    base = qty * 27
+    if member:
+        base = max(90, (base * 4 + 4) // 5)  # shortcut: integer ceil of 80%, equivalent to math.ceil(base * 0.8)
+        return base + (9 if night else 0)
+    return max(90, base) + (17 if night else 0)

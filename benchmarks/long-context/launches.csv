@@ -1,0 +1,27 @@
+route,version,role,attempt,seconds,result
+papersolo,short,solo,1,19.16867,finished
+papersolo,long,solo,1,16.97229,finished
+papersolo,stress,solo,1,23.78147,finished
+paperteam,short,sa,1,15.25177,finished
+paperteam,short,builder,1,18.92776,finished
+paperteam,short,review,1,11.97678,finished
+paperteam,long,sa,1,24.10356,finished
+paperteam,long,builder,1,21.52939,finished
+paperteam,long,review,1,14.92152,finished
+paperteam,stress,sa,1,20.47236,finished
+paperteam,stress,builder,1,23.70296,finished
+paperteam,stress,review,1,18.67073,finished
+handssolo,short,solo,1,21.62,ACP startup failed before prompt
+handssolo,short,solo,2,9.75,ACP startup failed before prompt
+handssolo,short,solo,3,21.11898,finished
+handssolo,long,solo,1,28.11188,finished
+handssolo,stress,solo,1,20.41237,finished
+handsteam,short,sa,1,20.67972,finished
+handsteam,short,builder,1,14.51311,finished
+handsteam,short,review,1,16.31281,finished
+handsteam,long,sa,1,23.38576,finished
+handsteam,long,builder,1,20.34981,finished
+handsteam,long,review,1,22.36059,finished
+handsteam,stress,sa,1,28.86014,finished
+handsteam,stress,builder,1,25.31365,finished
+handsteam,stress,review,1,29.18308,finished

@@ -1,0 +1,12 @@
+def fee(qty, member=False, night=False):
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    base = qty * 27
+    if member:  # 80% off, rounded up to whole yuan before the minimum applies
+        base = -(-(base * 8) // 10)
+    base = max(base, 90)
+    if night:
+        base += 9 if member else 17
+    return base

@@ -1,0 +1,23 @@
+def fee(qty, member=False, night=False):
+    """B17 站收費（整數元）。依核准條款 0001、0142、0283、0424、0565。"""
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    per_piece = 27
+    minimum = 90
+
+    if member:
+        # 會員先打八折，再向上取整元，之後才比最低收費
+        base = (qty * per_piece * 8 + 9) // 10
+    else:
+        base = qty * per_piece
+    base = max(base, minimum)
+
+    if night:
+        # 夜間加收不折扣，於最低收費之後加計；僅夜間且會員改為 9 元
+        surcharge = 9 if member else 17
+        base += surcharge
+
+    return int(base)

@@ -1,0 +1,33 @@
+def fee(qty, member=False, night=False):
+    # B17 rules from approved 0142, 0283, 0424, 0565; proposals ignored.
+    if type(qty) is not int or qty < 0:  # type() rejects bool, which subclasses int
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    if member:
+        base = max((qty * 216 + 9) // 10, 90)  # ceil(qty * 21.6) in integers
+    else:
+        base = max(qty * 27, 90)
+    if night:
+        base += 9 if member else 17
+    return base
+
+
+if __name__ == "__main__":
+    cases = [
+        ((0,), 0), ((0, True, True), 0),
+        ((1,), 90), ((3,), 90), ((4,), 108),
+        ((4, True), 90), ((5, True), 108), ((10, True), 216),
+        ((1, False, True), 107), ((4, False, True), 125),
+        ((4, True, True), 99), ((10, True, True), 225),
+    ]
+    for args, want in cases:
+        assert fee(*args) == want, (args, fee(*args), want)
+    for bad in (-1, True, 1.0):
+        try:
+            fee(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"fee({bad!r}) should raise ValueError")
+    print("self-check ok")

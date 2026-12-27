@@ -49,7 +49,9 @@ def worker_lock(bridge, execution):
 
 
 def recorded(process):
-    return {"pid": process.pid, "create_time": psutil.Process(process.pid).create_time()}
+    from ccc_mcp.core.host_test_run import child_identity
+
+    return child_identity(process.pid)
 
 
 def test_a_step_whose_worker_and_tool_are_there_is_really_running(step, sleeper):

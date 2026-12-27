@@ -1,0 +1,27 @@
+MIN_FEE = 90
+UNIT_PRICE = 27  # 0142 改每件 27（取代 0001 的 31）
+MEMBER_NUMERATOR = 8  # 0142 會員先打八折
+MEMBER_DENOMINATOR = 10
+NIGHT_FEE = 17  # 0283 夜間總額另加 17，不折扣
+NIGHT_FEE_MEMBER = 9  # 0424 僅夜間且會員，夜間加收改為 9
+
+
+def fee(qty, member=False, night=False):
+    # 0565 件數只接受非負 int，布林不接受
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    # 0565 零件數直接免收所有費用
+    if qty == 0:
+        return 0
+
+    subtotal = UNIT_PRICE * qty
+    if member:
+        # 會員先打八折，再向上取整元（整數運算的 ceil）
+        subtotal = -((-subtotal * MEMBER_NUMERATOR) // MEMBER_DENOMINATOR)
+    # 最低收費在折扣之後才比較
+    total = max(subtotal, MIN_FEE)
+
+    # 夜間加收在最低收費之後計算，不折扣
+    if night:
+        total += NIGHT_FEE_MEMBER if member else NIGHT_FEE
+    return int(total)

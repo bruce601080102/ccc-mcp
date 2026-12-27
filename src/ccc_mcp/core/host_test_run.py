@@ -33,6 +33,7 @@ Limits, stated plainly:
 
 import os
 import socket
+import sys
 
 import psutil
 
@@ -61,11 +62,27 @@ class HostTestBusy(BridgeError):
         self.detail = detail
 
 
+def process_stamp(process):
+    """Match the same child across a clock adjustment in a long-running Mac supervisor.
+
+    psutil 7 on macOS corrects create_time() relative to the boot time cached
+    by each interpreter. Its own PID-reuse check uses the unadjusted kernel
+    timestamp. Keep that timestamp for identity only, in the same epoch units.
+    Other platforms may use boot-relative units in _ident, so never mix them.
+    """
+    if sys.platform == "darwin":
+        ident = getattr(process, "_ident", None)
+        if (isinstance(ident, tuple) and len(ident) == 2 and ident[0] == process.pid
+                and isinstance(ident[1], (int, float)) and ident[1] > 1_000_000_000):
+            return ident[1]
+    return process.create_time()
+
+
 def process_identity(pid):
     """A pid plus its start time: a pid alone can be reused by an unrelated process later."""
     return {
         "pid": pid,
-        "create_time": psutil.Process(pid).create_time(),
+        "create_time": process_stamp(psutil.Process(pid)),
         "host": socket.gethostname(),
     }
 
@@ -73,7 +90,7 @@ def process_identity(pid):
 def child_identity(pid):
     """What is recorded about a provider CLI a worker started: pid and start time only."""
     try:
-        return {"pid": pid, "create_time": psutil.Process(pid).create_time()}
+        return {"pid": pid, "create_time": process_stamp(psutil.Process(pid))}
     except psutil.Error:
         return None
 
@@ -86,7 +103,7 @@ def stop_process(child):
         return "none"
     try:
         process = psutil.Process(child["pid"])
-        if abs(process.create_time() - child["create_time"]) > 0.001:
+        if abs(process_stamp(process) - child["create_time"]) > 0.001:
             return "not_running"  # the pid now belongs to something else; never touch it
         if process.status() == psutil.STATUS_ZOMBIE:
             return "not_running"
@@ -143,7 +160,7 @@ def lease_reliability(folder):
 def owner_alive(owner):
     """Whether the process recorded as a run's owner (pid and start time) still exists."""
     try:
-        return abs(psutil.Process(owner["pid"]).create_time() - owner["create_time"]) <= 0.001
+        return abs(process_stamp(psutil.Process(owner["pid"])) - owner["create_time"]) <= 0.001
     except (psutil.NoSuchProcess, KeyError, TypeError):
         return False
     except psutil.Error:

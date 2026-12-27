@@ -1479,6 +1479,13 @@ class GoalHub:
                                "consequences. Separate destructive changes from read-only or visual work. "
                                "Never treat a display label as credential handling.")
         targets = formats(goal["requirement"])
+        if not targets:
+            from .task_quality import shared_updates
+
+            if shared_updates(goal["requirement"]):
+                preferences.append("For mutable shared state protect the entire read-modify-write. Verify two "
+                                   "independent updates from separate processes survive reopening. Coordinate "
+                                   "their start in one small test instead of running a stress loop.")
         delegated = targets == ["slides"] or external_inspection(goal["requirement"])
         if visual := brief(targets, goal["requirement"], planning=True, external=delegated, reader=delegated):
             preferences.append("Name visual outputs. Use existing relevant tests. For a standalone visual artifact "

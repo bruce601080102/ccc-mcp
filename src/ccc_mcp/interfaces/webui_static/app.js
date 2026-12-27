@@ -2380,7 +2380,7 @@
     const delivered = [...new Set(workflow.skill_deliveries || [])].map(roleTitle);
     const skillLine = workflow.required_skill ? ` · ${esc(UI.translate("Required Skill"))} <span data-no-i18n>${esc(workflow.required_skill)}</span>${
       delivered.length ? ` · ${esc(UI.translate("Full Skill instructions sent to"))} ${esc(delivered.join(" / "))}` : ""}` : "";
-    const workflowLine = workflow.name ? `<p class="task-workflow"${workflow.reason ? ` title="${esc(workflow.reason)}"` : ""}><strong>${esc(UI.translate("Workflow"))}</strong> <span data-no-i18n>${esc(UI.translate(workflow.name))}</span>${selectionNote ? ` <small>· ${esc(UI.translate(selectionNote))}</small>` : ""}${skillLine}</p>` : "";
+    const workflowLine = workflow.name ? `<p class="task-workflow"${workflow.reason ? ` title="${esc(UI.translate(workflow.reason))}"` : ""}><strong>${esc(UI.translate("Workflow"))}</strong> <span data-no-i18n>${esc(UI.translate(workflow.name))}</span>${selectionNote ? ` <small>· ${esc(UI.translate(selectionNote))}</small>` : ""}${skillLine}</p>` : "";
     const canMessage = !terminal && !control.stop_requested;
     const pauseButton = canMessage ?
       `<button class="btn small" id="task-pause-resume">${esc(UI.translate(control.paused ? "Continue work" : "Pause work"))}</button>` : "";

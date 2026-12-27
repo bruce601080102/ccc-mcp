@@ -4,7 +4,7 @@ import re
 import time
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ...core.models import AgentReport
 from ...core.roles import AGENT_ROLES, READ_ONLY_ROLES
@@ -184,6 +184,90 @@ def _builder_handoff(raw, result, package, model):
         return None
 
 
+def _cli_report_error(stdout, model):
+    """A CLI may exhaust its schema attempts without returning a report."""
+    audit = ACTIVE_AUDIT.get()
+    if audit is None:
+        return
+    detail = error_detail(stdout)
+    if "last StructuredOutput error:" not in detail:
+        return
+    missing = re.search(r"must have required property '([^']+)'", detail)
+    invalid = re.search(r"schema: /([a-z_]+)(?:/|:)", detail)
+    match = missing or invalid
+    field = match[1] if match and match[1] in model.model_fields else "report"
+    audit["report_errors"] = [{"field": field, "type": "missing" if missing else "schema"}]
+
+
+def _report_fields(pairs, model):
+    fields = {}
+    for key, value in pairs:
+        if key not in fields:
+            fields[key] = value
+            continue
+        # Never pick a winning verdict. A split list of observations can
+        # be concatenated without losing a single item, then validated.
+        known = key in model.model_fields
+        append = (model in (AgentReport, _AnalysisReport) and known
+                  and key in ("findings", "risks", "tests", "context_updates")
+                  and isinstance(fields[key], list) and isinstance(value, list))
+        # Only identical non-decision text is idempotent. Never combine
+        # different next steps, even if the rest of the analysis looks valid.
+        identical = (model in (AgentReport, _AnalysisReport) and key == "next_action"
+                     and isinstance(value, str) and value.strip() and fields[key] == value)
+        audit = ACTIVE_AUDIT.get()
+        if audit is not None:
+            outcome = "identical" if identical else "joined" if append else "rejected"
+            audit.setdefault("duplicate_fields", {})[key if known else "unknown"] = outcome
+        if identical:
+            continue
+        if not append:
+            raise ValueError("duplicate_field")
+        fields[key].extend(value)
+    return fields
+
+
+def _validated_result(envelope, model, *, direct=False):
+    """Validate the designated final response only. Never recover a verdict from free text."""
+    submitted = envelope.get("structured_output", envelope.get("result", ""))
+    value = submitted
+    # A fenced *whole* response is still unambiguous. Never search surrounding
+    # commentary or transcripts for a candidate, even if it looks like a pass.
+    fence = isinstance(value, str) and re.fullmatch(
+        r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", value, re.S | re.I)
+    if fence:
+        value = fence[1]
+    if isinstance(value, dict):
+        value = json.dumps(value)
+    try:
+        if direct and isinstance(value, str):
+            # A last-key-wins JSON decoder can silently turn a revision into a pass.
+            obj = json.loads(value, object_pairs_hook=lambda pairs: _report_fields(pairs, model))
+            if isinstance(obj, dict) and any(
+                    isinstance(v, str) and re.search(r'</\w+>\s*<parameter\s+name=', v)
+                    for v in obj.values()):
+                raise ValueError("embedded_parameter")
+            return model.model_validate(obj, strict=True).model_dump()
+        return model.model_validate_json(value).model_dump()
+    except ValueError as exc:
+        audit = ACTIVE_AUDIT.get()
+        if audit is not None:
+            # No submitted values, model prose, or arbitrary property names in telemetry.
+            audit["report_shape"] = {
+                "source": "structured_output" if "structured_output" in envelope else "result",
+                "format": "fenced" if fence else type(submitted).__name__,
+                "length": len(value) if isinstance(value, str) else 0,
+            }
+            errors = exc.errors(include_input=False, include_context=False, include_url=False) if isinstance(
+                exc, ValidationError) else [{"type": str(exc) if str(exc) in (
+                    "embedded_parameter", "duplicate_field") else "json_invalid"}]
+            audit["report_errors"] = [
+                {"field": loc[0] if loc and loc[0] in model.model_fields else "report", "type": err["type"]}
+                for err in errors[:6] for loc in [err.get("loc")]
+            ]
+        raise BridgeError("Agent returned invalid structured report") from None
+
+
 class _AnalysisReport(AgentReport):
     """Local CLI field only. Hand off via the existing summary, outside gate findings."""
     examples: list[str] = Field(description=(
@@ -228,8 +312,6 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
                     brief = content["visual_brief"].replace(DIRECTION_REQUEST, "", 1)
                     package = {**package, "content": {**content, "visual_brief": brief}}
                 instruction += "\nPut visual ideas only in directions. Keep the original user's wording in 「」."
-            instruction += ("\nPut your proposed examples only in examples, no more than "
-                            f"{package['acceptance_examples']}. Keep summary to the important decisions.")
         if model is AgentReport and package.get("focused_file"):
             model = FocusedReport
             instruction += (
@@ -287,6 +369,10 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
                 fields["findings"]["description"] = (
                     "Always a JSON array of strings. Use [] for none or [\"one finding\"] for one. Never stringify it.")
             if model is _ReviewVerdict:
+                instruction += (
+                    '\nSubmit ALL four required keys together in StructuredOutput: "summary" (string), '
+                    '"findings" (array of evidence strings, explicitly [] when clear), '
+                    '"needs_revision" (boolean), "next_action" (string). Do not omit findings on a pass.')
                 if self.review_images:
                     # Inspect the supplied evidence before committing to a verdict.
                     fields["summary"]["description"] = (
@@ -299,8 +385,12 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
                     order = ("needs_revision", "findings", "next_action")
                 schema["properties"] = {k: fields[k] for k in (*order, *fields)}
             elif issubclass(model, _AnalysisReport):
+                keys = ", ".join(schema["required"])
+                instruction += (f"\nStructuredOutput requires all these keys together: {keys}. "
+                                f"Use examples for up to {package['acceptance_examples']} cases, [] if blocked. "
+                                "Summary: decisions only. Existing defects in scope do not block starting work.")
                 fields["needs_revision"]["description"] = (
-                    "True only if implementation cannot proceed. A solved design risk is not a pending defect.")
+                    "True only for an unresolved blocker preventing implementation. False for defects to be fixed.")
                 schema["properties"] = {"next_action": fields["next_action"], "examples": fields["examples"], **fields}
             else:
                 schema["properties"] = {"summary": fields["summary"], "next_action": fields["next_action"], **fields}
@@ -352,7 +442,79 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
             if mcp or local
             else []
         )
-        prompt = self.prompt(package, instruction)
+        content = package.get("content") or {}
+        source = content.get("goal" if report_schema == "goal_plan" else "task") or {}
+        preface = ""
+        if (report_schema in ("agent_report", "goal_plan") and not mcp and not package.get("role_ref")
+                and (report_schema == "goal_plan" or package["role"] in ("SA", "SD", "RD", "SD/RD", "REVIEW"))
+                and not (package.get("token_budget") or package.get("budget_omitted")
+                         or content.get("change_request") or content.get("base_plan"))
+                and not (self.review_images or self.correction_images or package.get("focused_file")
+                         or content.get("visual_formats"))):
+            from ...core.code_brief import (
+                CODE_SYSTEM,
+                ORDER,
+                batch_hint,
+                bounded_code,
+                failure_case,
+                handoff,
+                phase_delta,
+                phase_scope,
+                qualification,
+                references,
+                scoped_package,
+                storage_probe,
+            )
+
+            request = source.get("requirement")
+            brief, scope = phase_scope(cwd, request)
+            if bounded_code(cwd, scope) and (brief == scope or bounded_code(cwd, brief)):
+                # Safe mode + an explicit read-only tool list. Avoid asking an analyst or
+                # reviewer for a second, on-disk plan. Deny all unexpected permission prompts.
+                if readonly:
+                    argv[argv.index("--permission-mode") + 1] = "dontAsk"
+                step = (" Read only. If the supplied files suffice, go straight to StructuredOutput."
+                        if readonly else " When attachments suffice edit directly, batch checks, then StructuredOutput.")
+                system = (CODE_SYSTEM + step +
+                          " Submit once, no preamble. Omit unused optional fields. "
+                          "Each tests entry needs three strings: name, claimed_result, details. Never invent results.")
+                if report_schema == "agent_report":
+                    # For bounded edits send the same contract directly. A separate
+                    # StructuredOutput call can fold sibling XML parameters into
+                    # summary, then replay all context on every attempt. Parse only
+                    # the terminal JSON reply, never intermediate tool messages.
+                    pos = argv.index("--json-schema")
+                    del argv[pos:pos + 2]
+                    # Keep required fields first and in exactly the order requested.
+                    # The validator still uses the original strict Pydantic schema.
+                    package = scoped_package(package)
+                    keys = schema["required"]
+                    schema["properties"] = {
+                        k: {name: value for name, value in fields[k].items() if name != "title"}
+                        for k in dict.fromkeys([*keys, *fields])
+                    }
+                    system += (" StructuredOutput means your final answer: one JSON object only, no XML. "
+                               "Emit required fields in order, once. Never repeat a key. Use one array per list. "
+                               "Prefer 1 short sentence per field, one line per defect. Include every actual "
+                               "defect, decision and unresolved risk. Skip inventories of correct behavior. "
+                               "Use this schema: " + json.dumps(schema, separators=(",", ":")))
+                argv.extend(["--system-prompt", system])
+                instruction += "\n" + ORDER + " " + handoff(package["role"], report_schema == "goal_plan")
+                instruction += qualification(brief) + failure_case(brief, package["role"])
+                if report_schema == "agent_report":
+                    instruction += storage_probe(brief, package["role"])
+                team = content.get("selected_workflow")
+                if report_schema == "goal_plan" and team in ("classic", "standard"):
+                    instruction += (f"\nSelected workflow ID is {team}. Use that exact ID unless the user "
+                                    "chose another team. Keep the independent review and final checks.")
+                if report_schema == "agent_report" and brief != scope:
+                    instruction += "\n" + phase_delta(package["role"])
+                if model is AgentReport:
+                    instruction += "\nReturn JSON, no sign-off. Omit document. Use string arrays for findings and risks."
+                # Only files named in the original request, never a model-generated phase.
+                preface = references(cwd, brief)
+                instruction += batch_hint(preface, shell=local)
+        prompt = preface + self.prompt(package, instruction)
         if self.correction_images and package["role"] in ("RD", "SD/RD"):
             from ..experience_ai import image_message
 
@@ -406,6 +568,7 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
             raw = exc.stdout
             exc.stdout = result_output(raw)
             record_output("claude", exc.stdout, exc.stderr)
+            _cli_report_error(exc.stdout, model)
             if exc.returncode == 1 and not exc.stderr.strip() and not cancelled():
                 recovered = _builder_handoff(raw, exc.stdout, package, model)
                 if recovered:
@@ -415,15 +578,12 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
         try:
             envelope = json.loads(stdout)
             if envelope.get("is_error"):
+                _cli_report_error(stdout, model)
                 recovered = _builder_handoff(raw, stdout, package, model)
                 if recovered and not cancelled():
                     return recovered
                 raise BridgeError(f"Claude CLI reported an execution error: {error_detail(stdout)}")
-            structured = envelope.get("structured_output")
-            result = parse_report(
-                json.dumps(structured) if structured is not None else envelope.get("result", ""),
-                model,
-            )
+            result = _validated_result(envelope, model, direct="--json-schema" not in argv)
             if issubclass(model, _AnalysisReport):
                 for idea in result.pop("directions", [])[:3]:
                     line = " ".join(idea.split())

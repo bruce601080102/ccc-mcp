@@ -1,0 +1,19 @@
+def fee(qty, member=False, night=False):
+    # 0565: qty must be a non-negative int; bool is rejected.
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    # 0565: zero pieces waive all fees.
+    if qty == 0:
+        return 0
+    # 0142 (replaces 0001 unit price): 27 per piece.
+    total = qty * 27
+    # 0142: member discount 80%, rounded up to whole yuan before minimum.
+    if member:
+        total = -(-total * 8 // 10)
+    # 0001: minimum charge 90 (kept).
+    total = max(total, 90)
+    # 0283: night surcharge added after minimum, not discounted.
+    # 0424: member + night surcharge is 9 instead of 17.
+    if night:
+        total += 9 if member else 17
+    return total

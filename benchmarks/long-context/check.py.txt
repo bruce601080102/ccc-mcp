@@ -1,0 +1,3 @@
+from service import fee
+assert isinstance(fee(1), int)
+print('ok')

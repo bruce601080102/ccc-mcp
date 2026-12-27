@@ -998,3 +998,36 @@ def test_manual_stop_ends_a_running_host_suite_without_a_deadline(ready, tag, re
     wait_for(lambda: runner.poll() is not None)
     wait_for(lambda: not processes_with(tag))
     assert ready.get_task_status("demo", TASK)["brief"]["control"]["status"] == "CANCELLED"
+
+
+def test_mac_worker_identity_survives_clock_correction_without_matching_a_reused_pid(monkeypatch):
+    from types import SimpleNamespace
+
+    from ccc_mcp.core import host_test_run as runs
+    from ccc_mcp.core import liveness
+
+    epoch = 1_800_000_000.125
+    kills = []
+    process = SimpleNamespace(pid=777, _ident=(777, epoch), create_time=lambda: epoch,
+                              status=lambda: psutil.STATUS_RUNNING, children=lambda **kw: [], kill=lambda: kills.append(777))
+    monkeypatch.setattr(runs, "sys", SimpleNamespace(platform="darwin"))
+    fake = SimpleNamespace(Process=lambda pid: process, STATUS_ZOMBIE=psutil.STATUS_ZOMBIE,
+                           wait_procs=lambda procs, timeout: (procs, []))
+    monkeypatch.setattr(runs, "psutil", fake)
+    monkeypatch.setattr(liveness, "psutil", fake)
+    child = runs.child_identity(777)
+    owner = runs.process_identity(777)
+    process.create_time = lambda: epoch + 1
+    assert runs.owner_alive(owner)
+    assert runs.child_identity(777) == child
+    assert runs.stop_process(child) == "terminated"
+    process._ident = (777, epoch + 3)
+    process.create_time = lambda: epoch
+    assert not runs.owner_alive(owner)
+    assert not liveness._tool_view(child)["alive"]
+    assert runs.stop_process(child) == "not_running"
+    assert kills == [777]
+    process._ident = (777, 123.45)
+    assert runs.process_stamp(process) == epoch
+    del process._ident
+    assert runs.process_stamp(process) == epoch

@@ -21,6 +21,8 @@ def test_analysis_examples_survive_cli_and_handoff_without_becoming_findings(bri
     def run(argv, *args):
         schema = json.loads(argv[argv.index("--json-schema") + 1])
         assert "examples" in schema["required"]
+        assert ", ".join(schema["required"]) in args[1]
+        assert "both required strings" not in args[1]
         return json.dumps({"structured_output": {"summary": "分析", "next_action": "下一步",
                                                  "examples": responses[role]}}), ""
 
@@ -828,3 +830,38 @@ def test_review_probes_offline_toggle_clipping_without_submitting_or_copying_tex
         finally:
             browser.close()
     assert seen == [1280, 375]
+
+
+@pytest.mark.parametrize(("request_text", "needed"), [
+    ("共用工作站要記錄倉庫移轉，重新啟動後不能漏掉交易。", True),
+    ("Persist updates by concurrent clients in a local store.", True),
+    ("Build a single-writer import into a shared database.", False),
+    ("共用主機的紀錄分析，只需單一寫入者。", False),
+    ("做一份簡報說明如何管理共用資料庫。", False),
+    ("Use a shared palette in this PowerPoint presentation about data storage.", False),
+    ("Sort a list of strings.", False),
+])
+def test_shared_state_check_reaches_planning_and_implementation_only_when_relevant(bridge, human, request_text, needed):
+    goal = bridge.create_goal("demo", request_text, "Work", None)
+    content, _ = bridge._planning_input("demo", bridge.get_goal("demo", goal["id"]), {"base_version": 0, "request": ""})
+    build = task_quality.guidance("RD", requirement=request_text)
+    review = task_quality.guidance("REVIEW", requirement=request_text)
+    assert ("independent updates from separate processes" in content.get("planning_preference", "")) == needed
+    assert ("every acknowledged change" in build) == needed
+    assert ("lost updates" in review) == needed
+    assert "every acknowledged change" not in task_quality.guidance("RD", requirement=request_text, retry=True)
+
+
+
+@pytest.mark.parametrize("report", [
+    "缺少金額、自轉、帳戶存在與餘額檢查，且錯誤發生在扣款之後。",
+    "程式沒有提供價格驗證，需新增。",
+    "Missing currency checks and price validation.",
+])
+def test_validation_defect_does_not_block_handoff_for_business_data(report):
+    from ccc_mcp.core.task_inputs import question
+
+    request = "請修正訂單金額及價格的處理。"
+    assert not question({"summary": report}, request)
+    assert question({"summary": report + "另外請提供實際價格。"}, request)
+    assert question({"summary": report, "next_action": "需要補充：金額上限是多少？"}, request)

@@ -1,0 +1,30 @@
+def fee(qty, member=False, night=False):
+    # B17 rules: 0002 (27/pc, member 80% then ceil), 0003/0004 (night surcharge after minimum), 0005 (qty 0 is free)
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    amount = (qty * 216 + 9) // 10 if member else qty * 27  # integer ceil of qty*27*0.8
+    amount = max(amount, 90)
+    if night:
+        amount += 9 if member else 17
+    return amount
+
+
+if __name__ == "__main__":
+    assert fee(1) == 90
+    assert fee(1, night=True) == 107
+    assert fee(10) == 270
+    assert fee(3, member=True) == 90
+    assert fee(5, member=True) == 108
+    assert fee(4, night=True) == 125
+    assert fee(4, member=True, night=True) == 99
+    assert fee(0, member=True, night=True) == 0
+    for bad in (True, -1, 1.0, "1", None):
+        try:
+            fee(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {bad!r}")
+    print("self-check ok")

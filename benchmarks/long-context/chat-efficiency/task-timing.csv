@@ -1,0 +1,5 @@
+﻿id,start_to_analysis,analysis_to_design,design_to_build,build_to_review,review_to_end,test_within_build_to_review,total_seconds
+task0-long,0.26252,0.43618,0.41626,0.69474,0.49867,0.21406,59.58292
+task0-short,0.18598,0.37358,0.33695,0.58405,0.42914,0.19345,43.53576
+task1-long,0.27078,0.45414,0.41824,0.70264,0.44438,0.20656,51.36184
+task1-short,0.1694,0.35116,0.37335,0.59236,0.39458,0.19954,50.28895

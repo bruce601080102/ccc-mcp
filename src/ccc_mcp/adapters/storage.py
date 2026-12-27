@@ -665,6 +665,8 @@ CREATE TABLE IF NOT EXISTS chat_events (
 CREATE INDEX IF NOT EXISTS idx_chat_events_turn_text ON chat_events(turn_id,seq) WHERE kind='text';
 CREATE INDEX IF NOT EXISTS idx_chat_events_turn_seq ON chat_events(turn_id,seq);
 CREATE INDEX IF NOT EXISTS idx_chat_events_usage ON chat_events(seq) WHERE kind='usage';
+CREATE INDEX IF NOT EXISTS idx_chat_events_chat_seq ON chat_events(chat_id,seq);
+CREATE INDEX IF NOT EXISTS idx_chat_turns_chat ON chat_turns(chat_id,created);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_project ON chat_turns(project_id, status, chat_id);
 """
 
@@ -897,15 +899,16 @@ class Store:
         """Reuse one connection for the reads this thread makes until the block ends.
 
         Opening a connection makes SQLite read the whole schema again, which costs a hundred times more
-        than a read does, and putting one page together takes hundreds of reads. Only `all` and `one` use
-        it. Writes use a separate connection. Each read still sees what has been committed by then."""
-        if getattr(self._transaction_state, "reader", None) is not None:
-            yield
+        than a read does, and putting one page together takes hundreds of reads. It also supports
+        streaming rows from a cursor within this block. Writes use a separate connection. Each read still sees what has been committed by then."""
+        reader = getattr(self._transaction_state, "reader", None)
+        if reader is not None:
+            yield reader
             return
         with self.connect() as conn:
             self._transaction_state.reader = conn
             try:
-                yield
+                yield conn
             finally:
                 self._transaction_state.reader = None
 

@@ -3,12 +3,30 @@ import re
 
 INSTRUCTION = (
     "End normal replies with one private line [[ccc:chat]], [[ccc:task]] or [[ccc:goal]] "
-    "(discussion, one checked change, staged plan). Preserve the route while asking for missing facts. "
+    "(chat includes completed work, task proposes one pending change, goal a staged plan). "
+    "Preserve the route while asking for missing facts. "
     "When ready for a decision, summarize the scope briefly and end with [[ccc:goal-ready]] or "
     "[[ccc:task-ready]]. The console asks for confirmation. Never request a typed confirmation, "
     "a mode switch or tool permissions. Never claim creation, start workflows or edit in place of "
     "planning. Omit the line for exact-output requests.\n"
 )
+# A first, fully scoped code edit has no pending handoff. Sending the
+# negotiation script here can turn an actionable request into an unsolicited plan.
+EDIT_INSTRUCTION = (
+    "Project chat. For an actionable edit, implement and verify it now within existing permissions. "
+    "Do not offer a plan instead. Respect no-edit requests, approval requirements and missing decisions. "
+    "Never create workflows. End with [[ccc:chat]] unless exact output was requested.\n"
+)
+
+
+def direct_edit(request):
+    """Uncertain intent keeps the normal planning and confirmation instructions."""
+    return not re.search(
+        r"規劃|计划|計畫|計劃|方案|先問|確認|核准|同意|分階段|任務|討論|分析|建議|暫停|先別|先不要|[?？]|"
+        r"\b(?:plan(?:ning)?|goal|task|approve|approval|confirm|ask|discuss|propose|proposal|before|wait)\b",
+        request, re.I)
+
+
 _MARK = re.compile(r"(?m)^[ \t]*\[\[ccc:([a-z_-]+)\]\][ \t]*\Z", re.I)
 
 

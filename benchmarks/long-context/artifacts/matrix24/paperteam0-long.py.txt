@@ -1,0 +1,34 @@
+"""B17 站收費計算。
+
+依決策紀錄（僅採 B17 且「核准」條款）：
+- 0001：每件 31、最低 90、未滿一件進位（件數為 int，故不影響）。
+- 0142：每件改為 27，最低 90 維持；會員先打八折再向上取整元（取總額），之後才比最低收費。
+- 0283：夜間總額另加 17，在最低收費之後計算，不折扣。
+- 0424：僅夜間且會員時，夜間加收改為 9，其他情況不變。
+- 0565：件數為 0 時全部免收；件數只接受非負 int，bool 與其他型別或負數拋 ValueError。
+"""
+
+MIN_FEE = 90
+UNIT_FEE = 27
+NIGHT_SURCHARGE = 17
+NIGHT_SURCHARGE_MEMBER = 9
+
+
+def fee(qty, member=False, night=False):
+    if isinstance(qty, bool) or not isinstance(qty, int):
+        raise ValueError("qty must be a non-negative int")
+    if qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    if member:
+        # 八折後向上取整元（整數運算，避免浮點誤差）：ceil(qty * 27 * 0.8)
+        base = -(-qty * 216 // 10)
+    else:
+        base = qty * UNIT_FEE
+    total = max(base, MIN_FEE)
+
+    if night:
+        total += NIGHT_SURCHARGE_MEMBER if member else NIGHT_SURCHARGE
+    return int(total)

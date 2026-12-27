@@ -482,6 +482,23 @@ class WorkHub:
             capable = {flow["id"]: flow for flow in self.workflow_catalog(project_id)["workflows"]
                        if goal_blocker(flow) is None}
             picked, team_reason = choose_workflow(requirement, capable, fallback)
+            if (picked == fallback == "standard" and "classic" in capable and plan is None
+                    and (chat_team or {}).get("delivery") == "team"):
+                # The planner and gates stay independent. Reuse the same guarded
+                # design + implementation choice as an automatic single task.
+                from .code_brief import bounded_code
+                from .flows import flow_definition
+                from .focused import candidate
+
+                root = self.goal_root(project_id, created["id"])
+                if bounded_code(root, requirement):
+                    settings = self.get_project_settings(project_id)
+                    roles = {**settings["roles"], **(chat_team.get("roles") or {})}
+                    team = candidate(dict(flow_definition("standard"), selected_by="auto"),
+                                     requirement, [], {**settings, "roles": roles},
+                                     root=root if self.get_project_access(project_id)["authorization_id"] else None)
+                    if team["id"] == "classic":
+                        picked, team_reason = team["id"], team["reason"]
             workflow = picked if picked in capable and picked != fallback else None
         if workflow and created["created_now"]:
             self.set_goal_workflow(project_id, created["id"], workflow, automatic=bool(team_reason))

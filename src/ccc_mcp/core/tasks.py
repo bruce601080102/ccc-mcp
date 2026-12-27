@@ -47,6 +47,7 @@ from .host_test_run import (
     outcome_of,
     owner_alive,
     process_identity,
+    process_stamp,
     stop_process,
 )
 from .models import (
@@ -776,8 +777,11 @@ class TaskHub:
                     if not (reuse or frozen_workflow or phase_workflow or workflow or goal_id) and choice[1] == "auto":
                         from .focused import candidate
 
-                        frozen_workflow = candidate(self.freeze_workflow(conn, project_id, choice),
-                                                    requirement, acceptance, self.get_project_settings(project_id))
+                        authorized = self.get_project_access(project_id)["authorization_id"]
+                        frozen_workflow = candidate(
+                            self.freeze_workflow(conn, project_id, choice), requirement, acceptance,
+                            self.get_project_settings(project_id),
+                            root=self._repository_root(project_id, repository) if authorized else None)
                     if required_skill:
                         frozen = frozen_workflow or self.freeze_workflow(conn, project_id, choice)
                         frozen_workflow = {**frozen, "required_skill": required_skill}
@@ -2462,7 +2466,7 @@ class TaskHub:
                 import psutil
 
                 process = psutil.Process(child["pid"])
-                if abs(process.create_time() - child["create_time"]) > .001:
+                if abs(process_stamp(process) - child["create_time"]) > .001:
                     raise ValueError("Test process has ended")
                 command = " ".join(process.cmdline())
                 stage = "installing" if " pip " in f" {command} " and " install" in command else "testing"

@@ -1,0 +1,13 @@
+def fee(qty, member=False, night=False):
+    # 0565: qty must be a non-negative int; bool is rejected even though it subclasses int
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    # 0142: member gets 80% off the 27/unit total, rounded up to whole yuan before the minimum
+    base = -((-qty * 216) // 10) if member else qty * 27
+    base = max(base, 90)
+    # 0283 + 0424: night surcharge is added after the minimum, no discount; 9 for member, 17 otherwise
+    if night:
+        base += 9 if member else 17
+    return base

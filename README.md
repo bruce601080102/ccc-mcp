@@ -1,26 +1,14 @@
 ![ccc-mcp. A photographer frames the night train as a passenger waits on the platform.](docs/assets/readme/express.png)
 
-<h1 align="center">Pick up where you left off</h1>
+<h1 align="center">Switch tools. Keep the project.</h1>
 
-<p align="center"><strong>Codex · Claude Code · GitHub Copilot</strong><br>
-One local workspace for your AI team, from handoff to sign-off.</p>
-<p align="center">Tests · Security · Design · Usability</p>
-<p align="center"><a href="README_ZH.md">繁體中文</a> · <a href="#quick-start">Quick start</a> · <a href="#web-console">Architecture</a> · <a href="docs/en/README.md">Docs</a></p>
+<p align="center"><strong>ccc-mcp remembers project decisions and shows what your AI tested.</strong><br>
+A local console for coding, handoffs, security reviews and first-use checks.</p>
+<p align="center"><a href="README_ZH.md">繁體中文</a> · <a href="#quick-start">Quick start</a> · <a href="benchmarks/long-context/README.md">Benchmarks</a> · <a href="#web-console">Diagram</a> · <a href="docs/en/README.md">Docs</a></p>
 
-## One railway, six designs
+Decide on a refund rule with **Claude Code** today. Tomorrow, open the same project with **Codex** to implement it. See which decisions carried over, inspect the diff and check the test results.
 
-Choose a departure and watch the lake change from moonlight to sunset. Pick a party size and collect a souvenir ticket.
-
-We ran [the same brief](docs/assets/rail/brief.txt) through Claude Code directly, ccc-mcp project chat, and a staged Goal, all at medium effort. Read across each row to compare workflows. Click any image to enlarge.
-
-**Top row** · Opus 5.5, four passengers at sunset. **Bottom row** · Haiku 5.5, one passenger by moonlight.
-
-| Direct<br>Claude Code | ccc-mcp<br>Project chat | ccc-mcp<br>Goal |
-|:---:|:---:|:---:|
-| **Opus 5.5**<br>[![Direct Claude Code · Opus 5.5](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Project chat · Opus 5.5](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Goal · Opus 5.5](docs/assets/rail/opus-goal-sunset.webp)](docs/assets/rail/opus-goal-sunset.webp) |
-| **Haiku 5.5**<br>[![Direct Claude Code · Haiku 5.5](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | **Haiku 5.5**<br>[![ccc-mcp Project chat · Haiku 5.5](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) | **Haiku 5.5**<br>[![ccc-mcp Goal · Haiku 5.5](docs/assets/rail/haiku-goal.webp)](docs/assets/rail/haiku-goal.webp) |
-
-[Try all six booking sites offline](docs/assets/rail/rail.zip) · [Mobile views and test notes](docs/assets/rail/README.md)
+One tool is enough. You can also use **GitHub Copilot** in the built-in assistant or connect **ChatGPT** over MCP.
 
 ## Quick start
 
@@ -55,7 +43,15 @@ Next time on macOS or Linux, run the `source` line and then `ccc-mcp ui`. On Win
 
 </details>
 
-Keep the terminal open and follow the full URL it prints. In Settings, sign in to [Codex or Claude Code](docs/en/1-install-and-sign-in.md), or connect [GitHub Copilot](docs/en/20-built-in-agent.md). Create a project and send your first brief in Chat.
+Keep the terminal open and follow the full URL it prints. In Settings, sign in to [Codex or Claude Code](docs/en/1-install-and-sign-in.md), or connect [GitHub Copilot](docs/en/20-built-in-agent.md). Create a project in a trusted test folder, authorize writing and open Chat.
+
+Send these two messages in the same chat.
+
+> We used to deduct $17 per refund. Starting today, deduct $23 instead. Never refund less than zero. Remember this without editing files.
+
+> How much do we refund on a $70 ticket and a $19 ticket? Show the math.
+
+Expect **$47 and $0**. [See what happened over 200 turns](benchmarks/long-context/README.md).
 
 <details>
 <summary>Try the latest source and set project permissions</summary>
@@ -68,15 +64,42 @@ Only enable writing for projects you trust. Local AI tools can run commands with
 
 ## Web console
 
-**Start today where you stopped yesterday.** Switch AI tools and ccc-mcp brings the relevant decisions and project history along. Inspect file changes, tool calls, tests, and token usage in one place.
+Pick the scope of the work. Here are three requests for the same ticketing project.
+
+| Request | Mode | What to verify |
+| --- | --- | --- |
+| Change the refund fee to $23 | [Project chat](docs/en/18-chat.md) | Inspect the diff and try two ticket prices |
+| Make refunds reliable | [Single task](docs/en/14-ai-team-and-roles.md) | Have a second role review low fares, duplicate requests and rollback |
+| Build a ticketing site | [Staged Goal](docs/en/15-goal-planner.md) | Approve the plan, follow each phase and test booking, pickup and refund together |
+
+The console can suggest a mode locally without a model call. When the conversation is ready to become a task, confirm the proposal to carry the brief forward. [Follow the workflow](docs/en/4-workflow.md)
 
 [![Architecture. Requests arrive through the local console or MCP. Three modes share project history and tools, then verify and deliver the work.](docs/assets/readme/architecture-en.svg)](docs/assets/readme/architecture-en.svg)
 
-- **[Project chat](docs/en/18-chat.md)** for a first draft and quick edits as you go.
-- **[Single task](docs/en/14-ai-team-and-roles.md)** for a team to analyze, build, test, and review one deliverable.
-- **[Staged Goal](docs/en/15-goal-planner.md)** for work you want to plan up front, track by phase, and verify as a whole.
+## Which rule survives 200 turns?
 
-The console can suggest a mode locally without a model call. When the conversation is ready to become a task, confirm the proposal to carry the brief forward. [Follow the workflow](docs/en/4-workflow.md)
+We mixed corrections into a 200-turn conversation and checked facts at turns 10, 50, 100 and 200. Both routes got all 16 facts right in their final answers. Project chat used **58.3% fewer tokens** and saved **7.38 seconds** across this run.
+
+[![Tokens per turn. Claude Code used 3,013,130 tokens in total and ccc-mcp project chat used 1,255,411.](docs/assets/readme/context-en.svg)](benchmarks/long-context/README.md)
+
+The text run included 196 short acknowledgments. For a coding test, twelve workflows implemented the same rules from logs of 6, 706 and 2,156 entries. Of 36 programs, 35 passed all 34 checks. One interpreted an ambiguous rounding rule differently. Claude Code used the fewest tokens at 6 and 2,156 entries, and project chat at 706. On the longest input, some programs **charged the right amount but cited the wrong record**.
+
+[Six chat routes ranked](benchmarks/long-context/README.md#six-routes-over-200-turns) · [Compare twelve workflows and inspect the code](benchmarks/long-context/README.md) · [Per-turn usage](benchmarks/long-context/dialogue-200.csv) · [The story behind ccc-mcp](docs/en/why-ccc-mcp.md)
+
+## One railway, six designs
+
+Choose a departure and watch the lake change from moonlight to sunset. Pick a party size and collect a souvenir ticket.
+
+We ran [the same brief](docs/assets/rail/brief.txt) through Claude Code directly, ccc-mcp project chat, and a staged Goal, all at medium effort. Read across each row to compare workflows. Click any image to enlarge.
+
+**Top row** · Opus 5.5, four passengers at sunset. **Bottom row** · Haiku 5.5, one passenger by moonlight.
+
+| Direct<br>Claude Code | ccc-mcp<br>Project chat | ccc-mcp<br>Goal |
+|:---:|:---:|:---:|
+| **Opus 5.5**<br>[![Direct Claude Code · Opus 5.5](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Project chat · Opus 5.5](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Goal · Opus 5.5](docs/assets/rail/opus-goal-sunset.webp)](docs/assets/rail/opus-goal-sunset.webp) |
+| **Haiku 5.5**<br>[![Direct Claude Code · Haiku 5.5](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | **Haiku 5.5**<br>[![ccc-mcp Project chat · Haiku 5.5](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) | **Haiku 5.5**<br>[![ccc-mcp Goal · Haiku 5.5](docs/assets/rail/haiku-goal.webp)](docs/assets/rail/haiku-goal.webp) |
+
+[Try all six booking sites offline](docs/assets/rail/rail.zip) · [Mobile views and test notes](docs/assets/rail/README.md)
 
 ## Four ways to check a ticket
 

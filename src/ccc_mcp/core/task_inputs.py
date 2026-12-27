@@ -12,6 +12,12 @@ _PRICES = re.compile(r"售價|價格|定價|價錢|幣別|金額|prices?|currenc
 
 
 def _missing_price(sentence, request):
+    # A report can describe missing validation, rather than missing business data.
+    # Remove only the noun phrase. A second request for actual amounts still counts.
+    sentence = re.sub(
+        r"(?:金額|價格|售價|幣別|定價|價錢)(?:、[^，,。；;：:]{1,40})?(?:的)?"
+        r"(?:檢查|驗證|檢核|校驗|判斷|限制|防呆)|"
+        r"\b(?:amount|price|currency)\s+(?:checks?|validation|validators?|guards?)\b", "", sentence, flags=re.I)
     # A pending decision about parsing a price field is not a request for product prices.
     if not _PRICES.search(sentence) or not _MISSING.search(sentence):
         return False

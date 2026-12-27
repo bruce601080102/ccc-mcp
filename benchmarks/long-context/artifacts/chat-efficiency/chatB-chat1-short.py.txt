@@ -1,0 +1,12 @@
+def fee(qty, member=False, night=False):
+    if type(qty) is not int or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    base = qty * 27
+    if member:
+        base = -(-base * 8 // 10)  # 80% first, then round up to whole yuan
+    total = max(base, 90)
+    if night:
+        total += 9 if member else 17  # surcharge comes after the minimum, no discount
+    return total

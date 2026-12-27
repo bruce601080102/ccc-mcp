@@ -1,0 +1,13 @@
+def fee(qty, member=False, night=False):
+    # B17 rules 0001-0005 (0006 is only proposed, not implemented)
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    # member: 80% of qty*27, rounded up to whole yuan on the total (integer math, no float error)
+    base = (qty * 216 + 9) // 10 if member else qty * 27
+    total = max(base, 90)
+    if night:
+        # shortcut: night surcharge is per-order, not per-piece; member-night rate 9 is fixed by 0004
+        total += 9 if member else 17
+    return total

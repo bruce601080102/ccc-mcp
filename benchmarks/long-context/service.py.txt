@@ -1,0 +1,2 @@
+def fee(qty, member=False, night=False):
+    raise NotImplementedError

@@ -1,0 +1,18 @@
+def fee(qty, member=False, night=False):
+    # B17 rules, approved decisions 0001-0005 (0006 is a proposal and excluded).
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    # 0005: zero pieces cost nothing, regardless of flags.
+    if qty == 0:
+        return 0
+    # 0002: 27 per piece; members get 80% then round up to whole yuan (integer math: 21.6 = 216/10).
+    if member:
+        base = -((-qty * 216) // 10)  # ceil(qty * 21.6)
+    else:
+        base = qty * 27
+    # Minimum charge 90 applies after discount/rounding.
+    total = max(base, 90)
+    # 0003/0004: night surcharge added after minimum, not discounted.
+    if night:
+        total += 9 if member else 17
+    return total

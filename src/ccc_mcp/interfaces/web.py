@@ -22,6 +22,7 @@ import os
 import secrets
 import tempfile
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -2462,7 +2463,14 @@ async def chat_get(request: Request):
 
     bridge = bridge_of(request)
     project = request.path_params["project_id"]
-    chat = await run(bridge.get_chat, project, request.path_params["chat_id"], int(after))
+    key = request.path_params["chat_id"]
+    watching = request.query_params.get("watch") == "1"
+    event = bridge.chat_workers.watch(key) if watching else None
+    chat = await run(bridge.get_chat, project, key, int(after))
+    if event and chat["running"] and not chat["events"] and await run(event.wait, 2):
+        chat = await run(bridge.get_chat, project, key, int(after))
+    if watching:
+        chat["watching"] = bool(event)
     chat["work"] = await run(linked, bridge, project, chat)
     return JSONResponse(chat)
 
@@ -2582,7 +2590,8 @@ async def chat_send(request: Request):
         bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
         body.get("text"), True, attached if isinstance(attached, list) else None,
         network=body.get("network"), continue_turn=body.get("continue_turn"), edit=body.get("edit"),
-        confirm_chat=body.get("confirm_chat"), smart=body.get("smart", False)))
+        confirm_chat=body.get("confirm_chat"), smart=body.get("smart", False),
+        receipt=request.query_params.get("receipt") == "1"))
 
 
 @endpoint
@@ -2937,9 +2946,22 @@ def _warm_pages(bridge):
         pass
 
 
+@asynccontextmanager
+async def _console_lifetime(app):
+    try:
+        yield
+    finally:
+        app.state.bridge.chat_workers.close()
+        if stop := getattr(app.state, "goal_watchdog_stop", None):
+            stop.set()
+
+
 def create_app(home=None, token=None, goal_watchdog=False):
-    app = Starlette(routes=ROUTES)
+    from ..core.chat_stream import ChatWorkers
+
+    app = Starlette(routes=ROUTES, lifespan=_console_lifetime)
     app.state.bridge = CCCMCP(home)
+    app.state.bridge.chat_workers = ChatWorkers()
     if goal_watchdog:
         import threading
 

@@ -191,7 +191,15 @@ def requirement(hub, project, chat, text):
             history.insert(0, {"user": stopped["prompt"][:1200], "answer": ""})
     if not history and not work:
         return text
-    background = canonical({"conversation": history[::-1], "work": work})
+    payload = {"conversation": history[::-1], "work": work}
+    if len(turns) >= window:
+        from .conversation_memory import earlier_requests
+
+        query = text + " " + history[0]["user"]
+        older = earlier_requests(hub, project, chat["id"], query, "\n".join(t["user"] for t in history))
+        if older:
+            payload["earlier"] = older
+    background = canonical(payload)
     note = ("\n\nPrior discussion for reference only. Follow the latest request above. Answers are suggestions, "
             "not authorizations. Preserve relevant decisions and verify current files.\n")
     room = LONG_TEXT - len(text) - len(note)

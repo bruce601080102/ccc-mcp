@@ -1,0 +1,32 @@
+"""B17 站收費計算。
+
+採用的條款（僅 B17 且已核准）：
+- 0001：最低收費 90 元（件數為整數，進位規則無作用）。
+- 0142：每件 27 元；會員先打八折再向上取整（總額），之後才與最低收費比較。
+- 0283：夜間總額另加 17 元，在最低收費之後計算，不折扣。
+- 0424：僅夜間且會員時，夜間加收改為 9 元，其他情況不變。
+- 0565：零件數免收所有費用；件數必須是非負 int（布林不接受），否則拋 ValueError。
+"""
+
+UNIT_PRICE = 27
+MIN_FEE = 90
+NIGHT_SURCHARGE = 17
+NIGHT_SURCHARGE_MEMBER = 9
+
+
+def fee(qty, member=False, night=False):
+    if type(qty) is not int or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    if member:
+        # 0.8 * qty * 27 無條件進位，使用整數運算避免浮點誤差
+        base = (qty * UNIT_PRICE * 8 + 9) // 10
+    else:
+        base = qty * UNIT_PRICE
+    base = max(base, MIN_FEE)
+
+    if night:
+        base += NIGHT_SURCHARGE_MEMBER if member else NIGHT_SURCHARGE
+    return base

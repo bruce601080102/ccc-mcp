@@ -1,0 +1,20 @@
+def fee(qty, member=False, night=False):
+    # B17 rules: 0002 (27/piece, member 80% before ceil, min 90 after discount),
+    # 0003/0004 (night surcharge after min; 9 for night+member, else 17),
+    # 0005 (qty 0 is free; qty must be non-negative int, not bool).
+    if isinstance(qty, bool) or not isinstance(qty, int):
+        raise ValueError("qty must be a non-negative int")
+    if qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+
+    base = qty * 27
+    if member:
+        # ceil(base * 0.8) in integer arithmetic
+        base = (base * 8 + 9) // 10
+    base = max(base, 90)
+
+    if night:
+        base += 9 if member else 17
+    return base

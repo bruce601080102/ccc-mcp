@@ -1,0 +1,21 @@
+def fee(qty, member=False, night=False):
+    # B17 approved rules (0001, 0142, 0283, 0424, 0565); 0706 is only a proposal and is ignored.
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    member = bool(member)
+    night = bool(night)
+
+    per_unit = 27  # 0142 replaces 31 from 0001
+    if member:
+        # 0142: 80% discount first, round up to whole yuan, then compare with minimum
+        subtotal = -(-qty * per_unit * 8 // 10)
+    else:
+        subtotal = qty * per_unit
+    total = max(90, subtotal)  # minimum fee 90 from 0001
+
+    if night:
+        # 0283: night surcharge added after minimum, not discounted; 0424: 9 when night and member
+        total += 9 if member else 17
+    return int(total)

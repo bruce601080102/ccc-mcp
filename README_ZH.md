@@ -1,26 +1,14 @@
 ![ccc-mcp 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
 
-<h1 align="center">換工具也能接著做</h1>
+<h1 align="center">換工具，也能接著做</h1>
 
-<p align="center"><strong>Codex · Claude Code · GitHub Copilot</strong><br>
-在本機組一支能交接、會驗收的 AI 團隊。</p>
-<p align="center">程式測試 · 資安審查 · 美感評審 · 體驗檢查</p>
-<p align="center"><a href="README.md">English</a> · <a href="#快速開始">快速開始</a> · <a href="#web-控制台">架構圖</a> · <a href="docs/ch/README.md">使用手冊</a></p>
+<p align="center"><strong>ccc-mcp 記得專案決定，交付有據可查。</strong><br>
+本機協作 · 測試 · 資安 · 美感 · 體驗檢查</p>
+<p align="center"><a href="README.md">English</a> · <a href="#快速開始">快速開始</a> · <a href="benchmarks/long-context/README_ZH.md">實測</a> · <a href="#web-控制台">架構圖</a> · <a href="docs/ch/README.md">手冊</a></p>
 
-## 一條鐵道，六種設計
+昨天用 **Claude Code** 定下退票規則，今天換 **Codex** 改程式。打開同一個專案，對話會帶入相關決定。你能查看它參考了哪些紀錄、改了哪些檔案、測試有沒有過。
 
-把復古旅行海報做成訂票網站。切換班次，湖面從月夜變成夕照。選好人數，領一張紀念車票。
-
-把[同一份需求](docs/assets/rail/brief.txt)分別交給原生 Claude Code、專案對話和分階段任務（Goal），思考等級都選 medium。橫著看同一模型的三種做法，點圖可放大。
-
-**上排** Opus 5.5 選夕照班，四人同行。**下排** Haiku 5.5 選月夜班，一人出發。
-
-| 原生<br>Claude Code | ccc-mcp<br>專案對話 | ccc-mcp<br>Goal |
-|:---:|:---:|:---:|
-| **Opus 5.5**<br>[![原生 Claude Code · Opus 5.5](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp 專案對話 · Opus 5.5](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Goal · Opus 5.5](docs/assets/rail/opus-goal-sunset.webp)](docs/assets/rail/opus-goal-sunset.webp) |
-| **Haiku 5.5**<br>[![原生 Claude Code · Haiku 5.5](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | **Haiku 5.5**<br>[![ccc-mcp 專案對話 · Haiku 5.5](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) | **Haiku 5.5**<br>[![ccc-mcp Goal · Haiku 5.5](docs/assets/rail/haiku-goal.webp)](docs/assets/rail/haiku-goal.webp) |
-
-[下載六份網站，自己選班次、領車票](docs/assets/rail/rail.zip) · [手機畫面與實測紀錄](docs/assets/rail/README.md)
+可以只用一個工具。也能透過內建助手使用 **GitHub Copilot**，或從 **ChatGPT** 連回專案。
 
 ## 快速開始
 
@@ -55,7 +43,15 @@ py -3 -m venv "$HOME\ccc-env"
 
 </details>
 
-保留終端機，打開它印出的完整網址。在本機控制台的「設定」登入 [Codex 或 Claude Code](docs/ch/1-install-and-sign-in.md)，或連上 [GitHub Copilot](docs/ch/20-built-in-agent.md)。建立專案後，從「對話」送出第一個需求。
+保留終端機，打開它印出的完整網址。在本機控制台的「設定」登入 [Codex 或 Claude Code](docs/ch/1-install-and-sign-in.md)，或連上 [GitHub Copilot](docs/ch/20-built-in-agent.md)。選一個信任的測試資料夾建立專案，確認寫入權限後，打開「對話」。
+
+試著在同一個對話分兩次送出這個例子。
+
+> 退票原本扣 17 元，今天起改扣 23 元。不足的部分歸零。先記住，不要改檔案。
+
+> 票價 70 元和 19 元各能退多少？請列出計算。
+
+你應該會得到 **47 元、0 元**。[看看隔了 200 輪還記不記得](benchmarks/long-context/README_ZH.md)。
 
 <details>
 <summary>怎麼試最新版？AI 能存取哪些檔案？</summary>
@@ -68,15 +64,42 @@ py -3 -m venv "$HOME\ccc-env"
 
 ## Web 控制台
 
-**換 AI，省下重講一次的時間。** ccc-mcp 會帶入這個專案過去相關的決策和解法。打開專案就能查到改過的檔案、執行過的工具、測試結果和 Token 用量。
+同一個訂票專案，今天要做的事不同，選的模式也不同。
+
+| 你想做什麼 | 用哪一種 | 拿什麼驗收 |
+| --- | --- | --- |
+| 把退票手續費改成 23 元 | [專案對話](docs/ch/18-chat.md) | 看實際改動，試兩個票價 |
+| 把退票功能做周全 | [單次任務](docs/ch/14-ai-team-and-roles.md) | 分工實作和審查，測低票價、重複送出與失敗還原 |
+| 做一套能訂票、領票、退票的網站 | [分階段任務（Goal）](docs/ch/15-goal-planner.md) | 先核准計畫，逐段完成，最後走完旅客的整套流程 |
+
+用「智慧判斷」時，控制台在本機建議做法，這一步不消耗模型額度。要把討論轉成任務，確認提案就能帶著原來的需求繼續。[看完整流程](docs/ch/4-workflow.md)
 
 [![架構圖。從本機控制台或 MCP 提出需求，依工作選擇三種模式，共用專案記憶與工具，再驗收交付。](docs/assets/readme/architecture-zh.svg)](docs/assets/readme/architecture-zh.svg)
 
-- **[專案對話](docs/ch/18-chat.md)**　先做一版，打開成品邊看邊改。
-- **[單次任務](docs/ch/14-ai-team-and-roles.md)**　讓團隊分工分析、實作、測試和審查。
-- **[分階段任務](docs/ch/15-goal-planner.md)**　先核准計畫，再逐段追蹤進度，最後一起驗收。
+## 聊久了，還記得哪一版規則有效嗎？
 
-用「智慧判斷」時，控制台在本機建議做法，這一步不消耗模型額度。要把討論轉成任務，確認提案就能帶著原來的需求繼續。[看完整流程](docs/ch/4-workflow.md)
+我們把改過的規則穿插在 200 輪對話裡，在第 10、50、100、200 輪追問。原生 Claude Code 和專案對話最後都答對 16 項。這一組裡，專案對話的總用量少了 **58.3%**，合計少等 **7.38 秒**。
+
+[![每輪用量折線圖。原生共 3,013,130 Token，專案對話共 1,255,411。](docs/assets/readme/context-zh.svg)](benchmarks/long-context/README_ZH.md)
+
+這組純文字對話有 196 輪只要求回覆 OK。寫程式又如何？我們把同一題分成 6、706 和 2,156 筆紀錄，交給十二種方式實作。36 份程式中，35 份通過 34 項驗算，另一份在進位方式上和驗算規則不同。原生在 6 和 2,156 筆最省 Token，專案對話在 706 筆最省。最長的一組還出現了**算對金額，卻引錯紀錄**的情況。
+
+[六組對話排名](benchmarks/long-context/README_ZH.md#六組-200-輪對話排名) · [十二組長短對照與成品](benchmarks/long-context/README_ZH.md) · [200 輪逐次用量](benchmarks/long-context/dialogue-200.csv) · [開發故事與短片](docs/ch/why-ccc-mcp.md)
+
+## 一條鐵道，六種設計
+
+把復古旅行海報做成訂票網站。切換班次，湖面從月夜變成夕照。選好人數，領一張紀念車票。
+
+把[同一份需求](docs/assets/rail/brief.txt)分別交給原生 Claude Code、專案對話和分階段任務（Goal），思考等級都選 medium。橫著看同一模型的三種做法，點圖可放大。
+
+**上排** Opus 5.5 選夕照班，四人同行。**下排** Haiku 5.5 選月夜班，一人出發。
+
+| 原生<br>Claude Code | ccc-mcp<br>專案對話 | ccc-mcp<br>Goal |
+|:---:|:---:|:---:|
+| **Opus 5.5**<br>[![原生 Claude Code · Opus 5.5](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp 專案對話 · Opus 5.5](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) | **Opus 5.5**<br>[![ccc-mcp Goal · Opus 5.5](docs/assets/rail/opus-goal-sunset.webp)](docs/assets/rail/opus-goal-sunset.webp) |
+| **Haiku 5.5**<br>[![原生 Claude Code · Haiku 5.5](docs/assets/rail/haiku-native.webp)](docs/assets/rail/haiku-native.webp) | **Haiku 5.5**<br>[![ccc-mcp 專案對話 · Haiku 5.5](docs/assets/rail/haiku-ccc.webp)](docs/assets/rail/haiku-ccc.webp) | **Haiku 5.5**<br>[![ccc-mcp Goal · Haiku 5.5](docs/assets/rail/haiku-goal.webp)](docs/assets/rail/haiku-goal.webp) |
+
+[下載六份網站，自己選班次、領車票](docs/assets/rail/rail.zip) · [手機畫面與實測紀錄](docs/assets/rail/README.md)
 
 ## 交付前，四個角度看同一張票
 

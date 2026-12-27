@@ -2,7 +2,7 @@
 
 import re
 
-from .flows import change_signals
+from .flows import change_signals, flow_definition
 from .visual_delivery import formats
 
 _SOURCE = re.compile(r"(?<![\w./-])([A-Za-z0-9_./-]+\.(?:py|go|rs|ts|js|java|cs|rb|php|cpp|c|kt))(?![a-z])", re.I)
@@ -12,7 +12,77 @@ _RISK = re.compile(
     r"security|review|crypto|production|migration|subprocess|dependencies|billing|jwt|password)\b", re.I)
 
 
-def candidate(flow, text, acceptance, settings):
+def _shared_builder(flow, scope, command, settings):
+    """Combine design and implementation only for a bounded, compatible code edit.
+
+    Keep a separate analyst, host test and independent reviewer. A different
+    runtime for either job, or a new contract, needs the selected design step.
+    """
+    if flow["id"] != "standard" or len(scope) > 1500:
+        return None
+    if not re.search(r"(?:保留|沿用|維持|保持).{0,12}(?:介面|界面|簽名|格式|相容)|"
+                     r"\b(?:keep|preserve|retain)\b.{0,28}\b(?:signatures?|interfaces?|formats?|compatibility)\b", scope, re.I):
+        return None
+    if (not re.search(r"修正|修好|改善|修改|調整|修復|\b(?:fix|modify|update|improve)\b", scope, re.I)
+            or re.search(r"獨立設計|分開設計|架構|重構|遷移|權限|\b(?:architect\w*|refactor\w*|separate design)\b", scope, re.I)):
+        return None
+    names = {s.removeprefix("./") for s in _SOURCE.findall(scope)} - set(command)
+    if not 2 <= len(names) <= 3 or any(n.startswith(("/", ".")) or ".." in n.split("/") for n in names):
+        return None
+    roles = settings["roles"]
+    builder = roles.get("SD/RD")
+    if not builder or builder.get("provider") != "claude" or not builder.get("model"):
+        return None
+    if any(builder != roles.get(r) for r in ("SD", "RD")):
+        return None
+    combined = flow_definition("classic")
+    for step in combined["steps"]:
+        step["runtime"] = roles[step["role"]]
+    return {**flow, **combined, "legacy": False,
+            "reason": "The same AI can design and make this change. A separate reviewer will check it."}
+
+
+def _local_signature(root, text, command):
+    """Disambiguate a declaration from an outbound action only for a shared builder.
+
+    Check exact parameter names from a named source. Never run project code.
+    Keep every other risk signal and do not enable the single-role fast path.
+    """
+    import ast
+    from pathlib import Path
+
+    from ..infra.errors import BridgeError
+    from .code_brief import references
+    from .workspace import allowed_path
+
+    match = re.search(r"\b(publish|deploy)\(([a-zA-Z_]\w*(?:, *[a-zA-Z_]\w*)*)\)", text)
+    if not match or re.search(
+            r"發布|發佈|部署|上傳|發行|上線|執行|呼叫|推送|對外|遠端|"
+            r"\b(?:upload|release|push|run (?:the )?(?:deploy|publish)|execute|call|invoke|remote|registry|prod)\b",
+            text, re.I):
+        return False
+    if _RISK.search(text[:match.start()] + " " + text[match.end(1):]) or not references(root, text):
+        return False
+    expected = [arg.strip() for arg in match[2].split(",")]
+    for name in set(_SOURCE.findall(text)) - set(command):
+        if not name.endswith(".py"):
+            continue
+        try:
+            with allowed_path(Path(root), name).open("rb") as source:
+                raw = source.read(8193)
+            if len(raw) > 8192:
+                return False
+            for node in ast.parse(raw.decode("utf-8-sig")).body:
+                if isinstance(node, ast.FunctionDef) and node.name == match[1]:
+                    args = node.args
+                    return (not (args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg)
+                            and [arg.arg for arg in args.args] == expected)
+        except (BridgeError, OSError, ValueError, SyntaxError, RecursionError):
+            return False
+    return False
+
+
+def candidate(flow, text, acceptance, settings, *, root=None):
     """Keep the normal team unless the person names a specific unit and a narrow edit."""
     if (flow["selected_by"] != "auto" or flow["id"] not in ("classic", "standard")
             or settings["workflow"] != flow["id"] or not flow["builtin"]
@@ -24,8 +94,15 @@ def candidate(flow, text, acceptance, settings):
     if not isinstance(acceptance, list) or not all(isinstance(item, str) for item in acceptance):
         return flow
     scope = "\n".join([text, *acceptance])
-    if (any(change_signals(scope)) or _RISK.search(scope) or formats(scope)
-            or not re.search(r"只(?:修改|改動?|動)|僅(?:修改|改動?)|\bonly (?:edit|modify|change|touch)\b", text, re.I)
+    if any(change_signals(scope)) or formats(scope):
+        return flow
+    combined = _shared_builder(flow, scope, command, settings)
+    if _RISK.search(scope):
+        if not (combined and root and not acceptance and _local_signature(root, text, command)):
+            return flow
+    if combined:
+        return combined
+    if (not re.search(r"只(?:修改|改動?|動)|僅(?:修改|改動?)|\bonly (?:edit|modify|change|touch)\b", text, re.I)
             or not re.search(r"函式|函數|方法|\b(?:function|method)\b|[a-z_]\w*\([^()]*\)", text, re.I)):
         return flow
     sources = set(_SOURCE.findall(scope)) - set(command)

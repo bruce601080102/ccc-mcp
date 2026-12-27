@@ -1,0 +1,29 @@
+def fee(qty, member=False, night=False):
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    # 27/piece; member 80% rounded up to whole yuan (integer math), then 90 minimum
+    base = (216 * qty + 9) // 10 if member else 27 * qty
+    total = max(base, 90)
+    if night:
+        total += 9 if member else 17  # member+night surcharge is 9 per decision 0004
+    return total
+
+
+if __name__ == '__main__':
+    assert fee(1) == 90
+    assert fee(4) == 108
+    assert fee(4, member=True) == 90
+    assert fee(10, member=True) == 216
+    assert fee(1, night=True) == 107
+    assert fee(1, True, True) == 99
+    assert fee(0, night=True) == 0
+    for bad in (True, 1.0, -1, '1', None):
+        try:
+            fee(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'fee({bad!r}) should raise ValueError')
+    print('self-check ok')

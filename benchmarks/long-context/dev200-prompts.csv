@@ -1,0 +1,201 @@
+﻿turn,category,prompt,expected
+1,feature,我們維護對話實測的報表套件。沿用 stats.load() 的列格式，history.csv 為真實資料，唯讀。全程只用 Python 標準庫，離線，不提交，不讀專案外資料。可拆模組但 stats 必須能匯入所有公開函式。用 python -B -m unittest 驗證。用量報表。在 stats.py 新增 tokens(rows)，回傳總 Token。新讀入、快取寫入、快取讀入、產出各加一次。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+2,feature,在 stats.py 新增 ingress(rows)，回傳總讀入量，含兩種快取，不含產出。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+3,feature,在 stats.py 新增 peak_tokens(rows)，回傳單筆最高總 Token。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+4,feature,在 stats.py 新增 over_limit(rows)，回傳總 Token 嚴格超過 15000 的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+5,feature,在 stats.py 新增 mean_tokens(rows)，回傳總 Token 的每筆平均，向下取整。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+6,query,用目前的 stats.tokens 實際查 history.csv 第 8～104 輪（含兩端，只算 native），不要改檔。只回結果整數。,955644
+7,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 tokens, ingress, peak_tokens, over_limit, mean_tokens，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+8,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 tokens 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+9,query,用目前的 stats.peak_tokens 實際查 history.csv 第 15～111 輪（含兩端，所有路線），不要改檔。只回結果整數。,16634
+10,support,客服在核對先前的 over_limit 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=140、cache_write=0、cache_read=12000。output 分別為 40 和 200，ready_seconds 分別為 0.45、1.25。只答一個整數。,0
+11,feature,速度報表。在 stats.py 新增 elapsed(rows)，回傳總等待時間，將所有秒數用 math.fsum 加總後再 round 到整毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+12,feature,在 stats.py 新增 p95(rows)，回傳等待時間 p95，按秒數取第 ceil(0.95*n) 筆再 round 到整毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+13,feature,在 stats.py 新增 median_ms(rows)，回傳等待時間中位數，偶數筆取中間兩筆平均，再 round 到整毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+14,feature,在 stats.py 新增 slow(rows)，回傳等待時間至少一秒的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+15,feature,在 stats.py 新增 lag_turn(rows)，回傳最慢一筆的輪號，同秒取較小輪號。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+16,query,用目前的 stats.p95 實際查 history.csv 第 21～118 輪（含兩端，只算 chat），不要改檔。只回結果整數。,888
+17,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 elapsed, p95, median_ms, slow, lag_turn，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+18,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 elapsed 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+19,query,用目前的 stats.over_limit 實際查 history.csv 第 28～125 輪（含兩端，所有路線），不要改檔。只回結果整數。,133
+20,support,客服在核對先前的 mean_tokens 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=141、cache_write=3、cache_read=12379。output 分別為 41 和 200，ready_seconds 分別為 0.50、1.25。只答一個整數。,12643
+21,feature,快取效益。在 stats.py 新增 hits(rows)，回傳cache_read 正數的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+22,feature,在 stats.py 新增 hit_bp(rows)，回傳所有快取讀入佔總讀入的萬分比，含寫入作分母，向下取整，分母為零回 0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+23,feature,在 stats.py 新增 fresh(rows)，回傳一般輸入加快取寫入的總量。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+24,feature,在 stats.py 新增 best_hit(rows)，回傳單筆快取讀入量最高的輪號，同量取最早輪。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+25,feature,在 stats.py 新增 wasted(rows)，回傳快取讀入少於寫入的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+26,query,用目前的 stats.fresh 實際查 history.csv 第 34～132 輪（含兩端，只算 vk），不要改檔。只回結果整數。,11749
+27,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 hits, hit_bp, fresh, best_hit, wasted，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+28,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 hits 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+29,query,用目前的 stats.mean_tokens 實際查 history.csv 第 41～139 輪（含兩端，所有路線），不要改檔。只回結果整數。,12666
+30,support,客服在核對先前的 tokens 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=142、cache_write=6、cache_read=12758。output 分別為 42 和 200，ready_seconds 分別為 0.55、1.25。只答一個整數。,26054
+31,feature,對話覆蓋率。在 stats.py 新增 distinct_turns(rows)，回傳不重複輪號的總數，跨路線同輪只算一次。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+32,feature,在 stats.py 新增 holes(rows)，回傳每條路線由最小至最大輪號間缺了幾個不同輪號，加總。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+33,feature,在 stats.py 新增 duplicate_rows(rows)，回傳route 和 turn 相同的重複列總數，第一筆不算。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+34,feature,在 stats.py 新增 shared(rows)，回傳所有路線共同出現的不同輪號數，單一路線也適用。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+35,feature,在 stats.py 新增 full_routes(rows)，回傳完整涵蓋 1 到 200 的路線數，允許有額外輪號。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+36,query,用目前的 stats.shared 實際查 history.csv 第 47～146 輪（含兩端，所有路線），不要改檔。只回結果整數。,100
+37,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 distinct_turns, holes, duplicate_rows, shared, full_routes，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+38,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 distinct_turns 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+39,query,用目前的 stats.tokens 實際查 history.csv 第 54～153 輪（含兩端，所有路線），不要改檔。只回結果整數。,8385368
+40,support,客服在核對先前的 p95 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=143、cache_write=9、cache_read=13137。output 分別為 43 和 200，ready_seconds 分別為 0.60、1.25。只答一個整數。,1250
+41,feature,回覆品質稽核。在 stats.py 新增 confirmations(rows)，回傳reply 去掉兩端空白後恰為大寫 OK 的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+42,feature,在 stats.py 新增 answer_chars(rows)，回傳所有 reply 各自去掉首尾空白後的字元數合計，保留內部空白。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+43,feature,在 stats.py 新增 multiline(rows)，回傳reply 去掉首尾空白後至少兩行的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+44,feature,在 stats.py 新增 missing_reply(rows)，回傳reply 空白或空字串的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+45,feature,在 stats.py 新增 substantive(rows)，回傳排除空白和單純大寫 OK 後，剩下回覆的 output 總和。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+46,query,用目前的 stats.substantive 實際查 history.csv 第 60～160 輪（含兩端，只算 orca），不要改檔。只回結果整數。,71
+47,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 confirmations, answer_chars, multiline, missing_reply, substantive，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+48,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 confirmations 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+49,query,用目前的 stats.ingress 實際查 history.csv 第 3～103 輪（含兩端，所有路線），不要改檔。只回結果整數。,5510595
+50,support,客服在核對先前的 median_ms 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=144、cache_write=12、cache_read=13516。output 分別為 44 和 200，ready_seconds 分別為 0.65、1.25。只答一個整數。,950
+51,feature,內部試算，非官方價格。在 stats.py 新增 estimate(rows)，回傳內部試算總點數。每顆新讀入 10、快取寫入 12、快取讀入 1、產出 50 點。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+52,feature,在 stats.py 新增 cache_savings(rows)，回傳假設所有輸入改按一般價計算，總點數減掉現價，保留負數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+53,feature,在 stats.py 新增 expensive(rows)，回傳單筆達 50000 點的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+54,feature,在 stats.py 新增 max_charge(rows)，回傳每路線先加總點數，傳回最大的一個總額。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+55,feature,在 stats.py 新增 charge_p95(rows)，回傳單筆點數第 95 百分位，最近排名法。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+56,query,用目前的 stats.estimate 實際查 history.csv 第 9～110 輪（含兩端，只算 hands），不要改檔。只回結果整數。,1200260
+57,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 estimate, cache_savings, expensive, max_charge, charge_p95，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+58,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 estimate 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+59,query,用目前的 stats.peak_tokens 實際查 history.csv 第 16～117 輪（含兩端，所有路線），不要改檔。只回結果整數。,17326
+60,support,客服在核對先前的 slow 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=145、cache_write=15、cache_read=13895。output 分別為 45 和 200，ready_seconds 分別為 0.70、1.25。只答一個整數。,1
+61,feature,回應服務水準。在 stats.py 新增 sla_misses(rows)，回傳嚴格超過 800 毫秒的筆數，以原始秒數判斷。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+62,feature,在 stats.py 新增 late_ms(rows)，回傳每筆只取超過 800ms 的部分，精確加總後 round 到整毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+63,feature,在 stats.py 新增 good_bp(rows)，回傳不超過 800ms 的筆數比例，萬分位向下取整。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+64,feature,在 stats.py 新增 worst_tail(rows)，回傳分組各路線等待 p95，取其中最慢，最近排名法再 round 成毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+65,feature,在 stats.py 新增 fast_heavy(rows)，回傳符合 800ms 且總 Token 至少一萬的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+66,query,用目前的 stats.late_ms 實際查 history.csv 第 22～124 輪（含兩端，只算 native），不要改檔。只回結果整數。,1620
+67,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 sla_misses, late_ms, good_bp, worst_tail, fast_heavy，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+68,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 sla_misses 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+69,query,用目前的 stats.slow 實際查 history.csv 第 29～131 輪（含兩端，所有路線），不要改檔。只回結果整數。,226
+70,support,客服在核對先前的 wasted 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=146、cache_write=18、cache_read=14274。output 分別為 46 和 200，ready_seconds 分別為 0.75、1.25。只答一個整數。,0
+71,feature,整體用量偏差。在 stats.py 新增 spread(rows)，回傳按路線加總 Token，最大總和與最小總和之差。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+72,feature,在 stats.py 新增 max_turn_load(rows)，回傳同輪跨路線加總 Token，回傳峰值。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+73,feature,在 stats.py 新增 parallel_ms(rows)，回傳假設相同輪號同時開始，取每輪最慢秒數再精確加總，round 毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+74,feature,在 stats.py 新增 output_bp(rows)，回傳全部產出佔總 Token 萬分比向下取整，零用量為0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+75,feature,在 stats.py 新增 largest_route(rows)，回傳筆數最多的路線有幾筆。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+76,query,用目前的 stats.parallel_ms 實際查 history.csv 第 35～138 輪（含兩端，所有路線），不要改檔。只回結果整數。,149734
+77,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 spread, max_turn_load, parallel_ms, output_bp, largest_route，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+78,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 spread 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+79,query,用目前的 stats.wasted 實際查 history.csv 第 42～145 輪（含兩端，所有路線），不要改檔。只回結果整數。,0
+80,support,客服在核對先前的 hits 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=147、cache_write=21、cache_read=14653。output 分別為 47 和 200，ready_seconds 分別為 0.80、1.25。只答一個整數。,2
+81,feature,相鄰輪變化（同路線輪號唯一，順序可亂）。在 stats.py 新增 step_count(rows)，回傳同路線相鄰且輪號差 1 的配對總數，不跨缺口。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+82,feature,在 stats.py 新增 increases(rows)，回傳同路線下一輪比上一輪多用 Token 的次數，輪號必須相連。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+83,feature,在 stats.py 新增 slower(rows)，回傳相連兩輪後者等得較久的次數，只能比同路線。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+84,feature,在 stats.py 新增 cache_drop(rows)，回傳相連兩輪快取讀入量減少的總量，只計下降，同路線。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+85,feature,在 stats.py 新增 biggest_jump(rows)，回傳相連兩輪之間最大的總 Token 絕對變化，同路線，無配對為 0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+86,query,用目前的 stats.cache_drop 實際查 history.csv 第 48～152 輪（含兩端，只算 vk），不要改檔。只回結果整數。,0
+87,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 step_count, increases, slower, cache_drop, biggest_jump，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+88,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 step_count 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+89,query,用目前的 stats.distinct_turns 實際查 history.csv 第 55～159 輪（含兩端，所有路線），不要改檔。只回結果整數。,105
+90,support,客服在核對先前的 hit_bp 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=148、cache_write=24、cache_read=15032。output 分別為 48 和 200，ready_seconds 分別為 0.85、1.25。只答一個整數。,9886
+91,feature,持續異常，順序可亂，同路線輪號唯一。最長連續都按同路線相鄰輪號，斷號重算。在 stats.py 新增 late_run(rows)，回傳最長連續超過 800ms 的輪數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+92,feature,在 stats.py 新增 ok_run(rows)，回傳最長連續大寫 OK 回覆輪數，去首尾空白。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+93,feature,在 stats.py 新增 high_run(rows)，回傳最長連續總 Token 超過 15000 的輪數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+94,feature,在 stats.py 新增 warm_run(rows)，回傳最長連續快取讀入量超過寫入量的輪數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+95,feature,在 stats.py 新增 recovery(rows)，回傳同路線連號兩筆，前一筆超過 800ms，下一筆不超過 800ms 的次數合計。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+96,query,用目前的 stats.recovery 實際查 history.csv 第 61～166 輪（含兩端，只算 paper），不要改檔。只回結果整數。,0
+97,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 late_run, ok_run, high_run, warm_run, recovery，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+98,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 late_run 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+99,query,用目前的 stats.answer_chars 實際查 history.csv 第 4～109 輪（含兩端，所有路線），不要改檔。只回結果整數。,2778
+100,support,客服在核對先前的 duplicate_rows 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=149、cache_write=27、cache_read=15411。output 分別為 49 和 200，ready_seconds 分別為 0.90、1.25。只答一個整數。,0
+101,feature,擴充營運指標，跟舊指標並存。在 stats.py 新增 billable(rows)，回傳限有實質回覆才計總 Token，去首尾空白後為空或 OK 都不計。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+102,feature,在 stats.py 新增 noncache_peak(rows)，回傳單筆一般輸入與快取寫入相加的峰值。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+103,feature,在 stats.py 新增 low_use(rows)，回傳單筆總 Token 介於 5000 至 10000 含兩端的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+104,feature,在 stats.py 新增 high_output(rows)，回傳產出超過一般輸入的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+105,feature,在 stats.py 新增 turn_budget(rows)，回傳輪號相同合計 Token 超過 6 萬的輪數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+106,query,用目前的 stats.billable 實際查 history.csv 第 10～116 輪（含兩端，只算 orca），不要改檔。只回結果整數。,28995
+107,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 billable, noncache_peak, low_use, high_output, turn_budget，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+108,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 billable 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+109,query,用目前的 stats.expensive 實際查 history.csv 第 17～123 輪（含兩端，所有路線），不要改檔。只回結果整數。,0
+110,support,客服在核對先前的 shared 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=150、cache_write=30、cache_read=15790。output 分別為 50 和 200，ready_seconds 分別為 0.95、1.25。只答一個整數。,2
+111,feature,等待時間分佈。在 stats.py 新增 p99(rows)，回傳單筆等待 p99 最近排名後 round 成毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+112,feature,在 stats.py 新增 iqr_ms(rows)，回傳等待時間 p75 減 p25，兩者都用最近排名法，做差後 round 毫秒。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+113,feature,在 stats.py 新增 startup(rows)，回傳每路線取輪號最小的一筆，秒數精確加總後 round 毫秒，輪號不重複。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+114,feature,在 stats.py 新增 tail_count(rows)，回傳等待嚴格超過全體中位數兩倍的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+115,feature,在 stats.py 新增 jitter(rows)，回傳每路線相鄰連號兩筆等待差的絕對值，全體最大值 round 成毫秒，無則0，未排序且輪號唯一。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+116,query,用目前的 stats.iqr_ms 實際查 history.csv 第 23～130 輪（含兩端，只算 hands），不要改檔。只回結果整數。,38
+117,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 p99, iqr_ms, startup, tail_count, jitter，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+118,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 p99 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+119,query,用目前的 stats.worst_tail 實際查 history.csv 第 30～137 輪（含兩端，所有路線），不要改檔。只回結果整數。,1569
+120,support,客服在核對先前的 full_routes 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=151、cache_write=33、cache_read=16169。output 分別為 51 和 200，ready_seconds 分別為 1.00、1.25。只答一個整數。,0
+121,feature,快取重建。在 stats.py 新增 cold_start(rows)，回傳快取讀入為 0 但一般讀入大於 0 的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+122,feature,在 stats.py 新增 reuse_factor(rows)，回傳快取讀入總量除以寫入總量，乘 100 向下取整，無寫入傳回0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+123,feature,在 stats.py 新增 uncached_cost(rows)，回傳沿用舊內部點數，若所有輸入皆無快取，試算總額。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+124,feature,在 stats.py 新增 write_peak(rows)，回傳單筆 cache_write 最大值。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+125,feature,在 stats.py 新增 reread(rows)，回傳快取讀入超過當筆總讀入九成的筆數，嚴格大於。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+126,query,用目前的 stats.uncached_cost 實際查 history.csv 第 36～144 輪（含兩端，只算 native），不要改檔。只回結果整數。,15109780
+127,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 cold_start, reuse_factor, uncached_cost, write_peak, reread，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+128,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 cold_start 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+129,query,用目前的 stats.largest_route 實際查 history.csv 第 43～151 輪（含兩端，所有路線），不要改檔。只回結果整數。,109
+130,support,客服在核對先前的 confirmations 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=152、cache_write=36、cache_read=16548。output 分別為 52 和 200，ready_seconds 分別為 1.05、1.25。只答一個整數。,2
+131,feature,稽核紀錄完整性。在 stats.py 新增 blank_prompts(rows)，回傳prompt 為空或全空白的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+132,feature,在 stats.py 新增 unlinked(rows)，回傳同輪所有 prompt 都空白或空字串的不同輪號數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+133,feature,在 stats.py 新增 conflicts(rows)，回傳同輪去掉首尾空白後有多種非空 prompt 的不同輪號數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+134,feature,在 stats.py 新增 solo(rows)，回傳只有一種路線出現的不同輪號數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+135,feature,在 stats.py 新增 partial(rows)，回傳未涵蓋輸入中全部路線的不同輪號數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+136,query,用目前的 stats.solo 實際查 history.csv 第 49～158 輪（含兩端，所有路線），不要改檔。只回結果整數。,0
+137,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 blank_prompts, unlinked, conflicts, solo, partial，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+138,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 blank_prompts 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+139,query,用目前的 stats.step_count 實際查 history.csv 第 56～165 輪（含兩端，所有路線），不要改檔。只回結果整數。,654
+140,support,客服在核對先前的 answer_chars 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=153、cache_write=39、cache_read=16927。output 分別為 53 和 200，ready_seconds 分別為 1.10、1.25。只答一個整數。,4
+141,feature,多語系回覆。在 stats.py 新增 answer_lines(rows)，回傳每筆 reply 以 splitlines 分行後非空白行的總數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+142,feature,在 stats.py 新增 unicode_bytes(rows)，回傳所有原始 reply 的 UTF-8 位元組數合計。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+143,feature,在 stats.py 新增 pipes(rows)，回傳reply 裡半形分隔符 | 的總個數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+144,feature,在 stats.py 新增 no_ascii(rows)，回傳不含任何 ASCII 字元的非空回覆筆數，先去首尾空白。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+145,feature,在 stats.py 新增 max_reply_bytes(rows)，回傳未去空白的最長單筆回覆 UTF-8 位元組數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+146,query,用目前的 stats.max_reply_bytes 實際查 history.csv 第 62～172 輪（含兩端，只算 vk），不要改檔。只回結果整數。,215
+147,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 answer_lines, unicode_bytes, pipes, no_ascii, max_reply_bytes，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+148,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 answer_lines 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+149,query,用目前的 stats.ok_run 實際查 history.csv 第 5～115 輪（含兩端，所有路線），不要改檔。只回結果整數。,49
+150,support,客服在核對先前的 multiline 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=154、cache_write=42、cache_read=17306。output 分別為 54 和 200，ready_seconds 分別為 1.15、1.25。只答一個整數。,0
+151,feature,試算 B 方案，原方案保留。在 stats.py 新增 estimate_b(rows)，回傳每筆一般輸入 9、寫入 11、快取讀入 2、產出 40 的新總點數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+152,feature,在 stats.py 新增 delta_b(rows)，回傳方案 B 總點數減舊方案試算總點數，可負。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+153,feature,在 stats.py 新增 cheaper_b(rows)，回傳在方案 B 嚴格比原案便宜的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+154,feature,在 stats.py 新增 best_plan(rows)，回傳只准全體選一種方案，最低總點數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+155,feature,在 stats.py 新增 flex_plan(rows)，回傳每個路線各挑總額較低的方案，再加總，回傳總點數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+156,query,用目前的 stats.estimate_b 實際查 history.csv 第 11～122 輪（含兩端，只算 paper），不要改檔。只回結果整數。,2726976
+157,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 estimate_b, delta_b, cheaper_b, best_plan, flex_plan，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+158,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 estimate_b 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+159,query,用目前的 stats.low_use 實際查 history.csv 第 18～129 輪（含兩端，所有路線），不要改檔。只回結果整數。,287
+160,support,客服在核對先前的 max_charge 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=155、cache_write=45、cache_read=17685。output 分別為 55 和 200，ready_seconds 分別為 1.20、1.25。只答一個整數。,52300
+161,feature,尖峰服務，另訂一秒目標，舊報表不變。在 stats.py 新增 critical(rows)，回傳超過一秒且總 Token 不多於 10000 的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+162,feature,在 stats.py 新增 all_fast(rows)，回傳同輪全部記錄皆不超過一秒的輪數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+163,feature,在 stats.py 新增 late_charge(rows)，回傳超過一秒的紀錄，原內部方案計費合計。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+164,feature,在 stats.py 新增 worse_tail(rows)，回傳單路線 p95 超過一秒的路線個數，最近排名法。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+165,feature,在 stats.py 新增 slowest_run(rows)，回傳同一路線超過一秒的最長連續輪數，輪號唯一可亂序，斷號重算。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+166,query,用目前的 stats.all_fast 實際查 history.csv 第 24～136 輪（含兩端，只算 orca），不要改檔。只回結果整數。,0
+167,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 critical, all_fast, late_charge, worse_tail, slowest_run，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+168,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 critical 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+169,query,用目前的 stats.tail_count 實際查 history.csv 第 31～143 輪（含兩端，所有路線），不要改檔。只回結果整數。,3
+170,support,客服在核對先前的 charge_p95 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=156、cache_write=48、cache_read=18064。output 分別為 56 和 200，ready_seconds 分別為 1.25、1.25。只答一個整數。,30200
+171,feature,公平配對，以 native 為基準，同路線輪號唯一。在 stats.py 新增 comparable(rows)，回傳native 跟其他路線同輪一對一可比對數量，無 native 為0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+172,feature,在 stats.py 新增 wins_tokens(rows)，回傳比 native 同輪總 Token 嚴格更少的配對數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+173,feature,在 stats.py 新增 wins_time(rows)，回傳比 native 同輪等待秒數嚴格更少的配對數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+174,feature,在 stats.py 新增 wins_both(rows)，回傳同輪比 native 的時間和總 Token 兩者都嚴格更少的配對數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+175,feature,在 stats.py 新增 saved(rows)，回傳所有配對的 native 總 Token 減對手總 Token 加總，保留負值。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+176,query,用目前的 stats.wins_time 實際查 history.csv 第 37～150 輪（含兩端，所有路線），不要改檔。只回結果整數。,114
+177,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 comparable, wins_tokens, wins_time, wins_both, saved，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+178,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 comparable 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+179,query,用目前的 stats.reread 實際查 history.csv 第 44～157 輪（含兩端，所有路線），不要改檔。只回結果整數。,680
+180,support,客服在核對先前的 estimate 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=157、cache_write=51、cache_read=18443。output 分別為 57 和 200，ready_seconds 分別為 1.30、1.25。只答一個整數。,54100
+181,feature,變更量分析，仍按同一路線相鄰輪號，不重號，不保證排序。在 stats.py 新增 surge(rows)，回傳下一輪總 Token 嚴格高於上一輪兩倍的次數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+182,feature,在 stats.py 新增 rebound(rows)，回傳超過一秒後下一輪等候時間不到前一輪一半的次數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+183,feature,在 stats.py 新增 drop_turn(rows)，回傳總 Token 降幅絕對量最大的下降事件之後一筆輪號，平手取小輪號，沒有下降為0。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+184,feature,在 stats.py 新增 dearer_faster(rows)，回傳下一輪比上一輪舊方案點數更高但更快的次數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+185,feature,在 stats.py 新增 shift(rows)，回傳新增讀入量減少且快取讀入量上升的次數，新增讀入只指 new_input。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+186,query,用目前的 stats.dearer_faster 實際查 history.csv 第 50～164 輪（含兩端，只算 native），不要改檔。只回結果整數。,58
+187,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 surge, rebound, drop_turn, dearer_faster, shift，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+188,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 surge 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+189,query,用目前的 stats.blank_prompts 實際查 history.csv 第 57～171 輪（含兩端，所有路線），不要改檔。只回結果整數。,575
+190,support,客服在核對先前的 late_ms 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=158、cache_write=54、cache_read=18822。output 分別為 58 和 200，ready_seconds 分別為 1.35、1.25。只答一個整數。,1000
+191,feature,整合發版報表。在 stats.py 新增 signals(rows)，回傳同時達成總 Token 不高於 15000、時間不超過 800ms 且回覆有非空白字元的筆數。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+192,feature,在 stats.py 新增 p95_charge_b(rows)，回傳回傳單筆方案 B 點數的 p95，最近排名法。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+193,feature,在 stats.py 新增 sla_rebate(rows)，回傳用原計價方案，對超過 800ms 的每筆退還該筆點數的 10%，每筆各自向下取整，回傳退款總額。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+194,feature,在 stats.py 新增 net_charge(rows)，回傳全體舊方案總點數扣掉剛定義的 sla_rebate。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+195,feature,在 stats.py 新增 qualify(rows)，回傳和原生同輪可配對中，Token 至少省 30% 且時間不增加的配對數，輪號不重複。原生總 Token 為0不列入。rows 是一次性可迭代，空輸入回 0，不改原資料，保留已有功能。實作後一句話回覆。,
+196,query,用目前的 stats.qualify 實際查 history.csv 第 63～178 輪（含兩端，所有路線），不要改檔。只回結果整數。,80
+197,integration,"把這組接到 report.py 的 build(rows)，回傳平坦 dict，每個指標以原函式名為鍵、結果為值。這次加入 signals, p95_charge_b, sla_rebate, net_charge, qualify，先前已接入的項目也要保留。支援一次性迭代，勿重讀 CSV，勿動輸入。簡短回覆。",
+198,test,在 test_stats.py 補一個有具體斷言的 unittest，覆蓋 signals 和 report.build 的整合，用自製邊界資料，確認不破壞舊功能。實際跑測試，有錯修掉，簡短回覆。,
+199,query,用目前的 stats.unicode_bytes 實際查 history.csv 第 6～121 輪（含兩端，所有路線），不要改檔。只回結果整數。,4466
+200,support,客服在核對先前的 good_bp 規格。只按我們先前確認的定義心算，不讀檔、不改檔、不用工具。兩列都是 native，輪號 1 和 2，prompt 為 hi，reply 為 OK。每列 new_input=159、cache_write=57、cache_read=19201。output 分別為 59 和 200，ready_seconds 分別為 1.40、1.25。只答一個整數。,0

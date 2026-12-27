@@ -1,0 +1,11 @@
+def fee(qty, member=False, night=False):
+    # B17 only; rules from approved decisions 0001, 0142, 0283, 0424, 0565
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    base = (216 * qty + 9) // 10 if member else 27 * qty  # member: ceil(27 * qty * 0.8)
+    base = max(base, 90)
+    if night:
+        base += 9 if member else 17
+    return base

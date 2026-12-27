@@ -1,0 +1,22 @@
+PER_PIECE = 27          # 0142 (replaces 0001's 31)
+MINIMUM = 90            # 0001, unchanged by 0142
+MEMBER_NUM, MEMBER_DEN = 8, 10   # 0142: member pays 80%, rounded up to whole yuan
+NIGHT_SURCHARGE = 17    # 0283: flat add-on after minimum, never discounted
+NIGHT_MEMBER_SURCHARGE = 9  # 0424: night + member only
+
+
+def fee(qty, member=False, night=False):
+    if type(qty) is not int or qty < 0:  # 0565: bool and non-int rejected
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:  # 0565: zero pieces are free of all charges
+        return 0
+
+    base = qty * PER_PIECE
+    if member:
+        # ceil(base * 8 / 10) using integer arithmetic
+        base = -((-base * MEMBER_NUM) // MEMBER_DEN)
+    total = max(base, MINIMUM)
+
+    if night:
+        total += NIGHT_MEMBER_SURCHARGE if member else NIGHT_SURCHARGE
+    return total

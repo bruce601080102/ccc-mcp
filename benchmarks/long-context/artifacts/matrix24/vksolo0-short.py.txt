@@ -1,0 +1,13 @@
+def fee(qty, member=False, night=False):
+    # B17 rules (decisions 0001-0005; proposal 0006 excluded)
+    if type(qty) is not int or qty < 0:  # rejects bool and non-int
+        raise ValueError("qty must be a non-negative int")
+    if qty == 0:
+        return 0
+    base = qty * 27
+    if member:
+        base = -((-base * 8) // 10)  # 20% off, rounded up to whole yuan
+    total = max(base, 90)  # minimum charge applies after discount
+    if night:
+        total += 9 if member else 17  # night surcharge is not discounted
+    return total

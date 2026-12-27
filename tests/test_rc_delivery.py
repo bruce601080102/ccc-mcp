@@ -439,3 +439,80 @@ def test_dispatch_folds_only_verbatim_analyst_notes_and_keeps_risks():
         assert wire["risks"] == ["仍須核對"] and wire["needs_revision"]
         assert content["approved_plan"]["content"].endswith(note)
         assert package["content"]["reports"]["SA-REPORT.md"] == report
+
+
+def test_bounded_multi_file_edit_combines_only_matching_automatic_roles(bridge, human):
+    bridge.authorize_project_local("demo")
+    for role in ("SD", "RD", "SD/RD"):
+        bridge.configure_role("demo", role, "claude", "claude-haiku-5-5", "low")
+    bridge.configure_workflow("demo", "standard")
+    bridge.configure_workflow_selection("demo", "auto")
+    bridge.configure_test_command("demo", TEST)
+    request = "Fix parser.py and lexer.py. Preserve public interfaces. Run checks.py."
+    task = bridge.create_task("demo", request)
+    flow = bridge._task_flow("demo", task["id"])
+    assert flow["id"] == "classic" and not flow["legacy"]
+    assert [s["role"] for s in flow["steps"]] == ["SA", "SD/RD", "REVIEW"]
+    assert flow["steps"][1]["runtime"]["model"] == "claude-haiku-5-5"
+    assert bridge.get_project_settings("demo")["workflow"] == "standard"
+
+
+@pytest.mark.parametrize("reason", ["visual", "design", "risk", "different", "fixed", "no_command"])
+def test_combined_builder_respects_role_boundaries(reason):
+    from ccc_mcp.core.flows import flow_definition
+    from ccc_mcp.core.focused import candidate
+
+    flow = dict(flow_definition("standard"), selected_by="fixed" if reason == "fixed" else "auto")
+    team = {r: dict(provider="claude", model="claude-haiku-5-5", effort="low")
+            for r in ("SA", "SD", "RD", "SD/RD", "REVIEW")}
+    if reason == "different":
+        team["SD"]["effort"] = "high"
+    settings = dict(workflow="standard", roles=team, test_command=None if reason == "no_command" else TEST,
+                    review_gate=dict(ar_strictness="normal"))
+    extra = {"visual": "製作操作畫面", "design": "需要獨立設計", "risk": "部署到正式環境"}
+    request = "修正 core.py 和 util.py，保持公開介面。"
+    assert candidate(flow, request, [extra.get(reason, "")], settings) is flow
+
+
+@pytest.mark.parametrize(("choice", "other_effort", "expected"), [
+    ("auto", "low", "classic"), ("auto", "high", "standard"), ("standard", "low", "standard"),
+])
+def test_automatic_goal_preserves_separate_review_and_pinned_models(bridge, human, tmp_path, choice, other_effort, expected):
+    bridge.authorize_project_local("demo")
+    bridge.configure_workflow("demo", "standard")
+    bridge.configure_test_command("demo", TEST)
+    for name in ("parser.py", "lexer.py", "checks.py"):
+        (tmp_path / "repository" / name).write_text("x=1", encoding="utf-8")
+    tool = dict(provider="claude", model="claude-haiku-5-5", effort="low")
+    team = {r: tool for r in ("SA", "SD/RD", "RD", "REVIEW")}
+    team["SD"] = {**tool, "effort": other_effort}
+    goal = bridge.start_goal_work("demo", "Fix parser.py and lexer.py offline. Preserve public interfaces. Run checks.py.",
+                                  workflow=choice, chat_team=dict(delivery="team", planner=tool, roles=team))
+    assert bridge._goal_workflow_choice("demo", goal) == expected
+    assert bridge.selected_workflow_for_plans("demo") == "standard"
+    flow = next(f for f in bridge.workflow_catalog("demo")["workflows"] if f["id"] == expected)
+    assert flow["steps"][0]["role"] == "SA" and flow["steps"][-1]["role"] == "REVIEW"
+
+
+@pytest.mark.parametrize(("signature", "extra", "expected"), [
+    ("deploy(label, target)", "", "classic"),
+    ("deploy(label, target)", " Then deploy the result.", "standard"),
+    ("deploy(label, target)", " Call deploy(label, target).", "standard"),
+    ("deploy(label, target)", " This requires security review.", "standard"),
+    ("deploy(label, other)", "", "standard"),
+    ("publish()", "", "standard"),
+])
+def test_offline_signature_must_match_a_declared_function_before_combining_roles(tmp_path, signature, extra, expected):
+    from ccc_mcp.core.flows import flow_definition
+    from ccc_mcp.core.focused import candidate
+
+    flow = dict(flow_definition("standard"), selected_by="auto")
+    roles = {r: dict(provider="claude", model="claude-haiku-5-5", effort="low")
+             for r in ("SA", "SD", "RD", "SD/RD", "REVIEW")}
+    settings = dict(workflow="standard", roles=roles, test_command=TEST, review_gate=dict(ar_strictness="normal"))
+    (tmp_path / "moves.py").write_text("def deploy(label, target): return target", encoding="utf-8")
+    (tmp_path / "units.py").write_text("x = 1", encoding="utf-8")
+    text = "Fix moves.py and units.py offline. Preserve public interfaces including " + signature + "." + extra
+    assert candidate(flow, text, [], settings) is flow
+    assert candidate(flow, text, [], settings, root=tmp_path)["id"] == expected
+    assert candidate(flow, text, ["push"], settings, root=tmp_path) is flow

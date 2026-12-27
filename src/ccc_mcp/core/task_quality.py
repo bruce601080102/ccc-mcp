@@ -269,6 +269,18 @@ def diagram_check(role, request):
     return ""
 
 
+def shared_updates(request):
+    """Relevant when independent writers can update the same durable state."""
+    if re.search(r"單一寫入者|單一程序限定|不需(?:要)?(?:支援)?(?:並行|併發)|"
+                 r"\bsingle[- ]writer\b|\bno concurrent (?:writes|access)\b", request, re.I):
+        return False
+    return bool(re.search(r"共用|共享|多人|多程序|同時寫|併發|並行|"
+                          r"\b(?:shared|multi[- ](?:user|process)|concurrent|parallel)\b", request, re.I)
+                and re.search(r"記錄|寫入|持久化|存檔|新增紀錄|儲存資料|更新資料|修改紀錄|"
+                              r"\b(?:(?:persist|record|append)(?:s|ing)?|(?:sav|stor|writ|updat)(?:es?|ing))\b",
+                              request, re.I))
+
+
 def guidance(role, *, requirement, retry=False):
     from .visual_delivery import (
         decision_graphics,
@@ -283,6 +295,16 @@ def guidance(role, *, requirement, retry=False):
         return instruction
     if not visual and not retry:
         instruction += field_checks(requirement, role)
+        if not media and shared_updates(requirement):
+            if role in BUILDER_ROLES:
+                instruction += (" Protect the full read-modify-write transaction. Test overlapping independent "
+                                "updates from separate processes and reopen to verify every acknowledged change.")
+            elif role in VERIFYING_GATES:
+                instruction += (" Check for lost updates between reading and committing shared state. "
+                                "Atomic replacement alone does not serialize writers.")
+        if re.search(r"\.(?:py|js|ts|go|rs|java|cs|cpp|rb|php|kt)(?![a-z0-9])", requirement, re.I):
+            instruction += (" Start with the named files. Group independent reads in one turn. "
+                            "Check related callers and tests as needed. Report conclusions once.")
     if visual and role in VERIFYING_GATES:
         instruction += (
             " For explicit visual requirements cite a visible feature of the actual work as evidence. "

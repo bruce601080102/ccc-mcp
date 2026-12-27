@@ -1,0 +1,25 @@
+def fee(qty, member=False, night=False):
+    if type(qty) is not int or qty < 0:  # rejects bool too
+        raise ValueError('qty must be a non-negative int')
+    if qty == 0:
+        return 0
+    base = (qty * 216 + 9) // 10 if member else qty * 27  # integer ceil(qty*27*0.8)
+    total = max(base, 90)
+    extra = (9 if member else 17) if night else 0
+    return total + extra
+
+
+if __name__ == '__main__':
+    assert fee(0) == 0 and fee(0, True, True) == 0
+    assert fee(1) == 90 and fee(3) == 90 and fee(4) == 108 and fee(5) == 135
+    assert fee(1, member=True) == 90 and fee(4, member=True) == 90 and fee(5, member=True) == 108
+    assert fee(1, night=True) == 107 and fee(4, night=True) == 125 and fee(5, night=True) == 152
+    assert fee(1, True, True) == 99 and fee(4, True, True) == 99 and fee(5, True, True) == 117
+    for bad in (True, -1, 1.0, '1', None):
+        try:
+            fee(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'expected ValueError for {bad!r}')
+    print('self-check ok')

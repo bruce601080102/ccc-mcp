@@ -617,14 +617,20 @@ class FlowHub:
         strictness = settings["ar_strictness"] if role == "AR" else None
         medium = ""
         pages = ((saved.get("invocation") or {}).get("resources") or {}).get("draft_pages", 0)
-        if role == "REVIEW" and pages and not earlier and not report.get("needs_revision"):
+        requirement = ""
+        check_errors = (not pages and not source.get("role_ref") and any(
+            "Error" in text or "Exception" in text
+            for key in ("findings", "risks") for text in (report.get(key) or [])))
+        if role == "REVIEW" and (pages or check_errors) and not earlier and not report.get("needs_revision"):
             from .visual_delivery import art_medium
 
             phase = self._phase_run_of_task(project_id, task_id)
             original = self._bound_phase(phase)[0] if phase else self.task(project_id, task_id)
-            medium = art_medium(original["requirement"])
+            requirement = original["requirement"]
+            if pages:
+                medium = art_medium(requirement)
         gate = judge_gate(role, report, strictness or "normal", self.accepted_claims(project_id, task_id),
-                          medium=medium, pages=pages)
+                          medium=medium, pages=pages, requirement=requirement)
         for item in gate["blocking"]:
             claim = parse_findings([item["claim"]])[0][1]
             if claim in origins:

@@ -1391,3 +1391,119 @@ def test_named_file_work_uses_empty_project_fast_path_only_without_records(clien
                 "Check the project records before you edit items.py", "What is items.py for?"):
         say(client, new_chat(client, "claude"), ask)
         assert has_records()
+
+
+def test_local_code_turn_keeps_tools_and_uses_fresh_references_only_once(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    (tmp_path / "repo" / "rates.py").write_text("RATES = {}\n", encoding="utf-8")
+    chat = new_chat(client, "claude")
+    ask = "Fix app.py and rates.py offline. Keep the published method signatures. Only use the last rate. 簡短說明。"
+    say(client, chat, ask)
+    turn = calls()[-1]
+    assert "@app.py @rates.py" in turn["prompt"] and "At start:" not in turn["prompt"]
+    assert ask in turn["prompt"] and "rates.py" not in " ".join(turn["argv"])
+    assert turn["prompt"].count("Only use the last rate") == 1 and "one short sentence" in turn["prompt"]
+    assert "implement and verify" in turn["prompt"] and "task-ready" not in turn["prompt"]
+    assert "discarded candidate" in turn["prompt"] and "Scope evidence" not in turn["prompt"]
+    assert "Bash,Read,Edit,Write,Glob,Grep" in turn["argv"]
+    assert "credentials" in turn["prompt"] and "approve" in turn["prompt"]
+    say(client, chat, "Explain the decision.")
+    resumed = calls()[-1]
+    assert "--resume" in resumed["argv"] and "--system-prompt" not in resumed["argv"]
+    assert "@rates.py" not in resumed["prompt"] and "implement and verify" not in resumed["prompt"]
+
+
+def test_local_code_turn_checks_conversion_before_storage_without_inventing_competition(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    (tmp_path / "repo" / "sensor.py").write_text("LEVEL = 0\n", encoding="utf-8")
+    chat = new_chat(client, "claude")
+    say(client, chat, "Fix app.py and sensor.py offline. Persist measurements in the existing format.")
+    turn = calls()[-1]
+    assert "narrower storage or conversion range" in " ".join(turn["argv"])
+    assert "discarded candidate" not in turn["prompt"]
+
+
+def test_fresh_authorized_code_skill_does_not_request_another_plan(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    monkeypatch.setenv("HOME", str(tmp_path / "home-of-the-person"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home-of-the-person"))
+    folder = tmp_path / "home-of-the-person" / ".claude" / "skills"
+    make_skill(folder, "short", "Keep the CLI compatible.")
+    (tmp_path / "repo" / "tags.py").write_text("class Tag: pass", encoding="utf-8")
+    for suffix, direct in (("", True), (" Plan first.", False), (" 先規劃，等我確認。", False)):
+        chat = new_chat(client, "claude")
+        say(client, chat, "/short Fix app.py and tags.py offline." + suffix)
+        prompt = calls()[-1]["prompt"]
+        assert "Keep the CLI compatible." in prompt
+        assert ("implement and verify" in prompt) == direct
+        assert ("goal-ready" in prompt) != direct
+
+
+def test_supplied_rows_do_not_hide_other_record_requests():
+    from ccc_mcp.core.chat import needs_work_history
+    from ccc_mcp.core.code_brief import inline_record_scope
+
+    for text in ("依下列庫存異動紀錄更新 stock.py\n1. 倉庫有五件\n2. 出貨兩件",
+                 "以下為裝置檢測記錄：\r\n\r\n- 溫度過高\r\n- 已復原",
+                 "附上本月訂單紀錄\n0001 已送達\n0002 處理中"):
+        assert needs_work_history(text)
+        assert not needs_work_history(text, supplied_list=True)
+        assert inline_record_scope(text).splitlines()[1:] == text.splitlines()[1:]
+        for extra in ("先查專案紀錄", "另外讀取上次的聊天記錄", "查詢 get_context", "再讀取紀錄"):
+            assert needs_work_history(text + "\n" + extra, supplied_list=True)
+    for text in ("依下列記錄修改資料。", "讀取以下專案的紀錄\n- 儲存庫",
+                 "查詢以下交易紀錄\n- 收據", "先看下列之前的紀錄\n- 任務",
+                 "下列請查詢最近紀錄\n1. 開發", "請讀取紀錄\n1. 改正"):
+        assert needs_work_history(text, supplied_list=True)
+
+
+def test_fresh_offline_attachments_preserve_original_data_and_history_access(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    (tmp_path / "repo" / "validate.py").write_text("import app\n", encoding="utf-8")
+    ask = "離線修改 app.py，依下列裝置紀錄找出峰值。跑 python3 validate.py。\n- 南 109\n- 北 39"
+
+    def send(chat, text):
+        say(client, chat, text)
+        call = calls()[-1]
+        args = call["argv"]
+        assert text in call["prompt"] and "南 109" not in " ".join(args)
+        return call, "ccc-mcp" in json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]
+
+    key = new_chat(client, "claude")
+    first, records = send(key, ask)
+    assert not records and "@app.py @validate.py" in first["prompt"]
+    assert "--system-prompt" in first["argv"] and "Bash,Read,Edit,Write,Glob,Grep" in first["argv"]
+    assert send(key, ask + "\n請沿用之前的決定。")[1]
+    for extra in ("另查專案紀錄", "請讀取上次的對話", "先使用 get_context"):
+        assert send(new_chat(client, "claude"), ask + "\n" + extra)[1]
+
+
+def test_offline_list_and_skill_keep_source_checks_and_skill_dependencies(client, tmp_path, monkeypatch):
+    calls = install_chat_cli(tmp_path, monkeypatch)
+    client.app.state.bridge.authorize_project_local("demo")
+    home = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    skills = home / ".claude" / "skills"
+    make_skill(skills, "units", "Preserve the output unit.")
+    make_skill(skills, "contextual", "Read get_context to verify the unit.")
+    (tmp_path / "repo" / "test_units.py").write_text("import app\n", encoding="utf-8")
+    request = "離線修正 app.py。執行 python3 test_units.py，簡短回報。以下為換算紀錄：\n1. 英吋\n2. 公分"
+    for name in ("units", "contextual"):
+        key = new_chat(client, "claude")
+        say(client, key, f"/{name} {request}")
+        call = calls()[-1]
+        args, prompt = call["argv"], call["prompt"]
+        assert request in prompt and (skills / name / "SKILL.md").read_text(encoding="utf-8") in prompt
+        assert "英吋" not in " ".join(args)
+        servers = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]
+        if name == "units":
+            assert not servers and "@app.py @test_units.py" in prompt
+            assert "one short sentence" in prompt and "no -I" in args[args.index("--system-prompt") + 1]
+        else:
+            assert "ccc-mcp" in servers and "--system-prompt" not in args
