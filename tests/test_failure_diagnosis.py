@@ -8,7 +8,9 @@ from ccc_mcp.core.phase_runner import PhaseHub
 
 
 def commit(repo):
-    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+    # Keep byte-for-byte checks consistent with the commit, including Git for
+    # Windows when it refreshes a just-written index during diff-index.
+    for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "."], ["commit", "-qm", "fixture"]):
         subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.org",
                         "-c", "core.autocrlf=false", "-c", "gc.auto=0", *args], check=True)
 

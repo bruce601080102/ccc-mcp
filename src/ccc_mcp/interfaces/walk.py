@@ -261,7 +261,9 @@ class Walk:
         for target in ([*targets, field] if tiny else [field, *targets]):
             if target and target.is_visible():
                 try:
-                    target.click(timeout=900)
+                    # A hidden field's label is the primary target. Give it the
+                    # normal action timeout for the browser's first stable paint.
+                    target.click(timeout=None if tiny and target is not field else 900)
                     return not select or field.is_checked()
                 except TimeoutError:
                     continue

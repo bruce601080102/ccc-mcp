@@ -59,7 +59,11 @@ def test_run_tunnel_with_reload_restarts_once_then_returns_cleanly(tmp_path, mon
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if any(runs_dir.iterdir()):
-                sig_file.write_text("B")
+                # Publish exactly one change. Truncating the watched file in place
+                # can expose a third signature (the empty string) to the poller.
+                updated = sig_file.with_suffix(".new")
+                updated.write_text("B")
+                updated.replace(sig_file)
                 return
             time.sleep(0.02)
         raise AssertionError("fake client never started")

@@ -180,10 +180,7 @@ def test_clicks_real_labels_for_small_radios_and_checkboxes_without_forcing(brid
     # Keep Playwright's hit-test diagnostics in captured stderr on failures.
     monkeypatch.setenv("DEBUG", "pw:api")
     root = Path(bridge.project("demo")["root"])
-    # Give the labels a defined hit area across platform fonts. The actual inputs
-    # must stay tiny, transparent and unable to receive pointer events.
-    (root / "book.html").write_text("""<!doctype html><meta charset=utf-8><style>
-    label {display:inline-block;line-height:24px;padding:4px 8px}
+    (root / "book.html").write_text("""<style>
     input {position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
     .cover {position:absolute;inset:0;background:white}</style>
     <div role="radiogroup" aria-label="時段">
