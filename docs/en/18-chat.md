@@ -1,6 +1,6 @@
 # 18. The Chat page
 
-In **Chat**, type your request and check the suggested mode beside the message box. You can switch before sending. **Project chat** answers questions or edits directly. A **single task** uses the project team and its checks for one deliverable. A **full GOAL** starts with a plan you approve before work proceeds in stages. Extra checks can take more time and tokens.
+New chats default to **Project chat**. Select **Choose automatically** for suggestions. Your browser remembers the mode you select for each chat. **Project chat** answers questions or edits directly. A **single task** uses the project team and its checks for one deliverable. A **full GOAL** starts with a plan you approve before work proceeds in stages. Extra checks can take more time and tokens.
 
 ## Using it
 
@@ -30,7 +30,7 @@ Click a linked project file in a reply to download it. The folder icon shows its
 - **Gemini CLI** can edit files, run commands and access the network in project chat. Only enable writing for projects you trust.
 - **Claude Code** edits files and runs commands directly on this computer; there is **no sandbox**. The `MemoWagon` command and `git push` are disallowed, which is not full isolation.
 - It reads MemoWagon's records (shared context, work and stages, problems put off) and can use your installed MCP servers and skills. No tool that starts a workflow, approves or accepts is given to it.
-- One chat answers per project at a time, and nothing is sent while a task is working there. Do not start a task while a chat is answering: two writers overwrite each other.
+- While another chat or task is changing files, open a different chat and select **Ask only**. The AI can inspect files and answer questions in read-only mode. Send a new request for edits once the other writer finishes. Each chat handles one message at a time.
 
 ## What is written back
 

@@ -2199,10 +2199,10 @@ async def goal_run_get(request: Request):
 @endpoint
 async def goal_run_pause(request: Request):
     bridge = bridge_of(request)
-    body = _only(await _body(request), "reason")
+    body = _only(await _body(request), "reason", "interrupt")
     return JSONResponse(await run(
         bridge.pause_goal_run, request.path_params["project_id"], request.path_params["run_id"],
-        body.get("reason", ""),
+        body.get("reason", ""), interrupt=body.get("interrupt") is True,
     ))
 
 
@@ -2582,7 +2582,8 @@ async def chat_settings_update(request: Request):
 
 @endpoint
 async def chat_send(request: Request):
-    body = _only(await _body(request), "text", "attachments", "network", "continue_turn", "edit", "confirm_chat", "smart")
+    body = _only(await _body(request), "text", "attachments", "network", "continue_turn", "edit", "confirm_chat", "smart",
+                 "resume_from", "read_only")
     if "network" in body and type(body["network"]) is not bool:
         raise BridgeError("Check this chat’s network permission and try again.")
     attached = body.get("attachments")
@@ -2590,6 +2591,7 @@ async def chat_send(request: Request):
         bridge_of(request).send_chat_message, request.path_params["project_id"], request.path_params["chat_id"],
         body.get("text"), True, attached if isinstance(attached, list) else None,
         network=body.get("network"), continue_turn=body.get("continue_turn"), edit=body.get("edit"),
+        resume_from=body.get("resume_from"), read_only=body.get("read_only", False),
         confirm_chat=body.get("confirm_chat"), smart=body.get("smart", False),
         receipt=request.query_params.get("receipt") == "1"))
 

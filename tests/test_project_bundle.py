@@ -324,3 +324,29 @@ def test_invalid_history_is_refused_before_registration(tmp_path, bridge, monkey
     monkeypatch.setattr(bundle_history, "MAX_EXPANSION", 10)
     tables["goals"][0]["title"] = {"zlib": "invalid"}
     refused("compressed project history")
+
+
+def test_bundle_preserves_resume_links_but_rebuilds_search_keys(tmp_path, bridge, human, monkeypatch):
+    from ccc_mcp.core.chat_resume import choices
+    from ccc_mcp.core.recall import recall
+
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(bridge, "_tool_installed", lambda tool: True)
+    for prompt in ("北區巡演集合時間改成八點。先停在這裡，晚點再寫通知。", "繼續"):
+        room = bridge.create_chat("demo", "claude")["id"]
+        turn = bridge.send_chat_message("demo", room, prompt, spawn=False)["turns"][0]["id"]
+        bridge._finish_chat_turn("demo", room, turn, "DONE")
+    bundle = bridge.export_project_bundle("demo")
+    assert "chat_search_keys" not in bundle
+    second = CCCMCP(tmp_path / "second-home")
+    broken = json.loads(bundle)
+    broken["payload"]["tables"]["chat_resume_links"][0]["source_id"] = "foreign"
+    broken["sha256"] = digest(canonical(broken["payload"]).encode())
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "target").mkdir()
+    with pytest.raises(BridgeError, match="broken chat"):
+        second.import_project_bundle(canonical(broken), tmp_path / "broken")
+    second.import_project_bundle(bundle, tmp_path / "target")
+    with second.store.reading() as conn:
+        assert not choices(conn, "demo", "new", "繼續")
+    assert "八點" in str(recall(second, "demo", "北區巡演集合時間？"))

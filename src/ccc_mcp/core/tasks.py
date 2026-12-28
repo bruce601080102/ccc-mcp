@@ -4452,9 +4452,12 @@ class TaskHub:
                 # The person stopped this step to have it done again with another tool. Its worker and the console
                 # both try to record how it ended, in an order that differs between systems: whoever is first, and
                 # however the tool's process died, it is an interrupted step (not a try, not a stopped task).
-                redo = bool(json.loads(current["options"]).get("redo_requested"))
+                flags = json.loads(current["options"])
+                paused = flags.get("pause_requested")
+                redo = bool(flags.get("redo_requested") or paused)
                 if redo and error:
-                    error, state = REDO_NOW_ERROR, "BLOCKED"
+                    error = "Interrupted worker: paused by the user." if paused else REDO_NOW_ERROR
+                    state = "BLOCKED"
                     extras = {key: value for key, value in (extras or {}).items() if key != "failure_kind"}
                 cancelled = bool((current["cancel_requested"] and not redo) or (control and control["stop_requested"]))
                 target = (

@@ -4806,9 +4806,16 @@ def test_unified_intake_suggests_without_dispatch_and_respects_manual_choice(env
 
         for text, label in [
             ("如何安排資料庫遷移？只討論，不要動手", "專案對話"),
+            ("下一步要寫網頁文案，先停在這裡，現在先不要寫。", "專案對話"),
+            ("報表標題用灰色好嗎？一句話回答。", "專案對話"),
             ("Explain how to split this into phases", "專案對話"),
             ("這個程式為什麼變慢了？先幫我分析原因。", "專案對話"),
             ("這個程式為什麼變慢了？分析後直接修好。", "單次任務"),
+            ("匯入模組的日期格式要保留 YYYY-MM-DD。先別改檔。", "專案對話"),
+            ("幫我解決這段 log\nPayment: authentication failed", "專案對話"),
+            ("幫我修好這個錯誤\n[ERROR] production payments failed", "單次任務"),
+            ("RuntimeError: production deployment failed\n幫我分析原因", "專案對話"),
+            ("幫我分階段修復身分驗證\nTypeError: invalid value", "分階段任務（GOAL）"),
             ("幫我製作一份週報簡報", "單次任務"),
             ("幫我改成深色，不要修改其他檔案", "單次任務"),
             ("修正錯字，不需要分階段", "單次任務"),
@@ -4938,8 +4945,7 @@ def test_chat_keeps_the_selected_mode_in_that_chat_only(env, tmp_path, monkeypat
                   "s.dispatchEvent(new Event('input'))")
 
     try:
-        page.wait_for(f"{mode} === 'auto'")
-        choose("chat")
+        page.wait_for(f"{mode} === 'chat'")
         for message in ["修正匯出按鈕", "接著整合前後端，分階段驗收"]:
             type_text(message)
             assert page.eval(f"return {mode}") == "chat"
@@ -4955,7 +4961,7 @@ def test_chat_keeps_the_selected_mode_in_that_chat_only(env, tmp_path, monkeypat
             page.wait_for(f"{mode} === 'chat'")
         assert not bg.list_tasks(project) and not bg.list_goals(project)
         page.eval("document.querySelector('.chat-top a').click()")
-        page.wait_for(f"!document.querySelector('#chat-title') && {mode} === 'auto'")
+        page.wait_for(f"!document.querySelector('#chat-title') && {mode} === 'chat'")
         page.eval("document.querySelector('.chat-row a').click()")
         page.wait_for(f"document.querySelector('#chat-title') && {mode} === 'chat'")
         choose("goal")
@@ -5001,6 +5007,7 @@ def test_chat_resumes_an_interrupted_handoff_without_repeating_analysis(env, tmp
     page = open_page(env, f"#/p/{project}/chat/{chat}")
     try:
         page.wait_for("document.querySelector('#chat-text')")
+        page.eval("const m=document.querySelector('#chat-route');m.value='auto';m.onchange()")
         page.eval("const s=document.querySelector('#chat-text');s.value='新增下載按鈕';"
                   "s.dispatchEvent(new Event('input'));document.querySelector('#chat-send').click()")
         page.wait_for("document.querySelector('.chat-work')")
@@ -5042,7 +5049,8 @@ def test_chat_suggests_from_context_and_tracks_work_in_place(env, tmp_path, monk
     page = open_page(env, f"#/p/{project}/chat")
     try:
         page.wait_for("document.getElementById('chat-route')")
-        assert page.eval("return document.getElementById('chat-route').value") == "auto"
+        assert page.eval("return document.getElementById('chat-route').value") == "chat"
+        page.eval("const m=document.getElementById('chat-route'); m.value='auto'; m.onchange()")
 
         def type_request(text):
             return page.eval(f"""
@@ -5160,6 +5168,17 @@ def test_chat_sidebar_tracks_the_running_turn_after_switching_chats(env, monkeyp
         assert page.eval("return document.querySelectorAll('.chat-running').length === 1"
                          " && !document.querySelector('.is-current .chat-running')")
         assert page.eval(f"return !!document.querySelector('.chat-blocker a[href$=\"/{current}\"]')")
+        page.wait_for("document.querySelector('#chat-send:enabled')?.textContent === '只提問'")
+        page.eval("const s=document.querySelector('#chat-text');s.value='這個專案的入口在哪？';"
+                  "s.dispatchEvent(new Event('input'))")
+        if folder := os.environ.get("CCC_CHAT_PAUSE_EVIDENCE"):
+            Path(folder, "parallel.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('#chat-send').click()")
+        page.wait_for("document.querySelectorAll('.chat-running').length === 2")
+        reader = bg.get_chat(project, other)["turns"][-1]
+        assert not reader["network_access"]
+        assert bg.store.one("SELECT discussion FROM chat_turns WHERE id=?", (reader["id"],))["discussion"] == "parallel"
+        bg._finish_chat_turn(project, other, reader["id"], "DONE")
         turn = bg.get_chat(project, current)["turns"][-1]
         assert turn["network_access"] == "enabled"
         bg._finish_chat_turn(project, current, turn["id"], "DONE")
@@ -6220,5 +6239,37 @@ def test_sidebar_locale_options_have_readable_opaque_colors_in_both_themes(env):
                     return (luminance(style.color) + 0.05) / (luminance(style.backgroundColor) + 0.05);
                 }});""")
             assert len(contrast) >= 3 and all(ratio and ratio >= 4.5 for ratio in contrast)
+    finally:
+        page.close()
+
+
+def test_chat_pauses_the_project_goal_and_preserves_the_draft(env, tmp_path, monkeypatch, _template_repository):
+    project = "chat-pause"
+    bg = env["bg"]
+    bg.register_project(shutil.copytree(_template_repository, tmp_path / project), project)
+    bg.authorize_project_web(project, project)
+    command = scripted_test(tmp_path, ["pass"])
+    bg.configure_test_command(project, command)
+    gid = bg.create_goal(project, "檢查訂票流程")["id"]
+    bg.import_goal_plan(project, gid, plan_dict(command, phases=1), 0)
+    saved = bg.get_goal(project, gid)["plan"]
+    bg.approve_goal_web(project, gid, saved["version"], saved["sha256"], f"APPROVE {gid} v1")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    _signed_in_tools(monkeypatch)
+    for method in ("spawn_goal_worker", "spawn_phase_worker", "spawn_worker"):
+        monkeypatch.setattr(CCCMCP, method, lambda *args: None)
+    run = bg.start_goal_run(project, gid, adapter="fake", spawn=False)
+    page = open_page(env, f"#/p/{project}/chat")
+    try:
+        page.wait_for("document.querySelector('#chat-pause-goal')")
+        assert page.eval("return document.querySelector('#chat-route').value") == "chat"
+        page.eval("const box=document.querySelector('#chat-text');box.value='訂票紀錄在哪？';"
+                  "box.dispatchEvent(new Event('input'))")
+        if folder := os.environ.get("CCC_CHAT_PAUSE_EVIDENCE"):
+            Path(folder, "pause.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('#chat-pause-goal').click()")
+        page.wait_for("!document.querySelector('#chat-pause-goal')")
+        assert bg.get_goal_run(project, run["id"])["status"] == "PAUSED"
+        assert page.eval("return document.querySelector('#chat-text').value") == "訂票紀錄在哪？"
     finally:
         page.close()

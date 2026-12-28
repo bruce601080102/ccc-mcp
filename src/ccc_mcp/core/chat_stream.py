@@ -12,8 +12,10 @@ import sys
 import threading
 from contextlib import suppress
 from functools import lru_cache
+from pathlib import Path
 
 from ..adapters.agents.base import terminate_tree
+from ..infra.security import atomic_write, digest
 
 _FLAGS = dict(start_new_session=os.name != "nt",
               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -37,6 +39,7 @@ class ChatWorkers:
     def __init__(self, idle=90):
         self.idle = idle
         self.workers = {}
+        self.standby = None
         self.lock = threading.Lock()
 
     def watch(self, key):
@@ -55,15 +58,44 @@ class ChatWorkers:
 
     def close(self):
         with self.lock:
+            if self.standby:
+                self._discard(self.standby)
             for key, worker in list(self.workers.items()):
                 self._release(key, worker)
+
+    def _discard(self, worker):
+        self.standby = None
+        worker.timer.cancel()
+        with suppress(OSError):
+            worker.process.stdin.close()
+        threading.Thread(target=worker.process.wait, daemon=True).start()
+
+    def _expire_standby(self, worker):
+        with self.lock:
+            if self.standby is worker:
+                self._discard(worker)
+
+    def _prepare(self, home):
+        if self.standby:
+            return
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(home), "--standby", "--follow"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_FLAGS)
+        except OSError:
+            return  # Optional. A normal send still starts a worker on demand.
+        worker = self.standby = Worker(proc, None)
+        worker.timer = threading.Timer(min(45, self.idle), self._expire_standby, (worker,))
+        worker.timer.daemon = True
+        worker.timer.start()
 
     def _expire(self, key, worker, turn):
         with self.lock:
             if worker.turn == turn and self.workers.get(key) is worker:
                 self._release(key, worker)
 
-    def _listen(self, key, worker):
+    def _listen(self, home, key, worker):
+        first = True
         with worker.process.stdout as pipe:
             for line in pipe:
                 with self.lock:
@@ -75,6 +107,9 @@ class ChatWorkers:
                         idle = [k for k, w in self.workers.items() if w.timer]
                         for other in idle[:-2]:
                             self._release(other, self.workers[other])
+                        if first:
+                            first = False
+                            self._prepare(home)
         worker.process.wait()
         with self.lock:
             self._release(key, worker)
@@ -96,18 +131,29 @@ class ChatWorkers:
                     self.workers[key] = worker
                     hub._remember_chat_worker(turn, worker.process.pid)
                     return
-            log = hub._chat_worker_log(turn)
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as err:
-                proc = subprocess.Popen(
-                    [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(hub.home), "--turn", turn, "--follow"],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, **_FLAGS)
+            proc = None
+            if self.standby:
+                try:
+                    self.standby.process.stdin.write((turn + "\n").encode())
+                    self.standby.process.stdin.flush()
+                except OSError:
+                    self._discard(self.standby)
+                else:
+                    self.standby.timer.cancel()
+                    proc = self.standby.process
+                    self.standby = None
+            if not proc:
+                log = hub._chat_worker_log(turn)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as err:
+                    proc = subprocess.Popen(
+                        [sys.executable, "-m", "ccc_mcp.chat_worker", "--home", str(hub.home), "--turn", turn, "--follow"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, **_FLAGS)
             worker = self.workers[key] = Worker(proc, turn)
-            threading.Thread(target=self._listen, args=(key, worker), daemon=True).start()
+            threading.Thread(target=self._listen, args=(hub.home, key, worker), daemon=True).start()
             hub._remember_chat_worker(turn, proc.pid)
 
 
-@lru_cache(maxsize=4)
 def options(executable):
     try:
         help_text = subprocess.run([executable, "--help"], check=False, timeout=4, stdin=subprocess.DEVNULL,
@@ -115,6 +161,34 @@ def options(executable):
         return help_text.stdout if help_text.returncode == 0 else b""
     except (OSError, subprocess.TimeoutExpired):
         return b""
+
+
+def supported_options(hub, executable):
+    """Reuse capability detection across rooms, never a chat process or its permissions."""
+    try:
+        path = Path(executable)
+        stat = path.stat()
+    except OSError:
+        return options(executable)
+    version = digest(os.fsencode(path.absolute()) + str((stat.st_dev, stat.st_ino, stat.st_size,
+                                                       stat.st_mtime_ns, stat.st_ctime_ns)).encode())
+    return _flags(hub.home, executable, version)
+
+
+@lru_cache(maxsize=4)
+def _flags(home, executable, version):
+    # Only a positive probe is portable between workers. Never persist help text.
+    cache = Path(home) / "claude-chat-flags"
+    flags = b"--input-format --system-prompt-snapshot"
+    with suppress(OSError):
+        with cache.open("rb") as f:
+            if f.read(65) == version.encode():
+                return flags
+    result = options(executable)
+    if all(flag in result for flag in flags.split()):
+        with suppress(OSError):
+            atomic_write(cache, version)
+    return result
 
 
 class ClaudeStream:

@@ -148,6 +148,7 @@ window.cccChat = function (ctx) {
     errorView, rememberedProject, promptAuthorize, showModal } = ctx;
   const T = (text) => esc(UI.translate(text));
   const NAMES = { copilot: "Copilot SDK", codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI (Beta)" };
+  const readOnlyDrafts = new Set();
   const drafts = new Map();              // chat id (or "new:project") -> unsent text; survives repaints
   const lastChat = new Map();            // Return from a work page in this tab only.
   // A text clipping stays in memory until sent. It is part of the message, never a file upload.
@@ -193,14 +194,13 @@ window.cccChat = function (ctx) {
     if (modes.has(key)) return modes.get(key);
     try {
       const mode = localStorage.getItem(key);
-      if (Object.hasOwn(ctx.intake.routes, mode)) return mode;
+      if (mode === "auto" || Object.hasOwn(ctx.intake.routes, mode)) return mode;
     } catch { /* Storage may be disabled. */ }
-    return "auto";
+    return null;
   }
   function saveMode(key, mode) {
     try {
-      if (mode === "auto") localStorage.removeItem(key);
-      else localStorage.setItem(key, mode);
+      localStorage.setItem(key, mode);
       modes.delete(key);
     } catch {
       modes.set(key, mode);
@@ -262,7 +262,7 @@ window.cccChat = function (ctx) {
     const promptText = () => [requestText(), ...clips()].filter(Boolean).join("\n\n").trim();
     const modeKey = id => `ccc_chat_mode_v1:${project}:${id}`;
     let explicitChat = null;
-    let manual = chatId ? readMode(modeKey(chatId)) : "auto";
+    let manual = (chatId && readMode(modeKey(chatId))) || "chat";
     // "/" at the start of a message lists the skills, as in Claude Code.
     const menu = { index: 0, closed: "" };
     const matches = () => {
@@ -310,7 +310,12 @@ window.cccChat = function (ctx) {
       </article>`;
     }
 
+    // Pin a draft begun in read-only mode even if the writer finishes before Send.
+    const parallel = () => !chat?.running && (readOnlyDrafts.has(key) ||
+      (!!options.busy && (!chatId || options.activity?.chat_id !== chatId || !!options.activity?.work_id)));
     function decide(text) {
+      if (parallel()) return {route:"chat", direct:true, readOnly:true,
+        why:T("This message is read-only.")};
       const direct = waiting().length || text.startsWith("/");
       const pending = chat?.suggestion;
       const confirmed = /^(?:好[，,\s]*)?(?:我(?:也|已經|已)?\s*)?(?:同意|確認|確定|沒問題|接受|贊成|批准|可以|好(?:的)?|ok(?:ay)?|yes|i agree|go ahead|proceed)(?:啊|呀|啦|喔|哦|吧)?[。.!！\s]*$/i.test(text) || /^(?:(?:就這樣|照做)[。.!！]*|(?:(?:好(?:的|啊)?|可以|沒問題|確定|確認|同意|ok(?:ay)?|yes)[，,。!！\s]*)?(?:請|那就|就|直接|幫我|麻煩)?(?:開始(?:吧|做|執行|規劃|實作)?|照(?:這樣|你說的|剛才的|上面(?:的)?|計畫|方案)(?:做|執行|改好?|實作)?|動手(?:吧)?|做吧|執行(?:吧)?|繼續|go ahead|proceed|do it|start|continue)[。.!！]*)$/i.test(text);
@@ -364,6 +369,7 @@ window.cccChat = function (ctx) {
       document.getElementById("chat-task-guide").hidden = decision.route !== "task" || !!decision.existing ||
         guide.options.length < 2;
       guide.nextElementSibling.hidden = !guide.value;
+      if (decision.readOnly && text) readOnlyDrafts.add(key);
       if (decision.choose) {
         document.getElementById("chat-role-option").hidden = true;
         document.getElementById("chat-permission").hidden = true;
@@ -395,13 +401,13 @@ window.cccChat = function (ctx) {
       const explainWork = automatic && text && decision.route !== "chat";
       const explanation = explainWork ? T(routes[decision.route][1]) : decision.why;
       const expanded = part.querySelector("details")?.open;
-      part.innerHTML = empty ? (automatic ? T("Choosing a mode happens on this device and uses no AI quota.") : decision.why) :
+      part.innerHTML = decision.readOnly || (manual === "chat" && !decision.direct) ? decision.why : empty ? (automatic ? T("Choosing a mode happens on this device and uses no AI quota.") : decision.why) :
         `<strong>${T(automatic ? "Recommended" : "Your choice")} · ${T(label)}</strong> ${explanation}` +
         (decision.route === "chat" ? "" : `<div>${handoff ? T("Relevant context will follow.") + " " : ""}${T("Extra checks and fixes may take more time and tokens.")}</div>`) +
         (explainWork ? `<details${expanded ? " open" : ""}><summary>${T("Why this mode?")}</summary>${decision.why}</details>` : "");
       const send = document.getElementById("chat-send");
       if (send) {
-        send.textContent = UI.translate(decision.route === "chat" ? "Send" : routes[decision.route][2]);
+        send.textContent = UI.translate(decision.readOnly ? "Ask only" : decision.route === "chat" ? "Send" : routes[decision.route][2]);
         if (sending) send.disabled = true;
       }
     }
@@ -679,15 +685,18 @@ window.cccChat = function (ctx) {
       window.cccMeter?.context(chat?.tool, usage?.text, options.usage, chat?.model);
       const changed = (chat?.turns || []).flatMap((t) => t.files);
       const why = !options.writable ? "Turn on write access for this project first"
-        : !running && options.busy ? options.busy : !running && !available() ? "Sign in or select an available AI to send a message." : "";
+        : !running && options.busy && !parallel() ? options.busy : !running && !available() ? "Sign in or select an available AI to send a message." : "";
       const activity = options.activity;
       const work = activity?.work_id;
       const target = work || activity?.chat_id;
-      const busyLink = options.writable && why && target
+      const busyLink = options.writable && (why || parallel() || activity?.pause_run) && target
         ? `<a href="#/p/${encodeURIComponent(project)}/${work ? "tasks" : "chat"}/${encodeURIComponent(target)}">${work ? esc(work) + " · " + T("View progress") : T("Open running chat")} →</a>` : "";
       const intro = !events.length && !picked.goal_id;
-      const blocker = !why ? "" : `<div class="chat-blocker" role="status">${options.writable && !options.busy && !available()
-        ? ctx.aiHelp(options, signedIn, {route:"chat",current:picked.tool}) : T(why) + " " + busyLink}
+      const pause = options.writable && activity?.pause_run
+        ? `<button class="btn small" type="button" id="chat-pause-goal" data-run="${esc(activity.pause_run)}">${T("Pause goal")}</button>` : "";
+      const blocker = !why && !(parallel() && options.busy) && !pause ? "" : `<div class="chat-blocker" role="status">${options.writable && !available()
+        ? ctx.aiHelp(options, signedIn, {route:"chat",current:picked.tool}) : why ? T(why) : parallel() && options.busy ? T("Another job is running. You can still ask questions here without editing files.") : ""}
+        ${busyLink} ${pause}
         ${!options.writable ? `<button type="button" class="btn small" id="chat-authorize">${T("Turn it on")}</button>` : ""}</div>`;
       return `<header class="chat-top">
           <button type="button" id="chat-focus" class="btn small" aria-expanded="${!focused}" aria-controls="chat-history"
@@ -874,7 +883,7 @@ window.cccChat = function (ctx) {
     let promptedTurn;
     function offerDialog(reopen = false) {
       const offer = chat?.suggestion;
-      if (!offer?.ready || manual !== "auto" || !chatId || chat.running || sending || saving ||
+      if (parallel() || !offer?.ready || manual !== "auto" || !chatId || chat.running || sending || saving ||
           !options.writable || options.busy || !available() || stale(gen) || waiting().length || clips().length ||
           document.querySelector("#modal-overlay, dialog[open]")) return;
       if (!reopen) {
@@ -904,7 +913,7 @@ window.cccChat = function (ctx) {
       });
     }
 
-    const send = async (confirmNew = false, proposal = null) => {
+    const send = async (confirmNew = false, proposal = null, resumeFrom = null) => {
       if (proposal && (stale(gen) || chat?.suggestion?.turn !== proposal.turn || !chat.suggestion.ready ||
           proposal.after !== events.at(-1)?.seq || chat.running || saving || sending || !available()))
         throw new Error("This conversation changed. Refresh it before sending again.");
@@ -912,7 +921,7 @@ window.cccChat = function (ctx) {
       if (picked.tool === "copilot" && waiting().length) return toast("Remove attachments before switching models", true);
       const decision = proposal || decide(requestText());
       if (decision.choose) return offerDialog(true);
-      if (decision.direct && manual === "goal") return toast("Remove attachments and slash commands to plan a goal.", true);
+      if (decision.direct && !decision.readOnly && manual === "goal") return toast("Remove attachments and slash commands to plan a goal.", true);
       const text = promptText();
       const clipping = clippings.get(key);
       if (text.length > 100000) return toast("Your message exceeds 100,000 characters. Shorten it or attach a file.", true);
@@ -936,7 +945,33 @@ window.cccChat = function (ctx) {
         if (!chatId) saveMode(modeKey(pendingId), manual);
         const url = `${base}/chats/${encodeURIComponent(pendingId)}`;
         if (mode === "chat") {
-          await api(`${url}/messages?receipt=1`, { method: "POST", body: { text, smart:manual === "auto" && !decision.direct, confirm_chat:(manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
+          const sent = await api(`${url}/messages?receipt=1`, { method: "POST", body: { text, read_only:decision.readOnly, resume_from:resumeFrom || undefined, smart:manual === "auto" && !decision.direct, confirm_chat:(!decision.readOnly && manual === "chat" && explicitChat === chat?.suggestion?.turn) ? chat?.suggestion?.turn : undefined, attachments: files.filter((file) => file.id).map((file) => file.id) } });
+          if (sent?.status === "choose_resume") {
+            if (stale(gen)) return;
+            const menu = document.createElement("div");
+            menu.id = "chat-resume";
+            menu.className = "design-question";
+            menu.dataset.noI18n = "";
+            menu.setAttribute("role", "radiogroup");
+            menu.setAttribute("aria-label", UI.translate("Which work should I continue?"));
+            menu.innerHTML = `<fieldset>${sent.choices.map(item =>
+              `<label><input type="radio" name="resume" value="${esc(item.id)}"><span>${esc(item.title)}</span></label>`
+            ).join("")}</fieldset>`;
+            const modal = showModal({
+              title:"Which work should I continue?", body:"Several conversations have unfinished work.",
+              confirmLabel:"Continue", cancelLabel:"Cancel", pendingLabel:"Sending your question…",
+              onSubmit:() => {
+                if (stale(gen) || promptText() !== text || waiting().length) return;
+                return send(false, null, menu.querySelector(":checked").value);
+              }
+            });
+            modal.querySelector("#modal-description").after(menu);
+            const confirm = modal.querySelector("#modal-confirm");
+            confirm.disabled = true;
+            menu.onchange = () => { if (!sending) confirm.disabled = false; };
+            menu.querySelector("input").focus();
+            return;
+          }
         } else {
           const result = await api(`${url}/work`, {method:"POST", timeout:60000, body:{text:proposal ? undefined : text, proposal:proposal?.turn, mode, after, local_tools, use_roles:useRoles, required_skill:mode === "task" && taskSkill || undefined, confirm_new:confirmNew, work_id:decision.existing}});
           if (result.view_only) return openWork();
@@ -952,7 +987,7 @@ window.cccChat = function (ctx) {
         }
         taskSkill = "";
         const more = drafts.get(key);
-        if (promptText() === text) drafts.delete(key);
+        if (promptText() === text) { drafts.delete(key); readOnlyDrafts.delete(key); }
         else if (!chatId) { drafts.set(pendingId, more); drafts.delete(key); }
         if (clipping === clippings.get(key)) clippings.delete(key);
         else if (!chatId && clippings.has(key)) { clippings.set(pendingId, clippings.get(key)); clippings.delete(key); }
@@ -969,7 +1004,7 @@ window.cccChat = function (ctx) {
         sending = false;
         if (!stale(gen)) {
           const current = document.getElementById("chat-send");
-          if (current) current.disabled = !!options.busy || !options.writable || !available();
+          if (current) current.disabled = (!!options.busy && !parallel()) || !options.writable || !available();
           advise();
           offerDialog();
         }
@@ -993,7 +1028,7 @@ window.cccChat = function (ctx) {
           sending = button.disabled = false;
           if (!stale(gen) && !chat.running) {
             const send = el("chat-send");
-            if (send) send.disabled = !!options.busy || !options.writable || !available();
+            if (send) send.disabled = (!!options.busy && !parallel()) || !options.writable || !available();
             advise();
           }
         }
@@ -1092,6 +1127,8 @@ window.cccChat = function (ctx) {
       box.oninput = () => {
         const follow = atEnd();
         const was = matches().length;
+        if (!box.value) readOnlyDrafts.delete(key);
+        else if (parallel()) readOnlyDrafts.add(key);
         drafts.set(key, box.value);
         el("chat-choice").replaceChildren();
         advise();
@@ -1204,6 +1241,7 @@ window.cccChat = function (ctx) {
             onSubmit: async () => {
               await api(`${base}/chats/${encodeURIComponent(id)}/delete`, { method: "POST", body: {} });
               drafts.delete(id);
+              readOnlyDrafts.delete(id);
               clippings.delete(id);
               saveMode(modeKey(id), "auto");
               toast("Chat deleted.");
@@ -1214,6 +1252,16 @@ window.cccChat = function (ctx) {
           });
         };
       });
+      const pause = el("chat-pause-goal");
+      if (pause) pause.onclick = async () => {
+        pause.disabled = true;
+        try {
+          await api(`${base}/goal-runs/${encodeURIComponent(pause.dataset.run)}/pause`,
+                    {method:"POST", body:{interrupt:true}});
+          if (!stale(gen)) toast("The goal run was paused.");
+        } catch (err) { toast(err.message, true); }
+        finally { if (!stale(gen)) await refresh(); }
+      };
       const stop = el("chat-stop");
       if (stop) stop.onclick = async () => {
         stop.disabled = true;

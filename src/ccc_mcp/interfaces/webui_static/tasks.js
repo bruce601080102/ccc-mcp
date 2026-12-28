@@ -88,11 +88,17 @@ window.cccTasks = function (ctx) {
     const advice = (route, why, signal = "") => ({ route, why, signal });
     if (!text) return advice("", "Describe the result you want. You can change the suggestion before starting.");
     // Ignore code examples and narrow exclusions when looking for the user's main intent.
-    const intent = text.replace(/```[\s\S]*?```/g, " ").trim();
-    const onlyTalk = /只(?:要|需|想)?(?:問|討論|分析|說明|解釋|建議|評估|比較|聊)|(?:先|暫時)?(?:不要|不必|不用|別)(?:動手|修改|改動?|實作|寫入|執行|動檔)(?:任何|程式碼?|檔案|代碼|專案|內容|東西|作業)*(?=[，,。！？!?.\s]|$)|\b(?:read.only|just (?:explain|discuss|advise)|(?:do not|don't|without) (?:change|modify|edit|implement|touch)(?: (?:any |the )?(?:files?|code|anything))?(?=[,.!?]|$)|no (?:file |code )?changes)\b/i;
+    // A pasted stack trace describes the failure, not the requested scope.
+    // Keep the original message for dispatch, including the evidence.
+    const diagnostic = /^\s*(?:(?:DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|TRACE)(?=[:\t]|\s+[-|])|\[(?:DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|TRACE)\]|\d{4}-\d\d-\d\d[T ]\d\d:\d\d|Traceback \(most recent call last\)|File "[^"]+", line \d+|at \S+ \(.+:\d+:\d+\)|[\w.]+(?:Error|Exception):|[\w.\-]+:\s+.*\b(?:failed|exception|error|denied)\b)/i;
+    const intent = text.replace(/```[\s\S]*?```/g, " ").split("\n")
+      .filter(line => !diagnostic.test(line)).join("\n").trim();
+    const onlyTalk = /只(?:要|需|想)?(?:問|討論|分析|說明|解釋|建議|評估|比較|聊)|(?:先|暫時)?(?:不要|不必|不用|別)(?:動手|修改|改動?|實作|寫入|執行|動檔)(?:任何|程式碼?|檔案?|代碼|專案|內容|東西|作業)*(?=[，,。！？!?.\s]|$)|\b(?:read.only|just (?:explain|discuss|advise)|(?:do not|don't|without) (?:change|modify|edit|implement|touch)(?: (?:any |the )?(?:files?|code|anything))?(?=[,.!?]|$)|no (?:file |code )?changes)\b/i;
     const question = /為什麼|為何|怎麼回事|原因是什麼|(?:先|請|幫我)(?:幫我)?(?:分析|評估|解釋|說明|比較|討論)|^(?:(?:請問|請|幫我|想請問|我想知道)\s*)?(?:為什麼|為何|怎麼|如何|什麼|是否|哪[個些]|說明|解釋|分析|比較|評估|建議|討論|聊聊|(?:what|why|how|when|where|should|explain|discuss|compare|analy[sz]e|review)\b)|[?？]$|嗎[。！]?$/i;
     const action = /(?:^|[，。！？,!?]\s*|直接|分析後|請)(?:修好|修復|修正|修改|實作|建立|新增|製作|產出|改成|改為)|幫我(?:做|製作|改|修|寫|建|加|新增|實作|處理|完成)|(?:並|然後|順便|請|直接|再)(?:且|直接)?(?:產出|產生|生成|匯出|輸出|交付)|(?:並|然後|順便|請你|請直接|接著|請再|再幫我|接下來|直接)(?:且|直接|幫我)?(?:改|修|寫|做|實作|新增|完成|建立|產出|交付|製作)|(?:^|\b(?:please|and|then|can you|could you|would you)\s+)(?:fix|make|create|write|build|implement|update|add|ship|deliver|migrate)\b/i;
-    const discussion = intent.match(onlyTalk) || (!action.test(intent) && intent.match(question));
+    const paused = /先停在這(?:裡|邊)?|(?:先|暫時)(?:別|不要)(?:寫|做|算|開始|產出|建立|製作)(?=[，,。！？!?.\s]|$)|\b(?:pause here|hold off for now|don't start yet)\b/i;
+    const inquiry = intent.replace(/([?？])\s*(?:請)?(?:用)?(?:一[句行]話?|簡短|簡單|簡要)(?:來)?(?:回[答覆]|說明|回答我)[。.!！]?$/, "$1");
+    const discussion = intent.match(paused) || intent.match(onlyTalk) || (!action.test(intent) && inquiry.match(question));
     if (discussion && !implementing)
       return advice("chat", "You asked for an explanation or advice, so you can follow up in the same conversation.", discussion[0].length > 1 ? discussion[0] : "");
     const scope = intent.replace(/(?:不需要|不要|不用|無需|不必)分階段|(?:no|without) (?:phases|stages)\b/gi, " ");

@@ -421,3 +421,57 @@ def test_incremental_guidance_batches_only_safe_work_at_session_start():
     assert "when allowed" in first and "Preserve user edits" in first
     assert "pending handoffs" in first and "exact output" in first
     assert not output_contract(prompt, first=False)
+
+
+def test_chat_flags_reuse_only_verified_executable(bridge, tmp_path, monkeypatch):
+    from ccc_mcp.core import chat_stream
+
+    cli = tmp_path / "example"
+    cli.write_bytes(b"version1")
+    probes = []
+    flags = b"--input-format --system-prompt-snapshot"
+
+    def probe(path):
+        probes.append(path)
+        return flags + b" private text" if len(probes) == 1 else b"--input-format"
+
+    monkeypatch.setattr(chat_stream, "options", probe)
+    assert flags in chat_stream.supported_options(bridge, cli)
+    chat_stream._flags.cache_clear()  # another room has its own Python process
+    assert chat_stream.supported_options(bridge, cli) == flags
+    assert len(probes) == 1
+    cli.write_bytes(b"updated executable")
+    assert chat_stream.supported_options(bridge, cli) == b"--input-format"
+    assert len(probes) == 2
+
+
+def test_new_room_can_use_a_blank_worker_without_sharing_a_session(bridge, tmp_path, monkeypatch):
+    from test_chat import install_chat_cli
+
+    install_chat_cli(tmp_path, monkeypatch)
+    bridge.authorize_project_web("demo", "demo")
+    pool = bridge.chat_workers = ChatWorkers(idle=30)
+    try:
+        keys = []
+        processes = []
+        for message in ("Lighthouse Azure", "Ceramic kiln"):
+            key = bridge.create_chat("demo", "claude")["id"]
+            keys.append(key)
+            bridge.send_chat_message("demo", key, message)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                response = bridge.get_chat("demo", key)
+                if not response["running"] and pool.standby:
+                    break
+                time.sleep(.05)
+            assert response["turns"][-1]["status"] == "DONE"
+            assert any(message in e["text"] for e in response["events"] if e["kind"] == "text")
+            assert pool.standby and pool.standby.turn is None
+            processes.append(pool.standby.process)
+        assert pool.workers[keys[0]].process is not processes[0]
+        assert pool.workers[keys[1]].process is processes[0]
+        assert not any("Lighthouse Azure" in e["text"] for e in response["events"])
+        assert len(bridge.store.all("SELECT * FROM chat_turns")) == 2
+    finally:
+        pool.close()
+    assert processes[1].wait(timeout=12) == 0

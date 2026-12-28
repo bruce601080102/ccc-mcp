@@ -91,7 +91,8 @@ def _columns(conn, table):
 def _check_schema(conn, project_id=None):
     known = (
         set(TABLES) | set(ROLE_TABLES) | set(OMITTED_TABLES) | set(history.HISTORY)
-        | {"projects", "project_deletions", "operator_settings"}
+        # The search index is derived locally from chat_turns, including after import.
+        | {"projects", "project_deletions", "operator_settings", "chat_search_keys"}
     )
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
         if table.startswith("sqlite_"):
@@ -141,7 +142,13 @@ class ProjectBundleHub:
                     if table in OPTIONAL_TABLES and not _columns(conn, table):
                         tables[table] = []
                         continue
-                    if table == "project_write_receipts":
+                    if table == "chat_resume_links":
+                        query = (
+                            "SELECT l.* FROM chat_resume_links l JOIN chat_turns t ON t.id=l.turn_id "
+                            "JOIN chat_turns s ON s.id=l.source_id AND s.project_id=t.project_id "
+                            "WHERE t.project_id=? ORDER BY l.rowid"
+                        )
+                    elif table == "project_write_receipts":
                         query = (
                             "SELECT r.* FROM project_write_receipts r "
                             "JOIN workspace_edits e ON e.id=r.edit_id "
@@ -393,7 +400,7 @@ class ProjectBundleHub:
             for row in rows:
                 if not isinstance(row, dict) or not set(row) <= set(columns):
                     raise BridgeError(f"Invalid {table} record columns")
-                if table != "project_write_receipts" and row.get("project_id") != project_id:
+                if table not in ("project_write_receipts", "chat_resume_links") and row.get("project_id") != project_id:
                     raise BridgeError(f"Foreign project record in {table}")
                 values = dict(row)
                 if table == "goals" and values.get("role_settings"):

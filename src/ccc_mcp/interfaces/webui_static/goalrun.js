@@ -589,7 +589,7 @@ window.cccGoalRun = function (ctx) {
             onSubmit: async ([note]) => { await api(url("resume"), { method: "POST", body: { note: (note || "").trim(), acknowledge: "take-as-is" } }); return await reload(); },
             onSuccess: (loaded) => { if (loaded) focusSection("goal-next-title"); },
           });
-        } else if (act === "pause") send(url("pause"));
+        } else if (act === "pause") send(url("pause"), {interrupt:true});
         else if (act === "check-status") {
           button.disabled = true;
           reload().then(loaded => { if (loaded) toast("Status refreshed. No AI was started."); })

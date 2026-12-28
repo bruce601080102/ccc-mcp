@@ -2086,9 +2086,8 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
 
     # ---- control: pause, resume, cancel, accept ------------------------------------------------------------
 
-    def pause_goal_run(self, project_id, run_id, reason=""):
-        """Stop new work from starting. The step an agent is in finishes; nothing after it begins, and
-        no further phase is started, until a person resumes."""
+    def pause_goal_run(self, project_id, run_id, reason="", *, interrupt=False):
+        """Stop new steps. The console may also interrupt an active AI without cancelling its task."""
         run = self._owned(project_id, run_id)
         note = _note(reason)
         if run["status"] not in ACTIVE:
@@ -2103,6 +2102,14 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 "('STARTING','RUNNING')", (project_id, run["goal_id"])):
                 try:
                     self.pause_phase_run(project_id, row["id"], note or "the goal run was paused")
+                    if interrupt:
+                        # Queued steps have not started and resume_task will wake them.
+                        self.store.execute(
+                            "UPDATE agent_executions SET cancel_requested=1, "
+                            "options=json_set(options,'$.pause_requested',1) "
+                            "WHERE project_id=? AND status='RUNNING' AND cancel_requested=0 "
+                            "AND task_id=(SELECT task_id FROM goal_phase_runs WHERE id=? AND status='PAUSED')",
+                            (project_id, row["id"]))
                 except (BridgeError, PermissionDenied):
                     pass
         return self.get_goal_run(project_id, run_id)
@@ -2118,6 +2125,12 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
         note = _note(note)
         if run["status"] not in ("PAUSED", "WAITING_USER"):
             raise BridgeError(f"A goal run that is {run['status']} cannot be resumed")
+        if run["status"] == "PAUSED" and self.store.one(
+                "SELECT 1 FROM agent_executions e JOIN goal_phase_runs p "
+                "ON p.task_id=e.task_id AND p.project_id=e.project_id WHERE p.project_id=? AND p.goal_id=? "
+                "AND e.status='RUNNING' AND json_extract(e.options,'$.pause_requested')=1",
+                (project_id, run["goal_id"])):
+            raise BridgeError("The AI is still pausing. Try resuming in a moment.")
         reason = run["reason"]
         goal = self.store.one(
             "SELECT current_version FROM goals WHERE project_id=? AND id=?",

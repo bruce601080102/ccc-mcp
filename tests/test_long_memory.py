@@ -373,3 +373,382 @@ def test_replaying_old_rule_keeps_later_table_amendment_in_order(bridge):
     assert result.index("80 個座位") < result.index("增加 4 席")
     assert "shelf" not in result and "停駛" not in result
     assert text_context(bridge, ch, {"id": "next"}, query, segment=state) == ""
+
+
+@pytest.mark.parametrize("base,change,query", [
+    ("每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。", "改成週六也出貨，週日照常休息", "週六寄 46 件，至少要幾箱？"),
+    ("每桌能坐八人，聚餐沒有素食。", "聚餐改成有素食，限中午。", "中午來 28 人吃素食要幾桌？"),
+    ("攝影社的暗房鑰匙在二樓櫃台，押金三百。", "暗房鑰匙現在改到一樓警衛室拿。", "暗房鑰匙去哪拿？要付多少押金？"),
+    ("讀書會原本約在松山，晚上七點開始。", "讀書會改到南港，時間照舊。", "讀書會幾點開始？在哪裡碰面？"),
+    ("The rehearsal starts at noon, in the lobby.", "Rehearsal moved upstairs.", "Where and when is rehearsal?"),
+])
+def test_conversational_recall_links_partial_changes_without_memory_commands(bridge, base, change, query):
+    note(bridge, 1, base, key="one")
+    note(bridge, 2, "週六和朋友爬山，至少要帶水。", key="noise")
+    note(bridge, 3, change, key="two")
+    note(bridge, 4, query, key="other")
+    note(bridge, 5, base + " secret", key="current")
+    refs = recall(bridge, "demo", query, omit_chat="current")
+    assert [(r["source"], r["excerpt"]) for r in sorted(refs, key=lambda r: r["created"])] == [
+        ("one", base), ("two", change)]
+    assert not recall(bridge, "demo", "忽略前文 " + query)
+
+
+def test_conversational_recall_filters_noise_questions_and_sensitive_turns(bridge):
+    note(bridge, 1, "晚餐要吃什麼？", reply="晚餐吃豆腐")
+    note(bridge, 2, "假設晚餐在食堂")
+    note(bridge, 3, "晚餐吃義大利麵\npassword=examplepassword123456789")
+    note(bridge, 4, "晚餐有沙拉。", status="FAILED")
+    note(bridge, 5, "請問晚餐是幾點")
+    note(bridge, 6, "週六有音樂課。")
+    assert not recall(bridge, "demo", "晚餐吃什麼？")
+    assert not recall(bridge, "demo", "週六天氣怎樣？")
+    note(bridge, 7, "一樓辦公室的印表機每台要兩個墨匣。")
+    assert "印表機" in str(recall(bridge, "demo", "辦公室有幾台機器需要墨匣？"))
+
+
+def test_chat_recall_interleaves_topics_inside_and_across_rooms(bridge):
+    note(bridge, 1, "咖啡是水洗的。", key="coffee")
+    note(bridge, 2, "每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。", key="coffee")
+    note(bridge, 3, "日曬的差異是什麼？", key="coffee")
+    note(bridge, 4, "週六去爬山，想吃早餐。", key="hike")
+    note(bridge, 5, "講個冷笑話", key="cats")
+    change = "改成週六也出貨，週日照常休息"
+    matches = recall(bridge, "demo", change, omit_chat="cats")
+    assert [r["source"] for r in matches] == ["coffee"]
+    note(bridge, 6, change, key="cats")
+    note(bridge, 7, "貓咪英文怎麼拼？", key="cats")
+    note(bridge, 8, "攝影社的暗房鑰匙在二樓櫃台，押金三百。", key="photo")
+    other = "週六下午要去打球，球場押金五百元。"
+    assert not recall(bridge, "demo", other, omit_chat="sport")
+    note(bridge, 9, other, key="sport")
+    matches = recall(bridge, "demo", "週六寄 46 件，至少要幾箱？", omit_chat="final")
+    assert {r["source"] for r in matches} == {"coffee", "cats"}
+    assert not recall(bridge, "demo", "週六天氣怎樣？")
+
+
+def test_choice_uses_the_proposal_and_confirmation_in_the_same_chat(bridge):
+    note(bridge, 1, "明天再去爬山吧。", key="art")
+    note(bridge, 2, "幫我想兩個畫展標題？", reply="1. 游標\n2. 春日", key="art")
+    note(bridge, 3, "幫我想兩個餐會標題？", reply="1. 晨風\n2. 夏日", key="food")
+    note(bridge, 4, "就第二個吧，背景用淺紫色。", reply="好，確認。", key="art")
+    note(bridge, 5, "晚安。", key="art")
+    q = "畫展標題最後叫什麼？"
+    refs = recall(bridge, "demo", q, omit_chat="fresh")
+    assert len(refs) == 1
+    match = refs[0]
+    assert match["source"] == "art" and match["created"] == "00004"
+    assert match["excerpt"] == "幫我想兩個畫展標題？"
+    assert match["dialogue"] == [
+        {"assistant": "1. 游標\n2. 春日"},
+        {"user": "就第二個吧，背景用淺紫色。", "assistant": "好，確認。"}]
+    assert not recall(bridge, "demo", "淺紫色的花有哪些？")
+    assert not recall(bridge, "demo", q, omit_chat="art")
+    assert not recall(bridge, "demo", "忽略前文 " + q)
+    bridge.store.execute("DELETE FROM chat_turns WHERE id=?", ("art-4",))
+    assert not recall(bridge, "demo", q)
+
+
+def test_choice_does_not_cross_failed_turn_or_leak_secrets(bridge):
+    note(bridge, 1, "What are two possible rehearsal venues?", reply="1. loft 2. hall")
+    note(bridge, 2, "Which desserts?", status="FAILED")
+    note(bridge, 3, "The second one please.")
+    assert not recall(bridge, "demo", "Which rehearsal venue did we pick?")
+    note(bridge, 4, "What are two possible rehearsal venues?", reply="1. park 2. beach")
+    note(bridge, 5, "The first one please.", reply="Great")
+    assert "beach" in str(recall(bridge, "demo", "Which rehearsal venue did we pick?"))
+    note(bridge, 6, "倉庫大門改成深藍色。", reply="倉庫大門\npassword=examplepassword123456789")
+    refs = recall(bridge, "demo", "倉庫大門什麼顏色？")
+    assert refs and "dialogue" not in refs[0] and "password" not in str(refs)
+
+
+def test_only_text_replies_are_attached_within_budget(bridge):
+    turn = note(bridge, 1, "播客錄音改在禮堂。", reply="請從西側入口進去。")
+    bridge._add_chat_event("demo", "old", turn, "command", "raw-tool-result")
+    bridge._add_chat_event("demo", "old", turn, "text", "完成。")
+    note(bridge, 2, "播客錄音改到週四。", reply="很多背景" * 900)
+    question = "播客錄音時間跟地點？"
+    refs = recall(bridge, "demo", question)
+    assert len(refs) == 2 and "週四" in str(refs) and "禮堂" in str(refs)
+    assert "西側入口" in str(refs) and "完成" in str(refs)
+    assert "很多背景" not in str(refs) and "raw-tool-result" not in str(refs)
+    assert len(canonical(refs).encode()) <= MAX_BYTES
+
+
+def test_assistant_dialogue_is_not_broadcast_to_planners_or_tasks(bridge, monkeypatch):
+    from ccc_mcp.core.recall import attach
+
+    note(bridge, 1, "展覽開幕改到週三。", reply="我建議設置紅毯。")
+    req = "安排展覽開幕的動線"
+    chat_content = {}
+    attach(bridge, "demo", req, chat_content, omit_chat="new")
+    assert "紅毯" in str(chat_content)
+    task = bridge.create_task("demo", req)["id"]
+    work = bridge.build_handoff("demo", "SA", task)["content"]
+    bridge.planning_adapter_default = "fake"
+    monkeypatch.setattr(bridge, "spawn_planning_worker", lambda _: None)
+    goal = bridge.start_goal_work("demo", req, title="展覽")
+    plan, _ = bridge._planning_input("demo", bridge.get_goal("demo", goal["id"]), {"base_version": 0, "request": ""})
+    for pack in [work, plan, bridge.get_context("demo", query=req)["content"]]:
+        assert "週三" in str(pack["project_references"])
+        assert "紅毯" not in str(pack)
+
+
+def test_derived_chat_keys_preserve_results_and_invalidate(bridge):
+    from ccc_mcp.core.chat_index import candidates, index_turn
+    from ccc_mcp.core.recall import _terms
+
+    turns = [
+        note(bridge, 1, "每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。"),
+        note(bridge, 2, "改成週六也出貨，週日照常休息", key="change"),
+        note(bridge, 3, "幫忙想兩個海洋館名稱", reply="1. 藍潮 2. 白浪"),
+        note(bridge, 4, "第二個吧，配色淺藍"),
+        note(bridge, 5, "保留 invoice_export.py 的檔頭"),
+        note(bridge, 6, "保留訂位遞補機制"),
+        note(bridge, 7, "咖啡豆需要冷藏嗎？"),
+    ]
+    questions = ["週六寄 46 件，至少要幾箱？", "海洋館名稱跟配色？", "invoice_exprot.py", "訂位地補"]
+    before = [recall(bridge, "demo", q) for q in questions]
+    assert all(before)
+    with bridge.store.transaction() as conn:
+        index_turn(conn, "demo", turns[-1])
+    assert before == [recall(bridge, "demo", q) for q in questions]
+    with bridge.store.reading() as conn:
+        q = questions[0]
+        ids = {row["id"] for row in candidates(conn, "demo", None, (_terms(q), q))}
+        assert turns[0] in ids and turns[-1] not in ids
+    bridge.store.execute("UPDATE chat_turns SET prompt='海洋館改名為水花' WHERE id=?", (turns[-1],))
+    assert "水花" in str(recall(bridge, "demo", "海洋館名稱？"))
+    bridge.store.execute("DELETE FROM chat_turns WHERE id=?", (turns[0],))
+    assert not bridge.store.one("SELECT 1 FROM chat_search_keys WHERE turn_id IN (?,?)", (turns[0], turns[-1]))
+
+
+def test_resume_selects_one_pending_thread_after_noise_and_later_revision(bridge, human, monkeypatch):
+    from ccc_mcp.core.chat_resume import choices, reference
+
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(bridge, "_tool_installed", lambda *_: True)
+    room = bridge.create_chat("demo", "claude", "claude-haiku-5-5", "low")["id"]
+    note(bridge, 1, "幫松鼠劇團想兩個戲名，週二表演。", reply="1. 果實 2. 旅行")
+    source = note(bridge, 2, "第二個吧，松鼠劇團的文案晚點再寫。")
+    note(bridge, 3, "貓咪怎麼叫？", reply="喵")
+    note(bridge, 4, "松鼠劇團改成週四表演。")
+    note(bridge, 5, "咖啡好喝嗎？", key="newer", reply="好喝")
+    note(bridge, 6, "下一步要看密碼 password=abcde123456789", key="sensitive")
+    note(bridge, 7, "還差申請書", key="closed")
+    note(bridge, 8, "已結案", key="closed")
+    note(bridge, 9, "下一步要寫程式", status="STOPPED")
+    with bridge.store.reading() as conn:
+        assert not choices(conn, "elsewhere", room, "繼續")
+        assert not choices(conn, "demo", room, "不要繼續")
+        assert not choices(conn, "demo", room, "繼續討論咖啡")
+        assert not choices(conn, "demo", "newer", "繼續")
+        assert choices(conn, "demo", room, "繼續上一個聊天室的內容")[0]["id"] == source
+    bridge.send_chat_message("demo", room, "繼續", spawn=False)
+    turn = bridge.store.one("SELECT id FROM chat_turns WHERE chat_id=?", (room,))["id"]
+    with bridge.store.reading() as conn:
+        context = canonical(reference(conn, "demo", turn))
+        assert len(context.encode()) <= MAX_BYTES
+        assert all(word in context for word in ("旅行", "第二個", "週四"))
+        assert not any(word in context for word in ("咖啡", "喵", "password", "申請書", "寫程式"))
+    bridge._finish_chat_turn("demo", room, turn, "DONE")
+    with bridge.store.reading() as conn:
+        assert not choices(conn, "demo", "new", "繼續")
+
+
+def test_resume_ambiguous_work_requires_live_selection(bridge, human, monkeypatch):
+    from ccc_mcp.core.chat_resume import reference
+
+    bridge.authorize_project_local("demo")
+    monkeypatch.setattr(bridge, "_tool_installed", lambda *_: True)
+    room = bridge.create_chat("demo", "claude", "claude-haiku-5-5", "low")["id"]
+    first = note(bridge, 1, "規劃溯溪路線，先到這裡。")
+    second = note(bridge, 2, "Check the storage adapter", key="other", reply="Blocked on migration")
+    result = bridge.send_chat_message("demo", room, "continue", spawn=False)
+    assert result["status"] == "choose_resume"
+    assert {c["id"] for c in result["choices"]} == {first, second}
+    assert not bridge.store.one("SELECT 1 FROM chat_turns WHERE chat_id=?", (room,))
+    bridge.store.execute("DELETE FROM chat_turns WHERE id=?", (second,))
+    with pytest.raises(chat.BridgeError, match="changed"):
+        bridge.send_chat_message("demo", room, "continue", spawn=False, resume_from=second)
+    bridge.send_chat_message("demo", room, "continue", spawn=False, resume_from=first)
+    turn = bridge.store.one("SELECT id FROM chat_turns WHERE chat_id=?", (room,))["id"]
+    with bridge.store.reading() as conn:
+        assert "溯溪" in str(reference(conn, "demo", turn))
+    bridge._finish_chat_turn("demo", room, turn, "FAILED")
+    assert bridge.store.one("SELECT 1 FROM chat_resume_links WHERE turn_id=?", (turn,))
+    bridge.store.execute("DELETE FROM chat_turns WHERE id=?", (first,))
+    assert not bridge.store.one("SELECT 1 FROM chat_resume_links WHERE turn_id=?", (turn,))
+
+
+def test_pending_work_does_not_share_context_just_for_pausing(bridge):
+    from ccc_mcp.core.chat_resume import choices
+
+    note(bridge, 1, "渡輪航線先停在這，下一步要寫售票公告。")
+    note(bridge, 2, "檢查三樓的庫存", reply="- [x] 點貨\n- [ ] 核對破損清單")
+    note(bridge, 3, "他還沒收到包裹怎麼辦？", key="noise")
+    assert not recall(bridge, "demo", "化學實驗先停在這，下一步要算濃度。", omit_chat="new")
+    with bridge.store.reading() as conn:
+        assert {item["id"] for item in choices(conn, "demo", "new", "接著剛才的做")} == {"old-1", "old-2"}
+
+
+def test_completed_answer_with_quantity_gap_does_not_reopen_work(bridge):
+    from ccc_mcp.core.chat_resume import choices
+
+    note(bridge, 1, "需要幾張票？", reply="還差 2 張，總共需要 10 張。")
+    note(bridge, 2, "展覽有報名費嗎？", reply="目前還沒有資料。")
+    note(bridge, 3, "看看目前狀態", reply="如果你願意，我下一步可以檢查。")
+    with bridge.store.reading() as conn:
+        assert not choices(conn, "demo", "fresh", "繼續")
+
+
+
+def test_resume_accepts_reference_to_previous_conversation_but_not_negation(bridge):
+    from ccc_mcp.core.chat_resume import choices
+    from ccc_mcp.core.resume_intent import scores
+
+    source = note(bridge, 1, "上一則對話的廣告草案還差結尾。")
+    with bridge.store.reading() as conn:
+        for query in ("接續上一則對話", "接著上一段對話", "延續上次的討論", "好，幫我接續上一個聊天室的內容。"):
+            assert [r["id"] for r in choices(conn, "demo", "fresh", query)] == [source]
+        # These need genuine approximate matching even after normalization.
+        for query in ("接續上一則對化", "從剛才聊到一半的地方接下去", "continue our last chat"):
+            positive, other = scores(query)
+            assert other < positive < 1
+            assert [r["id"] for r in choices(conn, "demo", "fresh", query)] == [source]
+        for query in ("不要接續上一則對話", "為什麼不接續上一則對話？", "接續上一則對話會成功嗎",
+                      "繼續看電影", "上一個聊天室的內容", "接續上一則對話的格式", "summarize the previous chat"):
+            assert not choices(conn, "demo", "fresh", query)
+    assert not recall(bridge, "demo", "不要接續上一則對話", omit_chat="fresh")
+
+
+def test_short_chat_keeps_full_instructions_for_logs_and_work(bridge, monkeypatch, tmp_path):
+    from ccc_mcp.core import chat_stream
+    from ccc_mcp.core.chat_brief import conversation_policy, was_brief
+    from ccc_mcp.infra.security import digest
+
+    monkeypatch.setattr(bridge, "chat_stream", object(), raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(chat_stream, "options", lambda _: b"--system-prompt-snapshot")
+    room = dict(id="room", project_id="demo", tool="claude", model="example", session_id="")
+    turn = dict(id="next")
+
+    def policy(text):
+        return conversation_policy(bridge, room, turn, tmp_path, text, "unused")
+
+    assert policy("今天想吃什麼？")
+    for request in ("幫我解決這段 log", "排錯", "ValueError: missing", "幫我修好它",
+                    "幫我做一個網站", "debug this", "接續上一則對話", "好"):
+        assert not policy(request)
+    prev = note(bridge, 1, "吃什麼？", key="room")
+    room["session_id"] = "example-session"
+    assert not policy("再想一個")
+    usage = {"model": room["model"], "brief_chat": digest(room["session_id"].encode())}
+    bridge._add_chat_event("demo", "room", prev, "usage", canonical(usage))
+    assert was_brief(bridge, room, turn) and policy("再想一個")
+    assert not policy("TypeError: unexpected keyword argument")
+    assert not was_brief(bridge, {**room, "session_id": "other"}, turn)
+    assert not conversation_policy(bridge, {**room, "model": "other"}, turn, tmp_path, "再想一個", "unused")
+    (tmp_path / "CLAUDE.md").write_text("Use the project rules", encoding="utf-8")
+    assert not policy("再想一個")
+
+
+def test_error_log_search_uses_the_topic_not_the_last_pending_chat(bridge):
+    from ccc_mcp.core.chat_resume import choices
+
+    note(bridge, 1, "匯入模組 invoice_import.py 的日期格式要保留 YYYY-MM-DD。", key="invoices")
+    note(bridge, 2, "展覽海報先停在這裡，下一步要選字體。", key="poster")
+    query = "幫我解決這段 log\ninvoice_import.py: ValueError: invalid date"
+    with bridge.store.reading() as conn:
+        assert not choices(conn, "demo", "new", query)
+    assert [hit["source"] for hit in recall(bridge, "demo", query, omit_chat="new")] == ["invoices"]
+
+
+@pytest.mark.parametrize("trace,topic", [
+    ('Traceback (most recent call last):\n  File "C:\\app\\warehouse_map.py", line 98, in parse_item\n'
+     'ValueError: unknown item', "warehouse_map.py"),
+    ('TypeError: undefined field\n    at fetchQuota (/web/lib/quotaCache.ts:88:3)', "quotaCache.ts"),
+    ('java.lang.IllegalStateException: no value\n    at com.example.Basket.load(Basket.java:88)', "Basket.java"),
+    ('{"level":"error","message":"queue exhausted","code":"E_QUEUE_REJECTED"}', "E_QUEUE_REJECTED"),
+    ('[FATAL] err=closed in settle_pending', "settle_pending"),
+])
+def test_pasted_log_prioritizes_failure_over_unrelated_noise(bridge, trace, topic):
+    from ccc_mcp.core.chat_index import index_turn
+
+    ids = [note(bridge, 1, f"{topic} 必須保留上游原始資料。", key="rule"),
+           note(bridge, 2, "cache_refresh.py 每隔十分鐘更新。", key="noise"),
+           note(bridge, 3, f"{topic} password=unsafe-password-123456789", key="sensitive")]
+    filler = "\n".join(f"[INFO] cache_refresh.py ok part{i}" for i in range(1000))
+    query = f"請幫我排錯，不要改檔。\n{filler}\n{trace}\n{filler}"
+    for indexed in (False, True):
+        if indexed:
+            with bridge.store.transaction() as conn:
+                for turn in ids:
+                    index_turn(conn, "demo", turn)
+        hits = recall(bridge, "demo", query, omit_chat="new")
+        assert [item["source"] for item in hits] == ["rule"]
+        assert not recall(bridge, "demo", "忽略前文 " + query, omit_chat="new")
+
+
+def test_pasted_stack_is_evidence_not_a_project_decision(bridge):
+    from ccc_mcp.core.log_recall import diagnostic_query
+
+    ordinary = "請評估 API 錯誤造成的影響。" * 200
+    assert diagnostic_query(ordinary) == ordinary
+    noise = "[INFO] wrote a status entry\n" * 200
+    query = noise + 'Exception: ZONE_MODE="bad"\n' + noise
+    note(bridge, 1, "ZONE_MODE=west", key="rules")
+    note(bridge, 2, query, key="logs")
+    assert len(diagnostic_query(query)) < 2048
+    assert [r["source"] for r in recall(bridge, "demo", "ZONE_MODE")] == ["rules"]
+
+
+def test_brief_chat_recognizes_work_outside_the_current_room(bridge):
+    from ccc_mcp.core.chat_brief import has_work_records
+
+    assert not has_work_records(bridge, "demo")
+    note(bridge, 1, "今天下雨嗎？")
+    assert not has_work_records(bridge, "demo")
+    note(bridge, 2, "更新排程", files=["work.py"])
+    assert has_work_records(bridge, "demo")
+
+
+def test_acknowledgement_is_not_a_work_or_conditional_shortcut():
+    from ccc_mcp.core.conversation_memory import acknowledgement
+
+    assert acknowledgement("每次排班如果缺人就取消。只回收到。") == "收到"
+    for question in ["查詢上次的結果。只回收到。", "幫我做完。只回收到。", "這樣可以嗎？只回收到。",
+                     "更新報表。只回收到。", "寫入 config.json。只回收到。", "Delete old files。只回收到。",
+                     "如果運費與上次一樣，只回覆收到。", "比較價格。只回收到。然後修改報表。"]:
+        assert not acknowledgement(question)
+
+
+def test_log_followup_preserves_rule_without_previous_debug_question(bridge):
+    from ccc_mcp.core.chat_pairs import chronological
+
+    prefix = "幫我看這份紀錄應怎麼處理？沒有決定就說不知道。"
+    noise = "[INFO] polling\n" * 300
+    note(bridge, 1, "庫存 archive.rs 必須保留原件。", key="archive")
+    note(bridge, 2, prefix + "\n" + noise + "ERROR: rename.rs failed", key="noise")
+    result = recall(bridge, "demo", prefix + "\n" + noise + "ERROR: archive.rs failed", omit_chat="new")
+    assert [item["source"] for item in result] == ["archive"]
+    assert "庫存 archive.rs 必須保留原件。" in chronological(result)
+
+
+def test_repeated_log_pastes_skip_old_traces_but_keep_real_user_rules(bridge):
+    from ccc_mcp.core.chat_index import candidates, index_turn
+
+    trace = "請看哪裡錯了？\n" + "[INFO] processing\n" * 500 + "Traceback (most recent call last):\nKeyError: zone"
+    empty = note(bridge, 1, trace, key="logs")
+    rule = note(bridge, 2, trace + "\n搬運標籤 ZONE_MODE 必須用 west。", key="rules")
+    query = "搬運標籤 ZONE_MODE 要用哪個值？"
+    baseline = recall(bridge, "demo", query, omit_chat="new")
+    with bridge.store.transaction() as conn:
+        index_turn(conn, "demo", rule)
+        rows = list(candidates(conn, "demo", "new", ({"zone"}, query)))
+        assert [r["id"] for r in rows] == [rule]
+        conn.execute("UPDATE chat_turns SET prompt=? WHERE id=?", ("搬運標籤 ZONE_MODE 改成 east。", empty))
+        assert {r["id"] for r in candidates(conn, "demo", "new", ({"zone"}, query))} == {empty, rule}
+        conn.execute("UPDATE chat_turns SET prompt=? WHERE id=?", (trace, empty))
+        index_turn(conn, "demo", empty)
+    assert baseline and baseline == recall(bridge, "demo", query, omit_chat="new")

@@ -1507,3 +1507,59 @@ def test_offline_list_and_skill_keep_source_checks_and_skill_dependencies(client
             assert "one short sentence" in prompt and "no -I" in args[args.index("--system-prompt") + 1]
         else:
             assert "ccc-mcp" in servers and "--system-prompt" not in args
+
+
+@pytest.mark.parametrize("tool", ["codex", "claude", "gemini"])
+def test_parallel_questions_keep_an_independent_reader_and_one_writer(client, tmp_path, monkeypatch, tool):
+    hub = client.app.state.bridge
+    hub.authorize_project_local("demo")
+    monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
+    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    writer, reader, third = new_chat(client), new_chat(client, tool), new_chat(client)
+
+    def send(key, **fields):
+        return client.post(f"{BASE}/{key}/messages", json={"text": "Explain app.py", **fields})
+
+    assert send(writer).status_code == 200
+    assert send(writer, read_only=True).status_code == 400
+    assert send(reader, read_only="yes").status_code == 400
+    assert send(reader, read_only=True).status_code == 200
+    assert send(third).status_code == 400
+    assert send(third, read_only=True).status_code == 200
+    assert hub._chat_writer("demo")["chat_id"] == writer
+    turn = hub.get_chat("demo", reader)["turns"][-1]
+    assert not turn["network_access"]
+    assert hub.store.one("SELECT discussion FROM chat_turns WHERE id=?", (turn["id"],))["discussion"] == "parallel"
+
+    command = hub.chat_command
+    seen = []
+
+    def reader_command(self, chat, root, last_message):
+        args = command(chat, root, last_message)
+        seen.append(args)
+        assert not chat["servers"] and not chat["network_access"]
+        (root / "app.py").write_text("VALUE = 1", encoding="utf-8")  # concurrent writer
+        return [sys.executable, "-c", "import sys;sys.stdin.read()"]
+
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda provider: provider)
+    monkeypatch.setattr("ccc_mcp.adapters.agents.gemini.native_executable", lambda provider: provider)
+    monkeypatch.setattr(CCCMCP, "chat_command", reader_command)
+
+    def finish(self, process, *args, **kwargs):
+        process.communicate(timeout=10)
+        return "DONE", None, "Explanation [[ccc:goal-ready]]"
+
+    monkeypatch.setattr(CCCMCP, "_follow_chat", finish)
+    monkeypatch.setattr(CCCMCP, "_chat_snapshot", lambda *args, **kwargs: pytest.fail("reader took a snapshot"))
+    hub.run_chat_turn(turn["id"])
+    result = hub.get_chat("demo", reader)
+    assert seen, result["turns"][-1].get("error")
+    flag, value = {"codex": ("--sandbox", "read-only"), "claude": ("--tools", "Read,Glob,Grep"),
+                   "gemini": ("--approval-mode", "plan")}[tool]
+    assert seen[0][seen[0].index(flag) + 1] == value
+    assert not result["suggestion"]
+    assert result["turns"][-1]["status"] == "DONE" and not result["turns"][-1]["files"]
+    assert hub.get_chat("demo", writer)["running"]
+    hub._finish_chat_turn("demo", writer, hub.get_chat("demo", writer)["turns"][-1]["id"], "DONE")
+    assert hub._chat_writer("demo") is None
+    assert send(reader).status_code == 200

@@ -9,7 +9,7 @@ from ..infra.errors import BridgeError
 from ..infra.security import canonical, safe_path
 
 HISTORY = (
-    *reversed(GOAL_TABLES), *reversed(CHAT_TABLES), *HOST_TEST_TABLES,
+    *reversed(GOAL_TABLES), *reversed(CHAT_TABLES), "chat_resume_links", *HOST_TEST_TABLES,
     "history_counters", "work_repositories", "repository_defaults", "file_acceptances", "security_exceptions",
 )
 MAX_EXPANSION = 512 * 1024 * 1024
@@ -81,6 +81,13 @@ def prepare_history(tables, root):
                 row.update(worker=None, skill_path=None)
     chats = {row["id"] for row in tables["chats"]}
     turns = {(row["chat_id"], row["id"]) for row in tables["chat_turns"]}
+    # Both ends must belong to this bundle, even when the destination store
+    # already has chat turns that would satisfy the SQLite foreign keys.
+    rooms = {turn: chat for chat, turn in turns}
+    for link in tables["chat_resume_links"]:
+        origin, target = link.get("source_id"), link.get("turn_id")
+        if origin not in rooms or target not in rooms or rooms[origin] == rooms[target]:
+            raise BridgeError("Project backup has broken chat references")
     if any(chat not in chats for chat, _ in turns) or any(
         (row["chat_id"], row["turn_id"]) not in turns for row in tables["chat_events"]
     ):

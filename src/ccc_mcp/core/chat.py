@@ -288,6 +288,11 @@ class ChatHub:
                 (project_id, activity["work_id"]))
             if source:
                 activity.update(source)
+            goal_run = self.store.one(
+                "SELECT id FROM goal_runs WHERE project_id=? AND goal_id=? AND status IN ('RUNNING','VERIFYING')",
+                (project_id, activity["work_id"]))
+            if goal_run:
+                activity["pause_run"] = goal_run["id"]
         return {"builtin_models": models, "usage": self.agent_usage(),
                 "skills": [{key: item[key] for key in ("name", "description", "source", "descriptions")}
                            for item in self.chat_skills(project_id)],
@@ -585,7 +590,9 @@ class ChatHub:
         return writer and writer["reason"]
 
     def _chat_writer(self, project_id):
-        chat = self.store.one("SELECT chat_id FROM chat_turns WHERE project_id=? AND status='RUNNING'", (project_id,))
+        chat = self.store.one(
+            "SELECT chat_id FROM chat_turns WHERE project_id=? AND status='RUNNING' "
+            "AND coalesce(discussion,'')<>'parallel'", (project_id,))
         if chat:
             return {**chat, "reason": "Another chat in this project is still answering."}
         check = self.active_experience(project_id)
@@ -752,11 +759,16 @@ class ChatHub:
 
     @reads
     def send_chat_message(self, project_id, chat_id, text, spawn=True, attachments=None, skill_path=None,
-                          *, network=None, continue_turn=None, edit=None, confirm_chat=None, smart=False, receipt=False):
+                          *, network=None, continue_turn=None, edit=None, confirm_chat=None, smart=False, receipt=False,
+                          resume_from=None, read_only=False):
         from .chat_route import ask_first, pending
 
         chat = self._chat(project_id, chat_id)
-        if network is None:
+        if type(read_only) is not bool or (read_only and (continue_turn or edit or confirm_chat)):
+            raise BridgeError("This conversation changed. Refresh it before sending again.")
+        if read_only:
+            network = False
+        elif network is None:
             network = chat["tool"] == "codex"
         if edit is not None and (not isinstance(edit, dict) or set(edit) != {"turn", "after"}
                                  or not isinstance(edit["turn"], str) or type(edit["after"]) is not int
@@ -780,8 +792,10 @@ class ChatHub:
         self._reap_chat_turns(project_id)
         turn_id = "TURN-" + uuid.uuid4().hex[:12]
         with self.lock(project_id):
-            blocker = self._chat_blocker(project_id)
-            if blocker:
+            # A second room can ask questions, never share the writer's session or turn.
+            if self.store.one("SELECT 1 FROM chat_turns WHERE chat_id=? AND status='RUNNING'", (chat_id,)):
+                raise BridgeError("Another chat in this project is still answering.")
+            if not read_only and (blocker := self._chat_blocker(project_id)):
                 raise BridgeError(blocker)
             if (network or edit is not None) and self._chat(project_id, chat_id) != chat:
                 raise BridgeError("This conversation changed. Refresh it before sending again.")
@@ -789,13 +803,25 @@ class ChatHub:
             if confirm_chat is not None and (edit or continue_turn or not offer or confirm_chat != offer["turn"]):
                 raise BridgeError("This conversation changed. Refresh it before sending again.")
             discussion = offer["route"] if offer and not confirm_chat else None
-            if smart and not offer and ask_first(text):
+            if read_only:
+                discussion = "parallel"
+            elif smart and not offer and ask_first(text):
                 discussion = "goal"
             if continue_turn is not None:
                 latest = self.store.one("SELECT id,status,network_access FROM chat_turns WHERE project_id=? AND chat_id=? "
                                         "ORDER BY created DESC LIMIT 1", (project_id, chat_id))
                 if not latest or latest["id"] != continue_turn or not self._network_block(latest):
                     raise BridgeError("This conversation changed. Refresh it before sending again.")
+            from .chat_resume import choices
+
+            options = []
+            if not (edit or offer or discussion or continue_turn or skill or attachments or chat["goal_id"]):
+                with self.store.reading() as conn:
+                    options = choices(conn, project_id, chat_id, text)
+            if resume_from is not None and resume_from not in [item["id"] for item in options]:
+                raise BridgeError("This conversation changed. Refresh it before sending again.")
+            if len(options) > 1 and not resume_from:
+                return {"status": "choose_resume", "choices": options}
             taken = self._take_attachments(project_id, chat_id, attachments) if edit is None else []
             removed, sync = [], False
             with self.store.transaction() as conn:
@@ -808,7 +834,11 @@ class ChatHub:
                     "attachments,skill_path,network_access,discussion,next_mode) "
                     "VALUES(?,?,?,'RUNNING',?,'[]',NULL,0,?,?,?,?,?,?)",
                     (turn_id, chat_id, project_id, text, stamp, json.dumps(taken) if taken else None, skill_path,
-                     "continue" if continue_turn else "enabled" if network else None, discussion, discussion or "auto"))
+                     "continue" if continue_turn else "enabled" if network else None, discussion,
+                     "chat" if read_only else discussion or "auto"))
+                if options:
+                    conn.execute("INSERT INTO chat_resume_links(turn_id,source_id) VALUES(?,?)",
+                                 (turn_id, resume_from or options[0]["id"]))
                 self._chat_event(conn, project_id, chat_id, turn_id, "user", text)
                 for item in taken:
                     self._chat_event(conn, project_id, chat_id, turn_id, "attachment",
@@ -935,7 +965,8 @@ class ChatHub:
 
             text, mode = split_reply(text)
             if mode:
-                conn.execute("UPDATE chat_turns SET next_mode=? WHERE id=? AND chat_id=? AND status='RUNNING'",
+                conn.execute("UPDATE chat_turns SET next_mode=? WHERE id=? AND chat_id=? AND status='RUNNING' "
+                             "AND coalesce(discussion,'')<>'parallel'",
                              (mode, turn_id, chat_id))
             if not text:
                 return
@@ -959,6 +990,10 @@ class ChatHub:
                 "error=?,files=?,finished=? WHERE id=? AND status='RUNNING'",
                 (status, redact(str(error))[:1000] if error else None, canonical(list(files)), now(),
                  turn_id)).rowcount
+            if changed and status == "DONE":
+                from .chat_index import index_turn
+
+                index_turn(conn, project_id, turn_id)
             if changed and error:
                 self._chat_event(conn, project_id, chat_id, turn_id, "error", error)
             conn.execute("UPDATE chats SET updated=? WHERE id=?", (now(), chat_id))
@@ -1015,7 +1050,10 @@ class ChatHub:
 
             from .conversation_memory import explicit_text
 
-            if not named and explicit_text(chat, turn, turn["prompt"]):
+            if turn.get("discussion") == "parallel":
+                # All tools are restricted to reading. Changes belong to the concurrent writer.
+                pass
+            elif not named and explicit_text(chat, turn, turn["prompt"]):
                 # Decide only once the actual CLI permissions are known. A
                 # fallback to tools must take the normal before/after snapshots.
                 turn["capture_before_tools"] = capture
@@ -1034,7 +1072,7 @@ class ChatHub:
 
             status, error, answer = self._run_chat_cli(chat, turn, root)
             answer, mode = split_reply(answer or "")
-            if mode:
+            if mode and turn.get("discussion") != "parallel":
                 self.store.execute("UPDATE chat_turns SET next_mode=? WHERE id=?", (mode, turn_id))
         except AgentCancelled:
             status = "STOPPED"
@@ -1175,6 +1213,8 @@ class ChatHub:
         tools = "Read,Glob,Grep" if readonly else "Bash,Read,Edit,Write,Glob,Grep"
         if chat.get("text_only"):
             tools = ""
+        elif servers and not readonly:
+            tools += ",ToolSearch"
         allowed = [*tools.split(","),
                    *(f"mcp__{name}__{item}" for name, spec in servers.items() for item in spec["allowed_tools"])]
         config = {"mcpServers": {name: {"command": spec["command"], "args": spec["args"],
@@ -1343,6 +1383,11 @@ class ChatHub:
         skill_needs_history = _skill_uses_records(skill_body)
         if turn.get("discussion"):
             chat = {**chat, "discussion": True, "network_access": False}
+        if turn.get("discussion") == "parallel":
+            request = ("Read-only chat. Answer questions using project context and read-only inspection. "
+                       "Do not edit, run commands or start work. For changes, explain what to do once "
+                       "the other work finishes.\nThe person says:\n" + request)
+        elif turn.get("discussion"):
             request = ("Discussion only. No edits or execution. Pending route: " + turn["discussion"]
                        + ". Incorporate clarifications. Never ask the person to pick a mode. "
                        + "When ready, summarize scope and end with [[ccc:" + turn["discussion"]
@@ -1354,18 +1399,34 @@ class ChatHub:
                         "blocked operation. Check current files, completed steps and available tools first. "
                         "Reuse valid results. Do not repeat completed actions, expand scope or bypass permissions. "
                         "Verify the actual deliverables. If still blocked, report the remaining issue and stop.")
+        from .chat_pairs import chronological
         from .chat_work import latest_work
+        from .conversation_memory import acknowledgement
         from .recall import attach, session_reference
 
+        ack = not (skill or turn.get("attachments") or turn.get("discussion") or chat["goal_id"]) and acknowledgement(asked)
         reference_key = None
         references = {}
-        attach(self, project_id, asked, references, omit_chat=chat_id)
+        from .chat_resume import reference as resume_reference
+
+        with self.store.reading() as conn:
+            checkpoint = resume_reference(conn, project_id, turn_id)
+        if checkpoint:
+            references["project_references"] = checkpoint
+        elif ack:
+            request = ("User statement for reference only:\n" + request
+                       + "\nCopy the following line verbatim as the entire reply. Preserve each character, "
+                         "including the original script and case.\n" + ack)
+        else:
+            attach(self, project_id, asked, references, omit_chat=chat_id)
         if references:
-            content = canonical(references)
+            history = chronological(references["project_references"]["matches"]) if (
+                not skill and not turn.get("discussion") and chat["tool"] == "claude") else None
+            content = history or canonical(references)
             if (chat["tool"] == "claude" and not (skill or chat["goal_id"] or turn.get("discussion")
                     or turn.get("attachments") or needs_work_history(asked))):
                 content, reference_key = session_reference(self, chat, turn_id, content)
-            request += "\n" + content
+            request = (content + "\n" + request) if history else request + "\n" + content
             sources = dict.fromkeys(r["source"] for r in references["project_references"]["matches"])
             self._add_chat_event(project_id, chat_id, turn_id, "memory", ", ".join(sources))
         linked_work = latest_work(self, project_id, chat)
@@ -1414,7 +1475,8 @@ class ChatHub:
 
             from ..adapters.agents import builtin_runtime
 
-            runtime = builtin_runtime(self.home, chat["model"], servers=self.effective_mcp_servers(project_id))
+            runtime = builtin_runtime(self.home, chat["model"], servers=(
+                {} if turn.get("discussion") == "parallel" else self.effective_mcp_servers(project_id)))
             if turn.get("discussion"):
                 runtime.readonly = True
             runtime.hook_scope = (project_id, self.get_project_access(project_id), "chat:" + chat_id)
@@ -1602,6 +1664,30 @@ class ChatHub:
             if capture := turn.pop("capture_before_tools", None):
                 if prior is None or wanted["servers"] or not wanted.get("text_only"):
                     capture()
+            from .chat_brief import conversation_policy, has_work_records, was_brief
+            from .chat_patch import FilePatch
+
+            brief_chat = None
+            if (chat["tool"] == "claude" and prior is None and not (
+                    ack or targets or skill or guides or delivery or attached or turn.get("discussion") or linked_work
+                    or code or configured or checkpoint or chat["goal_id"] or local_turn or rebased
+                    or turn.get("network_access") or needs_work_history(asked))):
+                brief_chat = conversation_policy(self, chat, turn, root, asked, argv[0])
+                if brief_chat:
+                    # Relevant conversations have already been retrieved locally.
+                    # No configured server or explicit history request reaches this branch.
+                    if not has_work_records(self, project_id):
+                        wanted["servers"] = {}
+                        argv = self.chat_command(wanted, root, last_message)
+                    argv += [*FilePatch.EDITOR_FLAGS, brief_chat]
+                    chat = {**chat, "brief_chat": True}
+            if ack and chat["tool"] == "claude" and not (
+                    configured or delivery or linked_work or guides or code or chat["session_id"] or prior is not None
+                    or turn.get("network_access") or rebased or self.store.one(
+                        "SELECT 1 FROM chat_turns WHERE chat_id=? AND id<>? LIMIT 1", (chat_id, turn_id))):
+                chat = {**chat, "brief_chat": True}
+                wanted.update(text_only=True, servers={})
+                argv = self.chat_command(wanted, root, last_message)
             editor = getattr(delivery, "function", "")
             direct = bool(offline_code or (sources and direct_edit(asked)))
             prompt = request
@@ -1626,6 +1712,12 @@ class ChatHub:
                     elif not segment.get("routing"):
                         prompt = INSTRUCTION + prompt
                         segment["routing"] = True
+            elif brief_chat or (ack and wanted.get("text_only")):
+                prompt = request
+            elif was_brief(self, chat, turn):
+                # Restore the full workflow guidance on leaving a short conversation.
+                # The CLI still holds the original conversation in this session.
+                prompt = self.chat_preamble(chat, visual=bool(targets), code=direct) + request
             elif not chat["session_id"]:
                 # A checkpoint already contains the entire conversation.
                 prior_id = None if chat.get("development_checkpoint") else turn_id
@@ -1664,7 +1756,7 @@ class ChatHub:
 
                 prompt += incremental_edit(asked)
             if (chat["tool"] == "claude" and prior is None and not (
-                    targets or skill or guides or delivery or attached or turn.get("discussion"))):
+                    ack or targets or skill or guides or delivery or attached or turn.get("discussion"))):
                 from .code_brief import integration, output_contract
 
                 followups = related_matches = False
@@ -1705,21 +1797,19 @@ class ChatHub:
             began = time.time()
             start = time.monotonic()
 
-            from .chat_patch import FilePatch
-
             def attempt(command, *, inline=False):
                 if self._chat_cancelled(turn_id):
                     return "STOPPED", None, ""
                 stream = getattr(self, "chat_stream", None)
                 if stream:
-                    from .chat_stream import options
+                    from .chat_stream import supported_options
 
                     # The built-in server is bound to this chat, not a turn.
                     # Keep its exact tool list, home and chat ID in the process key.
                     if (chat["tool"] == "claude" and not configured and wanted["servers"].keys() <= {"ccc-mcp"}
                             and not (inline or delivery or code or evidence or attached
                                      or chat.get("detached") or turn.get("discussion"))
-                            and b"--input-format" in options(command[0])):
+                            and b"--input-format" in supported_options(self, command[0])):
                         try:
                             access = self.get_project_access(project_id)
                             if access["mode"] != "read-write":
@@ -1855,6 +1945,10 @@ class ChatHub:
                     if row and row["session_id"]:
                         used["text_segment"] = {**chat["segment"], "session": digest(row["session_id"].encode()),
                                                 "used": used["context"]["used"]}
+                if chat.get("brief_chat") and not meter.compacted:
+                    row = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
+                    if row and row["session_id"]:
+                        used["brief_chat"] = digest(row["session_id"].encode())
                 if reference_key and used.get("context") and not meter.compacted:
                     row = self.store.one("SELECT session_id FROM chats WHERE id=?", (chat_id,))
                     if row and row["session_id"] and chat["session_id"] in (None, row["session_id"]):

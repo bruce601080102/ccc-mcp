@@ -14,6 +14,10 @@ memowagon --project demo goal create "Fix the API" --working-directory tools/sdk
 - Automatic detection looks for paths such as `demo/tools/sdk` or `tools/sdk/src` in the request. A test path such as `tests/test_api.py` also selects its unique child checkout when absent from the parent. Multiple matches require a choice. No match uses the parent project. Discovery searches up to six levels and 3,000 entries. Supply deeper paths explicitly.
 - Each goal or standalone task uses one repository. Check the working directory on the goal page before approving. Explicit directory choices stay in place. At startup the console checks legacy first-stage goals awaiting a plan revision because pytest could not find a file. When the original request names the parent and child, the file exists there, authorization still matches and work is not paused, the console retries once there with the same goal, plan and command. If the selected repository disappears, execution stops without falling back to the parent.
 
+## Pause a running goal
+
+Select **Pause goal** in the project's Chat page or **Pause** on the goal page. The console stops scheduling new steps and asks the active stage AI to stop. Existing file changes stay in place. Host tests already in progress may take time to finish. Select **Resume** on the goal page to restart the interrupted AI step.
+
 ## Manual acceptance and time limits
 
 Include “Manual acceptance” in the stage title, mark all its checks as `manual`, and specify the platform and evidence required. The console shows this computer, the target platform and the instructions. It waits without dispatching agents or charging active time. Record the actual results only when the checks pass. Keep implementation, host tests and reviews in separate stages.

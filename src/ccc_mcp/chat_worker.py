@@ -1,6 +1,7 @@
 """Detached chat worker. The console may send more turns for this conversation."""
 
 import argparse
+import os
 import sys
 from contextlib import suppress
 
@@ -11,11 +12,25 @@ from .service import CCCMCP
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", required=True)
-    parser.add_argument("--turn", required=True)
+    first = parser.add_mutually_exclusive_group(required=True)
+    first.add_argument("--turn")
+    first.add_argument("--standby", action="store_true")
     parser.add_argument("--follow", action="store_true")
     args = parser.parse_args()
-    hub = CCCMCP(args.home)
+    if args.standby:
+        # Only import Python modules in advance. No database, project or AI
+        # session is opened until the console assigns this process a turn.
+        message = sys.stdin.readline()
+        if not message:
+            return
+        args.turn = message.strip()
     turn = identifier(args.turn)
+    hub = CCCMCP(args.home)
+    if args.standby:
+        log = hub._chat_worker_log(turn)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as err:
+            os.dup2(err.fileno(), 2)
     if not args.follow:
         return hub.run_chat_turn(turn)
 

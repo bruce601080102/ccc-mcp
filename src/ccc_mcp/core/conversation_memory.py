@@ -22,6 +22,22 @@ def receipt_only(query):
     return bool(_RECEIPT.search(query) and not re.search(r"[?？]|如果|若是|是否|只有|先前|之前|\b(if|unless|previous)\b", query, re.I))
 
 
+def acknowledgement(query):
+    """Extract an explicit, unconditional receipt after a separate statement."""
+    before, _, last = query.strip().rstrip("。.!！").rpartition("。")
+    if not before or len(query) > 1000 or not _RECEIPT.fullmatch(last.strip()):
+        return None
+    if re.search(
+            r"[?？]|\n|幫我|請|檢查|驗證|實作|修正|執行|完成|修改|儲存|建立|根據|上次|之前|"
+            r"(?:先|再|直接)(?:改|寫|查|跑|讀|修|做|測試)|成功後|確認後|"
+            r"(?:^|[。！])\s*(?:改成|改寫|查詢|新增|刪除|更新|重跑|測試|比對|寫入|部署|推送|提交)|"
+            r"\b(?:after|once|unless|verify|check|run|implement|fix|previous|edit|write|delete|deploy|commit|push)\b",
+            before, re.I):
+        return None
+    token = re.search(r"(已記錄|已收到|收到|明白|好的?|知道了|了解|ok(?:ay)?|ack)$", last.strip(), re.I)
+    return token[1] if token else None
+
+
 def exact_response(query):
     """Private routing markers must be omitted for explicitly constrained replies."""
     return bool(re.search(

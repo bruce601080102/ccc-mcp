@@ -666,6 +666,16 @@ CREATE INDEX IF NOT EXISTS idx_chat_events_turn_text ON chat_events(turn_id,seq)
 CREATE INDEX IF NOT EXISTS idx_chat_events_turn_seq ON chat_events(turn_id,seq);
 CREATE INDEX IF NOT EXISTS idx_chat_events_usage ON chat_events(seq) WHERE kind='usage';
 CREATE INDEX IF NOT EXISTS idx_chat_events_chat_seq ON chat_events(chat_id,seq);
+CREATE TABLE IF NOT EXISTS chat_search_keys (
+ project_id TEXT NOT NULL, term INTEGER NOT NULL, turn_id TEXT NOT NULL REFERENCES chat_turns(id) ON DELETE CASCADE,
+ PRIMARY KEY(project_id,term,turn_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_search_turn ON chat_search_keys(turn_id);
+CREATE TRIGGER IF NOT EXISTS chat_search_invalidate AFTER UPDATE OF status,prompt,files,project_id,chat_id ON chat_turns
+ BEGIN DELETE FROM chat_search_keys WHERE turn_id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS chat_resume_links (
+ turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE,
+ source_id TEXT NOT NULL REFERENCES chat_turns(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_resume_source ON chat_resume_links(source_id);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_chat ON chat_turns(chat_id,created);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_project ON chat_turns(project_id, status, chat_id);
 """

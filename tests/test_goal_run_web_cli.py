@@ -1839,3 +1839,30 @@ def test_smart_goal_runs_on_gemini_only_and_verifies_changes(client, tmp_path, m
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert any(c["role"] == "RD" and "auto_edit" in c["argv"] for c in calls)
     assert all("--effort" not in c["argv"] and "--output-format" in c["argv"] for c in calls)
+
+
+def test_pause_now_interrupts_only_the_active_ai_and_resume_completes_the_goal(client, tmp_path, monkeypatch):
+    install_fake_cli(tmp_path, monkeypatch, phases=PHASES, pm_fix=FIX, sleep={"RD": 5})
+    goal = ready(client)
+    hub = client.app.state.bridge
+    root = "/api/projects/demo"
+    run = client.post(f"{root}/goals/{goal}/run", json={}).json()
+    url = f"{root}/goal-runs/{run['id']}"
+    deadline = time.monotonic() + 120
+    while not (step := hub.store.one(
+        "SELECT id,task_id FROM agent_executions WHERE role='RD' AND status='RUNNING'"
+    )):
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    assert client.get(f"{root}/chat-options").json()["activity"]["pause_run"] == run["id"]
+    paused = client.post(f"{url}/pause", json={"interrupt": True})
+    assert paused.status_code == 200 and paused.json()["status"] == "PAUSED"
+    deadline = time.monotonic() + 20
+    while hub.store.one("SELECT status FROM agent_executions WHERE id=?", (step["id"],))["status"] == "RUNNING":
+        assert time.monotonic() < deadline
+        time.sleep(.1)
+    assert hub.task("demo", step["task_id"])["state"] == "BLOCKED"
+    assert hub.task_control("demo", step["task_id"])["paused"]
+    assert client.post(f"{url}/resume", json={}).status_code == 200
+    seen = wait_for(client, run["id"], lambda r: r["status"] not in ("RUNNING", "VERIFYING"), timeout=150)
+    assert seen["status"] == "PASSED", (seen["status"], seen["reason"], seen["detail"])

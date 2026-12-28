@@ -85,12 +85,42 @@ def _near_name(a, b):
     return SequenceMatcher(None, a, b).ratio() >= .9
 
 
-def matching_passages(records, terms):
+# Variable quantities often separate the noun from its modifier (每 X / 幾 X).
+# Match the unit, not the value. Never search by arbitrary isolated characters.
+_UNIT = re.compile(r"(?:每|幾|几|多少|各|(?<![0-9])[0-9]+\s*)([一-鿿])")
+_COMMON = {"個", "个", "次", "天", "年", "月", "日", "點", "分", "種", "些", "的", "都", "一"}
+_WEAK = _GENERIC | {"我想", "只列", "就好", "就用", "只要", "一個", "兩個", "三個",
+                    "多少", "時間", "現在", "今天", "這次", "一下", "要去", "可以", "想要", "要做", "怎樣", "目前",
+                    "最多", "至少", "少要", "多要", "要幾", "幾點", "哪裡", "照常", "請把", "以後", "還是", "要用", "幾個", "結果"}
+
+
+def units(text):
+    return set(_UNIT.findall(fold(text))) - _COMMON
+
+
+def _short_followup(query, hits):
+    # A weekday or input quantity alone is not a topic. A requested unit can be.
+    # A standalone new assertion needs more than one isolated matching noun.
+    if len(query) > 80 or (len(query) > 8 and not re.search(
+            r"[?？]|改|換|更正|更新|調整|延後|提前|照舊|多少|幾|怎麼|哪|嗎|呢", query)):
+        return False
+    for term in hits:
+        if term.startswith("@"):
+            if re.search(r"(?:幾|几|多少)" + term[1:], query):
+                return True
+        elif not re.fullmatch(r"[週周期][一二三四五六日天末]", term):
+            return True
+    return False
+
+
+def matching_passages(records, terms, request=""):
     """Cheap candidate filter before scanning for secrets and cutting any excerpts."""
     anchors = terms | {word[:3] for word in terms if word.isascii() and 7 <= len(word) <= 100}
+    measures = units(request)
     for kind, source, raw, stamp in records:
         text = fold(raw)
-        if any(term in text for term in anchors):
+        if any(term in text for term in anchors) or (
+                measures and kind in ("chat statement", "prior request") and measures & units(text)):
             for part in passages(raw):
                 yield kind, source, part, stamp
 
@@ -102,6 +132,8 @@ def rank(request, terms, candidates, tokenize):
     keys = {s.lower() for s in re.findall(r"\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b", request, re.ASCII)}
     spellings = {word for word in terms if word.isascii() and 7 <= len(word) <= 100}
     pool, counts = [], Counter()
+    conversational = []
+    measures = units(query)
     for kind, source, snippet, stamp in candidates:
         text = fold(snippet)
         if not snippet or snippet in request:
@@ -114,14 +146,42 @@ def rank(request, terms, candidates, tokenize):
             continue  # never autocorrect an environment key
         if ids and names and not exact and not any(_near_name(a, b) for a in ids - keys for b in names):
             continue
+        if kind in ("chat statement", "chat choice"):
+            hits -= _WEAK
+        if kind in ("chat statement", "prior request") and not ids and not setting(snippet):
+            shared = {x for x in hits - _WEAK if not x.isascii()}
+            shared.update("@" + unit for unit in measures & units(text))
+            if shared:
+                conversational.append((shared, tokens - _WEAK, stamp, kind, source, snippet))
         strong = len(hits) >= 2 or any(len(t) >= 4 or (len(terms) == 1 and not t.isascii()) for t in hits)
-        if not strong and not (hits and _near(query, text, hits)):
+        allow_near = kind not in ("chat statement", "chat choice") or _short_followup(query, hits)
+        if not strong and not (hits and allow_near and _near(query, text, hits)):
             hits = {a for a in spellings if a not in keys and any(
                 b.isascii() and _near_name(a, b) for b in tokens)}
             if not hits:
                 continue
         counts.update(hits)
         pool.append((hits, len(exact), strong, stamp, kind, source, snippet))
+    # Two weak matches can corroborate one another. Require independent query
+    # anchors and a common topic outside the query, not just proximity in time.
+    if conversational:
+        topics = {}
+        for hits, words, *_ in conversational:
+            for word in words - terms:
+                topics.setdefault(word, set()).update(hits)
+        # An unrelated date-only match is not a competing topic. Retain it
+        # for corroboration, but do not let it veto a unique subject.
+        subjects = {snippet for hits, _, _, _, _, snippet in conversational if _short_followup(query, hits)}
+        known = {r[-1] for r in pool}
+        for hits, words, stamp, kind, source, snippet in conversational:
+            if snippet in known:
+                continue
+            linked = any(topics[t] - hits for t in words - terms)
+            # A short follow-up may repeat only one distinctive term.
+            unique = not known and len(subjects) == 1 and snippet in subjects
+            if linked or unique:
+                pool.append((hits, 0, False, stamp, kind, source, snippet))
+                counts.update(hits)
     # If a query names a known scope explicitly, omit other scopes of the same key.
     scoped = {key.split()[-1] for *_, snippet in pool if (key := setting(snippet))
               and len(key.split()) > 1 and key in request}
@@ -133,7 +193,7 @@ def rank(request, terms, candidates, tokenize):
         # Common parts discriminate less. Unlike comparing only the first two
         # strings this works independently of candidate order.
         score = sum(1 + log2((1 + len(pool)) / (1 + counts[t])) for t in sorted(hits))
-        score += {"decision": 3, "completed": 1, "prior request": -1}.get(kind, -1 if "unverified" in kind else 1)
+        score += {"decision": 3, "completed": 1, "prior request": -1, "chat statement": -1}.get(kind, -1 if "unverified" in kind else 1)
         key = fold(snippet)
         item = (exact, strong, score, stamp, kind, source, snippet)
         if key not in best or item > best[key]:
@@ -206,3 +266,25 @@ def named_rules(request, candidates, tokenize):
         if related:
             selected.append(max(related)[1])
     return [(1, True, 0, stamp, "prior request", src, txt) for src, txt, stamp in selected]
+
+
+def phrase_similarity(query, example):
+    """Short intent phrases. Compare overlapping windows, then penalize extra subject matter."""
+    short, long = sorted((query, example), key=len)
+    if short == long:
+        return 1.0
+    # Never infer a short command from part of a longer request.
+    n = len(short)
+    if n < 4 or n * 2 < len(long):
+        return 0.0
+    shared = set(short) & set(long)
+    if len(shared) < 3:
+        return 0.0
+    whole = SequenceMatcher(None, short, long, autojunk=False).ratio()
+    if whole < .55:
+        return 0.0
+    local = max(SequenceMatcher(None, short, long[i:i+n], autojunk=False).ratio()
+                for i in range(len(long) - n + 1))
+    # Identical words spread across a much longer sentence carry less evidence.
+    overlap = 2 * len(shared) / (len(set(short)) + len(set(long)))
+    return (.5 * whole + .3 * local + .2 * overlap) * (n / len(long)) ** .25

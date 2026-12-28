@@ -4,6 +4,10 @@
 
 **Switch AI tools without repeating yourself.** Set a rule in Claude Code, change it in Codex and ask about it in a fresh chat. MemoWagon keeps a shared project history on your computer, retrieves relevant decisions and shows which records came along.
 
+New chats start in Project chat. While one chat edits files, use **Ask only** in another. Select **Pause goal** in Chat to interrupt an active goal and resume it later. For a feature, give a single task to separate development, review and testing roles. For a whole project, Goal proposes a plan, works through the stages you approve and verifies the result end to end.
+
+**New in [1.0.2](https://github.com/bruce601080102/MemoWagon/blob/main/docs/releases/1.0.2.md)** · Start a fresh chat and say “continue” to pick up unfinished work. If several tasks fit, choose one. When you paste a long error log, MemoWagon uses filenames and stack traces to find relevant project decisions.
+
 You can also use a [local model in Ollama or LM Studio](https://github.com/bruce601080102/MemoWagon/blob/main/docs/en/1-install-and-sign-in.md) through Codex. The built-in MCP server lets other compatible clients query the same project.
 
 [繁體中文介紹與安裝方式](https://github.com/bruce601080102/MemoWagon/blob/main/README_ZH.md)
