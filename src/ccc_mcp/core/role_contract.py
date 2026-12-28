@@ -64,7 +64,7 @@ COMPONENTS = {
         "major": 1, "minor": 0,
         "text": lambda language: _meeting_mode_policy("clarification_response", language),
     },
-    "context_handoff_policy": {"major": 1, "minor": 0, "text": _context_policy},
+    "context_handoff_policy": {"major": 1, "minor": 1, "text": _context_policy},
     "gate_report_format": {"major": 1, "minor": 0, "text": lambda _language: _FORMAT},
     "ar_strictness_briefs": {
         "major": 1, "minor": 0, "text": lambda _language: canonical(_AR_BRIEF),

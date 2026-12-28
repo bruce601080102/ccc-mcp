@@ -3,6 +3,7 @@ host test that fails on a script, and a driver that does what the spawned worker
 
 import json
 import sys
+import time
 
 import pytest
 
@@ -339,7 +340,8 @@ def live_phase_runs(bridge):
 
 def drive_goal(bridge, goal_run_id, rounds=120):
     """Do what the spawned worker processes would, for a whole goal run: run every queued execution,
-    let each active phase run look, then let the goal run look. Stops when a round changes nothing."""
+    let each active phase run look, then let the goal run look. Retry transient inactivity while the goal is still active."""
+    idle_until = None
     for _ in range(rounds):
         queued = bridge.store.all(
             "SELECT id FROM agent_executions WHERE status='QUEUED' AND cancel_requested=0 "
@@ -352,8 +354,16 @@ def drive_goal(bridge, goal_run_id, rounds=120):
         step = bridge.step_goal_run(goal_run_id)
         acted |= bool(step.get("acted"))
         status = bridge.store.one("SELECT status FROM goal_runs WHERE id=?", (goal_run_id,))["status"]
-        if not acted and status in ("RUNNING", "VERIFYING") and not live_phase_runs(bridge):
-            break
-        if not acted:
+        if acted:
+            idle_until = None
+        elif status in ("RUNNING", "VERIFYING"):
+            # A worker may still own the phase or goal lock. The supervisor
+            # returns without acting in that case and checks again later.
+            if idle_until is None:
+                idle_until = time.monotonic() + 3
+            if time.monotonic() >= idle_until:
+                break
+            time.sleep(.1)
+        else:
             break
     return bridge.get_goal_run("demo", goal_run_id)
