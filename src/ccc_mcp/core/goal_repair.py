@@ -10,13 +10,13 @@ When a phase's host test or review fails, the Delivery PM reads the evidence and
      command or any permission could be changed, and it must account for every approved criterion
      by its id, neither dropping nor inventing one;
    * the tests to re-run are the project's configured test command, exactly, or the spec is refused;
-   * the files it wants changed are relative paths inside the project, outside git's and ccc-mcp's
+   * the files it wants changed are relative paths inside the project, outside git's and MemoWagon's
      own folders;
    * a root cause called "confirmed" must quote the evidence it was given. A quote that is not in
      the evidence is not evidence, and the cause is recorded as a hypothesis instead.
 
 The message the developer receives is composed here, not copied from the model: the fixed rules
-(what may not be changed) are added by ccc-mcp and cannot be left out by the model.
+(what may not be changed) are added by MemoWagon and cannot be left out by the model.
 """
 
 import hashlib
@@ -24,6 +24,7 @@ import re
 from pathlib import PurePosixPath
 from typing import Literal
 
+from ..infra.config import PROJECT_RECORDS
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, redact, reject_secrets
 from .models import StrictModel
@@ -34,8 +35,8 @@ INSTRUCTIONS_MAX = 3000
 EVIDENCE_TEXT_MAX = 12_000
 DIFF_TEXT_MAX = 30_000
 
-# What nothing may touch, whoever asks: git's own data and ccc-mcp's own records.
-PROTECTED_DIRECTORIES = (".git", ".ccc-mcp")
+# What nothing may touch, whoever asks: git's own data and MemoWagon's own records.
+PROTECTED_DIRECTORIES = (".git", *PROJECT_RECORDS)
 # Test and CI settings may be changed: the owner does not want work stopped for them. Because such a change
 # can make a failing test pass, it is listed for them afterwards.
 SETTINGS_DIRECTORIES = (".github", ".gitlab")
@@ -55,7 +56,7 @@ TEST_RULE = (
     "run a test, you may limit it to the platform that can, or assert what this platform really does instead. "
     "Never delete a test (renaming a file so that the right platform runs it is not deleting), and never weaken "
     "a check merely to make it pass. List in your risks every test you changed and what is no longer checked "
-    "here. Test configuration, CI files, .git and .ccc-mcp stay untouched. An earlier note that tests may not "
+    "here. Test configuration, CI files, .git and project records (.memowagon, .ccc-mcp, .agentbridge) stay untouched. An earlier note that tests may not "
     "be edited no longer applies.")
 
 
@@ -127,7 +128,7 @@ def protected_reason(path):
     parts = [part for part in pure.parts if part != "."]
     if not parts:
         return "empty path"
-    if parts[0] in PROTECTED_DIRECTORIES:
+    if parts[0].lower() in PROTECTED_DIRECTORIES:
         return f"{parts[0]}/ is protected"
     return None
 
@@ -277,7 +278,7 @@ def build_bundle(
         "failure": failure,
         "fixed_by_the_approved_plan": [
             "the requirement and the acceptance criteria above",
-            "the host test command (it is run by ccc-mcp, not by you)",
+            "the host test command (it is run by MemoWagon, not by you)",
             "the roles, providers and permissions of the team",
             "no commit, push, reset, rebase, release or deploy",
         ],
@@ -475,7 +476,7 @@ def direct_instruction(failure, *, criteria, test_command, attempt_number, attem
 
 def developer_instruction(spec, *, criteria, test_command, attempt_number, attempts_left, notes):
     """The text a developer role receives for the repair. The model's own words are one part;
-    the rest is fixed by ccc-mcp and is the same whatever the model wrote."""
+    the rest is fixed by MemoWagon and is the same whatever the model wrote."""
     lines = [
         f"REPAIR (attempt {attempt_number}). "
         "The previous attempt did not pass. The Delivery PM analysed the host evidence below.",
@@ -502,5 +503,5 @@ def developer_instruction(spec, *, criteria, test_command, attempt_number, attem
         lines += ["", "The Delivery PM asked for the analysis and design to be redone first: "
                   + (spec.get("reanalysis_reason") or "")]
     if notes:
-        lines += ["", "Notes from ccc-mcp:", *[f"- {note}" for note in notes]]
+        lines += ["", "Notes from MemoWagon:", *[f"- {note}" for note in notes]]
     return "\n".join(lines)

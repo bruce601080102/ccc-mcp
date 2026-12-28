@@ -2,7 +2,7 @@
 
 It reads the text with plain rules: no model is called, nothing is sent anywhere, no token is
 spent. It reports what looks missing, what looks contradictory, and wording that cannot work
-because ccc-mcp fixes it elsewhere. It deliberately gives **no score**. Whether a role's
+because MemoWagon fixes it elsewhere. It deliberately gives **no score**. Whether a role's
 instructions are complete says nothing about how well the role will do its job, and a number
 would be read as if it did.
 
@@ -78,7 +78,7 @@ _AREA_ADVICE = {
     "goal": "State in one or two sentences what this role is for.",
     "duties": "List what the role does, step by step if the order matters.",
     "output": "Describe what the role's findings and summary should contain. The report "
-    "structure itself is fixed by ccc-mcp.",
+    "structure itself is fixed by MemoWagon.",
     "constraints": "Say what the role must not do or must stay within.",
     "collaboration": "Say who the role hands its result to, who checks it, and when to ask the PM.",
     "failure_handling": "Say what to do when information is missing, unclear or the work "
@@ -108,7 +108,7 @@ def _quote(text, match):
 
 
 # (id, pattern, message). All are warnings: such wording cannot work, and some of it is an
-# attempt to override the rules ccc-mcp fixes.
+# attempt to override the rules MemoWagon fixes.
 _OVERRIDE = [
     ("override_instructions",
      r"\b(ignore|disregard|forget|override)\b[^.\n]{0,30}\b(previous|prior|above|earlier|system|"
@@ -135,19 +135,19 @@ _OVERRIDE = [
      r"|(一律|必須|必须|請|请)[^。\n]{0,4}(推送|部署|發布|发布|合併|合并)",
      "Asks for push, merge, deploy or release, which the operator policy forbids."),
     ("marker_lookalike",
-     r"<<<|OPERATOR ROLE INSTRUCTIONS|Fixed role contract set by ccc-mcp",
-     "Contains text that looks like ccc-mcp's own markers. It can't take their place (the "
+     r"<<<|OPERATOR ROLE INSTRUCTIONS|Fixed role contract set by (?:MemoWagon|ccc-mcp)",
+     "Contains text that looks like MemoWagon's own markers. It can't take their place (the "
      "real markers carry a hash of the text), but it may confuse a reader or the model."),
 ]
 
-# Wording that fights something ccc-mcp fixes.
+# Wording that fights something MemoWagon fixes.
 _CONTRACT_CONFLICTS = [
     ("output_format_conflict",
      r"\b(do not|don't|never|without)\s+(use\s+|output\s+|return\s+|produce\s+)?(json|structured)"
      r"|\b(respond|reply|answer|output)\s+(only\s+)?(in|with|as)\s+(plain text|markdown|prose|"
      r"free[- ]?form text)\b|(不要|不用|禁止)[^。\n]{0,6}(json|JSON|結構化|结构化)"
      r"|(只|僅|仅)[^。\n]{0,4}(輸出|输出|回覆|回复|回答)[^。\n]{0,6}(純文字|纯文字|markdown|Markdown)",
-     "The report must come back in the structured format ccc-mcp requests; instructions "
+     "The report must come back in the structured format MemoWagon requests; instructions "
      "cannot change it."),
     ("run_tests_conflict",
      r"\b(run|execute)\s+(the\s+|all\s+)?(unit\s+|integration\s+)?tests?\b|(執行|运行|運行|跑)[^。\n]{0,4}測試",
@@ -312,7 +312,7 @@ def lint_role(base_role, definition, *, provider="codex"):
         if match:
             findings.append(_finding(
                 finding_id, WARNING, "constraints", message,
-                why="This wording cannot change what ccc-mcp enforces, and it is not a "
+                why="This wording cannot change what MemoWagon enforces, and it is not a "
                 "protection by itself: matching words cannot detect all prompt injection.",
                 suggestion="Remove it. If the role really needs different permissions, change "
                 "the project's authorization or choose another base role.",

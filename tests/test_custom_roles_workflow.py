@@ -577,7 +577,7 @@ def test_a_settings_file_cannot_introduce_a_custom_step(bridge, human):
         conn.execute("DROP TRIGGER custom_roles_identity_fixed")
         conn.execute("UPDATE custom_roles SET status='imported_pending', origin='imported' "
                      "WHERE id=?", (pending["id"],))
-    settings_file = Path(bridge.project("demo")["root"]) / ".ccc-mcp" / "settings.json"
+    settings_file = Path(bridge.project("demo")["root"]) / ".memowagon" / "settings.json"
     document = _json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() \
         else {}
     for bad in ({"role": "AR", "role_ref": "u-ghost"},

@@ -413,9 +413,9 @@ def task_timeline(
 
 @app.command(
     help=t(
-        "註冊專案並產生 .ccc-mcp 共用記憶。",
-        "Register a project and generate its .ccc-mcp shared memory.",
-        "注册项目并生成 .ccc-mcp 共享记忆。",
+        "註冊專案並產生 .memowagon 共用記憶。",
+        "Register a project and generate its .memowagon shared memory.",
+        "注册项目并生成 .memowagon 共享记忆。",
     )
 )
 def init(
@@ -2655,9 +2655,9 @@ def connect(
         typer.Option(
             "--remember",
             help=t(
-                "把這次輸入的金鑰存在本機（~/.ccc-mcp/tunnel/credentials.json，權限僅限本機帳號），"
+                "把這次輸入的金鑰存在本機（MemoWagon 資料夾下的 tunnel/credentials.json，權限僅限本機帳號），"
                 "之後對同一個 tunnel 再次 connect 不用重新輸入。",
-                "Save the key entered this time locally (~/.ccc-mcp/tunnel/credentials.json, "
+                "Save the key entered this time locally (tunnel/credentials.json in the MemoWagon data folder, "
                 "permissions restricted to this OS account), so a later connect to the same "
                 "tunnel does not ask again.",
             ),

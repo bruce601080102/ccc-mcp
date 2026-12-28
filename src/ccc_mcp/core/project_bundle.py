@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..adapters.storage import ADDED_COLUMNS, now
-from ..infra.config import metadata_name
+from ..infra.config import PROJECT_RECORDS, metadata_name
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, digest, safe_path
 from . import bundle_history as history
@@ -212,6 +212,7 @@ class ProjectBundleHub:
             "version": version,
             "exported_at": now(),
             "project": {key: project[key] for key in ("id", "name", "created")},
+            "record_directory": metadata_name(project["root"]),
             "tables": tables,
         }
         if omitted:
@@ -298,9 +299,9 @@ class ProjectBundleHub:
             raise BridgeError("Import target must be an existing project directory")
         metadata = safe_path(root, metadata_name(root))
         if metadata.exists():
-            raise BridgeError("Target already has .ccc-mcp records; choose a clean project folder")
+            raise BridgeError("Target already has MemoWagon records; choose a clean project folder")
         try:
-            with tempfile.TemporaryDirectory(prefix=".ccc-mcp-import-", dir=root):
+            with tempfile.TemporaryDirectory(prefix=".memowagon-import-", dir=root):
                 pass
         except OSError as exc:
             raise BridgeError(f"Import target is not writable: {exc}") from exc
@@ -309,11 +310,17 @@ class ProjectBundleHub:
             history.prepare_history(tables, root)
         except (KeyError, TypeError, ValueError) as exc:
             raise BridgeError("Invalid project history") from exc
+        records = payload.get("record_directory")
+        if records is not None and records not in PROJECT_RECORDS:
+            raise BridgeError("Invalid project record directory")
         for row in tables["artifacts"]:
             if not isinstance(row, dict) or not isinstance(row.get("path"), str):
                 raise BridgeError("Invalid artifact path in project bundle")
-            parts = Path(row["path"]).parts
-            if not parts or parts[0] not in {".ccc-mcp", ".agentbridge"}:
+            parts = row["path"].split("/")
+            if records is None:
+                records = parts[0]
+            if (len(parts) < 2 or records not in PROJECT_RECORDS or parts[0] != records
+                    or "\\" in row["path"] or any(p in ("", ".", "..") for p in parts)):
                 raise BridgeError("Project bundle artifact is outside its metadata folder")
             safe_path(root, row["path"])
             if not isinstance(row.get("content"), str) or digest(
@@ -325,6 +332,11 @@ class ProjectBundleHub:
             try:
                 with ExitStack() as rollback:
                     with self.store.transaction() as conn:
+                        # Backups before 1.0.1 have no directory field. Respect embedded
+                        # report paths, or the previous default if there were no reports.
+                        folder = safe_path(root, records or ".ccc-mcp")
+                        folder.mkdir()
+                        rollback.callback(folder.rmdir)
                         history.chat_files(self, tables["chat_turns"], restoring=rollback)
                         self._insert_bundle(conn, project_id, root, source, tables, roles, provenance)
                     rollback.pop_all()

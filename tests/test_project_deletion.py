@@ -103,6 +103,7 @@ def test_remove_keeps_directory_and_allows_id_reuse(bridge, human):
     assert not list((bridge.home / "archives").glob("demo-removed-*"))
     assert not list((bridge.home / ".removal-staging").glob("demo-*"))
     assert not (Path(root) / ".ccc-mcp").exists()
+    assert not (Path(root) / ".memowagon").exists()
     assert (Path(root) / "app.py").exists()
     assert "demo" not in {p["id"] for p in bridge.list_projects()}
     assert bridge.store.one("SELECT 1 FROM projects WHERE id='demo'") is None
@@ -121,6 +122,7 @@ def test_remove_can_keep_records_only_when_explicitly_selected(bridge, human):
     assert (archive / "bridge.sqlite3").exists()
     assert (archive / "project-metadata").exists()
     assert not (root / ".ccc-mcp").exists()
+    assert not (root / ".memowagon").exists()
     bridge.register_project(root, "demo")
     assert bridge.list_tasks("demo") == []
 

@@ -26,7 +26,7 @@ def test_initialization_empty_repository(tmp_path):
     bridge = CCCMCP(tmp_path / "home")
     bridge.register_project(repo, "demo", "新的專案目標")
     for name in ["CONTEXT.md", "config.yaml", "history/context-events.jsonl", *DOCUMENTS.values()]:
-        assert (repo / ".ccc-mcp" / name).is_file()
+        assert (repo / ".memowagon" / name).is_file()
     assert bridge.latest("demo")["version"] == 1
     assert bridge.validate_context("demo")["valid"]
     assert bridge.register_project(repo, "demo")["id"] == "demo"
@@ -35,12 +35,12 @@ def test_initialization_empty_repository(tmp_path):
 def test_sa_report_and_optimization_preserves_evidence_and_decisions(bridge, human):
     bridge.create_task("demo", "新增 API", ["保留舊 API"])
     for doc in TASK_DOCUMENTS:
-        assert (Path(bridge.project("demo")["root"]) / ".ccc-mcp/tasks/TASK-0001" / doc).exists()
+        assert (Path(bridge.project("demo")["root"]) / ".memowagon/tasks/TASK-0001" / doc).exists()
     queued = dispatch(bridge)
     run_execution(bridge, queued["execution_id"])
     result = bridge.get_task_result("demo", "TASK-0001")[-1]
     assert result["result"]["report"]["simulated"]
-    source_path = f".ccc-mcp/tasks/TASK-0001/executions/{queued['execution_id']}/SA-REPORT.md"
+    source_path = f".memowagon/tasks/TASK-0001/executions/{queued['execution_id']}/SA-REPORT.md"
     ref = bridge.source_ref("demo", source_path)
     approve(bridge)
     old_decisions = bridge.get_approval_status("demo", "TASK-0001")
@@ -186,7 +186,7 @@ def test_architecture_source_drift(bridge):
     drift = bridge.validate_context("demo")
     assert not drift["valid"]
     assert any(i["path"] == "app.py" for i in drift["issues"])
-    architecture = root / ".ccc-mcp/context/ARCHITECTURE.md"
+    architecture = root / ".memowagon/context/ARCHITECTURE.md"
     architecture.write_text("fabricated architecture")
     assert any(
         "ARCHITECTURE" in i["path"]
@@ -214,7 +214,7 @@ def test_atomic_projection_crash_recovers_from_committed_db(bridge, monkeypatch)
     assert not bridge.validate_context("demo")["valid"]
     bridge.recover_context("demo")
     assert bridge.validate_context("demo")["valid"]
-    history = Path(bridge.project("demo")["root"]) / ".ccc-mcp/history/context-events.jsonl"
+    history = Path(bridge.project("demo")["root"]) / ".memowagon/history/context-events.jsonl"
     assert [
         json.loads(line)["new_context_version"] for line in history.read_text().splitlines()
     ] == [1, 2]
@@ -223,7 +223,7 @@ def test_atomic_projection_crash_recovers_from_committed_db(bridge, monkeypatch)
 def test_sync_repairs_drift_without_rewriting_current_projections(bridge, monkeypatch):
     from ccc_mcp.core import context as context_module
 
-    root = Path(bridge.project("demo")["root"]) / ".ccc-mcp"
+    root = Path(bridge.project("demo")["root"]) / ".memowagon"
     changed = root / DOCUMENTS["architecture"]
     missing = root / DOCUMENTS["handoff"]
     changed.write_text("stale", encoding="utf-8")
@@ -331,7 +331,7 @@ def test_approved_plan_body_and_source_path_appear_in_the_handoff(bridge, human)
     # The plan's actual decision text, not only its hash, must reach the next Agent.
     assert "新增 value API；保留原始註解。" in package
     assert "Plan ID / version: PLAN-A v1" in package
-    assert ".ccc-mcp/tasks/TASK-0001/APPROVED-PLAN.md" in package
+    assert ".memowagon/tasks/TASK-0001/APPROVED-PLAN.md" in package
 
 
 def test_missing_approved_plan_is_reported_not_invented(bridge, human):

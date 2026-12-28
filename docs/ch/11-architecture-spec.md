@@ -136,7 +136,7 @@ project-root/
 │
 ├── 現有專案程式碼
 │
-└── .ccc-mcp/
+└── .memowagon/
     ├── CONTEXT.md
     │
     ├── context/
@@ -786,7 +786,7 @@ MemoWagon/
 
 註冊空白測試 Repository。
 
-成功產生 `.ccc-mcp/` 和所有必要文件。
+成功產生 `.memowagon/` 和所有必要文件。
 
 ### Test 2：SA Handoff
 

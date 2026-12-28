@@ -69,7 +69,7 @@ def test_a_repository_inside_the_folder_is_shown_and_what_this_round_wrote_is_ma
     for path in (inner / "gen.sh", inner / "untouched.sh"):
         os.utime(path, (1_000_000_000, 1_000_000_000))          # long before the task
     task = bridge.create_task("demo", "clean the spaces")["id"]
-    saved = f".ccc-mcp/tasks/{task}/executions/EXEC-1/CHANGES.diff"
+    saved = f".memowagon/tasks/{task}/executions/EXEC-1/CHANGES.diff"
     bridge.store.execute("INSERT INTO artifacts VALUES(?,?,?,?,?)", ("demo", saved, "", "x", "now"))
     began = datetime.now(UTC)
     (inner / "gen.sh").write_text("echo new\n")

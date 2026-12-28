@@ -55,7 +55,7 @@ def _schema(model):
 # `additive` components may appear in a newer contract without making an older snapshot
 # incompatible; everything else is treated conservatively.
 COMPONENTS = {
-    "operator_policy": {"major": 1, "minor": 0, "text": operator_policy},
+    "operator_policy": {"major": 1, "minor": 1, "text": operator_policy},
     "meeting_clarification_request": {
         "major": 1, "minor": 0,
         "text": lambda language: _meeting_mode_policy("clarification_request", language),
@@ -89,7 +89,7 @@ def _framing_text(_language):
     })
 
 
-COMPONENTS["custom_role_framing"] = {"major": 1, "minor": 0, "text": _framing_text}
+COMPONENTS["custom_role_framing"] = {"major": 1, "minor": 1, "text": _framing_text}
 BASE_PREFIX = "base_contract:"
 for _role in AGENT_ROLES:
     COMPONENTS[BASE_PREFIX + _role] = {

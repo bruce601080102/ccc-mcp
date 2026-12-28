@@ -725,6 +725,7 @@ def test_a_forged_bundle_is_refused_whole_and_leaves_nothing_behind(tmp_path, ex
     for table in (*ROLE_TABLES, "tasks", "agent_executions", "context_versions"):
         assert not service.store.all(f"SELECT 1 FROM {table}"), table
     assert not (folder / ".ccc-mcp").exists()
+    assert not (folder / ".memowagon").exists()
     assert trigger_exists(service)
     # the same folder is still clean, so the genuine bundle imports there afterwards
     assert service.import_project_bundle(exported["text"], folder)["custom_roles"] == 2
@@ -754,6 +755,7 @@ def test_a_failure_in_the_middle_of_an_import_rolls_everything_back(tmp_path, ex
         assert not service.store.all(f"SELECT 1 FROM {table}"), table
     assert trigger_exists(service), "the dispatch-time check must survive a failed import"
     assert not (folder / ".ccc-mcp").exists()
+    assert not (folder / ".memowagon").exists()
     # Open SQLite directly: constructing Store would recreate a missing trigger and hide
     # a rollback bug. The persisted trigger must itself reject an untrusted execution.
     with sqlite3.connect(service.store.path) as reopened:

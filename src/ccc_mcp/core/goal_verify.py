@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ..adapters.git import git, revision
 from ..adapters.storage import decode, now
+from ..infra.config import PROJECT_RECORDS, RECORD_EXCLUDES, RECORD_PREFIXES
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, redact, reject_secrets
 from .context import identifier
@@ -35,7 +36,8 @@ from .task_checks import final_check
 
 MAX_INTEGRATION_RUNS = None
 HANDOFF_BLOCK, HANDOFF_TOTAL = 1100, 6000
-_NOISE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.ccc-mcp|\.agentbridge)(/|$)|\.pyc$|\.DS_Store$")
+_RECORD_NAMES = "|".join(map(re.escape, PROJECT_RECORDS))
+_NOISE = re.compile(rf"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|{_RECORD_NAMES})(/|$)|\.pyc$|\.DS_Store$")
 _TESTISH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.(test|spec)\.[a-z]+$)")
 
 
@@ -58,8 +60,7 @@ def changed_paths(root):
     the noise a test run leaves behind. Empty when the folder is not a git repository."""
     if revision(root) == "UNBORN":
         return []
-    tracked = git(root, "diff", "HEAD", "--name-only", "-z", "--", ".", ":(exclude).ccc-mcp",
-                  ":(exclude).agentbridge", check=False).stdout
+    tracked = git(root, "diff", "HEAD", "--name-only", "-z", "--", ".", *RECORD_EXCLUDES, check=False).stdout
     fresh = git(root, "ls-files", "--others", "--exclude-standard", "-z", check=False).stdout
     paths = {p for p in (tracked + b"\0" + fresh).decode("utf-8", "replace").split("\0") if p}
     return sorted(p for p in paths if not _NOISE.search(p))
@@ -74,7 +75,7 @@ def tree_digest(root):
         return {"head": head, "digest": None}
     digest = hashlib.sha256(head.encode())
     diff = git(root, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--", ".",
-               ":(exclude).ccc-mcp", ":(exclude).agentbridge", ":(exclude)**/__pycache__",
+               *RECORD_EXCLUDES, ":(exclude)**/__pycache__",
                ":(exclude)**/.pytest_cache", check=False).stdout
     digest.update(b"\0diff\0" + diff)
     for path in changed_paths(root):
@@ -97,7 +98,7 @@ def snapshot_of_tests(root):
     found = {}
     for raw in listed.split(b"\0"):
         path = raw.decode("utf-8", "replace")
-        if (not path or path.startswith((".ccc-mcp/", ".agentbridge/")) or "__pycache__" in path
+        if (not path or path.startswith(RECORD_PREFIXES) or "__pycache__" in path
                 or not _TEST_PATH.search(path)):
             continue
         target = Path(root) / path

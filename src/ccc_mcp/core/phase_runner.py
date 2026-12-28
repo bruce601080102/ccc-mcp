@@ -17,7 +17,7 @@ What it will not do, however it is asked or whatever a model answers:
 * change the requirement, the acceptance criteria, the test command, a role, a provider or a
   permission. The repair spec has no field for any of them and the developer is told so;
 * mark a phase PASSED unless the Task finished through its own Review Gate *and* the host observed
-  the tests pass, no change touched git's or ccc-mcp's own folders, and every criterion is accounted for;
+  the tests pass, no change touched git's or MemoWagon's own folders, and every criterion is accounted for;
 * go on when it cannot tell what is safe. Budget exhausted, no progress, an unreachable provider,
   an unsafe leftover host test: it stops, says why, and waits for a person.
 
@@ -98,12 +98,12 @@ REASONS = {
     "PROVIDER_TIMEOUT": ("A provider run timed out.", True),
     "INTERRUPTED": ("A worker was interrupted. Its changes need a look before anything runs again.", True),
     "EXECUTION_ERROR": ("An agent run failed.", True),
-    "COMMENT_REVIEW_NEEDED": ("The developer finished, but changed existing files whose comments ccc-mcp cannot check. "
+    "COMMENT_REVIEW_NEEDED": ("The developer finished, but changed existing files whose comments MemoWagon cannot check. "
                               "A person has to look at them.", True),
     "HOST_TEST_UNSAFE": ("A host test may still be running; it was not run again.", True),
     "HOST_TEST_INTERRUPTED": ("The host test was interrupted, so nothing is verified.", True),
     "ENVIRONMENT_BLOCKED": ("The test environment is blocked; a code change cannot fix it.", True),
-    "PROTECTED_PATH": ("A change touched git's or ccc-mcp's own files.", True),
+    "PROTECTED_PATH": ("A change touched git's or MemoWagon's own files.", True),
     "TASK_NEEDS_DECISION": ("The task is waiting for a decision that is not the runner's to make.", True),
     "PLAN_REVIEW_NEEDED": ("The analyst asked for a decision instead of giving a plan.", True),
     "REVIEW_NOT_PASSED": ("A reviewer asked for changes. The team can fix it: resume.", True),
@@ -125,7 +125,7 @@ ASSUMPTIONS_MESSAGE = (
 DECISIONS_MAX = 2 * LONG_TEXT
 # An unfinished developer continues while the files show progress.
 CONTINUE_PREFIX = "CONTINUE (automatic"
-# A stage that stopped for a reason that only needs "try again" is resumed by ccc-mcp itself, this many times per stage
+# A stage that stopped for a reason that only needs "try again" is resumed by MemoWagon itself, this many times per stage
 # (all reasons together), with the person's usual blanket instruction. Reasons that belong to the person stay stops:
 # a ChatGPT hand-over, criteria only a person can judge, the budgets, a blocked environment, protected files, a tool
 # that is out of usage, a paused run. So does a stage that has used all its tries: the limit is the person's.
@@ -135,16 +135,16 @@ AUTO_RESUME = {          # stop reason -> the `acknowledge` a person would give,
     "REVIEW_NOT_PASSED": None,
 }
 RESUME_MESSAGE = (
-    "RESUMED BY CCC-MCP (automatic {number} of {limit}): the person is not available and leaves every decision to you. "
+    "RESUMED BY MEMOWAGON (automatic {number} of {limit}): the person is not available and leaves every decision to you. "
     "Do not ask and do not stop. Take a different approach from the one that stopped, settle each open point with "
     "the simplest safe choice, state your choices as assumptions in your report, and finish.")
 
-# A developer or analyst that stops to ask the person something is answered by ccc-mcp itself: it is told to settle each
+# A developer or analyst that stops to ask the person something is answered by MemoWagon itself: it is told to settle each
 # point with its own choice. Twice at most; after that a developer's work goes on to the host test and the review, which
 # decide whether it is good. A person is never asked what a first-time user could not answer.
 AUTO_DECIDE_MAX = 2
 DECIDE_MESSAGE = (
-    "DECIDED BY CCC-MCP (automatic {number} of {limit}): the person is not available to answer and leaves every "
+    "DECIDED BY MEMOWAGON (automatic {number} of {limit}): the person is not available to answer and leaves every "
     "decision to you. Do not ask and do not stop. For each open question choose the simplest option that is safe and "
     "works, state each choice plainly in your report as an assumption, and finish all the work of this step in this "
     "turn. If a choice needs something this machine cannot provide, build the safest version that works here and name "
@@ -195,7 +195,7 @@ def asks_the_person(next_action):
 
 def ask_before_deciding():
     """Set `CCC_MCP_ASK_BEFORE_DECIDING=1` to have a step that asks a question wait for the person, as it did before
-    ccc-mcp began answering such questions itself."""
+    MemoWagon began answering such questions itself."""
     return os.environ.get("CCC_MCP_ASK_BEFORE_DECIDING") == "1"
 
 
@@ -355,7 +355,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
                 "tool that cannot be installed), write it as `[severity] [env] <claim> | evidence: ...`, the "
                 "severity saying how urgent it is. It never blocks, so do not set needs_revision for it; the person "
                 "is shown it. Whatever can be fixed here is not [env]. Two more tags mean nobody has anything to fix: "
-                "`[host]` for what ccc-mcp itself does after your step (it installs the project's packages and runs "
+                "`[host]` for what MemoWagon itself does after your step (it installs the project's packages and runs "
                 "the tests, so never report that you could not install or run them as a problem) and `[note]` for a "
                 "remark or a limit of a check that changes nothing in the project.")
         if before_build:
@@ -381,7 +381,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         parts.append(
             "Write each item of risks as `[blocker|major|minor] <what is missing or unverified>`, the tag saying how "
             "urgent it is, and add `[env]` right after it when it cannot be fixed or checked from this machine. "
-            "Do not list what ccc-mcp does after your step (installing packages, running tests) or a plain remark "
+            "Do not list what MemoWagon does after your step (installing packages, running tests) or a plain remark "
             "that changes nothing as a risk of its own; if you must mention it, tag it `[host]` or `[note]`.")
         # The person reading those cards may not be a programmer.
         parts.append(
@@ -423,7 +423,8 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
             "ORDER BY seq", (project_id, source))
             if row["content"] != ASSUMPTIONS_MESSAGE
             and not row["content"].startswith(("REPAIR (attempt ", CONTINUE_PREFIX, "DECIDED BY CCC-MCP (",
-                                              "RESUMED BY CCC-MCP ("))]
+                                              "RESUMED BY CCC-MCP (", "DECIDED BY MEMOWAGON (",
+                                              "RESUMED BY MEMOWAGON ("))]
         kept, size = [], 0
         for text in dict.fromkeys(reversed(said)):      # newest first, each said once
             size += len(text)

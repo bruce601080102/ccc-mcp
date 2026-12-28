@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..adapters.git import git, revision, worktree
 from ..adapters.storage import decode, event
+from ..infra.config import PROJECT_RECORDS
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import (
     atomic_write,
@@ -23,8 +24,7 @@ from .roles import REVIEWER_ROLES, writes_files
 
 DENIED = {
     ".git",
-    ".ccc-mcp",
-    ".agentbridge",
+    *PROJECT_RECORDS,
     ".ssh",
     ".codex",
     ".claude",

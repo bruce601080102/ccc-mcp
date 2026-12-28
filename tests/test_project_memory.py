@@ -20,7 +20,7 @@ def test_a_change_becomes_a_new_version_the_ai_reads_and_the_built_in_rule_stays
     assert [rule["locked"] for rule in after["rules"]] == [True, False]
     assert after["rules"][0]["text"] == before["rules"][0]["text"]
     assert after["history"][0]["by"] == "operator" and after["history"][0]["why"] == "Edited in the console"
-    written = Path(bridge.project("demo")["root"]) / ".ccc-mcp" / "CONTEXT.md"
+    written = Path(bridge.project("demo")["root"]) / ".memowagon" / "CONTEXT.md"
     assert "畫面文字一律用白話中文" in written.read_text(encoding="utf-8")
 
     # their own rule can be rewritten and then removed; the built-in one cannot

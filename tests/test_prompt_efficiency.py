@@ -17,9 +17,10 @@ from ccc_mcp.infra.security import canonical, digest
 
 
 @pytest.mark.parametrize("role", ["SA", "SD", "RD", "SD/RD", "REVIEW", "QA"])
-def test_handoff_preserves_changes_and_pending_decisions(role):
+@pytest.mark.parametrize("folder", [".memowagon", ".ccc-mcp", ".agentbridge"])
+def test_handoff_preserves_changes_and_pending_decisions(role, folder):
     body = "Required: handle partial rollback."
-    ref = dict(path=".ccc-mcp/tasks/T1/Design.md", sha256=digest(body.encode()))
+    ref = dict(path=f"{folder}/tasks/T1/Design.md", sha256=digest(body.encode()))
     keep = [dict(ref, sha256="changed"), dict(ref, page=4), dict(ref, path="project/Design.md")]
     sync = dict(context_version=2, needs_pm_refinement=False, pending_reports=[],
                 workflow=sync_workflow("zh-TW"))

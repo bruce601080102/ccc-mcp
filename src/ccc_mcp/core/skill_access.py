@@ -2,7 +2,7 @@
 
 ChatGPT works in a web page: it cannot run a skill's scripts. A person can allow a skill, one by one, for ChatGPT to
 hand to Claude Code or Codex on this computer. The run is an ordinary chat of the Chat page (same limits, visible and
-stoppable there), in a project that has write access, and only one at a time. The allow list is kept in the ccc-mcp
+stoppable there), in a project that has write access, and only one at a time. The allow list is kept in the MemoWagon
 home and changed only from the console. A skill that is not on it cannot be asked for, and the skill that runs is the
 one that was allowed (a project's own folder of the same name never takes its place)."""
 
@@ -79,7 +79,7 @@ class SkillAccessHub:
         found = self._global_skill(skill) if item else None
         if not item or not found:
             raise PermissionDenied(f"The person has not allowed ChatGPT to run {skill!r}. They can allow it on the "
-                                   "Skills & MCP page of the ccc-mcp console.")
+                                   "Skills & MCP page of the MemoWagon console.")
         if not isinstance(request, str) or not request.strip() or len(request) > MESSAGE_MAX - 200:
             raise BridgeError("Write what the skill should do, in plain words")
         reject_secrets(request)
@@ -113,7 +113,7 @@ class SkillAccessHub:
                 "error": (turn or {}).get("error"),
                 # how far it is, so ChatGPT can tell the person instead of guessing
                 "progress": self._skill_run_progress(chat_id),
-                "where": "The person can watch it on the Chat page of the ccc-mcp console."}
+                "where": "The person can watch it on the Chat page of the MemoWagon console."}
 
     def _skill_run_progress(self, chat_id):
         """What a run has done so far: how long, how many steps, and the latest thing it did."""

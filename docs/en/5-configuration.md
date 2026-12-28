@@ -12,7 +12,7 @@ memowagon --project hello-demo config providers
 Open a project's **Settings → Project runtime** to select its programming language,
 runtime version, and optional local executable. **Check local version** previews the
 installed version and executable without saving. **Save runtime** persists the same
-selection used by the UI, CLI, `.ccc-mcp/settings.json`, and subsequent agent handoffs.
+selection used by the UI, CLI, `.memowagon/settings.json`, and subsequent agent handoffs.
 
 ```bash
 memowagon --project hello-demo config runtime --language python --version 3.9

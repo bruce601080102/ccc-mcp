@@ -1736,7 +1736,7 @@ def test_a_developer_that_asks_the_person_to_decide_is_answered_by_ccc_mcp_and_t
     task = service.store.one("SELECT task_id FROM goal_phase_runs WHERE goal_id=?", (goal,))["task_id"]
     developers = service.store.all(
         "SELECT instruction FROM agent_executions WHERE task_id=? AND role='RD' ORDER BY created", (task,))
-    assert len(developers) == 2 and "DECIDED BY CCC-MCP" in developers[-1]["instruction"], developers
+    assert len(developers) == 2 and "DECIDED BY MEMOWAGON" in developers[-1]["instruction"], developers
     assert "phase_step_decided" in [e["kind"] for e in service.store.all(
         "SELECT kind FROM goal_events WHERE goal_id=?", (goal,))]
 

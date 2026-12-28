@@ -1,6 +1,6 @@
 # 4. PM、SA、SD/RD 協作操作
 
-此流程的工作記憶是 SQLite 與 `.ccc-mcp`，各 Agent 不讀取彼此聊天紀錄。SA 的方案仍由 PM 整理；其後低風險的 SD/RD 成功報告會自動寫入 Context、執行主機測試並派出 REVIEW，低風險 REVIEW 成功則自動完成。失敗、測試未驗證、需要修訂或決策時才會停給 PM。所有 CLI 全域參數放在子命令之前，例如 `memowagon --project my-project context show`。
+此流程的工作記憶是 SQLite 與 `.memowagon`，各 Agent 不讀取彼此聊天紀錄。SA 的方案仍由 PM 整理；其後低風險的 SD/RD 成功報告會自動寫入 Context、執行主機測試並派出 REVIEW，低風險 REVIEW 成功則自動完成。失敗、測試未驗證、需要修訂或決策時才會停給 PM。所有 CLI 全域參數放在子命令之前，例如 `memowagon --project my-project context show`。
 
 ## 同一輪 ChatGPT 對話等待工作流
 
@@ -41,7 +41,7 @@ SA Context Package 包含需求、驗收、架構與來源驗證、限制、相�
 
 ```powershell
 memowagon context collect
-memowagon context source .ccc-mcp/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
+memowagon context source .memowagon/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
 ```
 
 使用來源工具回傳的 path/sha256，不要自行猜測雜湊。Patch 例如：

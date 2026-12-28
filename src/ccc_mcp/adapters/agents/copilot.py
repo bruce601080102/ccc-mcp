@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from ...core.roles import READ_ONLY_ROLES
+from ...infra.config import PROJECT_RECORDS
 from ...infra.errors import AgentCancelled, AgentTimeout, BridgeError
 from ...infra.net import certificate_env
 from ...infra.security import redact, safe_path
@@ -45,7 +46,7 @@ def workspace_path(root, name):
             path = path.relative_to(root)
         except ValueError:
             raise BridgeError("Outside workspace") from None
-    if any(p.lower() in (".git", ".ccc-mcp", ".agentbridge", ".ssh") or p.lower().startswith(".env")
+    if any(p.lower() in (".git", *PROJECT_RECORDS, ".ssh") or p.lower().startswith(".env")
            for p in path.parts):
         raise BridgeError("Protected workspace path")
     return safe_path(root, str(path))

@@ -28,7 +28,7 @@ from ..adapters.storage import (
     now,
     reads,
 )
-from ..infra.config import LONG_TEXT, metadata_name
+from ..infra.config import LONG_TEXT, PROJECT_RECORDS, RECORD_IGNORE, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import (
     atomic_write,
@@ -251,7 +251,12 @@ class ContextHub:
             self._repair_missing_project_root(project_id, root)
         elif root.resolve() != root:
             raise BridgeError("Registered project root moved or is unavailable")
-        safe_path(root, metadata_name(root))
+        folder = safe_path(root, metadata_name(root))
+        if not folder.exists():
+            # A removed record folder must be rebuilt alongside the original evidence.
+            ref = self.store.one("SELECT path FROM artifacts WHERE project_id=? LIMIT 1", (project_id,))
+            if ref and (name := ref["path"].split("/")[0]) in PROJECT_RECORDS:
+                safe_path(root, name).mkdir(exist_ok=True)
         return row
 
     def _repair_missing_project_root(self, project_id, root):
@@ -267,16 +272,16 @@ class ContextHub:
             )
             if not (root / ".gitignore").exists():
                 atomic_write(
-                    root / ".gitignore", ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\n"
+                    root / ".gitignore", RECORD_IGNORE + ".env\n.venv/\n__pycache__/\n.pytest_cache/\n"
                 )
             git(root, "init")
             git(root, "add", "--", "README.md", ".gitignore")
             git(
                 root,
                 "-c",
-                "user.name=ccc-mcp",
+                "user.name=MemoWagon",
                 "-c",
-                "user.email=ccc-mcp@localhost",
+                "user.email=memowagon@localhost",
                 "-c",
                 "commit.gpgsign=false",
                 "commit",
@@ -612,7 +617,8 @@ class ContextHub:
                         shutil.move(str(archived_path), str(original_path))
                 raise
 
-            # Recreate projections/settings only after the reset transaction commits.
+            # Keep the selected location even after archiving its last report.
+            safe_path(root, metadata.name).mkdir(exist_ok=True)
             self._save_settings(project_id, settings)
             self.sync_documents(project_id)
             if archived_worktrees.exists():
@@ -676,7 +682,7 @@ class ContextHub:
                 return existing
             if (root / metadata_name(root)).exists():
                 raise BridgeError(
-                    "Existing .ccc-mcp is not registered in this home; refusing overwrite"
+                    "This folder already contains project records. Open the original MemoWagon data folder to continue."
                 )
             snapshot = ContextSnapshot(
                 project_name=root.name,
@@ -1249,6 +1255,7 @@ class ContextHub:
         return result
 
     def projection(self, project_id):
+        records = metadata_name(self.project(project_id)["root"])
         latest = self.latest(project_id)
         snapshot = latest["snapshot"]
         tasks = self.store.all(
@@ -1316,7 +1323,7 @@ class ContextHub:
                 f"## 下一步\n{snapshot['next_action']}\n\n"
                 f"## 未決問題\n{bullets(snapshot['unresolved_questions'])}\n\n"
                 f"## 待 PM 整理的 Agent 結果\n{result_lines}\n\n"
-                f"## 證據位置\n原始報告永久保存在 .ccc-mcp/tasks；此檔只保留精簡工作上下文。\n"
+                f"## 證據位置\n原始報告永久保存在 {records}/tasks；此檔只保留精簡工作上下文。\n"
                 f"{source_lines}\n"
             )
             architecture = "# 架構\n\n所有陳述須依來源重新核對；引用不等於語意已驗證。\n\n"
@@ -1332,7 +1339,7 @@ class ContextHub:
                 f"## 下一步\n{snapshot['next_action']}\n\n"
                 f"## 待解决问题\n{bullets(snapshot['unresolved_questions'])}\n\n"
                 f"## 待 PM 整理的 Agent 结果\n{result_lines}\n\n"
-                f"## 证据位置\n原始报告永久保存在 .ccc-mcp/tasks；此文件只保留精简工作上下文。\n"
+                f"## 证据位置\n原始报告永久保存在 {records}/tasks；此文件只保留精简工作上下文。\n"
                 f"{source_lines}\n"
             )
             architecture = "# 架构\n\n所有陈述须依来源重新核对；引用不等于语义已验证。\n\n"
@@ -1348,7 +1355,7 @@ class ContextHub:
                 f"## Next action\n{snapshot['next_action']}\n\n"
                 f"## Open questions\n{bullets(snapshot['unresolved_questions'])}\n\n"
                 f"## Agent results awaiting PM refinement\n{result_lines}\n\n"
-                f"## Evidence\nRaw reports remain under .ccc-mcp/tasks; this file contains compact working context.\n"
+                f"## Evidence\nRaw reports remain under {records}/tasks; this file contains compact working context.\n"
                 f"{source_lines}\n"
             )
             architecture = "# Architecture\n\nVerify every claim against its cited source.\n\n"

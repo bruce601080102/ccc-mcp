@@ -60,7 +60,7 @@ def test_an_old_node_means_ccc_mcp_downloads_only_that_skill_into_both_places(ma
         assert (folder / "scripts" / "make.py").is_file()
         assert not (folder.parent / "examples").exists()
         text = (folder / "SKILL.md").read_text(encoding="utf-8")
-        assert str(catalog.env_python(home, "ppt-master")) in text and text.count("added by ccc-mcp") == 1
+        assert str(catalog.env_python(home, "ppt-master")) in text and text.count("added by MemoWagon") == 1
     assert catalog.env_python(home, "ppt-master").is_file(), "its own Python environment"
     assert any("sparse-checkout" in line for line in log)
     assert catalog.status(home)["skills"][0]["installed"] == {"claude-code": True, "codex": True, "gemini": False}
@@ -82,7 +82,7 @@ def test_installing_again_asks_first_keeps_the_old_copy_and_does_not_repeat_the_
     assert not (claude / "mine.txt").exists()
     kept = list((home / "skill-backups").iterdir())
     assert len(kept) == 1 and (kept[0] / "mine.txt").is_file()
-    assert (claude / "SKILL.md").read_text(encoding="utf-8").count("added by ccc-mcp") == 1
+    assert (claude / "SKILL.md").read_text(encoding="utf-8").count("added by MemoWagon") == 1
 
     removed = catalog.remove(home, "ppt-master", ["claude-code"])
     assert removed["removed"] and not claude.exists() and not catalog.env_dir(home, "ppt-master").exists()

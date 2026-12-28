@@ -82,7 +82,7 @@ def test_a_picture_is_saved_into_the_project_with_a_receipt_and_only_where_it_ma
 
     assert done["path"] == "docs/assets/screenshots/localhost-3000-en.png" and done["bytes"] == len(PNG)
     assert (root / done["path"] if hasattr(root, "joinpath") else __import__("pathlib").Path(root, done["path"])).read_bytes() == PNG
-    for bad in ("src/app.py", "../outside.png", ".ccc-mcp/x.png", ".git/x.png", "/etc/x.png"):
+    for bad in ("src/app.py", "../outside.png", ".memowagon/x.png", ".ccc-mcp/x.png", ".git/x.png", "/etc/x.png"):
         with pytest.raises(BridgeError):
             screenshots.take(bridge, "demo", url="http://localhost:3000/", path=bad)
 

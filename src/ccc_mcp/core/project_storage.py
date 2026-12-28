@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..adapters.storage import CHAT_TABLES, GOAL_TABLES, STEP_WORKFLOW_TABLES
-from ..infra.config import metadata_name
+from ..infra.config import PROJECT_RECORDS, metadata_name
 from ..infra.errors import BridgeError
 from ..infra.security import canonical, digest, safe_path
 from . import experience_store
@@ -227,7 +227,7 @@ def _forget_context(conn, project, tasks, chats, executions, turns, prefixes):
 
 def _purge(conn, project, selected):
     tasks, goals, chats = ({v for g in selected for v in g[k]} for k in ("tasks", "goals", "chats"))
-    prefixes = tuple(f"{meta}/{kind}/{key}/" for meta in (".ccc-mcp", ".agentbridge")
+    prefixes = tuple(f"{meta}/{kind}/{key}/" for meta in PROJECT_RECORDS
                      for kind, keys in (("tasks", tasks), ("chats", chats)) for key in keys)
     def ids(table, column, keys):
         return {r[0] for r in conn.execute(f"SELECT id,{column} FROM {table} WHERE project_id=?", (project,))

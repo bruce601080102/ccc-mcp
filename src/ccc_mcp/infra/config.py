@@ -36,9 +36,18 @@ def cli_language(default="zh-TW"):
     return value if value in {"zh-TW", "ch", "en"} else default
 
 
+PROJECT_RECORDS = (".memowagon", ".ccc-mcp", ".agentbridge")
+RECORD_PREFIXES = tuple(name + "/" for name in PROJECT_RECORDS)
+RECORD_EXCLUDES = tuple(":(exclude)" + name for name in PROJECT_RECORDS)
+RECORD_IGNORE = "".join(prefix + "\n" for prefix in RECORD_PREFIXES)
+
+
 def metadata_name(root):
-    """Keep historical report paths intact; new projects use the new brand."""
+    """Select a single existing record directory without moving historical reports."""
     root = Path(root)
-    if not (root / ".ccc-mcp").exists() and (root / ".agentbridge").exists():
-        return ".agentbridge"
-    return ".ccc-mcp"
+    found = [name for name in PROJECT_RECORDS if os.path.lexists(root / name)]
+    if len(found) > 1:
+        from .errors import BridgeError
+
+        raise BridgeError("Multiple project record folders found. Back them up and keep only the original folder here.")
+    return found[0] if found else PROJECT_RECORDS[0]

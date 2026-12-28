@@ -36,7 +36,7 @@ def test_original_report_then_pm_refinement_then_next_agent(bridge):
     assert automatic["provider"] == "codex"
     assert automatic["review_status"] == "unreviewed"
     assert bridge.get_task_status("demo", "TASK-0001")["brief"]["summary"]
-    source_path = f".ccc-mcp/tasks/TASK-0001/executions/{execution}/SA-REPORT.md"
+    source_path = f".memowagon/tasks/TASK-0001/executions/{execution}/SA-REPORT.md"
     original = bridge.source_ref("demo", source_path)
     proposal = bridge.propose_context_patch(
         "demo",
@@ -81,7 +81,7 @@ def test_agent_required_mode_enforces_refinement_before_implementation(bridge, h
         dispatch(bridge, role="SD/RD")
 
     source_path = (
-        f".ccc-mcp/tasks/TASK-0001/executions/{analysis_execution}/SA-REPORT.md"
+        f".memowagon/tasks/TASK-0001/executions/{analysis_execution}/SA-REPORT.md"
     )
     proposal = bridge.propose_context_patch(
         "demo",
@@ -207,9 +207,10 @@ def test_review_uses_the_approved_plan_after_pm_context_refinement(bridge, human
     assert package["content"]["approved_plan"]["id"] == "PLAN-A"
 
 
-def test_existing_metadata_and_reports_survive_brand_change(bridge):
+@pytest.mark.parametrize("legacy", [".ccc-mcp", ".agentbridge"])
+def test_existing_metadata_and_reports_survive_brand_change(bridge, legacy):
     root = Path(bridge.project("demo")["root"])
-    source, target = root / ".ccc-mcp", root / ".agentbridge"
+    source, target = root / ".memowagon", root / legacy
     assert source.resolve().parent == target.resolve().parent == root.resolve()
     source.rename(target)
     bridge.create_task("demo", "Legacy project analysis")
@@ -220,12 +221,12 @@ def test_existing_metadata_and_reports_survive_brand_change(bridge):
     assert boot["validation"]["valid"]
     assert Path(boot["context_locations"]["shared_context"]).parent == target
     ref = restored.source_ref(
-        "demo", f".agentbridge/tasks/TASK-0001/executions/{execution}/SA-REPORT.md"
+        "demo", f"{legacy}/tasks/TASK-0001/executions/{execution}/SA-REPORT.md"
     )
     assert ref["sha256"]
     assert not source.exists()
     with pytest.raises(BridgeError):
-        restored.read_workspace("demo", ".agentbridge/config.yaml")
+        restored.read_workspace("demo", f"{legacy}/config.yaml")
 
 
 def test_agent_results_automatically_flow_from_codex_to_claude_without_prompt(bridge):

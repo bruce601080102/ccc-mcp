@@ -1035,8 +1035,8 @@ class FlowHub:
         ``step_index``, that role redoes its work with the message, and the workflow carries on
         from there. Whatever is running (a ChatGPT step waiting for its turn) is replaced; a CLI
         agent that is still working has to finish first, because its process cannot be handed
-        over. A finished task is reopened. ``by_system``: ccc-mcp wrote the message itself (a step sent
-        on after it stopped unfinished), so the conversation shows it as ccc-mcp's and not as the person's
+        over. A finished task is reopened. ``by_system``: MemoWagon wrote the message itself (a step sent
+        on after it stopped unfinished), so the conversation shows it as MemoWagon's and not as the person's
         words. ``timeout``: how long the redone step may run, when it needs longer than usual."""
         if not isinstance(message, str) or not message.strip() or len(message) > LONG_TEXT:
             raise BridgeError(f"Message must contain 1–{LONG_TEXT} characters")
@@ -1139,7 +1139,7 @@ class FlowHub:
             self._record_intervention(
                 conn, project_id, task_id, "system_note" if by_system else "user_message", message)
         greeted = now()
-        feedback = (f"ccc-mcp sent you back to this step. Its note:\n{message}" if by_system else
+        feedback = (f"MemoWagon sent you back to this step. Its note:\n{message}" if by_system else
                     f"The boss asked you to redo your work from this step. Their words:\n{message}")
         if chat_handoff:
             feedback = "Continue this pending step using the original request and existing evidence. " + message

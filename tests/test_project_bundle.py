@@ -45,7 +45,7 @@ def test_project_bundle_restores_settings_and_history_without_authorization(tmp_
         for event in second.task_timeline("demo", "TASK-0001")["events"]
     )
     assert second.list_tasks("other")[0]["requirement"] == "Keep this task"
-    assert (target / ".ccc-mcp" / "CONTEXT.md").is_file()
+    assert (target / ".memowagon" / "CONTEXT.md").is_file()
     assert not (target / "README.md").exists()
     assert (
         second.store.one("SELECT paused FROM task_controls WHERE project_id='demo'")["paused"] == 1

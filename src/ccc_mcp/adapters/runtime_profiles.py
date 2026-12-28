@@ -127,7 +127,10 @@ def child_env(profile, password=""):
 
 
 def installed_directory():
-    return Path.home() / ".ccc-mcp-runtime" / f"py{sys.version_info.major}{sys.version_info.minor}-{SDK}"
+    version = f"py{sys.version_info.major}{sys.version_info.minor}-{SDK}"
+    current = Path.home() / ".memowagon-runtime" / version
+    previous = Path.home() / ".ccc-mcp-runtime" / version
+    return previous if not current.exists() and previous.is_dir() else current
 
 
 def install_sdk(profile, password, wheels=None):

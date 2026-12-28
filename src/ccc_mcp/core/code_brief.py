@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+from ..infra.config import PROJECT_RECORDS
 from ..infra.errors import BridgeError
 from ..infra.security import credential_findings, digest, redact
 from .delivery_runtime import file_operation, named_paths
@@ -179,7 +180,7 @@ def references(root, request, *, continuation=None):
         for entry in Path(root).iterdir():
             if entry.is_symlink():
                 break
-            if entry.name in {".git", ".ccc-mcp", "__pycache__"} and entry.is_dir():
+            if entry.name in {".git", *PROJECT_RECORDS, "__pycache__"} and entry.is_dir():
                 continue
             if entry.name not in remaining or not entry.is_file():
                 break

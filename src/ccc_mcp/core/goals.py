@@ -20,7 +20,7 @@ What a Goal is not:
 
 Known limits carried over from Stage 0 (they matter once Stage B runs plans): there is no resident
 executor, a test process can need manual care, Windows and network file systems are unverified,
-and an older ccc-mcp sharing the same home is not covered by the host-test lease.
+and an older MemoWagon sharing the same home is not covered by the host-test lease.
 """
 
 import hashlib
@@ -70,7 +70,7 @@ TITLE_MAX = 120
 REQUEST_MAX = LONG_TEXT
 NOTE_MAX = LONG_TEXT
 PLAN_RETRIES = 2
-PLAN_REFUSED = "Your previous answer was refused by ccc-mcp"
+PLAN_REFUSED = "Your previous answer was refused by MemoWagon"
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 300, 5, 900
 # A queued run whose worker was spawned this long ago and never took its lock is dead.
 QUEUED_GRACE_SECONDS = 60
@@ -1742,7 +1742,7 @@ class GoalHub:
             if not context and mode in ("quick", "standard"):
                 proposed["budget"] = run_policy.caps(mode)
             if kept:
-                note = f" (ccc-mcp kept the stages that already passed exactly as approved: {', '.join(kept)}.)"
+                note = f" (MemoWagon kept the stages that already passed exactly as approved: {', '.join(kept)}.)"
                 message = message[:LONG_TEXT - len(note)] + note
             model = self._checked_goal_plan(project_id, run["goal_id"], proposed)
         except GoalPlanInvalid as exc:

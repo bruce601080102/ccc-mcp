@@ -3304,7 +3304,7 @@
             <li>Start a new conversation and type @memowagon to use it.</li>
           </ol>`,
           `<a class="btn small primary" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Open ChatGPT Plugins</a>`) : ""}
-        ${!live && savedConnections.length ? pageCard("download", "Saved connections", "The key is kept in ~/.ccc-mcp/tunnel/credentials.json, readable only by your OS account. Press Connect: nothing needs typing again.",
+        ${!live && savedConnections.length ? pageCard("download", "Saved connections", "The key is kept in the MemoWagon data folder under tunnel/credentials.json, readable only by your OS account. Press Connect: nothing needs typing again.",
           savedConnections.map((profile) => `
             <div class="saved-connection">
               <span class="server-avatar" aria-hidden="true">${esc((profile.name || "?").slice(0, 1).toUpperCase())}</span>

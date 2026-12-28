@@ -200,10 +200,10 @@ class HarnessHub:
             bundle = zipfile.ZipFile(source)
             manifest = json.loads(bundle.read("manifest.json"))
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
-            raise BridgeError("This is not a ccc-mcp harness file") from None
+            raise BridgeError("This is not a MemoWagon harness file") from None
         with bundle:
             if manifest.get("format") != FORMAT or manifest.get("version") != VERSION:
-                raise BridgeError("This harness file is from a version ccc-mcp cannot read")
+                raise BridgeError("This harness file is from a version MemoWagon cannot read")
             files = manifest.get("files")
             entries = [item for item in bundle.infolist() if item.filename != "manifest.json"]
             if not isinstance(files, dict) or {item.filename for item in entries} != set(files) or len(entries) > MAX_ENTRIES:

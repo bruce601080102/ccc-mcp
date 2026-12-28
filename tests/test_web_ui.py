@@ -306,7 +306,10 @@ def test_console_team_uses_only_signed_in_tools(tmp_path, client, monkeypatch, a
 
 def test_default_projects_directory_keeps_existing_legacy_folder(client):
     bridge = client.app.state.bridge
-    assert bridge.projects_directory().name == "ccc-mcp-projects"
+    assert bridge.projects_directory().name == "memowagon-projects"
+    previous = bridge.home.parent / "ccc-mcp-projects"
+    previous.mkdir()
+    assert bridge.projects_directory() == previous
     old = bridge.home.parent / "ccc-mcpProjects"
     old.mkdir()
     assert bridge.projects_directory() == old

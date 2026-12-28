@@ -2,7 +2,7 @@
 
 [返回快速上手](../../README_ZH.md)。以下指令都在 MemoWagon 專案根目錄執行。
 
-首次使用時，MemoWagon 把個人資料存放在 `~/.memowagon/`。升級時會沿用原有的資料夾。專案內的紀錄仍放在 `.ccc-mcp/`，讓之前的任務和證據連結繼續有效。請保留原本的資料夾名稱。
+首次使用時，MemoWagon 把個人資料存放在 `~/.memowagon/`。升級時會沿用原有的資料夾。新專案的紀錄放在 `.memowagon/`。舊專案沿用 `.ccc-mcp/` 或 `.agentbridge/`，請勿搬移或改名。以下範例使用新路徑，操作舊專案時請沿用原來的資料夾名稱。
 
 角色／模型／思考等級、ChatGPT 接手、指定讀取目錄與執行稽核的最新操作，請看[設定指南](5-configuration.md)。本頁保留完整 CLI 與協作背景。
 
@@ -49,7 +49,7 @@ memowagon context history
 
 ```text
 被管理的 Repository/
-└── .ccc-mcp/
+└── .memowagon/
     ├── CONTEXT.md
     ├── config.yaml
     ├── context/
@@ -136,7 +136,7 @@ Agent 成功回報時，MemoWagon 會在同一交易中保存不可變原始報�
 JSON Patch 範例見 [examples/context-patch.json](../../examples/context-patch.json)：
 
 ```powershell
-memowagon context source .ccc-mcp/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
+memowagon context source .memowagon/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
 memowagon context propose examples/context-patch.json
 memowagon context commit PATCH-實際ID
 # MCP 寫入不可用時，可用同一 JSON 一次匯入

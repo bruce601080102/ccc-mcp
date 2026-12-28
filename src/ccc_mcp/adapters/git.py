@@ -2,6 +2,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from ..infra.config import PROJECT_RECORDS, RECORD_IGNORE, RECORD_PREFIXES
 from ..infra.errors import BridgeError
 from ..infra.security import atomic_write, safe_path
 
@@ -95,7 +96,7 @@ def tracked_snapshot(root):
         meta, raw = entry.split(b"\t", 1)
         mode, _, oid, length = meta.split()
         mode, path = mode.decode(), raw.decode("utf-8")
-        if mode == _NESTED_REPOSITORY_MODE or path.startswith((".ccc-mcp/", ".agentbridge/")):
+        if mode == _NESTED_REPOSITORY_MODE or path.startswith(RECORD_PREFIXES):
             continue
         if mode != _LINK_MODE:
             safe_path(Path(root), path)
@@ -123,7 +124,7 @@ def working_files(root):
     )
     committed = None
     for path in filter(None, paths):
-        if path.startswith((".ccc-mcp/", ".agentbridge/")):
+        if path.startswith(RECORD_PREFIXES):
             continue
         link = Path(root) / path
         if link.is_symlink():
@@ -139,7 +140,7 @@ def working_files(root):
             yield path, target
 
 
-_DEFAULT_IGNORE = ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\n"
+_DEFAULT_IGNORE = RECORD_IGNORE + ".env\n.venv/\n__pycache__/\n.pytest_cache/\nnode_modules/\n"
 _SECRET_NAMES = {".env", ".npmrc", ".pypirc", "credentials.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".jks")
 _EXAMPLE_ENDINGS = (".example", ".sample", ".template", ".dist")
@@ -183,27 +184,33 @@ def first_commit(root):
     top = git(root, "rev-parse", "--show-toplevel", check=False)
     if top.returncode == 0:
         if Path(top.stdout.decode("utf-8", "replace").strip()).resolve() != root.resolve():
-            raise BridgeError("This folder is inside another Git repository, so ccc-mcp will not commit for it")
+            raise BridgeError("This folder is inside another Git repository, so MemoWagon will not commit for it")
         if revision(root) != "UNBORN":
             return {"created": False, "files": 0, "left_out": []}
     else:
         git(root, "init")
     if not (root / ".gitignore").exists():
         atomic_write(root / ".gitignore", _DEFAULT_IGNORE)
-    git(root, "add", "-A")
+    # Git rejects even a negative literal pathspec when that directory is
+    # ignored. Match its contents without naming an ignored path explicitly.
+    excluded = [f":(exclude,glob)**/{name}/**" for name in PROJECT_RECORDS]
+    git(root, "add", "-A", "--", ".", *excluded)
     left_out = []
     for entry in git(root, "ls-files", "-s", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"):
         if not entry:
             continue
         mode, _, rest = entry.partition(" ")
         path = rest.split("\t", 1)[1] if "\t" in rest else ""
+        if path.startswith(RECORD_PREFIXES):
+            git(root, "rm", "--cached", "-q", "-f", "--", path)
+            continue
         why = _unsafe_for_first_commit(root, mode, path) if path else None
         if why:
             git(root, "rm", "--cached", "-q", "-f", "--", path)
             left_out.append({"path": path, "why": why})
     # a person's own name is used when Git has one; otherwise a plain stand-in, so the commit never stops on it
     identity = []
-    for key, fallback in (("user.name", "ccc-mcp"), ("user.email", "ccc-mcp@localhost")):
+    for key, fallback in (("user.name", "MemoWagon"), ("user.email", "memowagon@localhost")):
         if not git(root, "config", key, check=False).stdout.strip():
             identity += ["-c", f"{key}={fallback}"]
     git(root, *identity, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "Initial commit")

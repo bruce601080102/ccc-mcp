@@ -122,7 +122,7 @@ def search(query, fetch=None):
     raw, answered_by = b"", urllib.parse.urlparse(url).hostname
     try:
         if fetch is None:
-            request = urllib.request.Request(url, headers={"User-Agent": "ccc-mcp"})
+            request = urllib.request.Request(url, headers={"User-Agent": "MemoWagon"})
             with urllib.request.urlopen(request, timeout=15, context=tls_context()) as response:
                 raw = response.read(2_000_000)
                 answered_by = urllib.parse.urlparse(response.geturl()).hostname      # a sign-in page elsewhere
@@ -323,7 +323,7 @@ def _note_python(folder, python):
     """Say in the installed SKILL.md which Python has the packages, so any AI that reads it uses that one."""
     path = folder / "SKILL.md"
     text = path.read_text(encoding="utf-8").split(_MARK)[0].rstrip("\n")
-    path.write_text(f"{text}\n\n{_MARK}\n## Python environment (added by ccc-mcp)\n\nThe Python packages this skill "
+    path.write_text(f"{text}\n\n{_MARK}\n## Python environment (added by MemoWagon)\n\nThe Python packages this skill "
                     f"needs are installed in their own environment. Run this skill's Python scripts with "
                     f"`{python}` instead of `python3`.\n", encoding="utf-8")
 
@@ -387,9 +387,9 @@ def install(home, skill_id, tools, replace=False, log=print, source_url=None, re
 
 def remove(home, skill_id, tools):
     """Take a skill installed here (or a listed one) out of the chosen tools. The folders are kept in ccc-mcp's
-    backups, not deleted. A skill ccc-mcp did not install is left alone."""
+    backups, not deleted. A skill MemoWagon did not install is left alone."""
     if skill_id not in CATALOG and skill_id not in _records(home):
-        raise BridgeError("ccc-mcp did not install that skill")
+        raise BridgeError("MemoWagon did not install that skill")
     tools = [tool for tool in (tools or []) if tool in TOOLS]
     if not tools:
         raise BridgeError("Choose Claude Code, Codex or both")

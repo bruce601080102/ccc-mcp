@@ -195,7 +195,7 @@ def resolve_server(name, command=None, args=None, project_root=None):
             if candidate["has_env"]:
                 warnings.append(
                     f"{candidate['client']}'s entry sets environment variables; they are NOT copied "
-                    "(they may hold secrets). Export them in the shell that runs ccc-mcp if needed."
+                    "(they may hold secrets). Export them in the shell that runs MemoWagon if needed."
                 )
             return {"name": candidate["name"], "command": path, "args": candidate["args"],
                     "source": f"{candidate['client']} ({candidate['source_file']})",

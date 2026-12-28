@@ -65,7 +65,7 @@ def test_settings_survive_restart_file_import_and_handoff(bridge):
         content = restarted.build_handoff("demo", role)["content"]
         assert content["runtime"] == runtime
         assert "Do not substitute" in content["runtime_policy"]
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["runtime"] = {"language": "javascript", "version": "22", "executable": None}
     path.write_text(json.dumps(data), encoding="utf-8")

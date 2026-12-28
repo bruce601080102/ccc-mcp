@@ -29,7 +29,7 @@ def report():
 def test_operator_policy_does_not_treat_missing_host_tests_as_revision(language):
     policy = operator_policy(language)
     assert "needs_revision" in policy
-    assert "ccc-mcp" in policy
+    assert "MemoWagon" in policy and "ccc-mcp" in policy
     assert ("主機" in policy) if language == "zh-TW" else True
     assert ("主机" in policy) if language == "ch" else True
     assert ("host tests" in policy) if language == "en" else True

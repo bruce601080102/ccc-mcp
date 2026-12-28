@@ -79,6 +79,7 @@ def test_ignored_child_is_used_for_planning_workers_git_and_both_host_checks(bri
     assert evidence["files"]["changed"] == ["app.py"]
     assert evidence["git"]["head"] == again.git_revision(child)
     assert not (child / ".ccc-mcp").exists()
+    assert not (child / ".memowagon").exists()
     restart = again.prepare_goal_restart("demo", gid)
     assert again.goal_root("demo", restart["id"]) == child
 

@@ -1,7 +1,7 @@
 // The project's memory: what every AI reads before it starts work, in words a first-time user can follow.
 //
 // What the person may change is on cards with their own buttons; the history and what MemoWagon collected from
-// evidence are only shown. Saving makes a new version recorded as theirs; the files under .ccc-mcp/ are written
+// evidence are only shown. Saving makes a new version recorded as theirs; the files under the project record directory are written
 // from it, so they are never edited by hand. Everything from the server is put into the page through esc().
 window.cccMemory = function (ctx) {
   "use strict";

@@ -39,7 +39,7 @@ def test_one_authorization_enables_agent_request_not_direct_write(bridge, human)
         bridge.write_workspace("demo", path="new.py", content="value=1\n")
     assert not (root(bridge) / "new.py").exists()
     assert bridge.list_tasks("demo") == []
-    projection = json.loads((root(bridge) / ".ccc-mcp/settings.json").read_text(encoding="utf-8"))
+    projection = json.loads((root(bridge) / ".memowagon/settings.json").read_text(encoding="utf-8"))
     assert "workflow_mode" not in projection
     assert "workspace_mode" not in projection
 
@@ -102,7 +102,7 @@ def test_authorization_is_project_specific(bridge, tmp_path, human):
 
 
 def test_access_history_is_immutable_and_json_is_not_authority(bridge, human):
-    path = root(bridge) / ".ccc-mcp/settings.json"
+    path = root(bridge) / ".memowagon/settings.json"
     path.write_text('{"project_access":{"mode":"read-write"}}', encoding="utf-8")
     assert bridge.get_project_access("demo")["mode"] == "read-only"
     bridge.authorize_project_local("demo")
@@ -113,7 +113,7 @@ def test_access_history_is_immutable_and_json_is_not_authority(bridge, human):
 
 
 def test_manual_settings_json_cannot_expand_project_permissions(bridge):
-    path = root(bridge) / ".ccc-mcp/settings.json"
+    path = root(bridge) / ".memowagon/settings.json"
     path.write_text(
         json.dumps(
             {
@@ -134,7 +134,7 @@ def test_manual_settings_json_cannot_expand_project_permissions(bridge):
 
 def test_project_revoke_remains_available_with_malformed_settings_file(bridge, human, monkeypatch):
     bridge.authorize_project_local("demo")
-    path = root(bridge) / ".ccc-mcp/settings.json"
+    path = root(bridge) / ".memowagon/settings.json"
     path.write_text("{broken", encoding="utf-8")
     monkeypatch.setattr("ccc_mcp.core.approval.local_identity", lambda: "test-principal")
     assert bridge.revoke_project_local("demo")["mode"] == "read-only"

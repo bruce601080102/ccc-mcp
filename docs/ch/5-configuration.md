@@ -11,7 +11,7 @@ memowagon project authorize my-project
 memowagon --project my-project config show
 ```
 
-授權綁定專案根目錄，持續有效，直到執行 `memowagon project revoke my-project`。MCP 不能自行授權。授權後可讀原專案；實作 Agent 在原專案寫入，仍受安全路徑、憑證、註解及寫入證據檢查。`.ccc-mcp/settings.json` 可手動修改 `roles` 與 `language`；下次讀取設定或派工時會驗證並同步 SQLite。`project_access`、寫入範圍與工作區等欄位仍由本機授權及 CLI 管理，改 JSON 不能授權。舊版保存的模式設定不會讓已授權專案繞過 Agent。
+授權綁定專案根目錄，持續有效，直到執行 `memowagon project revoke my-project`。MCP 不能自行授權。授權後可讀原專案；實作 Agent 在原專案寫入，仍受安全路徑、憑證、註解及寫入證據檢查。`.memowagon/settings.json` 可手動修改 `roles` 與 `language`；下次讀取設定或派工時會驗證並同步 SQLite。`project_access`、寫入範圍與工作區等欄位仍由本機授權及 CLI 管理，改 JSON 不能授權。舊版保存的模式設定不會讓已授權專案繞過 Agent。
 
 對一般修改需求，ChatGPT 使用 MCP 的 `start_project_request(project_id, requirement, acceptance?)`。後端會立即派出設定好的 SA：上一個任務還沒結束時沿用它（同一個 TASK 內的新一輪），上一個任務已完成、取消或駁回時，改建立下一個編號（TASK-0002、TASK-0003…）。SA 結果以 execution ID 與原始報告保存；PM 核對證據後用 `advance_project` 提交 ContextPatch 與實作計畫，後端會自動派 SD/RD。實作結果經 PM 用同一工具整理後，後端自動派 REVIEW；REVIEW 結果整理後自動完成本輪。未整理報告時，後端拒絕下一角色派工。計畫由既有專案授權自動承接。`write_workspace` 不提供給 MCP，已授權專案也會在服務層拒絕直接寫檔。
 
@@ -19,7 +19,7 @@ CLI 不存在、登入失敗或 Agent 執行失敗時，不會假裝成功或改
 
 ## 程式語言與執行環境版本
 
-在 Web 控制台選擇專案 →「設定」→「專案執行環境」，可指定程式語言、版本，以及本機執行檔。按「檢查本機版本」會顯示實際版本與執行檔路徑；檢查也可預覽尚未儲存的選項。按「儲存執行環境」後，UI、CLI、`.ccc-mcp/settings.json` 與後續各角色的交接資料會使用相同設定。
+在 Web 控制台選擇專案 →「設定」→「專案執行環境」，可指定程式語言、版本，以及本機執行檔。按「檢查本機版本」會顯示實際版本與執行檔路徑；檢查也可預覽尚未儲存的選項。按「儲存執行環境」後，UI、CLI、`.memowagon/settings.json` 與後續各角色的交接資料會使用相同設定。
 
 ```bash
 memowagon --project my-project config runtime --language python --version 3.9
@@ -87,7 +87,7 @@ Windows 上 Claude Code 若由 npm 安裝，MemoWagon 會尋找官方套件中�
 
 ## Context 與證據
 
-`.ccc-mcp/CONTEXT.md` 是精簡的目前上下文；原始 Agent 報告、呼叫證據、差異與歷史版本保留在 `.ccc-mcp/tasks/` 與本機 SQLite。PM 的 ContextPatch 引用原始 execution 與來源 SHA256；提交後已消化的 `agent_results` 從最新工作 Context 移除，但原始資料與舊版本不刪。可以用下列命令檢查：
+`.memowagon/CONTEXT.md` 是精簡的目前上下文；原始 Agent 報告、呼叫證據、差異與歷史版本保留在 `.memowagon/tasks/` 與本機 SQLite。PM 的 ContextPatch 引用原始 execution 與來源 SHA256；提交後已消化的 `agent_results` 從最新工作 Context 移除，但原始資料與舊版本不刪。可以用下列命令檢查：
 
 ```bash
 memowagon --project my-project context validate
@@ -111,7 +111,7 @@ memowagon --project my-project config language ch
 memowagon --project my-project config read-root reference "D:/Documents/ProjectReference"
 ```
 
-額外目錄只有讀取權，不會自動加入 Codex／Claude CLI 的可寫範圍。專案根目錄外、憑證、`.git` 與 `.ccc-mcp` 管理檔案不透過一般檔案工具開放。
+額外目錄只有讀取權，不會自動加入 Codex／Claude CLI 的可寫範圍。專案根目錄外、憑證、`.git` 與 `.memowagon` 管理檔案不透過一般檔案工具開放。
 
 ## 個人化 harness：匯出與匯入
 

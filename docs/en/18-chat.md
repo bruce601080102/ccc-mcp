@@ -37,7 +37,7 @@ Click a linked project file in a reply to download it. The folder icon shows its
 When a turn changed files, MemoWagon:
 
 - adds a shared context version listing them;
-- writes the chat to `.ccc-mcp/chats/<chat id>/CHAT.md` and cites it from the context, so other work can read it;
+- writes the chat to `.memowagon/chats/<chat id>/CHAT.md` and cites it from the context, so other work can read it;
 - To share changes with a specific GOAL, open **Model settings** and choose **Link to a GOAL**. Future file changes also appear in its history and its active stage gets notified. The default is **Project only**. This option is hidden when no GOAL is available.
 
 A chat may report a put-off problem as handled. That is its report; nothing verifies it.

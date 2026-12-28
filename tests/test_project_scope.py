@@ -46,7 +46,7 @@ def test_directory_grant_is_recursive_bounded_and_persistent(bridge):
         bridge.propose_workspace_edit("demo", "src/another.py", "value = 2\n")
 
 
-@pytest.mark.parametrize("path", [".env", ".git/config", ".ccc-mcp/context.md", "../outside.py"])
+@pytest.mark.parametrize("path", [".env", ".git/config", ".memowagon/context.md", ".ccc-mcp/context.md", "../outside.py"])
 def test_project_grant_still_blocks_sensitive_and_external_paths(bridge, path):
     bridge.configure_write_root("demo", ".")
     with pytest.raises(BridgeError):

@@ -49,7 +49,7 @@ dist/
 !.env.sample
 
 # ==========================================
-# ccc-mcp / Agent Local Runtime
+# MemoWagon / Agent Local Runtime
 # ==========================================
 .memowagon/
 .ccc-mcp/

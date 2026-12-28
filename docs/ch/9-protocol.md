@@ -51,7 +51,7 @@ memowagon schema export docs/schema
 - 某次執行的完整原始回報與證據：`get_task_result`（MCP）或 `memowagon task result`（CLI）。
 - 角色、provider、quota fallback 等設定：`get_project_settings`（MCP）或 `memowagon config show`（CLI）。
 
-不要直接開 `.ccc-mcp/` 底下的 SQLite 檔或平行解析 Markdown 投影檔；那些是實作細節，格式與欄位都可能在不升版的情況下改變。
+不要直接開 `.memowagon/` 底下的 SQLite 檔或平行解析 Markdown 投影檔；那些是實作細節，格式與欄位都可能在不升版的情況下改變。
 
 ## 任務對話與控制 API（本機 Web UI）
 

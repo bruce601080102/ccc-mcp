@@ -10,7 +10,7 @@ from ..adapters.agents.base import native_executable, operator_policy
 from ..adapters.git import git
 from ..adapters.runtime import RUNTIMES, discover_runtimes, resolve_runtime, validate_runtime
 from ..adapters.storage import reads
-from ..infra.config import cli_language, metadata_name
+from ..infra.config import RECORD_IGNORE, cli_language, metadata_name
 from ..infra.errors import BridgeError, PermissionDenied, VersionConflict
 from ..infra.security import atomic_write, canonical, redact, reject_secrets, safe_path
 from .context import context_policy, identifier
@@ -1098,8 +1098,11 @@ class ConfigurationHub:
         row = self.store.one("SELECT value FROM operator_settings WHERE key='projects_dir'")
         if row:
             return Path(row["value"])
-        legacy = self.home.parent / "ccc-mcpProjects"
-        return legacy if legacy.is_dir() else self.home.parent / "ccc-mcp-projects"
+        for name in ("memowagon-projects", "ccc-mcpProjects", "ccc-mcp-projects"):
+            directory = self.home.parent / name
+            if directory.is_dir():
+                return directory
+        return self.home.parent / "memowagon-projects"
 
     def set_projects_directory(self, path):
         root = directory(path, create=True)
@@ -1170,15 +1173,15 @@ class ConfigurationHub:
             "en": "Project managed by MemoWagon.",
         }[language]
         atomic_write(root / "README.md", f"# {project_id}\n\n{description}\n")
-        atomic_write(root / ".gitignore", ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\n")
+        atomic_write(root / ".gitignore", RECORD_IGNORE + ".env\n.venv/\n__pycache__/\n.pytest_cache/\n")
         git(root, "init")
         git(root, "add", "--", "README.md", ".gitignore")
         git(
             root,
             "-c",
-            "user.name=ccc-mcp",
+            "user.name=MemoWagon",
             "-c",
-            "user.email=ccc-mcp@localhost",
+            "user.email=memowagon@localhost",
             "-c",
             "commit.gpgsign=false",
             "commit",

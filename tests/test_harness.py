@@ -176,7 +176,7 @@ def test_a_file_that_was_tampered_with_or_points_elsewhere_is_refused(old_machin
         with pytest.raises(BridgeError):
             bridge.inspect_harness(path)
     (tmp_path / "junk.zip").write_text("not a zip")
-    with pytest.raises(BridgeError, match="not a ccc-mcp harness"):
+    with pytest.raises(BridgeError, match="not a MemoWagon harness"):
         bridge.inspect_harness(tmp_path / "junk.zip")
 
 

@@ -1256,12 +1256,12 @@ class ChatHub:
                 + "\n" + (EDIT_INSTRUCTION if code else INSTRUCTION) + "The person says:\n"
             )
         return (
-            "You are working directly for the person in ccc-mcp's chat page, in their project folder. This is a "
+            "You are working directly for the person in MemoWagon's chat page, in their project folder. This is a "
             "conversation, not a workflow. Answer questions. Only implement when the user asks for direct edits. "
             "Supplying parameters is not a choice of workflow. If a goal was requested or creation "
             "failed, leave files alone. The console handles the handoff.\n"
             + ("" if standalone else (
-                f"The ccc-mcp project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
+                f"The MemoWagon project id is \"{project_id}\". Its records are available through the ccc-mcp tools: the "
                 "shared context (get_context), the work and its stages (get_work_overview, get_goal, get_task_result) and "
                 "the problems put off to be solved later (list_deferred_issues; report one you solved with "
                 "mark_deferred_solved). Past goals are context only. Do not start workflows or ask for tool "

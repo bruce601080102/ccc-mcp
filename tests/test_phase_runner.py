@@ -439,7 +439,7 @@ def test_the_rule_about_tests_lets_them_be_corrected_but_not_emptied():
         spec, criteria=[], test_command=["go", "test"], attempt_number=2, attempts_left=1, notes=[])
     assert "correct it without asking" in text
     assert "Never delete a test" in text and "never weaken a check merely to make it pass" in text
-    assert "Test configuration, CI files, .git and .ccc-mcp stay untouched" in text
+    assert "Test configuration, CI files, .git and project records (.memowagon, .ccc-mcp, .agentbridge) stay untouched" in text
 
 
 def test_a_repair_message_is_never_repeated_back_as_something_the_person_decided(env, tmp_path):

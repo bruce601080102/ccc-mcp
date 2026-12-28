@@ -22,8 +22,8 @@ Limits, stated plainly:
 * Automatic recovery is only done where the lease can be trusted: POSIX with a local file system
   (`lease_reliability`). On Windows (not verified), on network file systems and when the file system
   cannot be determined, a leftover flag stays blocked and says why. An operator who has checked that
-  nothing is running may clear it with `ccc-mcp task recover --confirm-host-tests-stopped`.
-* A flag with no run record was set by an earlier ccc-mcp version, which kept no lease. It cannot be
+  nothing is running may clear it with `memowagon task recover --confirm-host-tests-stopped`.
+* A flag with no run record was set by an earlier MemoWagon version, which kept no lease. It cannot be
   told apart from a live run of that version, so it needs the same operator confirmation. Running
   an old and a new version against one home at the same time is not protected.
 * The lease is a local file lock and does not span machines.
@@ -48,7 +48,7 @@ INTERRUPTED_REASON = (
     "Its result was discarded and is not counted as a pass. Run the host tests again."
 )
 LEGACY_RESIDUE_NOTE = (
-    "The host-test flag was left set with no run record, as an earlier ccc-mcp version did when "
+    "The host-test flag was left set with no run record, as an earlier MemoWagon version did when "
     "its runner was killed. Nothing is known about that run."
 )
 
@@ -131,11 +131,11 @@ NETWORK_FILESYSTEMS = frozenset({
 def lease_reliability(folder):
     """(True, "") when this platform and file system give a lease we can trust to prove that a
     runner is gone; (False, reason) otherwise. It only gates automatic *recovery*: where it
-    says no, ccc-mcp keeps the old safe behaviour (a flagged task stays blocked) and says why,
+    says no, MemoWagon keeps the old safe behaviour (a flagged task stays blocked) and says why,
     instead of pretending a lock proves anything."""
     if os.name != "posix":
         return False, (
-            "file locks are only verified on POSIX systems; on this platform ccc-mcp cannot "
+            "file locks are only verified on POSIX systems; on this platform MemoWagon cannot "
             "prove that an interrupted host test, and the process it started, are gone"
         )
     try:

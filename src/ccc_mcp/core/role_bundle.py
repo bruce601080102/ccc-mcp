@@ -616,7 +616,7 @@ class RoleBundleHub:
                 "is_gate": base in GATE_ROLES,
                 "is_producer": base in PRODUCER_ROLES,
                 "note": (
-                    "What a role may do comes from its base role in ccc-mcp's own code. "
+                    "What a role may do comes from its base role in MemoWagon's own code. "
                     "Nothing written in the role or its bundle can widen it."
                 ),
             },

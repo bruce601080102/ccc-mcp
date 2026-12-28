@@ -115,7 +115,7 @@ def test_allowlist_is_exact_persistent_and_revocable(bridge, human):
         "C:/outside.md",
         ".env",
         ".git/config",
-        ".ccc-mcp/CONTEXT.md",
+        ".memowagon/CONTEXT.md", ".ccc-mcp/CONTEXT.md",
         ".ssh/id_rsa",
     ],
 )

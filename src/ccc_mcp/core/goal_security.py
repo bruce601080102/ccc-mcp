@@ -1,7 +1,7 @@
 """The security review a person can ask for at the end of a goal.
 
 When every stage has passed and the whole project passed its final check, a security reviewer reads what the goal
-changed (only that: old code is not scored) and lists what it found, each with how serious it is. ccc-mcp turns the
+changed (only that: old code is not scored) and lists what it found, each with how serious it is. MemoWagon turns the
 list into a score out of 100 by fixed weights, so two reviews of the same findings always score the same, and shows
 for each problem how many points fixing it would give back. The person picks what to fix: a developer and the code
 reviewer fix it as one more stage, the project tests run again, and the security reviewer scores the result again.
@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ..adapters.git import git, revision
 from ..adapters.storage import now
+from ..infra.config import PROJECT_RECORDS, RECORD_EXCLUDES, RECORD_PREFIXES
 from ..infra.errors import BridgeError, PermissionDenied
 from ..infra.security import redact, safe_path
 from . import security_exceptions
@@ -146,7 +147,7 @@ class GoalSecurityMixin:
         counts = {"tracked_private": 0, "writable": 0, "unlocked": 0, "tracked_build": 0}
         weights = {"tracked_private": 45, "writable": 25, "unlocked": 15, "tracked_build": 15}
         checked = skipped = 0
-        omitted = {".git", ".ccc-mcp", ".agentbridge", "node_modules", ".venv", "venv",
+        omitted = {".git", *PROJECT_RECORDS, "node_modules", ".venv", "venv",
                    "__pycache__", ".cache", ".pytest_cache", "dist", "build", "target"}
         locks = {"package.json": {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
                                   "bun.lock", "bun.lockb"}, "go.mod": {"go.sum"}, "Cargo.toml": {"Cargo.lock"},
@@ -242,11 +243,10 @@ class GoalSecurityMixin:
         head = base.get("head")
         if not head or head == "UNBORN" or revision(root) == "UNBORN":
             return sorted(delivered), []
-        tracked = git(root, "diff", head, "--name-only", "-z", "--", ".", ":(exclude).ccc-mcp",
-                      ":(exclude).agentbridge", check=False).stdout
+        tracked = git(root, "diff", head, "--name-only", "-z", "--", ".", *RECORD_EXCLUDES, check=False).stdout
         fresh = git(root, "ls-files", "--others", "--exclude-standard", "-z", check=False).stdout
         paths = sorted({p for p in (tracked + b"\0" + fresh).decode("utf-8", "replace").split("\0")
-                        if p and "__pycache__" not in p and not p.startswith((".ccc-mcp/", ".agentbridge/"))})
+                        if p and "__pycache__" not in p and not p.startswith(RECORD_PREFIXES)})
         before = set(base.get("dirty") or [])
         return sorted(delivered | (set(paths) - before)), sorted((set(paths) & before) - delivered)
 
@@ -419,10 +419,10 @@ class GoalSecurityMixin:
         self._security_report_read(run, execution)
 
     def _security_report_read(self, run, execution):
-        """The report waits in the shared Context for a PM to read, like every report; ccc-mcp has read it."""
+        """The report waits in the shared Context for a PM to read, like every report; MemoWagon has read it."""
         try:
             self._set_aside_pending_results(
-                run["project_id"], execution["task_id"], "SEC", "The final security review was read by ccc-mcp.")
+                run["project_id"], execution["task_id"], "SEC", "The final security review was read by MemoWagon.")
         except (BridgeError, PermissionDenied):
             pass
 

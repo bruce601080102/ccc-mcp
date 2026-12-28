@@ -8,7 +8,7 @@ Everything below is on **Settings → Built-in assistant**. It is a short path o
 
 ## 1. Install the engine
 
-The engine is the Copilot SDK, version 1.0.35. **Install Copilot SDK** installs it once, together with `keyring`, into a folder MemoWagon manages for you (`~/.ccc-mcp-runtime/`), not into your project and not into your own Python packages. From a clone you can instead run `pip install -e ".[copilot]"`.
+The engine is the Copilot SDK, version 1.0.35. **Install Copilot SDK** installs it once, together with `keyring`, into a folder MemoWagon manages for you (`~/.memowagon-runtime/`), not into your project and not into your own Python packages. From a clone you can instead run `pip install -e ".[copilot]"`.
 
 With no internet on this computer, download the SDK's `.whl` files on another one, copy them over, open **No internet on this computer? Install from a folder** and give the full path of that folder.
 

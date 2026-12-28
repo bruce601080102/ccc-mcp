@@ -127,8 +127,8 @@
   ],
   "custom_role_framing": [
    1,
-   0,
-   "f5fe77c88ec5f7101a90cd0c68b6fc3ae252ffb9cb241e29a724bb68d61eb9c3"
+   1,
+   "fcdecac5c5225b3ea94a19d3d88eef81724eed40da6c46228cb8056df5ebafb2"
   ],
   "gate_report_format": [
    1,
@@ -147,8 +147,8 @@
   ],
   "operator_policy": [
    1,
-   0,
-   "e7dc629d3b922a984a5daa092dfd4bf1917cf7cbbfee0c8a0b0e380498a4fa63"
+   1,
+   "c39edbfee22c434d5be917d7dad71f4fe890088e5a11a352d4a62a6993257b6e"
   ]
  },
  "en": {
@@ -279,8 +279,8 @@
   ],
   "custom_role_framing": [
    1,
-   0,
-   "f5fe77c88ec5f7101a90cd0c68b6fc3ae252ffb9cb241e29a724bb68d61eb9c3"
+   1,
+   "fcdecac5c5225b3ea94a19d3d88eef81724eed40da6c46228cb8056df5ebafb2"
   ],
   "gate_report_format": [
    1,
@@ -299,8 +299,8 @@
   ],
   "operator_policy": [
    1,
-   0,
-   "3cb3622faf8d212b41611aabbf6c0f379a3b6c4f4d1e2320d9e87694837cdff8"
+   1,
+   "2a818aa264a823180670a63a5843bda0512db6bf9d9812114775fe061a11fdb3"
   ]
  },
  "zh-TW": {
@@ -431,8 +431,8 @@
   ],
   "custom_role_framing": [
    1,
-   0,
-   "f5fe77c88ec5f7101a90cd0c68b6fc3ae252ffb9cb241e29a724bb68d61eb9c3"
+   1,
+   "fcdecac5c5225b3ea94a19d3d88eef81724eed40da6c46228cb8056df5ebafb2"
   ],
   "gate_report_format": [
    1,
@@ -451,8 +451,8 @@
   ],
   "operator_policy": [
    1,
-   0,
-   "da8048a8e6de80bfbd7302967863ff416e6d50e2558b17d54b9aaaf137ec36e2"
+   1,
+   "7dabad4016ed2dad6d449624e4fa4ead47440cf1c10d0af7317f5ab252c834d1"
   ]
  }
 }

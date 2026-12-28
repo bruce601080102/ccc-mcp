@@ -53,7 +53,7 @@ def _remove_description(project_id, project, delete_files, keep_records=False):
     files = (
         "專案根目錄及其中所有檔案也會從磁碟永久刪除；無法復原。"
         if delete_files
-        else "原始專案資料夾及程式碼會保留，僅 .ccc-mcp 管理資料會搬入封存。"
+        else "原始專案資料夾及程式碼會保留，僅 MemoWagon 管理資料會搬入封存。"
     )
     return (
         f"移除 MemoWagon 專案註冊：{project_id}\n{project['root']}\n\n"
@@ -212,7 +212,7 @@ class ProjectAccessHub:
                     pass
             try:
                 if delete_files and root.exists():
-                    staged_root = root.with_name(f".{root.name}.ccc-mcp-removing-{uuid.uuid4().hex[:8]}")
+                    staged_root = root.with_name(f".{root.name}.memowagon-removing-{uuid.uuid4().hex[:8]}")
                     root.rename(staged_root)
                     moved.append((staged_root, root))
                 # Archive managed worktrees outside a folder scheduled for deletion;

@@ -3095,7 +3095,7 @@ def test_a_steps_changes_are_listed_by_file_and_a_file_shows_its_lines(env):
     project = "demo"
     task = bg.create_task(project, "show me what changed")["id"]
     began = now()
-    path = f".ccc-mcp/tasks/{task}/executions/EXEC-changes/CHANGES.diff"
+    path = f".memowagon/tasks/{task}/executions/EXEC-changes/CHANGES.diff"
     diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n")
     bg.store.execute("INSERT INTO artifacts VALUES(?,?,?,?,?)", (project, path, diff, "x", now()))
     result = {"diff_reference": path, "untracked_files": ["new.py", "src/pkg/a.py", "src/pkg/b.py"],
@@ -5454,6 +5454,10 @@ def test_smart_chat_creates_and_finishes_one_task_in_the_browser(env, tmp_path, 
         assert "handle spaces" in bg.task(project, task)["requirement"]
         assert bg.task(project, task)["state"] == "COMPLETED"
         assert [call["role"] for call in cli_calls(log)] == FULL
+        # COMPLETED is visible before the worker clears the last handoff.
+        deadline = time.monotonic() + PATIENCE
+        while bg._pending_dispatch_row(project, task) and time.monotonic() < deadline:
+            time.sleep(0.1)
         assert not bg._pending_dispatch_row(project, task)
         tests = bg._latest_test_result(project, task)
         assert tests["executed_by_host"] and tests["passed"]

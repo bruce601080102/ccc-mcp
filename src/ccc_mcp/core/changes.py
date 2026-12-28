@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from ..adapters.git import git, revision
+from ..infra.config import PROJECT_RECORDS, RECORD_PREFIXES
 from ..infra.errors import BridgeError
 from ..infra.security import redact
 
@@ -86,11 +87,11 @@ def split_changes(diff, untracked=(), contents=None):
             rows = text.removesuffix("\n").split("\n")
             body = f"@@ -0,0 +1,{len(rows)} @@\n" + "\n".join(f"+{row}" for row in rows)
         found[path] = _entry(path, "added", body, binary=binary)
-    return [found[path] for path in sorted(found) if not path.startswith((".ccc-mcp/", ".agentbridge/"))]
+    return [found[path] for path in sorted(found) if not path.startswith(RECORD_PREFIXES)]
 
 
 # Not looked into for repositories of their own.
-_SKIP = {".git", ".ccc-mcp", ".agentbridge", ".codegraph", "node_modules", ".venv", "venv", "__pycache__", "dist",
+_SKIP = {".git", *PROJECT_RECORDS, ".codegraph", "node_modules", ".venv", "venv", "__pycache__", "dist",
          "build", "target", "vendor"}
 _SECRET_NAME = re.compile(r"(^\.env)|(\.(pem|key|p12|pfx)$)|(^id_(rsa|ed25519))")
 _NESTED_MAX = 200

@@ -182,7 +182,7 @@ def test_what_a_chat_changed_is_written_back_for_other_work(client, tmp_path, mo
     assert latest["version"] == before["version"] + 1
     changes = latest["snapshot"]["workspace_changes"]
     assert [(c["path"], c["edit_id"]) for c in changes] == [("made_by_chat.py", done["turns"][-1]["id"])]
-    path = f".ccc-mcp/chats/{chat}/CHAT.md"
+    path = f".memowagon/chats/{chat}/CHAT.md"
     assert path in [ref["path"] for ref in latest["snapshot"]["source_document_refs"]]
     document = (tmp_path / "repo" / path).read_text(encoding="utf-8") if (tmp_path / "repo" / path).exists() else \
         bridge.store.one("SELECT content FROM artifacts WHERE path=?", (path,))["content"]
@@ -903,7 +903,7 @@ def test_edit_chat_replaces_tail_resets_session_and_updates_shared_document(clie
     assert "resume" not in calls()[-1]["argv"]
     assert "KEEP-FIRST" in calls()[-1]["prompt"] and "DROP-" not in calls()[-1]["prompt"]
     assert not hub.store.one("SELECT 1 FROM chat_turns WHERE id=?", (old,))
-    path = f".ccc-mcp/chats/{chat}/CHAT.md"
+    path = f".memowagon/chats/{chat}/CHAT.md"
     doc = hub.store.one("SELECT content,sha256 FROM artifacts WHERE path=?", (path,))
     assert "KEEP-FIRST" in doc["content"] and "DROP-" not in doc["content"]
     assert doc["content"] == (tmp_path / "repo" / path).read_text(encoding="utf-8")

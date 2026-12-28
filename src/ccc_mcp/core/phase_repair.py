@@ -40,7 +40,7 @@ from .goal_repair import (
 from .host_test_live import read_live
 from .host_test_run import child_identity, stop_process
 
-# A step stopped by ccc-mcp's own time limit is not a failure of the work: it is sent on once by itself,
+# A step stopped by MemoWagon's own time limit is not a failure of the work: it is sent on once by itself,
 # keeping what it already wrote, with this much time. Stopped again at this limit, it waits for a person.
 ROLE_TIME_LONGER = 3600
 
@@ -936,7 +936,7 @@ class PhaseRepairMixin:
             "must not change, and one completion_condition per approved acceptance criterion, "
             "using the criterion's own id. rerun_tests must be exactly host_test_command. You cannot "
             "change, weaken or drop an acceptance criterion, the test command, a permission or the "
-            "budget, and you must not touch .git, .ccc-mcp, CI files or test configuration. About the tests "
+            "budget, and you must not touch .git, .memowagon, .MemoWagon, .agentbridge, CI files or test configuration. About the tests "
             "follow context_package.content.test_rule: when a test is what is wrong, say which one and why, "
             "and tell the developer how to correct it. Do not answer needs_human only because a test has to "
             "change. Choose a safe implementation yourself if it preserves required behavior and permissions. "
@@ -1207,7 +1207,7 @@ class PhaseRepairMixin:
         return any(row["id"] == execution["id"] for row in self._builder_rows(run))
 
     def _give_more_time(self, run, task, latest):
-        """A step ran into ccc-mcp's own time limit: run it again by itself, keeping what it wrote, with more
+        """A step ran into MemoWagon's own time limit: run it again by itself, keeping what it wrote, with more
         time. It is the same try (the person is not asked, and no try is used up)."""
         limit = _json(latest["options"], {}).get("timeout") or 1800
         with self.store.transaction() as conn:
@@ -1220,7 +1220,7 @@ class PhaseRepairMixin:
     def _restart_failed_step(self, run, task, longer=None):
         """After a person resumed a run whose step failed (provider, timeout, interruption): run
         that same step again inside the same Task. It counts as a dispatch, and as an attempt when
-        the step is a developer's. ``longer`` (old limit, execution): the step ran out of ccc-mcp's own time
+        the step is a developer's. ``longer`` (old limit, execution): the step ran out of MemoWagon's own time
         and is sent on by itself with more, on the same try."""
         from .phase_runner import BudgetExhausted
 
@@ -1250,13 +1250,13 @@ class PhaseRepairMixin:
         )
         if longer:
             message = (
-                f"Your previous run of this step was stopped by ccc-mcp's time limit ({longer[0] // 60} minutes) "
+                f"Your previous run of this step was stopped by MemoWagon's time limit ({longer[0] // 60} minutes) "
                 "before it finished. That was not a mistake of yours. Do not start over: what you already wrote "
                 "is still in the files. Carry on from there and finish the step. This time you have "
                 f"{ROLE_TIME_LONGER // 60} minutes.")
         elif unchecked := self._unchecked_comment_files(latest):
             kept = (
-                "Your previous result was kept, but it changed existing files that ccc-mcp cannot check for "
+                "Your previous result was kept, but it changed existing files that MemoWagon cannot check for "
                 f"removed comments ({', '.join(unchecked[:10])}): only Python comments can be checked, so any other "
                 "changed file waits for a person. ")
             if self._operator_note(run):

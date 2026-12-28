@@ -265,7 +265,7 @@ def test_deleting_twice_reports_the_task_as_gone(bridge, human):
 def test_language_defaults_to_chinese_and_can_be_english(bridge):
     assert bridge.get_project_settings("demo")["language"] == "zh-TW"
     assert "## 專案工作串" in (
-        Path(bridge.project("demo")["root"]) / ".ccc-mcp/CONTEXT.md"
+        Path(bridge.project("demo")["root"]) / ".memowagon/CONTEXT.md"
     ).read_text(encoding="utf-8")
 
     bridge.configure_language("demo", "en")
@@ -273,7 +273,7 @@ def test_language_defaults_to_chinese_and_can_be_english(bridge):
     assert package["language"] == "en"
     assert package["content"]["language"] == "en"
     assert "## Project workstream" in (
-        Path(bridge.project("demo")["root"]) / ".ccc-mcp/CONTEXT.md"
+        Path(bridge.project("demo")["root"]) / ".memowagon/CONTEXT.md"
     ).read_text(encoding="utf-8")
 
 
@@ -289,7 +289,7 @@ def test_simplified_chinese_language_covers_project_and_agent_outputs(bridge, tm
     )
     assert configured.exit_code == 0, configured.output
     assert bridge.get_project_settings("demo")["language"] == "ch"
-    context = (root / ".ccc-mcp/CONTEXT.md").read_text(encoding="utf-8")
+    context = (root / ".memowagon/CONTEXT.md").read_text(encoding="utf-8")
     assert "## 当前状态" in context
     assert "## 项目工作流" in context
     assert "## 证据位置" in context
@@ -298,14 +298,14 @@ def test_simplified_chinese_language_covers_project_and_agent_outputs(bridge, tm
     assert "简体中文" in package["policy"]
     assert "简体中文" in BaseAgentAdapter.prompt(None, package, "检查")
     task = bridge.create_task("demo", "增加功能", ["返回结果"])
-    requirement = root / ".ccc-mcp/tasks" / task["id"] / "REQUIREMENT.md"
+    requirement = root / ".memowagon/tasks" / task["id"] / "REQUIREMENT.md"
     assert "## 验收条件" in requirement.read_text(encoding="utf-8")
 
     new_root = tmp_path / "simplified"
     new_root.mkdir()
     bridge.register_project(new_root, "simplified", language="ch")
     assert bridge.get_project_settings("simplified")["language"] == "ch"
-    assert "协作开发与维护此项目" in (new_root / ".ccc-mcp/CONTEXT.md").read_text(encoding="utf-8")
+    assert "协作开发与维护此项目" in (new_root / ".memowagon/CONTEXT.md").read_text(encoding="utf-8")
 
     created = bridge.create_project("new-ch", tmp_path / "new-ch", language="ch")
     assert bridge.get_project_settings(created["id"])["language"] == "ch"

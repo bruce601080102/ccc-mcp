@@ -316,7 +316,7 @@ def test_observed_test_results_persist(bridge, human):
     assert result["passed"] and result["executed_by_host"]
     artifact = bridge.store.one(
         "SELECT content FROM artifacts WHERE project_id='demo' "
-        "AND path='.ccc-mcp/tasks/TASK-0001/TEST-RESULT.md'"
+        "AND path='.memowagon/tasks/TASK-0001/TEST-RESULT.md'"
     )
     assert '"executed_by_host":true' in artifact["content"]
     # Change the source size so a same-second edit invalidates Python's bytecode cache.

@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from ..adapters.runtime import RUNTIMES, discover_runtimes, version_matches
+from ..infra.config import PROJECT_RECORDS
 from ..infra.errors import BridgeError
 
 # One name per language as people write it. Go is matched only as "Go" or "golang": the word
@@ -55,7 +56,7 @@ _TESTS = {
     "csharp": (["dotnet", "test"], ("*.sln", "*.csproj")),
 }
 
-_DENIED = {".git", ".ccc-mcp", ".ssh", ".codex", ".claude", ".gemini", ".venv", "node_modules"}
+_DENIED = {".git", *PROJECT_RECORDS, ".ssh", ".codex", ".claude", ".gemini", ".venv", "node_modules"}
 _FILE_LIMIT = 5
 _FILE_BYTES = 200_000
 _DOC = re.compile(r"[\w./\-]+\.(?:md|markdown|txt)", re.IGNORECASE)

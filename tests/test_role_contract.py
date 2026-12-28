@@ -69,12 +69,12 @@ def test_an_unchanged_contract_is_identical():
 
 def test_new_wording_inside_the_same_major_version_is_compatible(monkeypatch):
     pinned = contract_manifest("en")
-    current = with_changed_component(monkeypatch, "operator_policy", text="reworded", minor=1)
+    current = with_changed_component(monkeypatch, "operator_policy", text="reworded", minor=2)
     result = assess_contract(pinned, current)
     assert result["status"] == COMPATIBLE
     assert result["changes"] == [{
         "component": "operator_policy", "change": "text", "blocking": False,
-        "pinned": "1.0", "current": "1.1",
+        "pinned": "1.1", "current": "1.2",
     }]
 
 

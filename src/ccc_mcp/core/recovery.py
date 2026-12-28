@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from ..adapters.git import git
+from ..infra.config import PROJECT_RECORDS
 from ..infra.errors import BridgeError
 from ..infra.security import credential_findings, safe_path
 from .goal_repair import protected_reason
@@ -48,7 +49,7 @@ def recover(service, project, execution, destination):
             if credential_findings(diff) or skipped or "GIT binary patch" in diff or "Binary files " in diff:
                 raise BridgeError("This patch includes content that cannot safely be recovered as text.")
             git(stage, "apply", "--no-index", "--whitespace=nowarn",
-                "--exclude=.ccc-mcp/*", "--exclude=.agentbridge/*", "-", payload=diff.encode())
+                *(f"--exclude={name}/*" for name in PROJECT_RECORDS), "-", payload=diff.encode())
         for name in result.get("untracked_files", []):
             text = result.get("new_file_contents", {}).get(name)
             if text is None or protected_reason(name) or Path(name).name.startswith(".env") or credential_findings(text):

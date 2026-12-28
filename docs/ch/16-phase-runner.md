@@ -20,7 +20,7 @@
 2. 現有引擎執行：分析師、設計師、開發者。分析師的報告只成為已核准 Phase 的*備註*；Phase 文字與驗收條件不會被改寫。
 3. 主機執行測試指令。通過才會進行審查。失敗時，不會再叫審查者重複說一次，而是交給 Delivery PM。
 4. Delivery PM（透過與規劃相同的 Adapter 執行的唯讀 Codex 或 Claude）收到：需求、Phase 與其驗收條件、計畫版本與雜湊、完整測試輸出、git diff、審查者的意見、先前的嘗試與修正、剩餘預算。它回答一份**修正規格**：什麼失敗、各項原因（`confirmed` 必須引用證據中確實存在的文字，否則是 `hypothesis`）、要修改的位置、不得修改的內容、每個已核准條件各一項完成條件，以及是否需要重做分析。
-5. 開發者角色（`restart_from_step`）帶著該規格被送回，另加 MemoWagon 固定附上的文字：驗收條件不變、主機會跑同樣的測試、不得修改測試、測試設定、CI 檔、`.git`、`.ccc-mcp`，不得 commit/push/發佈。
+5. 開發者角色（`restart_from_step`）帶著該規格被送回，另加 MemoWagon 固定附上的文字：驗收條件不變、主機會跑同樣的測試、不得修改測試、測試設定、CI 檔、`.git`、`.memowagon`，不得 commit/push/發佈。
 6. 只有在 Task 通過自己的 Review Gate、主機看到設定的測試指令通過、沒有動到受保護的檔案、且每個條件都有著落時，Phase 才是 **PASSED**。含有指令無法判斷之條件的 Phase 會**等待你驗收**（`memowagon goal phase-accept`，或在主控台輸入確認字串），而不是直接通過。
 
 ## 上限與計數單位
@@ -51,7 +51,7 @@
 
 ## 模型不能做的事
 
-修正規格沒有任何欄位可以改需求、驗收條件、測試指令、角色、Provider 或權限，多餘欄位會被拒絕。規格在以下情況會被**整份拒絕**（不會有任何東西送給開發者）：指定了與專案不同的測試指令；少了、多了或改了已核准的條件；指向受保護路徑（`.git`、`.ccc-mcp`、`.github`、`pytest.ini`、`tox.ini`、`setup.cfg`、`pyproject.toml`、`conftest.py`、CI 檔）；沒有任何原因；含有機密。被標為 `confirmed` 但引用的文字不在證據中的原因，會被記錄為 `hypothesis`，並告知開發者。開發者自己修改受保護檔案會讓執行停下（`PROTECTED_PATH`），即使之後測試通過；要繼續需要 `--acknowledge-protected-paths`。
+修正規格沒有任何欄位可以改需求、驗收條件、測試指令、角色、Provider 或權限，多餘欄位會被拒絕。規格在以下情況會被**整份拒絕**（不會有任何東西送給開發者）：指定了與專案不同的測試指令；少了、多了或改了已核准的條件；指向受保護路徑（`.git`、`.memowagon`、`.github`、`pytest.ini`、`tox.ini`、`setup.cfg`、`pyproject.toml`、`conftest.py`、CI 檔）；沒有任何原因；含有機密。被標為 `confirmed` 但引用的文字不在證據中的原因，會被記錄為 `hypothesis`，並告知開發者。開發者自己修改受保護檔案會讓執行停下（`PROTECTED_PATH`），即使之後測試通過；要繼續需要 `--acknowledge-protected-paths`。
 
 ## 重啟與恢復
 

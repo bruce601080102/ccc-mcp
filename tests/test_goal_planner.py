@@ -965,7 +965,7 @@ def test_a_plan_refused_for_its_form_goes_back_to_the_planner_by_itself(goals, m
     assert after["state"] == "AWAITING_APPROVAL", after["last_run"]
     runs = goals.store.all("SELECT status,request FROM goal_plan_runs ORDER BY seq")
     assert [r["status"] for r in runs] == ["FAILED", "SUCCEEDED"]
-    assert "refused by ccc-mcp" in runs[1]["request"] and "'bash' is a shell" in runs[1]["request"]
+    assert "refused by MemoWagon" in runs[1]["request"] and "'bash' is a shell" in runs[1]["request"]
 
     # a planner that never gets it right is given up on after a bounded number of tries
     calls.clear()

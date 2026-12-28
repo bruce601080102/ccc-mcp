@@ -51,7 +51,7 @@ def test_role_settings_persist_and_resolve_per_execution(bridge, monkeypatch):
 
 def test_manual_settings_json_edits_control_next_dispatch(bridge, human):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["roles"]["SA"]["provider"] = "chatgpt"
     document["roles"]["SA"]["quota_fallback"] = None
@@ -77,7 +77,7 @@ def test_manual_settings_json_edits_control_next_dispatch(bridge, human):
 
 def test_manual_settings_json_edits_survive_later_cli_change(bridge, human):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["roles"]["SD/RD"]["provider"] = "chatgpt"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -89,7 +89,7 @@ def test_manual_settings_json_edits_survive_later_cli_change(bridge, human):
 
 def test_config_show_imports_manual_settings_json_edit(bridge, human):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["roles"]["SD/RD"]["provider"] = "chatgpt"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -103,7 +103,7 @@ def test_config_show_imports_manual_settings_json_edit(bridge, human):
 
 def test_manual_settings_import_waits_until_outer_transaction_finishes(bridge, human):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["roles"]["SD/RD"]["provider"] = "chatgpt"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -123,7 +123,7 @@ def test_manual_settings_import_waits_until_outer_transaction_finishes(bridge, h
 )
 def test_invalid_manual_settings_json_fails_closed(bridge, human, content):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     path.write_text(content, encoding="utf-8")
     with pytest.raises(BridgeError):
         bridge.resolve_agent_settings("demo", "SD/RD")
@@ -462,7 +462,7 @@ def test_dispatch_agent_passes_configured_budget_into_the_real_handoff(bridge):
 
 def test_manual_settings_json_edit_validates_test_command(bridge, human):
     bridge.authorize_project_local("demo")
-    path = Path(bridge.project("demo")["root"]) / ".ccc-mcp/settings.json"
+    path = Path(bridge.project("demo")["root"]) / ".memowagon/settings.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["test_command"] = ["pytest", "-q"]
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -574,7 +574,7 @@ def test_chatgpt_implementation_requires_approval_and_uses_cas(bridge, human):
     execution_id = queued["execution_id"]
     with pytest.raises(VersionConflict):
         bridge.write_task_file("demo", execution_id, "app.py", "changed")
-    for path in ("../escape.py", ".git/config", ".ccc-mcp/context/PROJECT.md", ".env"):
+    for path in ("../escape.py", ".git/config", ".memowagon/context/PROJECT.md", ".ccc-mcp/context/PROJECT.md", ".env"):
         with pytest.raises(BridgeError):
             bridge.write_task_file("demo", execution_id, path, "data")
     receipt = bridge.write_task_file("demo", execution_id, "hello.py", 'print("Hello")\n')
@@ -782,7 +782,7 @@ def test_worker_persists_host_process_audit(bridge, monkeypatch):
         "SELECT sha256 FROM artifacts WHERE project_id=? AND path=?",
         (
             "demo",
-            f".ccc-mcp/tasks/TASK-0001/executions/{queued['execution_id']}/INVOCATION.json",
+            f".memowagon/tasks/TASK-0001/executions/{queued['execution_id']}/INVOCATION.json",
         ),
     )
 

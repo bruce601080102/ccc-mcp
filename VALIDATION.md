@@ -5,7 +5,7 @@
 ## MemoWagon 改名、共享上下文精修與精簡回覆（2026-10-18）
 
 - 當時已同步更新套件、指令、Python 模組、MCP 名稱、環境變數、腳本、文件與範例；在已搬動的資料夾重新安裝 editable 套件並驗證新指令能啟動。
-- 舊資料目錄與環境變數保留相容讀取，不改寫歷史報告、資料庫引用或授權根目錄。新專案使用 .ccc-mcp。Tunnel 使用新前綴設定檔，啟動時以目前資料夾組出新的 Python／模組路徑。
+- 舊資料目錄與環境變數保留相容讀取，不改寫歷史報告、資料庫引用或授權根目錄。新專案使用 .memowagon。Tunnel 使用新前綴設定檔，啟動時以目前資料夾組出新的 Python／模組路徑。
 - bootstrap／collect_context_updates 回傳 context_locations 與 context_sync。Agent 完整回報先保留為原始證據，PM 使用 source_execution_ids 及原始 SHA256 引用提交 ContextPatch 後，才清除對應待精修狀態；新回報會再次進入待精修。原始來源引用會保留於新版 snapshot 並傳給下一個 Agent。
 - 增加任務 brief 與聊天回覆指示：預設六點內摘要，完整報告留檔。這是模型指示，不能強制聊天前端樣式，也不代表背景自動呼叫 ChatGPT 精修。
 - 完整測試：171 passed、1 skipped in 103.14s；Ruff、43 個檔案格式檢查、pip check 與兩個 Git Bash 腳本語法檢查通過。新增測試使用臨時專案與 fake adapter，沒有啟動真實模型。symlink 測試因 Windows 權限限制跳過。

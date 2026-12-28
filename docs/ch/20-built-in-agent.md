@@ -8,7 +8,7 @@
 
 ## 1. 安裝引擎
 
-引擎就是 Copilot SDK 1.0.35。按 **安裝 Copilot SDK** 會把它和 `keyring` 一次裝進 MemoWagon 自己管理的資料夾（`~/.ccc-mcp-runtime/`），不會裝進你的專案，也不會動你自己的 Python 套件。如果是從原始碼目錄安裝，也可以改執行 `pip install -e ".[copilot]"`。
+引擎就是 Copilot SDK 1.0.35。按 **安裝 Copilot SDK** 會把它和 `keyring` 一次裝進 MemoWagon 自己管理的資料夾（`~/.memowagon-runtime/`），不會裝進你的專案，也不會動你自己的 Python 套件。如果是從原始碼目錄安裝，也可以改執行 `pip install -e ".[copilot]"`。
 
 這台電腦沒有網路時，先在另一台電腦下載 SDK 的 `.whl` 檔案，複製過來，展開 **這台電腦沒有網路？改從資料夾安裝**，填入那個資料夾的完整路徑。
 
