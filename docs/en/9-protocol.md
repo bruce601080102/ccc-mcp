@@ -1,6 +1,6 @@
 # 9. Public protocol and schemas
 
-ccc-mcp publishes stable JSON schemas for external consumers. The protocol version changes only for incompatible schema changes; adding an optional field is compatible.
+MemoWagon publishes stable JSON schemas for external consumers. The protocol version changes only for incompatible schema changes; adding an optional field is compatible.
 
 Published schemas are in [`docs/schema`](../schema/):
 

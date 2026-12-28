@@ -309,6 +309,6 @@ def test_simplified_chinese_language_covers_project_and_agent_outputs(bridge, tm
 
     created = bridge.create_project("new-ch", tmp_path / "new-ch", language="ch")
     assert bridge.get_project_settings(created["id"])["language"] == "ch"
-    assert "由 ccc-mcp 管理的项目" in (Path(created["root"]) / "README.md").read_text(
+    assert "由 MemoWagon 管理的项目" in (Path(created["root"]) / "README.md").read_text(
         encoding="utf-8"
     )

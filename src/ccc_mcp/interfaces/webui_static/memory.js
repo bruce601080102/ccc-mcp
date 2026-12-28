@@ -1,6 +1,6 @@
 // The project's memory: what every AI reads before it starts work, in words a first-time user can follow.
 //
-// What the person may change is on cards with their own buttons; the history and what ccc-mcp collected from
+// What the person may change is on cards with their own buttons; the history and what MemoWagon collected from
 // evidence are only shown. Saving makes a new version recorded as theirs; the files under .ccc-mcp/ are written
 // from it, so they are never edited by hand. Everything from the server is put into the page through esc().
 window.cccMemory = function (ctx) {
@@ -62,7 +62,7 @@ window.cccMemory = function (ctx) {
       : "An AI is working on {task}. The memory can be changed when it is done or stopped.").replace("{task}", memory.busy.task_id))}
         <a href="#/p/${encodeURIComponent(project)}/tasks/${encodeURIComponent(memory.busy.task_id)}">${T("Open it")}</a></div>`;
     const history = memory.history.map((item) => `<li><span class="mono" data-no-i18n>#${item.version}</span>
-        <span>${T(item.by === "operator" ? "You" : item.by === "PM" ? "ChatGPT (PM)" : "ccc-mcp")}</span>
+        <span>${T(item.by === "operator" ? "You" : item.by === "PM" ? "ChatGPT (PM)" : "MemoWagon")}</span>
         <span class="muted">${esc(when(item.created))}</span></li>`).join("");
     const shownTasks = allTasks ? memory.tasks : memory.tasks.slice(0, 5);
     const shared = card("Shared context", "What the AI roles hand each other. These are records: read only.",

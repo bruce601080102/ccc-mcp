@@ -9,7 +9,6 @@ Environment variables from client configs are never copied (they commonly hold s
 
 import asyncio
 import atexit
-import json
 import os
 import re
 import shutil
@@ -36,7 +35,11 @@ def _app_support(app):
         return home / "Library" / "Application Support" / app
     if os.name == "nt":
         return Path(os.environ.get("APPDATA", home / "AppData" / "Roaming")) / app
-    return home / ".config" / app
+    return Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / app
+
+
+def copilot_home():
+    return Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot").expanduser()
 
 
 def client_config_files(project_root=None):
@@ -47,6 +50,7 @@ def client_config_files(project_root=None):
         ("Claude Code", home / ".claude.json", "claude"),
         ("Claude Desktop", _app_support("Claude") / "claude_desktop_config.json", "mcpServers"),
         ("Cursor", home / ".cursor" / "mcp.json", "mcpServers"),
+        ("GitHub Copilot", copilot_home() / "mcp-config.json", "mcpServers"),
         ("VS Code", _app_support("Code") / "User" / "mcp.json", "servers"),
         ("Codex", home / ".codex" / "config.toml", "codex"),
     ]
@@ -65,7 +69,8 @@ def _entries(client, path, kind):
             document = tomllib.loads(path.read_text(encoding="utf-8"))
             table = document.get("mcp_servers") or {}
         else:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            from .vscode_import import jsonc
+            document = jsonc(path.read_text(encoding="utf-8-sig"))
             table = dict(document.get("servers" if kind == "servers" else "mcpServers") or {})
             if kind == "claude":
                 for project in (document.get("projects") or {}).values():
@@ -85,7 +90,7 @@ def _entries(client, path, kind):
                 "transport": "stdio" if stdio else "http",
                 "command": spec.get("command") if stdio else None,
                 "args": [str(a) for a in spec.get("args") or []] if stdio else [],
-                "has_env": bool(spec.get("env")),
+                "has_env": bool(spec.get("env") or spec.get("envFile")),
             }
         )
     return found
@@ -117,7 +122,7 @@ def _discover_executables(project_root=None):
                         name = Path(name).stem
                     lower = name.lower()
                     # ccc-mcp is this program, and "mcp" is the SDK's own command: neither can be added as a server
-                    if not NAME.fullmatch(name) or lower == "ccc-mcp" or not (
+                    if not NAME.fullmatch(name) or lower in {"ccc-mcp", "memowagon"} or not (
                         lower.endswith("-mcp") or lower.startswith("mcp-") or lower.startswith("mcp_")
                     ):
                         continue

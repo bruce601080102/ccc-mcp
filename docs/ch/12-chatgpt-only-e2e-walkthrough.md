@@ -18,25 +18,25 @@
 
 ## 1. 建立隔離專案並保存設定證據
 
-在已安裝 ccc-mcp 的 Python 環境執行：
+在已安裝 MemoWagon 的 Python 環境執行：
 
 ```bash
 conda activate stock311
 
-ccc-mcp project create chatgpt-e2e-demo --profile chatgpt-only
-ccc-mcp project authorize chatgpt-e2e-demo
+memowagon project create chatgpt-e2e-demo --profile chatgpt-only
+memowagon project authorize chatgpt-e2e-demo
 
-cd ~/ccc-mcp-projects/chatgpt-e2e-demo || cd ~/ccc-mcpProjects/chatgpt-e2e-demo
+cd ~/MemoWagon-projects/chatgpt-e2e-demo || cd ~/MemoWagonProjects/chatgpt-e2e-demo
 mkdir -p evidence
-ccc-mcp --project chatgpt-e2e-demo config show | tee evidence/01-config-show.json
+memowagon --project chatgpt-e2e-demo config show | tee evidence/01-config-show.json
 ```
 
-`project authorize` 是本機明確同意：只允許 ccc-mcp 在這個專案內、透過已授權 task execution 寫檔。`--profile chatgpt-only` 會把五個角色都設為 ChatGPT；`config show` 的 `profile` 必須是 `chatgpt-only`，每一個 role 的 `provider` 必須是 `chatgpt`。
+`project authorize` 是本機明確同意：只允許 MemoWagon 在這個專案內、透過已授權 task execution 寫檔。`--profile chatgpt-only` 會把五個角色都設為 ChatGPT；`config show` 的 `profile` 必須是 `chatgpt-only`，每一個 role 的 `provider` 必須是 `chatgpt`。
 
 為讓測試行為不依賴預設值，建議明確設定主機測試命令：
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo config test-command "python -m pytest -q"
+memowagon --project chatgpt-e2e-demo config test-command "python -m pytest -q"
 ```
 
 這個命令由主機執行，不會交給 Agent。某些舊版輸出可能顯示 `test_command: null`，但仍使用預設 pytest；為了讓教學與未來版本都可重跑，本篇一律建議顯式設定。
@@ -46,12 +46,12 @@ ccc-mcp --project chatgpt-e2e-demo config test-command "python -m pytest -q"
 依[連接 ChatGPT](2-connect-chatgpt.md)設定 Tunnel，並保持連線程序運作：
 
 ```bash
-ccc-mcp connect tunnel_你的實際ID
+memowagon connect tunnel_你的實際ID
 ```
 
-在 ChatGPT 選取 ccc-mcp 連線，然後要求它**實際呼叫工具**：
+在 ChatGPT 選取 MemoWagon 連線，然後要求它**實際呼叫工具**：
 
-> 請使用 ccc-mcp，在 `chatgpt-e2e-demo` 建立 task：建立 `hello.py`，執行時標準輸出必須為 `Hello, World!`（含換行）；建立可由 pytest 收集的 `test_hello.py`，使用 subprocess 實際執行 `hello.py` 並驗證 stdout 與 return code。請依 SA → SD/RD → REVIEW 完成，不要只給我程式碼或建議；主機測試證據才算通過。
+> 請使用 MemoWagon，在 `chatgpt-e2e-demo` 建立 task：建立 `hello.py`，執行時標準輸出必須為 `Hello, World!`（含換行）；建立可由 pytest 收集的 `test_hello.py`，使用 subprocess 實際執行 `hello.py` 並驗證 stdout 與 return code。請依 SA → SD/RD → REVIEW 完成，不要只給我程式碼或建議；主機測試證據才算通過。
 
 這一步會建立 task 並先派發 interactive 的 SA。`task preflight` 必須在 task 已經存在後才能執行；若在建立 task 前執行而收到 `Project workstream has not started`，這是預期行為，不是環境錯誤。
 
@@ -60,9 +60,9 @@ ccc-mcp connect tunnel_你的實際ID
 當 ChatGPT 已建立 task 後，在本機查詢：
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task preflight
-ccc-mcp --project chatgpt-e2e-demo task handoff | tee evidence/02-handoff-sa.json
-ccc-mcp --project chatgpt-e2e-demo task status
+memowagon --project chatgpt-e2e-demo task preflight
+memowagon --project chatgpt-e2e-demo task handoff | tee evidence/02-handoff-sa.json
+memowagon --project chatgpt-e2e-demo task status
 ```
 
 成功開始時，`task handoff` 應有：
@@ -78,20 +78,20 @@ ccc-mcp --project chatgpt-e2e-demo task status
 }
 ```
 
-把輸出的 `chatgpt_prompt` 貼回**已選取 ccc-mcp 連線**的 ChatGPT 對話。SA 是唯讀角色：它讀取 context 與檔案後，必須使用該 execution ID 呼叫 `submit_agent_report`。它不應寫 `hello.py`，也不應自行聲稱已執行主機測試。
+把輸出的 `chatgpt_prompt` 貼回**已選取 MemoWagon 連線**的 ChatGPT 對話。SA 是唯讀角色：它讀取 context 與檔案後，必須使用該 execution ID 呼叫 `submit_agent_report`。它不應寫 `hello.py`，也不應自行聲稱已執行主機測試。
 
 ## 4. 完成 SD/RD、主機測試與 REVIEW
 
 SA report 完成後，PM 會整理 Context、建立或自動核准目前計畫，然後派發 SD/RD。重複查詢：
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task handoff
-ccc-mcp --project chatgpt-e2e-demo task status
+memowagon --project chatgpt-e2e-demo task handoff
+memowagon --project chatgpt-e2e-demo task status
 ```
 
 當 handoff 的 role 是 `SD/RD`，將新的 `chatgpt_prompt` 貼給 ChatGPT。SD/RD 必須透過 `write_task_file` 寫入 `hello.py` 與 `test_hello.py`，最後提交 report。它不能以聊天文字取代檔案寫入或 report。
 
-SD/RD report 被 PM 整理後，ccc-mcp 會在派發 REVIEW 前由**主機**執行設定的 pytest 命令。接著 `task handoff` 會顯示 REVIEW；將其 prompt 交給 ChatGPT，讓它以唯讀方式查核檔案和證據，然後提交 REVIEW report。
+SD/RD report 被 PM 整理後，MemoWagon 會在派發 REVIEW 前由**主機**執行設定的 pytest 命令。接著 `task handoff` 會顯示 REVIEW；將其 prompt 交給 ChatGPT，讓它以唯讀方式查核檔案和證據，然後提交 REVIEW report。
 
 同一輪真人紀錄中，事件順序是：
 
@@ -108,8 +108,8 @@ CREATED → ANALYZING (ChatGPT / SA)
 ## 5. 讀取最終驗收證據
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task status | tee evidence/03-final-status.json
-ccc-mcp --project chatgpt-e2e-demo task show
+memowagon --project chatgpt-e2e-demo task status | tee evidence/03-final-status.json
+memowagon --project chatgpt-e2e-demo task show
 ```
 
 這次真人驗收的關鍵輸出如下（execution ID、使用者名稱與絕對路徑應視需要遮蔽）：
@@ -137,17 +137,17 @@ ccc-mcp --project chatgpt-e2e-demo task show
 可選擇在人類確認後手動重跑一次測試，取得完整 stdout、exit code 與實際 command：
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task test TASK-0001
+memowagon --project chatgpt-e2e-demo task test TASK-0001
 ```
 
 這不是讓 task 從失敗變通過的替代手段；主要通過證據應已在 REVIEW 前由主機自動留下。手動重跑適合做最後的人為複核或截圖。
 
 ## 6. 失敗時怎麼處理
 
-若 `brief.tests.no_tests_collected` 是 `true`，或 `host_verification` 是 `failed`，**不要**把結果放進 README 當成功案例。ccc-mcp 應將流程退回 SD/RD。執行：
+若 `brief.tests.no_tests_collected` 是 `true`，或 `host_verification` 是 `failed`，**不要**把結果放進 README 當成功案例。MemoWagon 應將流程退回 SD/RD。執行：
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task handoff
+memowagon --project chatgpt-e2e-demo task handoff
 ```
 
 把新的 SD/RD prompt 交給 ChatGPT，要求它修正或新增可被 pytest 收集的測試，提交 report 後讓工作流重新跑到 REVIEW。只有新的主機測試通過後，`host_verification` 才會變成 `passed`。

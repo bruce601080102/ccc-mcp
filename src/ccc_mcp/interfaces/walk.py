@@ -46,8 +46,8 @@ ERRORS = {
         "找到了，但目前無法操作。請確認是否停用，或有其他視窗擋住。",
         "Found the control, but it may be disabled or covered by another window."),
     "install": (
-        "請先執行 pip install \"ccc-mcp[walk]\"，裝好瀏覽器操作工具。",
-        "Install the browser helper with pip install 'ccc-mcp[walk]' first."),
+        "請先執行 pip install \"memowagon[walk]\"，裝好瀏覽器操作工具。",
+        "Install the browser helper with pip install 'memowagon[walk]' first."),
     "chrome": (
         "請確認已安裝 Chrome 或 Edge，再試一次。",
         "Install Chrome or Edge and try again."),

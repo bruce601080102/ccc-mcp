@@ -243,7 +243,7 @@ window.cccRuntime = (() => {
       const engineBody = installed
         ? `<div class="assistant-status"><span class="status-dot on"></span><strong>${t("Installed")}</strong><span class="muted mono" data-no-i18n>Copilot SDK ${esc(state.sdk)}</span>
             ${state.sdk !== state.supported ? pill("warning", "Different from the tested version") : ""}</div>
-          ${state.sdk !== state.supported ? `<p class="hint">${t("ccc-mcp is tested with this version of the SDK:")} <span class="mono" data-no-i18n>${esc(state.supported)}</span></p>` : ""}`
+          ${state.sdk !== state.supported ? `<p class="hint">${t("MemoWagon is tested with this version of the SDK:")} <span class="mono" data-no-i18n>${esc(state.supported)}</span></p>` : ""}`
         : `<div class="assistant-status"><span class="status-dot pending"></span><strong>${t("Not installed yet")}</strong><span class="muted">${t("Needs the Copilot SDK")} <span class="mono" data-no-i18n>${esc(state.supported)}</span></span></div>
           <div class="assistant-row">${btn("install", "Install Copilot SDK", "", "primary")}<span class="hint">${t("Needs an internet connection.")}</span></div>
           ${fold("offline", "No internet on this computer? Install from a folder", `
@@ -291,7 +291,7 @@ window.cccRuntime = (() => {
           <div class="settings-card-body"><ol class="assistant-steps">${checklist.map(([target, done, title, state_], i) =>
             `<li><button class="assistant-stepbtn${done ? " is-done" : ""}" type="button" aria-controls="${target}" data-jump="${target}"><span class="assistant-num${done ? " is-done" : ""}" aria-hidden="true">${done ? ICON.check : i + 1}</span>
               <span class="assistant-stepbtn-text"><strong>${t(title)}</strong><span class="muted" data-no-i18n>${esc(state_)}</span></span><span class="assistant-go" aria-hidden="true">${ICON.arrow}</span></button></li>`).join("")}</ol></div></section>
-        ${step("agent-step-engine", 1, "Install the engine", "The engine is a small program (the Copilot SDK) that lets the assistant talk to AI models. It is installed once, into ccc-mcp's own Python.",
+        ${step("agent-step-engine", 1, "Install the engine", "The engine is a small program (the Copilot SDK) that lets the assistant talk to AI models. It is installed once, into MemoWagon's own Python.",
           engineBody + note("engine"), { done: installed })}
         ${step("agent-step-model", 2, "Choose a model", "Pick the AI model the assistant will use. You can add several and choose a default.",
           modelBody, { done: usable.length > 0, actions: models.length ? btn("model", "Add model", "", "primary") : "" })}
@@ -492,8 +492,8 @@ window.cccRuntime = (() => {
     const t = text => esc(UI.translate(text));
     const focus = location.hash.endsWith("?hook");
     box.innerHTML = `<details class="settings-card assistant-card assistant-adv">
-      <summary class="settings-card-head"><div><h2>${t("Load project knowledge")}</h2>
-        <p>${t("Load local knowledge when the built-in assistant starts a chat or task.")}</p></div>
+      <summary class="settings-card-head"><div><h2>${t("Use VS Code and Copilot settings")}</h2>
+        <p>${t("Use the same knowledge, tools and instructions in project chat, single tasks and goals.")}</p></div>
         <span class="assistant-chevron">${ICON.chevron}</span></summary>
       <div class="settings-card-body"></div></details>`;
     const fold = box.firstElementChild;
@@ -509,29 +509,33 @@ window.cccRuntime = (() => {
       const options = (items, id) => items.map(x =>
         `<option value="${esc(x.id)}" ${id === x.id ? "selected" : ""}>${esc(x.filename || x.name)}</option>`).join("");
       const canUse = writable && hooks.length && models.length;
-      const preferred = request.script ? hooks[0]?.id : selected?.hook;
-      const single = hooks.length === 1;
+      const labels = {hook:"Startup hook", event:"Agent hook", mcp:"MCP", skill:"Skills", instructions:"Project instructions"};
+      const checked = request.script ? [hooks[0]?.id, ...(selected?.hooks || [])] :
+        selected?.hooks || (hooks.length === 1 && hooks[0].kind === "hook" ? [hooks[0].id] : []);
+      const sources = hooks.map(h => `<label class="hook-source">
+        <input type="checkbox" name="source" value="${esc(h.id)}" ${checked.includes(h.id) ? "checked" : ""}>
+        <span><b>${t(labels[h.kind])}</b> · <span data-no-i18n>${esc(h.filename)}${h.count ? " ("+h.count+")" : ""}</span>
+        <small class="hint" data-no-i18n title="${esc(h.source)}">${esc(h.display)}</small></span></label>`).join("");
       panel.innerHTML = `<div class="hook-box">
         <div class="assistant-row"><span class="pill ${active ? "positive" : "neutral"}">${t(active ? "Enabled" : "Off")}</span>
           <span role="status">${selected && !active ? t("The hook or model changed. Review it in the project settings before continuing.") :
             active ? t("Ready for the next message. No model was called.") :
-            hooks.length ? t(request.script ? "File selected. It has not run yet." : "Found your Copilot settings.") : ""}</span></div>
+            hooks.length ? t(request.script ? "File selected. It has not run yet." : "Found your VS Code or Copilot settings.") : ""}</span></div>
         ${!writable ? `<p>${t("Enable write access for this project first.")}</p>` : ""}
         ${!models.length ? `<a href="#/settings/assistant">${t("Add a model to the built-in assistant")} →</a>` : ""}
-        ${!hooks.length && writable && models.length ? `<p>${t("Choose the Python file your team provided. No commands or configuration file needed.")}</p>` : ""}
-        ${canUse ? `<div class="settings-grid">
-          <div class="field"><label for="hook-file">${t("Knowledge source")}</label>
-          <select id="hook-file" data-no-i18n ${single ? "hidden" : ""}>${options(hooks, preferred)}</select>
-          ${single ? `<strong data-no-i18n>${esc(hooks[0].filename)}</strong>` : ""}</div>
+        ${!hooks.length && writable && models.length ? `<p>${t("No settings found. Check your VS Code or Copilot files, then scan again.")}</p>` : ""}
+        ${result.skipped?.length ? `<details><summary>${t("Some settings could not be read. Check the file paths and commands.")}</summary>
+          ${result.skipped.map(f=>`<p class="hint" data-no-i18n>${esc(f)}</p>`).join("")}</details>` : ""}
+        ${canUse ? `<div class="hook-sources">${sources}</div><div class="settings-grid">
           <div class="field"><label for="hook-model">${t("Only send context to this model")}</label>
           <select id="hook-model" data-no-i18n ${models.length === 1 ? "hidden" : ""}>${options(models, selected?.model)}</select>
           ${models.length === 1 ? `<strong data-no-i18n>${esc(models[0].name)}</strong>` : ""}</div></div>
           <p class="hook-destination hint" data-no-i18n></p>
-          <p class="hint hook-consent">${t("Only trust a file you recognize. It runs with your permissions and sends its output to this model.")}</p>` : ""}
+          <p class="hint hook-consent">${t("Choose only sources you trust. Enabling connects to selected servers. Commands run with your permissions and this model can read the results.")}</p>` : ""}
         <div class="assistant-row">
-        ${active ? `<button class="btn primary small" id="hook-test">${t("Test locally without AI")}</button>` : ""}
+        ${active ? `<button class="btn primary small" id="hook-test">${t("Test selected sources without AI")}</button>` : ""}
         ${canUse ? `<button class="btn primary small" id="hook-enable">${t("Trust and enable for this project")}</button>` : ""}
-        ${writable && models.length ? `<button class="btn small ${hooks.length ? "" : "primary"}" id="hook-pick">${t(hooks.length ? "Choose another file" : "Choose a Python file")}</button>` : ""}
+        ${writable && models.length ? `<button class="btn small ${hooks.length ? "" : "primary"}" id="hook-pick">${t("Choose a Python file")}</button>` : ""}
         ${selected ? `<button class="btn small" id="hook-disable">${t("Turn off and clear cached context")}</button>` : ""}
         ${!hooks.length ? `<button class="btn small ghost" id="hook-refresh">${t("Scan again")}</button>` : ""}</div>
         ${canUse ? `<details class="hook-target"><summary>${t("File location and reuse")}</summary><code data-no-i18n></code>
@@ -543,38 +547,47 @@ window.cccRuntime = (() => {
       if (find("#hook-refresh")) find("#hook-refresh").onclick = () => call("list");
       if (selected) find("#hook-disable").onclick = () => call("disable");
       if (canUse) {
-        const hook = () => hooks[find("#hook-file").selectedIndex];
+        const choices = () => hooks.filter(h => find(`input[value="${h.id}"]`).checked);
         const model = () => models[find("#hook-model").selectedIndex];
         function preview() {
-          const h = hook(), m = model();
-          const same = active && h.id === selected.hook && m.id === selected.model;
+          const list = choices(), m = model();
+          const same = active && list.length === selected.hooks.length && list.every(h=>selected.hooks.includes(h.id)) && m.id === selected.model;
           find(".hook-destination").textContent = m.host + " · " + m.model;
-          find(".hook-target code").textContent = h.python + "\n" + h.script;
+          find(".hook-target code").textContent = list.map(h=>h.script ? h.source + "\n" + h.python + " · " + h.script : h.source).join("\n");
           find(".hook-consent").hidden = same;
           if (active) {
             find("#hook-test").hidden = !same;
             find("#hook-reload").hidden = !same;
           }
           find("#hook-enable").hidden = same;
+          find("#hook-enable").disabled = !list.length;
         }
-        find("#hook-file").onchange = find("#hook-model").onchange = preview;
+        find(".hook-sources").onchange = find("#hook-model").onchange = preview;
         preview();
         if (active) find("#hook-test").onclick = async () => {
           const status = find("[role=status]");
-          const controls = panel.querySelectorAll("button, select");
+          const controls = panel.querySelectorAll("button, select, input");
           controls.forEach(node => node.disabled = true);
           status.textContent = UI.translate("Running startup hook…");
           try {
-            const test = await post(api, {action:"session_hook", operation:"test", project, hook:selected.hook});
-            status.textContent = test.characters ? UI.translate("Local test passed · {n} characters returned. Nothing was sent to the model.").replace("{n}", test.characters)
-              : UI.translate("Startup hook ran without context");
+            const test = await post(api, {action:"session_hook", operation:"test", project, hook:selected.hook, hooks:selected.hooks});
+            status.textContent = test.characters ? UI.translate("Startup hooks returned {n} characters. Nothing was sent to the model.").replace("{n}", test.characters)
+              : UI.translate("Settings verified. No text was sent to the model.");
+            for (const [name, counts] of Object.entries(test.servers || {})) {
+              status.textContent += "\n" + name + " · " + UI.translate("Connected");
+              for (const [tool, n] of Object.entries(counts)) {
+                status.textContent += "\n" + tool + " · " + (n === null ? UI.translate("No document count returned.") :
+                  UI.translate("{n} documents found").replace("{n}", n));
+              }
+              if (Object.values(counts).includes(0)) status.textContent += "\n" + UI.translate("The hook and the server may use different catalogs. Check the server folder and environment in the original configuration.");
+            }
           } catch (err) { status.textContent = UI.error(err.message, err.status); }
           finally { controls.forEach(node => node.disabled = false); }
         };
         if (active) find("#hook-reload").onclick = () => find("#hook-enable").click();
         find("#hook-enable").onclick = async event => {
           event.currentTarget.disabled = true;
-          try { await update({operation:"enable", hook:hook().id, script:hook().manual ? hook().script : undefined, model:model().id, signature:model().signature}); }
+          try { await update({operation:"enable", hooks:choices().map(h=>h.id), script:choices().find(h=>h.manual)?.script, model:model().id, signature:model().signature}); }
           finally { if (find("#hook-enable")) find("#hook-enable").disabled = false; }
         };
       }

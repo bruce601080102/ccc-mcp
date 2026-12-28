@@ -1,6 +1,6 @@
 """Download, verify and install the official OpenAI tunnel-client binary.
 
-Ports scripts/install-tunnel-client.sh so `ccc-mcp connect` can self-install
+Ports scripts/install-tunnel-client.sh so `memowagon connect` can self-install
 without requiring Git Bash, curl, unzip or sha256sum.
 """
 
@@ -130,7 +130,7 @@ def _install_binary(source: Path, target: Path) -> None:
             os.replace(staged, target)
         except PermissionError as exc:
             raise BridgeError(
-                "Cannot replace tunnel-client while it is running; stop ccc-mcp connect and retry"
+                "Cannot replace tunnel-client while it is running; stop memowagon connect and retry"
             ) from exc
     finally:
         if staged.exists():
@@ -372,7 +372,7 @@ def forget_connection_profile(home: Path, profile_id: str) -> bool:
 
 def validate_tunnel_id(tunnel_id: str) -> None:
     if not re.fullmatch(r"tunnel_[a-z0-9]{32}", tunnel_id or ""):
-        raise BridgeError("Usage: ccc-mcp connect tunnel_YOUR_ID")
+        raise BridgeError("Usage: memowagon connect tunnel_YOUR_ID")
 
 
 def validate_api_key(api_key: str) -> None:
@@ -431,7 +431,7 @@ def provider_login_status() -> dict:
 
 
 def prepare_tunnel_connection(home: Path, tunnel_id: str, api_key: str) -> dict:
-    """Shared preamble for `ccc-mcp connect` (CLI) and the web console's Connect
+    """Shared preamble for `memowagon connect` (CLI) and the web console's Connect
     page: verify tunnel-client is installed, confirm the runtime key actually has
     access to this tunnel, and create (or repair a stale) profile. Returns
     ``{"client", "profile", "profile_dir", "env"}`` ready for a `tunnel-client run`

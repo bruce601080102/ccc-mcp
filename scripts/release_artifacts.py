@@ -14,8 +14,8 @@ def metadata_version(data: bytes) -> str:
     metadata = BytesParser().parsebytes(data)
     name = metadata.get("Name", "")
     version = metadata.get("Version", "")
-    if canonicalize_name(name) != "ccc-mcp" or not version:
-        raise ValueError(f"Invalid ccc-mcp distribution metadata: {name!r}, {version!r}")
+    if canonicalize_name(name) != "memowagon" or not version:
+        raise ValueError(f"Invalid memowagon distribution metadata: {name!r}, {version!r}")
     if "\n" in version or "\r" in version:
         raise ValueError("Distribution version contains a newline")
     return version
@@ -55,8 +55,8 @@ def release_version(dist: Path) -> str:
         raise ValueError(f"Wheel version {wheel_release} != sdist version {sdist_release}")
     wheel_name, wheel_filename_version, _, _ = parse_wheel_filename(wheels[0].name)
     sdist_name, sdist_filename_version = parse_sdist_filename(sdists[0].name)
-    if wheel_name != "ccc-mcp" or sdist_name != "ccc-mcp":
-        raise ValueError("Distribution filenames do not identify ccc-mcp")
+    if wheel_name != "memowagon" or sdist_name != "memowagon":
+        raise ValueError("Distribution filenames do not identify memowagon")
     if wheel_filename_version != Version(wheel_release) or sdist_filename_version != Version(
         sdist_release
     ):

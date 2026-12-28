@@ -149,7 +149,9 @@ button.nav-item { width: 100%; border: none; background: none; font: inherit; te
 .sidebar-foot { padding: 14px 11px 3px; font-size: 10px; letter-spacing: .11em; color: #8fa397; display: flex; align-items: center; justify-content: space-between; }
 .sidebar-locale { margin-top: 18px; padding: 15px 11px; border-top: 1px solid #3b4a43; }
 .sidebar-locale span { display: block; margin-bottom: 8px; color: #aebdb1; font-size: 11px; letter-spacing: .05em; }
-.sidebar-locale select { width: 100%; color: #edf2ee; background-color: #2c3a34; border-color: #50665a; }
+/* The native Windows popup opens outside the dark sidebar, even in the light theme. */
+.sidebar-locale select { width: 100%; color-scheme: dark; color: #edf2ee; background-color: #2c3a34; border-color: #50665a; }
+.sidebar-locale option { color: #edf2ee; background-color: #202a28; }
 
 /* --- Frame / sheet --- */
 .frame {
@@ -1882,7 +1884,7 @@ th { background: transparent; }
 .nav-item .icon { transition: color var(--t-fast) ease, transform var(--t-mid) var(--ease); }
 .nav-item:hover .icon { transform: scale(1.08); }
 .sidebar-locale { border-top-color: rgba(255, 255, 255, .08); }
-.sidebar-locale select { background-color: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .12); }
+.sidebar-locale select { border-color: rgba(255, 255, 255, .12); }
 
 /* ---- level 3: controls. Tinted glass, no blur of their own ---- */
 .btn, .glass-control {
@@ -2845,12 +2847,19 @@ html { scroll-padding-bottom: 64px; }
 .modal textarea.chat-text-preview { height: min(52dvh, 560px); white-space: pre; overflow: auto; tab-size: 4;
   font: 13px/1.65 ui-monospace, monospace; }
 
-.hook-box { display: grid; gap: 14px; min-width: 0; }
+.hook-box { grid-template-columns: minmax(0, 1fr); display: grid; gap: 14px; min-width: 0; }
 .hook-box :is(p, .field) { margin: 0; }
 .hook-box { overflow-wrap: anywhere; }
 .hook-box [hidden] { display: none !important; }
 #project-startup-hook summary.settings-card-head { flex-wrap: nowrap; }
 .hook-box .settings-grid { row-gap: 12px; }
+.hook-sources { display:grid; gap:10px; max-height:22rem; overflow:auto; }
+.hook-source { display:flex; align-items:flex-start; gap:10px; cursor:pointer; }
+.hook-source input { flex:none; margin:4px 0 0; }
+.hook-source small { display:block; }
+.hook-box .assistant-row { flex-wrap:wrap; margin-top:0; }
+.hook-box .assistant-row .btn { max-width:100%; white-space:normal; }
+.hook-box [role=status] { white-space:pre-line; }
 .hook-box select { width: 100%; border: 1px solid var(--control); }
 .hook-target summary { margin-top: 6px; color: var(--accent); font: 13px/1.6 system-ui, sans-serif; cursor: pointer; }
 .hook-target code { display: block; margin: 8px 0; white-space: pre-wrap; }

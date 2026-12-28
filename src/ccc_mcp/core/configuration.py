@@ -147,7 +147,7 @@ class ConfigurationHub:
         ):
             raise BridgeError("Effort not supported by this provider")
         if provider == "chatgpt" and model:
-            raise BridgeError("Choose the ChatGPT web model in the conversation UI, not in ccc-mcp")
+            raise BridgeError("Choose the ChatGPT web model in the conversation UI, not in MemoWagon")
         if quota_fallback and (provider == "copilot" or quota_fallback == "copilot"):
             raise BridgeError("The built-in agent does not switch providers automatically")
         if quota_fallback is not None and (
@@ -465,7 +465,7 @@ class ConfigurationHub:
 
     def configure_workflow_selection(self, project_id, selection):
         """Who picks a new task's workflow: "fixed" (the selected one), "pm" (ChatGPT chooses
-        per task from the list, the selected one by default) or "auto" (ccc-mcp picks from
+        per task from the list, the selected one by default) or "auto" (MemoWagon picks from
         the task's text)."""
         with self.lock(project_id):
             settings = self.get_project_settings(project_id)
@@ -766,10 +766,10 @@ class ConfigurationHub:
             "note": ui(
                 f"adapter_operator_policy／context_handoff_policy 是實際送給 Agent 的內容，"
                 f"語言跟隨這個專案的 language 設定（目前是 {language}），不受 CCC_MCP_LANG 影響；"
-                "要改這兩段文字的語言，請用 `ccc-mcp config language`。",
+                "要改這兩段文字的語言，請用 `memowagon config language`。",
                 f"adapter_operator_policy/context_handoff_policy are the real payload sent "
                 f"to the Agent, so they follow this project's `language` setting (currently "
-                f"{language}), not CCC_MCP_LANG; change it with `ccc-mcp config language` instead.",
+                f"{language}), not CCC_MCP_LANG; change it with `memowagon config language` instead.",
             ),
             "adapter_operator_policy": operator_policy(language),
             "provider_extra_instruction": CodexAdapter.EXTRA_INSTRUCTION
@@ -857,7 +857,7 @@ class ConfigurationHub:
         return Path(self.home) / "mcp-servers.json"
 
     def global_mcp_servers(self):
-        """Installed for every project. Kept in the ccc-mcp home, outside any repository,
+        """Installed for every project. Kept in the MemoWagon home, outside any repository,
         so no agent-writable file can add to it."""
         try:
             document = json.loads(self._global_mcp_path().read_text(encoding="utf-8"))
@@ -971,13 +971,13 @@ class ConfigurationHub:
             raise BridgeError(
                 f"MCP server '{name}' is not installed for this project; installed: "
                 f"{sorted(servers) or 'none'} (an operator installs one with "
-                "`ccc-mcp skill install mcp <name>`)"
+                "`memowagon skill install mcp <name>`)"
             )
         spec = servers[name]
         if not Path(spec["command"]).is_file():
             raise BridgeError(
                 f"MCP server '{name}' command is gone: {spec['command']}. The operator must "
-                f"re-run `ccc-mcp skill install mcp {name}` in the environment where it works."
+                f"re-run `memowagon skill install mcp {name}` in the environment where it works."
             )
         return spec
 
@@ -993,7 +993,7 @@ class ConfigurationHub:
     def call_installed_mcp_tool(self, project_id, server_name, tool, arguments=None):
         """Run one operator-enabled tool of an operator-installed server for ChatGPT.
 
-        ChatGPT is not a process ccc-mcp launches, so it cannot be handed an MCP config the
+        ChatGPT is not a process MemoWagon launches, so it cannot be handed an MCP config the
         way Claude/Codex are; this is the equivalent. The server and tool must both appear
         in the settings the local CLI wrote — nothing the caller says widens that."""
         arguments = arguments or {}
@@ -1055,7 +1055,7 @@ class ConfigurationHub:
                 servers = dict(settings.get("mcp_servers", {}))
                 if name not in servers:
                     hint = (
-                        f" It is installed globally; remove it with `ccc-mcp mcp remove {name}` "
+                        f" It is installed globally; remove it with `memowagon mcp remove {name}` "
                         "(without --project), which affects every project."
                         if name in self.global_mcp_servers()
                         else ""
@@ -1145,9 +1145,9 @@ class ConfigurationHub:
         if self.store.one("SELECT id FROM projects WHERE id=?", (project_id,)):
             raise BridgeError(
                 "Project ID is already registered; use it directly instead of creating it "
-                "again (e.g. `ccc-mcp --project "
+                "again (e.g. `memowagon --project "
                 f"{project_id} config show`) — if its root directory was deleted outside "
-                "ccc-mcp, the next command against it recreates an empty one automatically. "
+                "MemoWagon, the next command against it recreates an empty one automatically. "
                 "Use a different ID for a genuinely new project."
             )
         target = (
@@ -1165,9 +1165,9 @@ class ConfigurationHub:
             raise BridgeError("Project directory already exists") from None
         root = directory(target)
         description = {
-            "zh-TW": "由 ccc-mcp 管理的專案。",
-            "ch": "由 ccc-mcp 管理的项目。",
-            "en": "Project managed by ccc-mcp.",
+            "zh-TW": "由 MemoWagon 管理的專案。",
+            "ch": "由 MemoWagon 管理的项目。",
+            "en": "Project managed by MemoWagon.",
         }[language]
         atomic_write(root / "README.md", f"# {project_id}\n\n{description}\n")
         atomic_write(root / ".gitignore", ".ccc-mcp/\n.env\n.venv/\n__pycache__/\n.pytest_cache/\n")

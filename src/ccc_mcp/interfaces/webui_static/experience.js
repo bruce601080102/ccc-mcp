@@ -26,7 +26,7 @@ window.cccExperience = (() => {
     blank: "The page opened without readable content.",
     read: "The page opened but its contents could not be read.",
     chrome: "Install Chrome or Edge to check this page.",
-    install: "The browser component is missing. Reinstall ccc-mcp and try again.",
+    install: "The browser component is missing. Reinstall MemoWagon and try again.",
     budget: "The check reached its limit of actions or screenshots.",
     limit: "This goal has reached its AI allowance.",
     save: "Could not save the screenshot. Check the available disk space.",

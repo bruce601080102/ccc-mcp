@@ -1,39 +1,41 @@
-![ccc-mcp. A photographer frames the night train as a passenger waits on the platform.](docs/assets/readme/express.png)
+![MemoWagon. A photographer frames the night train as a passenger waits on the platform.](docs/assets/readme/express.png)
 
-<h1 align="center">Switch AI tools without repeating yourself</h1>
+<h1 align="center">MemoWagon · Switch AI tools without repeating yourself</h1>
 
 <p align="center"><strong>Cloud and local models share one project history.</strong><br>
 One local console for development, code review and first-use testing.</p>
 <p align="center"><a href="#quick-start"><b>Start here</b></a>　<a href="#cross-chat-memory"><b>Recall</b></a>　<a href="#development-benchmarks"><b>Benchmarks</b></a>　<a href="README_ZH.md"><b>繁體中文</b></a></p>
 
-**Tell Claude about a change once. Pick it up in a fresh Codex chat.** You can even switch to a [local model running in Ollama or LM Studio](docs/en/1-install-and-sign-in.md) through Codex. In the same project, ccc-mcp retrieves relevant decisions and shows which records it used.
+**Tell Claude about a change once. Pick it up in a fresh Codex chat.** You can even switch to a [local model running in Ollama or LM Studio](docs/en/1-install-and-sign-in.md) through Codex. In the same project, MemoWagon retrieves relevant decisions and shows which records it used.
 
 Start with one AI. Type `/` to pick a Skill or split the work across roles. Track changes, token use and [four delivery checks](#four-ways-to-check-a-ticket) in one place.
 
+**Already using VS Code or Copilot?** [Reuse your hooks, MCP servers, skills and project instructions](docs/en/20-built-in-agent.md#reuse-vs-code-and-copilot-settings) in all three modes.
+
 ## Cross-chat memory
 
-**Does your AI lose track in long chats?** Start a fresh conversation. ccc-mcp looks up the decisions relevant to your question, so you can keep working without writing a handoff summary.
+**Does your AI lose track in long chats?** Start a fresh conversation. MemoWagon looks up the decisions relevant to your question, so you can keep working without writing a handoff summary.
 
-**One project, three fresh chats, two AI switches.** Of six setups, only ccc-mcp scored **9/9 in both directions**.
+**One project, three fresh chats, two AI switches.** Of six setups, only MemoWagon scored **9/9 in both directions**.
 
 > **① Codex** · Each box holds 17 items. Leave two spaces free. We don’t ship on weekends.<br>
 > **② Claude** · We now ship on Saturdays. Sundays are still off.<br>
 > **③ Codex** · Can we ship 46 items on Saturday? How many boxes do we need?
 
-With ccc-mcp, Codex answered **yes, four boxes**. It kept the packing limit from the first chat and picked up the new shipping day from the second.
+With MemoWagon, Codex answered **yes, four boxes**. It kept the packing limit from the first chat and picked up the new shipping day from the second.
 
 We tested shipping and monthly reports once in each direction. Each scenario used three fresh chats. Two of the nine points per direction depended on the updated recipient group and Saturday shipping rule.
 
 | Setup | Back to Codex | Back to Claude |
 | --- | ---: | ---: |
-| **ccc-mcp** | **9/9** | **9/9** |
+| **MemoWagon** | **9/9** | **9/9** |
 | Native | 0/9 | 6/9 |
 | Orca | 0/9 | 7/9 |
 | Vibe Kanban | 0/9 | 7/9 |
 | Paperclip | 0/9 | 7/9 |
 | OpenHands | 0/9 | 6/9 |
 
-[![Download chat report · 20 setups, 120 chats · ZIP · 中文](docs/assets/readme/memory-report-en.svg)](docs/assets/readme/ccc-memory.zip?raw=true)
+[![Download chat report · 20 setups, 120 chats · ZIP · 中文](docs/assets/readme/memory-report-en.svg)](docs/assets/readme/memowagon-memory.zip?raw=true)
 
 <details>
 <summary>Test conditions and chat transcripts</summary>
@@ -54,8 +56,8 @@ Unzip the download and open `report.html` to compare replies offline. The ZIP al
 With [Python 3.11+](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads/) installed, run these two commands in a Python virtual environment.
 
 ```bash
-python -m pip install -U ccc-mcp
-ccc-mcp ui
+pip install -U memowagon
+memowagon ui
 ```
 
 <details>
@@ -64,21 +66,21 @@ ccc-mcp ui
 **macOS / Linux**
 
 ```bash
-python3 -m venv ~/.venvs/ccc-mcp
-source ~/.venvs/ccc-mcp/bin/activate
-python -m pip install -U ccc-mcp
-ccc-mcp ui
+python3 -m venv ~/.venvs/memowagon
+source ~/.venvs/memowagon/bin/activate
+pip install -U memowagon
+memowagon ui
 ```
 
 **Windows PowerShell**
 
 ```powershell
 py -3 -m venv "$HOME\ccc-env"
-& "$HOME\ccc-env\Scripts\python.exe" -m pip install -U ccc-mcp
-& "$HOME\ccc-env\Scripts\ccc-mcp.exe" ui
+& "$HOME\ccc-env\Scripts\python.exe" -m pip install -U memowagon
+& "$HOME\ccc-env\Scripts\memowagon.exe" ui
 ```
 
-Next time on macOS or Linux, run the `source` line and then `ccc-mcp ui`. On Windows, run just the last line.
+Next time on macOS or Linux, run the `source` line and then `memowagon ui`. On Windows, run just the last line.
 
 </details>
 
@@ -93,9 +95,9 @@ Keep the terminal open and follow the full URL it prints. In Settings, sign in t
 Expect **$47 and $0**. Check the project records above the reply to see which fee the AI used.
 
 <details>
-<summary>Try the latest source and set project permissions</summary>
+<summary>Update MemoWagon and set project permissions</summary>
 
-The commands above install the PyPI release. To try the latest features shown here, run `python -m pip install -e .` in the source directory, then start `ccc-mcp ui`.
+Run `pip install -U memowagon` in the same virtual environment and restart the console. MemoWagon opens your existing projects and history.
 
 Only enable writing for projects you trust. Local AI tools can run commands with access beyond the project folder. Model providers receive the content required for the task and apply your account's usage rates. [Permissions and data](docs/en/7-reliability-and-security.md)
 
@@ -116,28 +118,28 @@ The console can suggest a mode locally without a model call. When the conversati
 <a href="docs/assets/readme/architecture-en.svg">
   <picture>
     <source media="(max-width: 640px)" srcset="docs/assets/readme/architecture-en-mobile.svg">
-    <img src="docs/assets/readme/architecture-en.svg" alt="ccc-mcp architecture. Requests enter through the console or MCP. Three work modes retrieve relevant local project history and record changes. Tasks go through development, tests, review and applicable first-use checks before delivery.">
+    <img src="docs/assets/readme/architecture-en.svg" alt="MemoWagon architecture. Requests enter through the console or MCP. Three work modes retrieve relevant local project history and record changes. Tasks go through development, tests, review and applicable first-use checks before delivery.">
   </picture>
 </a>
 
 ## Already using agents and Skills?
 
-| Your current workflow | Where ccc-mcp helps |
+| Your current workflow | Where MemoWagon helps |
 | --- | --- |
 | One CLI calls another | A fresh chat retrieves relevant project decisions. Follow the source to check which version of a rule came through. |
 | You delegate with OpenHands or another agent tool | See the diff, tests and token use by role together. Turn a first-use finding into a follow-up task with screenshots and steps to reproduce it. |
 | You keep specs in Notion or a project document | Keep your existing docs. A decision made in project chat can carry over before anyone updates the spec. |
 | You use a native tool with a Skill | Type `/` in project chat to choose a Skill for a quick edit. When you want an independent review, confirm the proposal to carry the brief into a task. |
 
-How does a fresh chat know which decisions matter? Read [the story behind ccc-mcp](docs/en/why-ccc-mcp.md).
+How does a fresh chat know which decisions matter? Read [the story behind MemoWagon](docs/en/why-memowagon.md).
 
 ## One brief, two train tickets
 
 [The same booking brief](docs/assets/rail/brief.txt) produced two sites. Both let you switch departures, change the party size, collect a ticket and return to booking. Click either image to enlarge it.
 
-| Claude Code directly | ccc-mcp |
+| Claude Code directly | MemoWagon |
 |:---:|:---:|
-| [![Sunset booking in Claude Code](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![Sunset booking in ccc-mcp](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
+| [![Sunset booking in Claude Code](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![Sunset booking in MemoWagon](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
 
 [We tried both on desktop and mobile](docs/assets/rail/README.md). Both tickets showed the correct departure and fare, NT$680 for one passenger by moonlight and NT$2,080 for four at sunset.
 
@@ -214,7 +216,7 @@ Each workflow used a log of 6 or 706 entries, first with default settings and ag
 
 | # | Solo development | Handoffs/run | Skill evidence | Total tokens ↓ | Seconds ↓ | Default ↓ | With Skill ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Project chat | None | On request | **225,654** | **54.59** | **99,638** | **126,016** |
+| 1 | MemoWagon Project chat | None | On request | **225,654** | **54.59** | **99,638** | **126,016** |
 | 2 | Claude Code | None | On request | 363,061 | 61.83 | 161,847 | 201,214 |
 | 3 | Orca | None | On request | 444,899 | 84.00 | 204,200 | 240,699 |
 | 4 | Paperclip | None | On request | 464,532 | 68.60 | 206,715 | 257,817 |
@@ -225,9 +227,9 @@ Project chat used **37.8% fewer tokens** and took **11.7% less time** than Claud
 
 | # | Team workflow | Handoffs/run | Skill evidence | Total tokens ↓ | Seconds ↓ | Default ↓ | With Skill ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Single task | 3 | Both | **608,250** | **204.77** | **293,669** | **314,581** |
+| 1 | MemoWagon Single task | 3 | Both | **608,250** | **204.77** | **293,669** | **314,581** |
 | 2 | Paperclip | 2 | On request | 909,649 | 215.86 | 395,774 | 513,875 |
-| 3 | ccc-mcp Goal | 3 | Both | 1,008,385 | 312.30 | 485,360 | 523,025 |
+| 3 | MemoWagon Goal | 3 | Both | 1,008,385 | 312.30 | 485,360 | 523,025 |
 | 4 | OpenHands | 2 | On request | 1,140,516 | 273.05 | 574,903 | 565,613 |
 | 5 | Vibe Kanban | 2 | On request | 1,205,275 | 233.55 | 594,551 | 610,724 |
 | 6 | Orca | 2 | On request | 1,633,806 | 285.25 | 885,631 | 748,175 |
@@ -250,7 +252,7 @@ Each row sums the short and long inputs. Full text means the role received the i
 
 | # | Solo development · Default | Handoffs/run | Skill evidence | Tokens ↓ | Seconds ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Project chat | None | — | **99,638** | **26.35** |
+| 1 | MemoWagon Project chat | None | — | **99,638** | **26.35** |
 | 2 | Claude Code | None | — | 161,847 | 27.35 |
 | 3 | Orca | None | — | 204,200 | 38.03 |
 | 4 | Paperclip | None | — | 206,715 | 31.21 |
@@ -259,7 +261,7 @@ Each row sums the short and long inputs. Full text means the role received the i
 
 | # | Solo development · ponytail | Handoffs/run | Skill evidence | Tokens ↓ | Seconds ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Project chat | None | Full text | **126,016** | **28.25** |
+| 1 | MemoWagon Project chat | None | Full text | **126,016** | **28.25** |
 | 2 | Claude Code | None | File read | 201,214 | 34.48 |
 | 3 | OpenHands | None | File read | 235,800 | 38.32 |
 | 4 | Orca | None | File read | 240,699 | 45.97 |
@@ -268,18 +270,18 @@ Each row sums the short and long inputs. Full text means the role received the i
 
 | # | Role handoffs · Default | Handoffs/run | Skill evidence | Tokens ↓ | Seconds ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Single task | 3 | Full text | **293,669** | 103.12 |
+| 1 | MemoWagon Single task | 3 | Full text | **293,669** | 103.12 |
 | 2 | Paperclip | 2 | — | 395,774 | **98.26** |
-| 3 | ccc-mcp Goal | 3 | Full text | 485,360 | 157.07 |
+| 3 | MemoWagon Goal | 3 | Full text | 485,360 | 157.07 |
 | 4 | OpenHands | 2 | — | 574,903 | 130.61 |
 | 5 | Vibe Kanban | 2 | — | 594,551 | 103.74 |
 | 6 | Orca | 2 | — | 885,631 | 140.31 |
 
 | # | Role handoffs · ponytail | Handoffs/run | Skill evidence | Tokens ↓ | Seconds ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp Single task | 3 | Full text | **314,581** | **101.65** |
+| 1 | MemoWagon Single task | 3 | Full text | **314,581** | **101.65** |
 | 2 | Paperclip | 2 | File read | 513,875 | 117.60 |
-| 3 | ccc-mcp Goal | 3 | Full text | 523,025 | 155.23 |
+| 3 | MemoWagon Goal | 3 | Full text | 523,025 | 155.23 |
 | 4 | OpenHands | 2 | File read | 565,613 | 142.44 |
 | 5 | Vibe Kanban | 2 | File read | 610,724 | 129.81 |
 | 6 | Orca | 2 | File read | 748,175 | 144.94 |
@@ -292,7 +294,7 @@ Each row sums the short and long inputs. Full text means the role received the i
 
 </details>
 
-[![Get rankings and code · 24 setups, 56 files · ZIP · 中文](docs/assets/readme/code-report-en.svg)](docs/assets/readme/ccc-code.zip?raw=true)
+[![Get rankings and code · 24 setups, 56 files · ZIP · 中文](docs/assets/readme/code-report-en.svg)](docs/assets/readme/memowagon-code.zip?raw=true)
 
 ### 200 turns of development. Do earlier rules carry over?
 
@@ -311,7 +313,7 @@ Each run continued from turn 1 through 200. Each column has its own ranking. Tie
 | Orca | ⑥ 197/200 | ⑥ 197/200 | **① 19,443,744** | ③ 2,167.30 | 0 | None |
 | Vibe Kanban | **① 200/200** | **① 200/200** | ② 20,100,635 | ⑥ 3,853.84 | 0 | None |
 | Paperclip | ⑤ 198/200 | ⑤ 198/200 | ③ 21,195,985 | ② 2,093.57 | 0 | None |
-| ccc-mcp Project chat | ④ 199/200 | ④ 199/200 | ④ 23,371,129 | ④ 2,547.33 | 0 | None |
+| MemoWagon Project chat | ④ 199/200 | ④ 199/200 | ④ 23,371,129 | ④ 2,547.33 | 0 | None |
 | Native Codex CLI | **① 200/200** | **① 200/200** | ⑤ 25,318,710 | ⑤ 2,567.39 | 0 | None |
 | OpenHands | **① 200/200** | **① 200/200** | ⑥ 26,203,542 | **① 1,896.29** | 0 | None |
 
@@ -319,7 +321,7 @@ Each run continued from turn 1 through 200. Each column has its own ranking. Tie
 
 | Runner | Work passed ↑ | Also in format ↑ | Tokens ↓ | Seconds ↓ | Handoff turns | Skill |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| ccc-mcp Project chat | ⑤ 198/200 | ⑤ 198/200 | **① 55,466,808** | ② 3,068.88 | 0 | ponytail |
+| MemoWagon Project chat | ⑤ 198/200 | ⑤ 198/200 | **① 55,466,808** | ② 3,068.88 | 0 | ponytail |
 | Paperclip | **① 200/200** | **① 200/200** | ② 83,606,402 | ③ 3,116.04 | 0 | ponytail |
 | Vibe Kanban | **① 200/200** | **① 200/200** | ③ 102,128,703 | ⑥ 4,801.28 | 0 | ponytail |
 | OpenHands | **① 200/200** | **① 200/200** | ④ 123,800,844 | **① 2,693.26** | 0 | ponytail |
@@ -344,7 +346,7 @@ Each table covers solo development with one run per setup. [Partial handoff runs
 
 ## One darkroom, seven briefs
 
-[Four workflows](docs/assets/field-test/RESULTS.md) took on the same jobs, from a class booking site to a darkroom game and a business presentation. Across 112 deliveries, **all 28 ccc-mcp runs passed their assigned checks**.
+[Four workflows](docs/assets/field-test/RESULTS.md) took on the same jobs, from a class booking site to a darkroom game and a business presentation. Across 112 deliveries, **all 28 MemoWagon runs passed their assigned checks**.
 
 Try the [darkroom games](docs/assets/field-test/darkroom.zip) or compare [two film calculators](docs/assets/readme/film-demo.zip).
 

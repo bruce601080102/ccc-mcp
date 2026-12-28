@@ -19,14 +19,14 @@
 # When a change adds or changes one of these
 
 - **A tool ChatGPT can call** (`interfaces/server.py`): the number of tools is capped in `tests/test_work.py` on purpose. Raising the cap is the user's decision: ask. Put a write tool only where `write_task_file` is, and add it to the read-only exclusions in `tests/test_mcp_cli.py`. ChatGPT only sees a new tool in a new conversation or after the connector is refreshed.
-- **A file of the console** (`interfaces/webui_static/`): list it in `index.html` before `app.js`; `tests/test_ui_static.py` checks the list. The console needs a restart (`ccc-mcp ui`) for Python changes.
+- **A file of the console** (`interfaces/webui_static/`): list it in `index.html` before `app.js`; `tests/test_ui_static.py` checks the list. The console needs a restart (`memowagon ui`) for Python changes.
 - **Text a person reads in the console**: it needs a Chinese translation in `i18n.js` and plain words a first-time user understands. A raw error from a program is never shown alone.
 - **A test that starts a program or reads a path**: it must also pass on Windows, or skip there on purpose with a reason. A script started by its `#!` line does not run on Windows. Look for an existing helper in `tests/` first (`phase_support.install_fake_cli` skips on Windows; `tests/test_screenshots.py` shows a stand-in that runs on every system).
 - **Timing**: a check that a process has finished is made by looking again for a while, as the product's own watchdog does, never by one look right after the event.
 - **A test of only how the console looks or is worded**: add its name to `LOOK_TESTS` in `tests/conftest.py`, so GitHub leaves it out. A test that also shows something works or is protected stays on GitHub.
 - **Anything that needs a real browser**: use `tests/browser_driver.py`; the user's tests run with an empty user folder, and a browser needs the real one (`real_environment()`).
 
-## ccc-mcp 八條產品原則
+## MemoWagon 八條產品原則
 
 1. 讓使用者用最少的操作完成需求，能安全自動判斷的事由系統處理。
 2. 快速上手、快速啟動，重用仍有效的分析和驗證結果。

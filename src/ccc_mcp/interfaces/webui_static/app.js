@@ -229,7 +229,7 @@
     }
   });
 
-  // ---- a newer ccc-mcp on PyPI --------------------------------------------------------------------
+  // ---- a newer MemoWagon on PyPI --------------------------------------------------------------------
   function updatePill() {
     if (!updateInfo) return "";
     return UI.translate(updateInfo.installed ? "Restart to use {version}" : "New version {version}")
@@ -242,7 +242,7 @@
     pill.hidden = !updateInfo;
   }
   function restartSteps(version) {
-    return UI.translate("Version {version} is installed. To start using it: in the terminal where ccc-mcp ui runs, press Ctrl+C, then run ccc-mcp ui again and open the new address it prints. Work that is saved stays as it is.")
+    return UI.translate("Version {version} is installed. To start using it: in the terminal where memowagon ui runs, press Ctrl+C, then run memowagon ui again and open the new address it prints. Work that is saved stays as it is.")
       .replace("{version}", version);
   }
   function updateFailure(result) {
@@ -250,7 +250,7 @@
       return UI.translate("{n} pieces of work are running. Updating now would replace the program while they use it. Try again when they have finished.").replace("{n}", result.running);
     }
     if (result.reason === "already_updating") return UI.translate("An update is already running. Wait for it to finish.");
-    const steps = UI.translate("You can update by hand: run {command} in a terminal, then start ccc-mcp ui again.").replace("{command}", result.command);
+    const steps = UI.translate("You can update by hand: run {command} in a terminal, then start memowagon ui again.").replace("{command}", result.command);
     if (result.reason === "manual") return steps;
     const detail = (result.detail || "").slice(-400);
     return UI.translate("The update did not finish.") + " " + steps + (detail ? "\n\n" + UI.translate("What the installer said:") + "\n" + detail : "");
@@ -264,17 +264,17 @@
     }
     const where = UI.translate("You have version {current}. The newest is {latest}.").replace("{current}", info.current).replace("{latest}", info.latest);
     if (info.kind === "source") {
-      showModal({ title: UI.translate("A newer ccc-mcp is out"), confirmLabel: "OK", onSubmit: async () => {},
-        body: where + " " + UI.translate("This copy runs from its source code, so ccc-mcp does not update it. Run git pull in its folder to update it.") });
+      showModal({ title: UI.translate("A newer MemoWagon is out"), confirmLabel: "OK", onSubmit: async () => {},
+        body: where + " " + UI.translate("This copy runs from its source code, so MemoWagon does not update it. Run git pull in its folder to update it.") });
       return;
     }
     if (!info.can_update) {
-      showModal({ title: UI.translate("A newer ccc-mcp is out"), confirmLabel: "OK", onSubmit: async () => {},
+      showModal({ title: UI.translate("A newer MemoWagon is out"), confirmLabel: "OK", onSubmit: async () => {},
         body: where + " " + updateFailure({ reason: "manual", command: info.command }) });
       return;
     }
     showModal({
-      title: UI.translate("Update ccc-mcp"),
+      title: UI.translate("Update MemoWagon"),
       body: where + " " + UI.translate("Update installs the newest version on this computer. It takes about a minute. Your projects, tasks and settings are kept. The new version starts the next time you start the console."),
       confirmLabel: "Update",
       pendingLabel: "Updating…",
@@ -420,7 +420,7 @@
   const rememberProject = (id) => { try { localStorage.setItem(LAST_PROJECT_KEY, id); } catch (e) {} };
   const rememberedProject = () => { try { return localStorage.getItem(LAST_PROJECT_KEY) || ""; } catch (e) { return ""; } };
 
-  // The console has four places: Tasks (every piece of work, grouped), Projects (what ccc-mcp may
+  // The console has four places: Tasks (every piece of work, grouped), Projects (what MemoWagon may
   // touch), Skills & MCP (extra guidance and local tools for the AI team) and Settings (the
   // connection to ChatGPT and the AI tools). Old addresses still resolve,
   // to the page that now holds that content; they never open a second way of doing the same thing.
@@ -618,7 +618,7 @@
       root.innerHTML = `
         <button type="button" class="skip-link" id="skip-link">Skip to content</button>
         <nav class="sidebar" aria-label="Main">
-          <div class="brand"><span class="mark">C</span><span>ccc-mcp<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
+          <div class="brand"><span class="mark">M</span><span>MemoWagon<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
           <button class="btn small" type="button" id="nav-toggle" aria-expanded="false">☰ <span>Menu</span></button>
           <a class="nav-item" data-nav="chat" href="#/chat">${ICON.chat}Chat</a>
           <a class="nav-item" data-nav="tasks" href="#/tasks">${ICON.tasks}Tasks<span id="nav-needs-badge" class="nav-badge" hidden></span></a>
@@ -628,8 +628,8 @@
           <div class="sidebar-spacer"></div>
           <button type="button" id="app-update" class="update-pill"${updatePill() ? "" : " hidden"} data-no-i18n>${esc(updatePill())}</button>
           <div class="sidebar-tools">
-          <a class="nav-item github-support" id="github-support" href="https://github.com/bruce601080102/ccc-mcp"
-             target="_blank" rel="noopener noreferrer" title="Open the project and docs in a new tab. Star ccc-mcp on GitHub if you find it useful.">
+          <a class="nav-item github-support" id="github-support" href="https://github.com/bruce601080102/MemoWagon"
+             target="_blank" rel="noopener noreferrer" title="Open the project and docs in a new tab. Star MemoWagon on GitHub if you find it useful.">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1Z"/></svg>
             <span><strong>Star on GitHub</strong><small>Project &amp; documentation</small></span>
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M5 4h7v7"/></svg>
@@ -719,7 +719,7 @@
     return "<!doctype html>" + copy.outerHTML;
   }
 
-  // A picture of the page on screen, taken by ccc-mcp itself and saved into the project.
+  // A picture of the page on screen, taken by MemoWagon itself and saved into the project.
   function takePicture() {
     // taken now, before the dialog covers anything
     const page = { html: snapshot(), width: Math.min(3000, Math.max(320, window.innerWidth)), height: document.documentElement.scrollHeight };
@@ -936,7 +936,7 @@
     overlay.innerHTML = `
       <div class="modal" style="width:560px" role="dialog" aria-modal="true">
         <h2>Add an existing folder</h2>
-        <div class="body">Register a folder that already exists as a ccc-mcp project. This never creates or modifies any file in it unless you also enable write below.</div>
+        <div class="body">Register a folder that already exists as a memowagon project. This never creates or modifies any file in it unless you also enable write below.</div>
         <div class="field">
           <label for="folder-path">Folder</label>
           <input type="text" id="folder-path" />
@@ -953,7 +953,7 @@
             <label for="add-write" style="margin:0">Also enable continuous write authorization now</label>
           </div>
           <div class="hint" id="add-write-hint" style="display:none">
-            ccc-mcp will be able to write files inside this folder and run its configured test
+            MemoWagon will be able to write files inside this folder and run its configured test
             command automatically before each review round. Dependency installation can run
             package scripts, which are inside this same boundary.
           </div>
@@ -1137,7 +1137,7 @@
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;
-    link.download = `ccc-mcp-${id}.json`;
+    link.download = `memowagon-${id}.json`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -1148,7 +1148,7 @@
     api(`/projects/${encodeURIComponent(projectId)}/authorize-preview`).then((preview) => {
       confirmTextModal({
         title: "Enable continuous write",
-        description: description || "AI can edit files in this folder. You can review and restore changes recorded by ccc-mcp. Local tools may have wider access, so keep passwords out of the project. Turn off writing on the project page at any time.",
+        description: description || "AI can edit files in this folder. You can review and restore changes recorded by MemoWagon. Local tools may have wider access, so keep passwords out of the project. Turn off writing on the project page at any time.",
         details: preview.description,
         challenge: preview.challenge,
         confirmLabel: "Enable write",
@@ -1330,7 +1330,7 @@
     return `
         ${teamUi.html(overview)}
         <div id="project-runtime">
-        ${pageCard("runtime", "Language and version for tests", "Choose which programming language and version the host uses to install packages and run this project's tests. Leave the language on the default to use ccc-mcp's own Python.",
+        ${pageCard("runtime", "Language and version for tests", "Choose which programming language and version the host uses to install packages and run this project's tests. Leave the language on the default to use MemoWagon's own Python.",
           `<div class="settings-grid">
             <div class="field">
               <label for="runtime-language">Programming language</label>
@@ -1373,7 +1373,7 @@
   // A role that came in with an imported backup stays off until a person trusts it, here, by typing the
   // phrase for that exact version. This is the only place that can; roles are no longer created here.
   function pendingRolesHtml(roles) {
-    return pageCard("shield", "Imported roles waiting for you", "These roles came with a backup and do nothing until you trust them. What a role may do is decided by ccc-mcp's own code for its base role, never by its text.",
+    return pageCard("shield", "Imported roles waiting for you", "These roles came with a backup and do nothing until you trust them. What a role may do is decided by MemoWagon's own code for its base role, never by its text.",
       roles.map((role) => `<div class="kv-row" data-key="role:${esc(role.id)}">
         <span class="k"><strong data-no-i18n>${esc(role.name)}</strong> <span class="pill neutral" data-no-i18n>${esc(role.permissions.base_role)}</span>
           <span class="pill ${role.permissions.may_write_files ? "warning" : "positive"}">${esc(UI.translate(role.permissions.may_write_files ? "can change files" : "read-only"))}</span></span>
@@ -1557,7 +1557,7 @@
         ${pendingRoles.length ? `<div id="pending-team-roles">${pendingRolesHtml(pendingRoles)}</div>` : ""}
         </details>
         <details class="project-fold"><summary>Access, security and storage</summary>
-        ${pageCard("shield", "Access", "Whether ccc-mcp can write files in this project and run its test command.",
+        ${pageCard("shield", "Access", "Whether MemoWagon can write files in this project and run its test command.",
           `<div class="kv-row"><span class="k">Mode</span><span class="v">${accessPill(access)}</span></div>
           ${access.mode === "read-write" ? `
             <div class="kv-row"><span class="k">Authorized at</span><span class="v">${whenHtml(access.authorized_at)}</span></div>
@@ -1573,11 +1573,11 @@
           '<div id="project-storage" aria-live="polite"></div>')}
         </details>
         <details class="project-fold"><summary>Destructive actions</summary>
-        ${pageCard("danger", "Destructive actions", "These change or remove this project's ccc-mcp records. Read each one before you confirm.",
+        ${pageCard("danger", "Destructive actions", "These change or remove this project's MemoWagon records. Read each one before you confirm.",
           `<div class="danger-list">
             ${dangerRow("Clear workflow history", "Archives the database and resets tasks/context for this project. Source files, settings and authorization are preserved.",
               `<button class="btn" id="btn-clear-history">Clear history…</button>`)}
-            ${dangerRow("Remove from ccc-mcp", "Removes this project and clears its ccc-mcp records by default. Choose whether to keep the folder; select Keep records in the confirmation if you need an archive.",
+            ${dangerRow("Remove from MemoWagon", "Removes this project and clears its MemoWagon records by default. Choose whether to keep the folder; select Keep records in the confirmation if you need an archive.",
               `<div class="project-remove-actions"><button class="btn primary" id="btn-remove">Remove, keep folder…</button><button class="btn danger" id="btn-remove-files">Remove and delete folder…</button></div>`)}
             ${dangerRow("Permanently retire project ID", "Permanently retires this project ID. Never deletes files on disk or historical records. Cannot be undone.",
               `<button class="btn danger" id="btn-delete" ${access.mode === "read-write" ? "disabled" : ""}>Retire ID…</button>`,
@@ -1624,7 +1624,7 @@
     if (revokeBtn) revokeBtn.addEventListener("click", () => {
       showModal({
         title: "Revoke write access",
-        body: "ccc-mcp will no longer be able to write files in this project or run its test command automatically.",
+        body: "MemoWagon will no longer be able to write files in this project or run its test command automatically.",
         confirmLabel: "Revoke",
         danger: true,
         onSubmit: async () => {
@@ -1662,8 +1662,8 @@
           challenge: preview.challenge,
           confirmLabel: deleteFiles ? "Delete folder and remove" : "Remove from list",
           checkbox: {
-            label: "Keep ccc-mcp records in an archive",
-            hint: "Off by default. The archive includes the full ccc-mcp database; re-registering this ID still starts with empty records.",
+            label: "Keep MemoWagon records in an archive",
+            hint: "Off by default. The archive includes the full MemoWagon database; re-registering this ID still starts with empty records.",
             descriptionWhenChecked: UI.getLocale() === "en" ? preview.description_en_keep_records : preview.description_keep_records,
           },
           onConfirm: async (typed, keepRecords) => {
@@ -1774,7 +1774,7 @@
     layout(`<div class="task-workspace">
       <header class="task-workspace-head"><div><a class="task-back" href="#/p/${encodeURIComponent(projectId)}/tasks">← ${esc(UI.translate("Back to tasks"))}</a><h1>${esc(UI.translate("Task discussion"))}</h1><div class="task-identifiers"><span>${esc(projectId)}</span><span class="mono">${esc(taskId)}</span><span class="pill warning">${esc(UI.translate(status.state || "UNKNOWN"))}</span></div></div></header>
       <div class="task-conversation-room"><div class="chat-room-bar"><div class="chat-room-title"><span class="chat-room-mark" aria-hidden="true">#</span><div><strong>${esc(UI.translate("Task meeting room"))}</strong><small>${esc(taskId)} · ${esc(UI.translate("Read-only conversation"))}</small></div></div><div class="chat-participants" aria-label="${esc(UI.translate("Meeting participants"))}">${chatParticipants()}</div></div>
-        <div class="chat-sync-warning" role="alert"><strong>${esc(UI.translate("Restart the local UI server"))}</strong><span>${esc(UI.translate("The browser has the new task page, but the running ccc-mcp UI server does not provide its required API. Stop that server, run ccc-mcp ui again, then open its newly printed URL."))}</span><small class="mono">${esc(missingPaths.join(", "))}</small></div>
+        <div class="chat-sync-warning" role="alert"><strong>${esc(UI.translate("Restart the local UI server"))}</strong><span>${esc(UI.translate("The browser has the new task page, but the running MemoWagon UI server does not provide its required API. Stop that server, run memowagon ui again, then open its newly printed URL."))}</span><small class="mono">${esc(missingPaths.join(", "))}</small></div>
         <div class="conversation-feed" role="log" aria-label="${esc(UI.translate("Work conversation"))}">${taskConversation(events)}</div>
         <div class="task-composer"><label>${esc(UI.translate("Correction or instruction"))}</label><textarea rows="2" disabled placeholder="${esc(UI.translate("Restart the UI server to send a correction."))}"></textarea></div>
       </div>
@@ -1886,7 +1886,7 @@
     const isUser = type === "task_created" || type === "user_message" || closedByUserEvent;
     const isAgent = ["agent_started", "agent_completed", "agent_failed", "role_returned"].includes(type);
     const isPm = type === "task_completed" && !closedByUserEvent;
-    const role = isUser ? "You" : isPm ? "PM" : event.role || "ccc-mcp";
+    const role = isUser ? "You" : isPm ? "PM" : event.role || "MemoWagon";
     const label = isUser ? (type === "task_created" ? "Your request" : closedByUserEvent ? "Your decision" : "Your correction") :
       isAgent || isPm ? TASK_ROLE_LABELS[role] || "Work complete" :
       type === "host_test_completed" ? "Host tests" :
@@ -1894,7 +1894,7 @@
       type === "task_paused" ? "Task paused" :
       type === "resume_requested" ? "Work resumed" :
       type === "cancel_requested" ? "Stop requested" :
-      type === "task_cancelled" ? "Task stopped" : type === "system_note" ? "Sent on by ccc-mcp" : "System update";
+      type === "task_cancelled" ? "Task stopped" : type === "system_note" ? "Sent on by MemoWagon" : "System update";
     let summary = event.summary || "";
     if (type === "agent_completed" && role === "SA") summary = window.cccExperience.summaryWithoutDirection(summary) || summary;
     if (type === "agent_started") summary = "Execution dispatched; waiting for the result.";
@@ -1919,9 +1919,9 @@
         `${UI.translate("Host verification is not complete:")} ${event.detail?.reason || UI.translate("no test was run")}`;
     }
     if (type === "system_note") summary = /time limit/.test(summary) ?
-      "ccc-mcp's time limit stopped this step before it finished. It was sent on by itself with more time, keeping what was already written." :
-      /^CONTINUE \(automatic/.test(summary) ? "The work was not finished yet, so ccc-mcp sent it on to keep going." :
-        "ccc-mcp sent this step on again from the current files.";
+      "MemoWagon's time limit stopped this step before it finished. It was sent on by itself with more time, keeping what was already written." :
+      /^CONTINUE \(automatic/.test(summary) ? "The work was not finished yet, so MemoWagon sent it on to keep going." :
+        "MemoWagon sent this step on again from the current files.";
     if (type === "agent_failed" && !summary) summary = "This execution ended without a verified result.";
     if ((type === "agent_failed" || type === "task_state") && /Failed to provide valid structured output/i.test(summary)) {
       summary = type === "task_state" ? "This step stopped before the report could be verified." :
@@ -2226,7 +2226,7 @@
     const brief = status.brief || {};
     const control = brief.control || { status: "ACTIVE" };
     const terminal = ["COMPLETED", "DELIVERED_WITH_ISSUES", "EXPERIENCE_RUNNING", "CANCELLED", "REJECTED"].includes(status.state);
-    // BLOCKED because ccc-mcp could not confirm some changed files' comments is a request for a look,
+    // BLOCKED because MemoWagon could not confirm some changed files' comments is a request for a look,
     // not a failure; say so instead of the alarming "Blocked".
     const review = status.brief?.comment_review;
     const commentReview = review && (review.violations?.length || review.needs_human_review?.length) ? review : null;
@@ -2302,7 +2302,7 @@
     const removedFiles = commentReview?.violations || [];
     const unverifiedFiles = commentReview?.needs_human_review || [];
     const fileList = (files) => `<p class="mono" data-no-i18n>${files.map(esc).join("<br>")}</p>`;
-    const reviewCard = commentReview ? `<div class="task-next waiting handoff"><strong>${esc(UI.translate(removedFiles.length ? "Some existing comments were removed" : "Some changed files need your look"))}</strong>${removedFiles.length ? `<p>${esc(UI.translate("A Python comment that was there before is gone from:"))}</p>${fileList(removedFiles)}<p>${esc(UI.translate("Ask the developer to redo it and keep the original comments: pick Developer below and write which file."))}</p>` : ""}${unverifiedFiles.length ? `<p>${esc(UI.translate(removedFiles.length ? "ccc-mcp cannot check these changed files, so a person has to look:" : "ccc-mcp can only check that Python and Go comments were kept. It could not clear these changed files, so it paused for a person to look:"))}</p>${fileList(unverifiedFiles)}` : ""}${removedFiles.length ? "" : `<p>${esc(UI.translate("Open the Results tab to see what changed. If it is fine, ask ChatGPT to carry on with the next step."))}</p>`}</div>` : "";
+    const reviewCard = commentReview ? `<div class="task-next waiting handoff"><strong>${esc(UI.translate(removedFiles.length ? "Some existing comments were removed" : "Some changed files need your look"))}</strong>${removedFiles.length ? `<p>${esc(UI.translate("A Python comment that was there before is gone from:"))}</p>${fileList(removedFiles)}<p>${esc(UI.translate("Ask the developer to redo it and keep the original comments: pick Developer below and write which file."))}</p>` : ""}${unverifiedFiles.length ? `<p>${esc(UI.translate(removedFiles.length ? "MemoWagon cannot check these changed files, so a person has to look:" : "MemoWagon can only check that Python and Go comments were kept. It could not clear these changed files, so it paused for a person to look:"))}</p>${fileList(unverifiedFiles)}` : ""}${removedFiles.length ? "" : `<p>${esc(UI.translate("Open the Results tab to see what changed. If it is fine, ask ChatGPT to carry on with the next step."))}</p>`}</div>` : "";
     // Nothing else runs the host tests when the PM skipped that step, so the page can start them: no
     // terminal, no copying a script. Offered once a developer step is done and until a run passes.
     const hostTestEvents = events.filter((e) => e.event_type === "host_test_completed");
@@ -2322,7 +2322,7 @@
       : UI.translate("The next role starts once the tests pass.");
     const testProgress = `<span data-host-progress data-no-i18n>${esc(hostTestUpdate(control))}</span>`;
     // What still stands between this task and "done", in plain words. "PM" is ChatGPT, not the person
-    // reading this, so their own OK, or a test they ran by hand, is not something ccc-mcp can count.
+    // reading this, so their own OK, or a test they ran by hand, is not something MemoWagon can count.
     const completions = events.filter((e) => e.event_type === "agent_completed");
     const lastCompletion = (roles) => { for (let i = completions.length - 1; i >= 0; i--) if (roles.includes(completions[i].role)) return i; return -1; };
     const lastDeveloper = lastCompletion(["SD", "RD", "SD/RD"]);
@@ -2343,9 +2343,9 @@
     const signInTool = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.sign_in : null;
     // The tool could not use the model it was given: say which, and offer another model.
     const badModel = !terminal && !runningExecution && !control.stop_requested && lastExecution?.status === "FAILED" ? lastExecution.bad_model : null;
-    const testCard = testCardState && !workflow.pending_decision?.question && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}${testsRunning ? `<p class="note-muted" role="status">${testProgress} ${esc(afterTest)}</p>` : `<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate(workflow.project_chat ? "The review result will be recorded automatically." : "\"PM\" means ChatGPT, not you. Your own OK does not finish the task: ccc-mcp needs the test and review results above."))}</p>`}</div>` : "";
+    const testCard = testCardState && !workflow.pending_decision?.question && !signInTool && !badModel ? `<div class="task-next waiting ${testsRunning ? "running" : "handoff"}"><strong>${esc(UI.translate("What is still missing before this task can finish"))}</strong><ul class="done-checks">${checkItems.map(([ok, text]) => `<li class="${ok ? "ok" : "todo"}"><span aria-hidden="true">${ok ? "✓" : "○"}</span><span>${esc(UI.translate(text))}</span></li>`).join("")}</ul>${testsRunning ? `<p>${esc(UI.translate(testStage || "Getting ready."))}${testStarted ? ` <small>${esc(UI.translate("Started at"))} ${esc(testStarted)}</small>` : ""}</p>` : ""}${showRunButton ? `<button class="btn small primary" type="button" id="task-run-tests">${esc(UI.translate("Run host tests"))}</button> ` : ""}${testsRunning ? `<p class="note-muted" role="status">${testProgress} ${esc(afterTest)}</p>` : `<button class="btn small" type="button" data-close-task>${esc(UI.translate("Close the task anyway"))}</button><p class="note-muted">${esc(UI.translate(workflow.project_chat ? "The review result will be recorded automatically." : "\"PM\" means ChatGPT, not you. Your own OK does not finish the task: MemoWagon needs the test and review results above."))}</p>`}</div>` : "";
     const driftCard = driftSteps.length && !terminal ? `<div class="task-next drift-card" role="alert"><strong>${esc(UI.translate("A fixed rule changed for this task"))}</strong>
-      <p>${esc(UI.translate("Work stopped before the next step because ccc-mcp's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
+      <p>${esc(UI.translate("Work stopped before the next step because MemoWagon's own fixed rules changed in a way that may change what a custom role means. Nothing was run. Review the change, then accept it for this task or stop the task."))}</p>
       <ul class="drift-steps">${driftSteps.map((step) => `<li><span class="pill warning" data-no-i18n>${esc(step.name)}</span> <small class="mono">${esc(step.step_id)}</small> <button class="btn small primary" type="button" data-drift-review="${esc(step.step_id)}">${esc(UI.translate("Review the change"))}</button></li>`).join("")}</ul></div>` : "";
     const gateDecision = workflow.pending_decision && !terminal ? workflow.pending_decision : null;
     // The buttons come first (the findings can be long) and the green one is the usual next step.
@@ -2375,7 +2375,7 @@
       ${gateDecision.findings.length ? `<details class="gate-points" data-key="gate-points"><summary>${esc(UI.translate("The {n} points raised").replace("{n}", gateDecision.findings.length))}</summary><ul class="gate-findings">${gateDecision.findings.map((f) => `<li><span class="pill ${f.severity === "blocker" ? "negative" : "warning"}">${esc(f.severity)}</span> ${esc(f.claim)}${f.evidence ? ` <small>${esc(f.evidence)}</small>` : ""}</li>`).join("")}</ul></details>` : ""}</div>` : "";
     const selectionNote = {
       fixed: "The project's chosen workflow", pm: "Picked by ChatGPT (the PM) for this task",
-      auto: "Picked by ccc-mcp from the task text", goal_plan: "Set by the goal's plan",
+      auto: "Picked by MemoWagon from the task text", goal_plan: "Set by the goal's plan",
     }[workflow.selected_by];
     const delivered = [...new Set(workflow.skill_deliveries || [])].map(roleTitle);
     const skillLine = workflow.required_skill ? ` · ${esc(UI.translate("Required Skill"))} <span data-no-i18n>${esc(workflow.required_skill)}</span>${
@@ -2764,7 +2764,7 @@
       const secretAllow = document.getElementById("task-secret-allow");
       if (secretAllow) secretAllow.onclick = () => showModal({
         title: "Let these lines through?",
-        body: UI.translate("{n} line(s) will pass the safety check from now on in this project: only that exact text, nothing else like it. A copy of them is kept in ccc-mcp's records and may be read by the AI tools. Only confirm if none of them is a real secret.").replace("{n}", secretAllow.dataset.count),
+        body: UI.translate("{n} line(s) will pass the safety check from now on in this project: only that exact text, nothing else like it. A copy of them is kept in MemoWagon's records and may be read by the AI tools. Only confirm if none of them is a real secret.").replace("{n}", secretAllow.dataset.count),
         confirmLabel: "They are not secrets",
         onSubmit: async () => {
           await api(`${taskBase}/credentials/allow`, { method: "POST", body: { execution_id: secretAllow.dataset.execution } });
@@ -2808,12 +2808,12 @@
       }; });
       const runTests = document.getElementById("task-run-tests");
       if (runTests) runTests.onclick = () => showModal({
-        title: "Run the host tests now?", body: "ccc-mcp runs the project's tests on this computer, in this task's working copy, with the language and version set for the project. Tests run the project's own code, so this uses the project's write permission.",
+        title: "Run the host tests now?", body: "MemoWagon runs the project's tests on this computer, in this task's working copy, with the language and version set for the project. Tests run the project's own code, so this uses the project's write permission.",
         confirmLabel: "Run host tests",
         onSubmit: async () => { await api(`${taskBase}/run-tests`, { method: "POST", body: {} }); hostTestKickoff[`${id}/${taskId}`] = Date.now(); toast("The host tests are running."); await refresh(); setTimeout(refresh, 21000); },
       });
       document.querySelectorAll("#task-close, [data-close-task]").forEach((button) => { button.onclick = () => showModal({
-        title: "Close this task?", body: "This marks the task finished, by your decision, and no more roles will be started. ccc-mcp records that you closed it and keeps showing the real test result: it will not count as passed host tests. Changes already made to files stay as they are.",
+        title: "Close this task?", body: "This marks the task finished, by your decision, and no more roles will be started. MemoWagon records that you closed it and keeps showing the real test result: it will not count as passed host tests. Changes already made to files stay as they are.",
         fields: [{ type: "textarea", label: "Note (optional)", placeholder: "For example: I ran the tests myself and they passed" }],
         confirmLabel: "Close task",
         onSubmit: async ([note]) => { await api(`${taskBase}/close`, { method: "POST", body: { note } }); toast("The task is closed."); await refresh(); },
@@ -3144,7 +3144,7 @@
     el.querySelector('[data-provider-action="uninstall"]')?.addEventListener("click", () => {
       showModal({
         title: `${UI.translate("Uninstall")} ${label}`,
-        body: UI.translate("This runs npm uninstall -g for the CLI ccc-mcp installed. A copy installed another way (Homebrew, the official installer, ...) is left alone and this will say so."),
+        body: UI.translate("This runs npm uninstall -g for the CLI MemoWagon installed. A copy installed another way (Homebrew, the official installer, ...) is left alone and this will say so."),
         danger: true,
         confirmLabel: UI.translate("Uninstall"),
         onSubmit: async () => {
@@ -3298,10 +3298,10 @@
           live ? `<button class="btn small danger" id="btn-disconnect">Disconnect</button>` : "")}
         ${status.state === "connected" ? pageCard("link", "One more step in ChatGPT", "Only needed the first time for each Tunnel. If you have already done it, there is nothing to do here.", `
           <ol class="chatgpt-steps">
-            <li>Add a custom MCP server in ChatGPT Plugins and name it ccc-mcp.</li>
+            <li>Add a custom MCP server in ChatGPT Plugins and name it MemoWagon.</li>
             <li><span>Set Connection to Tunnel and pick this ID:</span> <span class="mono">${esc(status.tunnel_id || "")}</span></li>
             <li>Choose no authentication, create it, then install it.</li>
-            <li>Start a new conversation and type @ccc-mcp to use it.</li>
+            <li>Start a new conversation and type @memowagon to use it.</li>
           </ol>`,
           `<a class="btn small primary" href="https://chatgpt.com/plugins" target="_blank" rel="noopener">Open ChatGPT Plugins</a>`) : ""}
         ${!live && savedConnections.length ? pageCard("download", "Saved connections", "The key is kept in ~/.ccc-mcp/tunnel/credentials.json, readable only by your OS account. Press Connect: nothing needs typing again.",
@@ -3606,7 +3606,7 @@
     return UI.translate("The saved rules could not be read");
   }
 
-  // Accepting a change to ccc-mcp's fixed rules is deliberate: the person reads what changed,
+  // Accepting a change to MemoWagon's fixed rules is deliberate: the person reads what changed,
   // types a phrase naming this task, step and contract, and only that exact change is accepted.
   function reviewContractDrift(taskBase, step, done) {
     const changes = (step.changes || []).filter((change) => change.blocking).map((change) => `• ${driftChangeLabel(change)}`).join("\n");
@@ -3623,7 +3623,7 @@
     });
   }
 
-  // ---- Projects: what ccc-mcp may touch ---------------------------------------------------------
+  // ---- Projects: what MemoWagon may touch ---------------------------------------------------------
   // The lights next to a project: how many pieces of work are running, waiting or failed.
   const LIGHTS = [["running", "Running"], ["waiting", "Waiting"], ["failed", "Failed"]];
   let projectActivity = {};
@@ -3844,7 +3844,7 @@
     if (!projects.length) return emptyProjects("Projects");
     let view = projectsView(groups.length);
     layout(`
-      <div class="title-row"><div><h1>Projects</h1><div class="sub">${esc(UI.translate("The folders ccc-mcp is allowed to work in."))}</div></div>
+      <div class="title-row"><div><h1>Projects</h1><div class="sub">${esc(UI.translate("The folders MemoWagon is allowed to work in."))}</div></div>
         <div class="title-actions">
           <button class="btn" id="btn-import-project">Import backup</button>
           <button class="btn" id="btn-create-project">New project</button>

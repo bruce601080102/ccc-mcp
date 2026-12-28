@@ -144,7 +144,7 @@ def test_the_task_page_names_its_workflow_and_calls_roles_what_the_team_card_doe
     assert "const roleTitle" in app and "ROLE_TITLES" in app
     assert "roleTitle(role), flowDone(index)" in app      # the step list, not the bare code
     zh = text("i18n.js")
-    for sentence in ("Picked by ccc-mcp from the task text", "The project's chosen workflow"):
+    for sentence in ("Picked by MemoWagon from the task text", "The project's chosen workflow"):
         assert f'"{sentence}": "' in zh
 
 

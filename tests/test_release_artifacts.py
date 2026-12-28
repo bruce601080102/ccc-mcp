@@ -8,16 +8,16 @@ from pathlib import Path
 
 def _artifacts(dist: Path, *, wheel_version: str = "0.3.0", sdist_version: str = "0.3.0"):
     dist.mkdir()
-    wheel = dist / f"ccc_mcp-{wheel_version}-py3-none-any.whl"
+    wheel = dist / f"memowagon-{wheel_version}-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(
-            f"ccc_mcp-{wheel_version}.dist-info/METADATA",
-            f"Metadata-Version: 2.3\nName: ccc-mcp\nVersion: {wheel_version}\n",
+            f"memowagon-{wheel_version}.dist-info/METADATA",
+            f"Metadata-Version: 2.3\nName: memowagon\nVersion: {wheel_version}\n",
         )
-    sdist = dist / f"ccc_mcp-{sdist_version}.tar.gz"
-    contents = f"Metadata-Version: 2.3\nName: ccc-mcp\nVersion: {sdist_version}\n".encode()
+    sdist = dist / f"memowagon-{sdist_version}.tar.gz"
+    contents = f"Metadata-Version: 2.3\nName: memowagon\nVersion: {sdist_version}\n".encode()
     with tarfile.open(sdist, "w:gz") as archive:
-        member = tarfile.TarInfo(f"ccc_mcp-{sdist_version}/PKG-INFO")
+        member = tarfile.TarInfo(f"memowagon-{sdist_version}/PKG-INFO")
         member.size = len(contents)
         archive.addfile(member, io.BytesIO(contents))
     return wheel, sdist
@@ -58,7 +58,7 @@ def test_release_version_rejects_missing_distribution(tmp_path):
 
 def test_release_version_rejects_filename_metadata_mismatch(tmp_path):
     wheel, _ = _artifacts(tmp_path / "dist")
-    wheel.rename(wheel.with_name("ccc_mcp-0.4.0-py3-none-any.whl"))
+    wheel.rename(wheel.with_name("memowagon-0.4.0-py3-none-any.whl"))
     result = _check_release(tmp_path)
     assert result.returncode != 0
     assert "filenames and metadata have different versions" in result.stderr

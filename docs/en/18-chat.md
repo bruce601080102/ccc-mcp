@@ -14,7 +14,7 @@ In **Chat**, type your request and check the suggested mode beside the message b
 
 ## Browse skills offline
 
-The list includes skills installed in ccc-mcp, the project's `.claude/skills` and `.gemini/skills`, and usable global skills. Browsing and searching use no AI service. For an offline team, add `description_zh_TW` and `description_en` to the frontmatter of `SKILL.md` to supply descriptions in both languages.
+The list includes skills installed in MemoWagon, the project's `.claude/skills` and `.gemini/skills`, and usable global skills. Browsing and searching use no AI service. For an offline team, add `description_zh_TW` and `description_en` to the frontmatter of `SKILL.md` to supply descriptions in both languages.
 
 If a description is missing in your language, the console uses the browser's local translator only when ready. It reuses translations while the page stays open. Without a language pack, it shows matching keywords or the original description. Expand **Original** to check the wording.
 
@@ -28,13 +28,13 @@ Click a linked project file in a reply to download it. The folder icon shows its
 
 - **Codex** edits files and runs commands in the workspace sandbox. Once you grant write access to a project, new messages, resumed chats and edited messages have network access by default. Codex can also use Docker if your account can reach it. Docker operations can affect files outside the project, so only grant access to projects you trust.
 - **Gemini CLI** can edit files, run commands and access the network in project chat. Only enable writing for projects you trust.
-- **Claude Code** edits files and runs commands directly on this computer; there is **no sandbox**. The `ccc-mcp` command and `git push` are disallowed, which is not full isolation.
-- It reads ccc-mcp's records (shared context, work and stages, problems put off) and can use your installed MCP servers and skills. No tool that starts a workflow, approves or accepts is given to it.
+- **Claude Code** edits files and runs commands directly on this computer; there is **no sandbox**. The `MemoWagon` command and `git push` are disallowed, which is not full isolation.
+- It reads MemoWagon's records (shared context, work and stages, problems put off) and can use your installed MCP servers and skills. No tool that starts a workflow, approves or accepts is given to it.
 - One chat answers per project at a time, and nothing is sent while a task is working there. Do not start a task while a chat is answering: two writers overwrite each other.
 
 ## What is written back
 
-When a turn changed files, ccc-mcp:
+When a turn changed files, MemoWagon:
 
 - adds a shared context version listing them;
 - writes the chat to `.ccc-mcp/chats/<chat id>/CHAT.md` and cites it from the context, so other work can read it;
@@ -60,4 +60,4 @@ Chat space measures tokens remaining in the current context window, separate fro
 
 ## Attaching files
 
-The 📎 button next to the message box attaches files; you can also drop them on the box or paste a picture. Up to 10 files per message, 25 MB each. They are copies kept in the ccc-mcp home (`chat-files/`), **not** in your project folder, so they do not appear in Git. The message tells the AI where they are and that they are to be read, not run; Claude Code is allowed to read that folder, and Codex also gets pictures as pictures. Programs (`.exe`, `.app`, `.bat` and the like) are refused, and a file with no message of its own is sent with a short note. Files added but never sent are removed after a day, and deleting the chat deletes its copies. What you attach is sent to the selected AI tool like the rest of your message, so attach only what you are willing to share with them.
+The 📎 button next to the message box attaches files; you can also drop them on the box or paste a picture. Up to 10 files per message, 25 MB each. They are copies kept in the MemoWagon home (`chat-files/`), **not** in your project folder, so they do not appear in Git. The message tells the AI where they are and that they are to be read, not run; Claude Code is allowed to read that folder, and Codex also gets pictures as pictures. Programs (`.exe`, `.app`, `.bat` and the like) are refused, and a file with no message of its own is sent with a short note. Files added but never sent are removed after a day, and deleting the chat deletes its copies. What you attach is sent to the selected AI tool like the rest of your message, so attach only what you are willing to share with them.

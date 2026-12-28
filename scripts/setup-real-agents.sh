@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# One-time bootstrap: create the venv and install ccc-mcp itself. This is the
-# only step `ccc-mcp` can't do for you yet, since the `ccc-mcp` command doesn't
+# One-time bootstrap: create the venv and install memowagon itself. This is the
+# only step `memowagon` can't do for you yet, since the `memowagon` command doesn't
 # exist until this finishes. Everything else (installing/logging into Codex
-# and Claude Code, connecting to ChatGPT) is `ccc-mcp setup` / `ccc-mcp connect`
+# and Claude Code, connecting to ChatGPT) is `memowagon setup` / `memowagon connect`
 # — this script does not call, and is not called by, any other script.
 #
 # Works sourced from bash or zsh (macOS's default login shell), on Windows Git
@@ -36,8 +36,8 @@ fi
 ccc_mcp_bootstrap() {
   local bridge_root bridge_python venv_dir
 
-  if [ ! -f pyproject.toml ] || ! grep -q '^name = "ccc-mcp"' pyproject.toml 2>/dev/null; then
-    printf 'Run this from the ccc-mcp repository root: cd ccc-mcp && source scripts/setup-real-agents.sh\n' >&2
+  if [ ! -f pyproject.toml ] || ! grep -q '^name = "memowagon"' pyproject.toml 2>/dev/null; then
+    printf 'Run this from the memowagon repository root: cd MemoWagon && source scripts/setup-real-agents.sh\n' >&2
     return 1
   fi
   bridge_root="$(pwd)"
@@ -62,11 +62,11 @@ ccc_mcp_bootstrap() {
       printf 'Install it (e.g. "brew install python@3.12" on macOS) and run this command again.\n' >&2
       return 1
     fi
-    printf 'Creating ccc-mcp virtual environment with %s...\n' "$py_cmd"
+    printf 'Creating memowagon virtual environment with %s...\n' "$py_cmd"
     "$py_cmd" -m venv "$venv_dir" || return 1
   fi
 
-  printf 'Installing/updating ccc-mcp...\n'
+  printf 'Installing/updating memowagon...\n'
   (
     cd "$bridge_root" || exit 1
     "$bridge_python" -m pip install -e ".[dev]"
@@ -77,9 +77,9 @@ ccc_mcp_bootstrap() {
     *) export PATH="$venv_dir/bin:$PATH" ;;
   esac
 
-  printf '\nccc-mcp is installed. Next steps:\n'
-  printf '  ccc-mcp setup all                   # install/log in to Codex and Claude Code\n'
-  printf '  ccc-mcp connect tunnel_你的實際ID    # connect ChatGPT\n'
+  printf '\nmemowagon is installed. Next steps:\n'
+  printf '  memowagon setup all                   # install/log in to Codex and Claude Code\n'
+  printf '  memowagon connect tunnel_你的實際ID    # connect ChatGPT\n'
 }
 
 if ccc_mcp_bootstrap; then

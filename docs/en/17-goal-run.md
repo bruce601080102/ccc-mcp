@@ -2,13 +2,13 @@
 
 Once a goal's plan is approved you can run **the whole goal** with one start. The goal run starts the phases for you, one at a time, in the order their dependencies allow. Each phase is run the way [chapter 16](16-phase-runner.md) describes (an ordinary Task in the existing workflow engine, the role and provider snapshots saved with the plan, the Review Gate, the host test, the Delivery PM's repair loop). When a phase passes, the goal run writes down what happened, hands the next phase what it needs, and starts it. When every phase has passed, the **whole-project test result is verified** before the goal is called done.
 
-Select **Start execution** on the goal page. Phase roles can use any combination of Codex, Claude Code and ChatGPT. When a ChatGPT role is ready, **Execution progress** shows its handoff prompt. Paste the prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal continues when ChatGPT submits its result. Time spent waiting for a handoff is excluded from the run’s time limit.
+Select **Start execution** on the goal page. Phase roles can use any combination of Codex, Claude Code and ChatGPT. When a ChatGPT role is ready, **Execution progress** shows its handoff prompt. Paste the prompt into a ChatGPT conversation with the MemoWagon connection selected. The goal continues when ChatGPT submits its result. Time spent waiting for a handoff is excluded from the run’s time limit.
 
-If all phase roles use local CLI tools, you can also start with `ccc-mcp goal run GOAL-0001 [--wait]`. [繁體中文](../ch/17-goal-run.md)
+If all phase roles use local CLI tools, you can also start with `memowagon goal run GOAL-0001 [--wait]`. [繁體中文](../ch/17-goal-run.md)
 
 ## ChatGPT roles and full auto
 
-ccc-mcp cannot send messages into a ChatGPT conversation, so every step a ChatGPT role plays needs you to copy its prompt and paste it. The only way to run without pasting is to have those roles played by Codex or Claude Code on this computer.
+MemoWagon cannot send messages into a ChatGPT conversation, so every step a ChatGPT role plays needs you to copy its prompt and paste it. The only way to run without pasting is to have those roles played by Codex or Claude Code on this computer.
 
 While a goal that uses ChatGPT is running, or waiting at a ChatGPT step, the page offers **Full auto with Codex**, **Full auto with Claude Code** and, when both are installed, **Full auto (mix Codex and Claude Code)**. One dialog asks:
 
@@ -31,7 +31,7 @@ It uses that tool's quota. The run still stops for a failure, for files only you
 
 **Is it really running?** While an AI step works in the background, its card shows a line checked against the computer, not the record: whether the background process still holds its lock, whether the AI tool's own process (recorded when it started, matched by its start time) is still there, how long it has run, how much processor time it has used and when this was last checked. The line is looked at again every few seconds, so a time that keeps moving shows it is being checked. When nothing is there any more it says so, in red, and the console's watchdog deals with it as described next. Waiting for ChatGPT shows no such line: nothing runs on this computer then.
 
-**A step whose process died.** While the console runs, it notices an AI step that still reads as running although its process is gone. If it cannot have changed anything (a read-only step, or a developer whose files are exactly as before), it is started once more. If it dies again, or files may have changed, it is closed as interrupted and the stage waits for you. Only steps started in the last six hours are picked up this way; `ccc-mcp goal run-recover` deals with older ones. What each step's process printed when it failed is kept in `logs/<execution id>.log` under the ccc-mcp home.
+**A step whose process died.** While the console runs, it notices an AI step that still reads as running although its process is gone. If it cannot have changed anything (a read-only step, or a developer whose files are exactly as before), it is started once more. If it dies again, or files may have changed, it is closed as interrupted and the stage waits for you. Only steps started in the last six hours are picked up this way; `memowagon goal run-recover` deals with older ones. What each step's process printed when it failed is kept in `logs/<execution id>.log` under the MemoWagon home.
 
 **In plain words.** When a stage waits for you with words from the team (what is missing, why it stopped), the page asks your AI tool, in one extra read-only call at its lowest thinking level, to say it again for someone who is not a programmer: one line on what is going on, then each problem with what it means and what to do. The original is folded beneath so you can check it. It is a reading aid: nothing is decided from it. Each text is rewritten once; it is not done for a ChatGPT-only setup with neither Codex nor Claude Code installed.
 
@@ -47,7 +47,7 @@ It uses that tool's quota. The run still stops for a failure, for files only you
 
 **After sending.** While the work runs, sent cards are listed under **Being worked on now**, with nothing to drag or press; once it stops and they are not yet checked they are under **Worked on, waiting to be checked**, where they can be sent again.
 
-**Cards are simply done.** A card sent while a stage waits for your acceptance goes straight back to that stage's developer; review and tests run as usual and it returns to you to accept. No new plan, nothing to approve again. A new plan is only needed once the stage has passed for good. When the PM writes a plan whose form is refused, ccc-mcp hands it back with the reason by itself (twice at most).
+**Cards are simply done.** A card sent while a stage waits for your acceptance goes straight back to that stage's developer; review and tests run as usual and it returns to you to accept. No new plan, nothing to approve again. A new plan is only needed once the stage has passed for good. When the PM writes a plan whose form is refused, MemoWagon hands it back with the reason by itself (twice at most).
 
 **A new plan that failed.** When cards needed a revised plan and the PM could not write one, they are marked **The last send did not go through** and your answer is kept: press **Send it again as it was** on the top card, or add a card back to the box and its answer returns.
 
@@ -59,11 +59,11 @@ It uses that tool's quota. The run still stops for a failure, for files only you
 
 **Changing which AI does the work.** A live run offers **Change AI tool** at any time, also while a role is working (that step finishes with the old tool): each role can move to ChatGPT, Codex or Claude Code, with a model and thinking level, as often as you need. It applies from the next step on; what the run stopped for stays and still has to be answered. Only you can do this, from the console, and each change is written to the history. The Delivery PM can be changed in the same dialog. With ChatGPT it does no analysis (this program cannot call ChatGPT): the reviewer's findings and the test output go straight to the writing role. When a stage stops because an AI tool failed, for example its usage ran out, the page says so, shows what the tool reported, and offers **Change AI tool**. Saving a tool only saves it: nothing runs until you press the next step yourself. The dialog shows what each role runs on now, and a choice is also saved as the project's team setting for new work (custom roles keep their own definition).
 
-**What "Default" means.** ccc-mcp runs Codex and Claude Code without your settings files, so when nothing is chosen it passes the model and thinking level the console shows as Default (from `~/.codex/config.toml` and `~/.claude/settings.json`; if a file does not say, the tool's built-in default applies). A Codex model that belongs to another model provider is not passed. Every phase step is also told that the computer it runs on is the reference: what only another operating system can check is listed as unverified and does not hold the work up.
+**What "Default" means.** MemoWagon runs Codex and Claude Code without your settings files, so when nothing is chosen it passes the model and thinking level the console shows as Default (from `~/.codex/config.toml` and `~/.claude/settings.json`; if a file does not say, the tool's built-in default applies). A Codex model that belongs to another model provider is not passed. Every phase step is also told that the computer it runs on is the reference: what only another operating system can check is listed as unverified and does not hold the work up.
 
 **Unfinished work.** A developer on Codex or Claude Code that ends its turn unfinished and asks nothing is sent on automatically, once, and not again if it changed no file. Then the run stops and asks you. A step done in ChatGPT is never repeated by itself.
 
-**A stage too big to finish.** When a developer stops making progress, ccc-mcp asks the planner to replace that stage with 2 to 5 small ones, one deliverable each, keeping every output and acceptance criterion. That ends the stuck stage; files already written stay, and what you had decided in it reaches the new stages. Nothing continues until you approve the draft, and approving it carries the run on. A small stage made this way is not split again by itself: the console then offers to test and review what is done, split it again, change the tool, or answer. The planner can still keep a stage too large; read the draft before approving.
+**A stage too big to finish.** When a developer stops making progress, MemoWagon asks the planner to replace that stage with 2 to 5 small ones, one deliverable each, keeping every output and acceptance criterion. That ends the stuck stage; files already written stay, and what you had decided in it reaches the new stages. Nothing continues until you approve the draft, and approving it carries the run on. A small stage made this way is not split again by itself: the console then offers to test and review what is done, split it again, change the tool, or answer. The planner can still keep a stage too large; read the draft before approving.
 
 **Before you accept a stage** the card shows what the approved plan said it delivers, how it was checked, what is yours to judge and what the last reviewer lists as unverified.
 
@@ -73,7 +73,7 @@ It is **event driven, not a resident daemon**. Every change wakes a short `ccc_m
 
 * **Closing the browser changes nothing.** The chain does not run through the browser. Opening the page again shows the same saved state.
 * **One supervisor per goal run.** A second worker finds the lock held and leaves; the wake it carried is noticed by the first before it lets go.
-* **If every process dies** (a reboot, `kill -9`), nothing wakes the run by itself. It continues when the web console starts or its watchdog (every 20 seconds) sees the run quiet for 60 seconds, or when you run `ccc-mcp goal run-recover`. Until then the goal run waits in SQLite and says it is *stalled*. The watchdog only wakes; it never answers a question that is a person's.
+* **If every process dies** (a reboot, `kill -9`), nothing wakes the run by itself. It continues when the web console starts or its watchdog (every 20 seconds) sees the run quiet for 60 seconds, or when you run `memowagon goal run-recover`. Until then the goal run waits in SQLite and says it is *stalled*. The watchdog only wakes; it never answers a question that is a person's.
 * **A crash between "phase 1 passed" and "phase 2 created" loses nothing and repeats nothing.** Writing the passed phase down, creating the next phase's run and its Task are each safe to repeat: the next look does what is missing, and a phase can have only one run and one Task.
 * **An orphan that cannot be proven gone stops the goal** instead of being redispatched. This reuses the Stage 0/B rules: a host test or a provider CLI left behind by a killed process is stopped only when it is provably the recorded one; otherwise the run waits for a person.
 
@@ -99,7 +99,7 @@ Final verification checks the last stage’s host test under the host-test lock.
 | Final acceptance criteria whose command is the configured one are verified by that run; every other criterion needs **you** | the goal waits for your typed acceptance (`ACCEPT GOAL-0001`) |
 | The files are exactly what the last phase left (fingerprint) | tests passing is not enough: you decide |
 | Every changed file was reported by some phase | you decide |
-| No protected files (git, ccc-mcp, CI, test configuration) differ from the last commit | you decide |
+| No protected files (git, MemoWagon, CI, test configuration) differ from the last commit | you decide |
 | Test files that a phase reported still exist | you decide |
 | No unresolved review finding in any phase's Task | you decide |
 | No phase was continued after a person acknowledged protected-path changes | you decide |
@@ -143,7 +143,7 @@ Commit, push, reset, rebase, release, deploy or publish. Widen a provider's perm
 ## Known limits
 
 * **No real model has been exercised.** Everything above was shown with a scripted CLI standing in for Codex and Claude (the real adapters, the real worker, a real git project and a real host test, but no provider).
-* Windows, network file systems and several machines sharing one home are unverified; an older ccc-mcp on the same home is not covered by the host-test lease.
+* Windows, network file systems and several machines sharing one home are unverified; an older MemoWagon on the same home is not covered by the host-test lease.
 * Without a console or `goal run-recover`, a run whose every process died waits.
 * Each goal keeps one run record. After a run ends, select **Start again** on its page to prepare a linked draft with the same request, plan and role settings. Approve the draft to start again with the project’s current files. Use **Resume** to continue a paused run. Each plan version allows one integration fix.
 * Time is wall-clock: if the supervisor is killed while the final verification runs, that time keeps counting until the run is picked up again.

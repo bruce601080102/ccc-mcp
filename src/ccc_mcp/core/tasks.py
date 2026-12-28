@@ -375,13 +375,13 @@ def goal_return_instruction(language, goal_title=None):
     if language in {"zh-TW", "ch"}:
         goal = f"開啟「{goal_title}」" if goal_title else "開啟這個目標"
         return (
-            f"請原文告訴使用者下一步怎麼做：回到 ccc-mcp 控制台，點左側「任務」→ {goal} → 切到「執行」。"
+            f"請原文告訴使用者下一步怎麼做：回到 MemoWagon 控制台，點左側「任務」→ {goal} → 切到「執行」。"
             "若最上方的卡片寫著「輪到你」，就按「複製 ChatGPT 接手指令」，再貼到 ChatGPT 送出；"
             "若沒有「輪到你」，什麼都不用做，目標會自己接著跑。"
         )
     goal = f"open \"{goal_title}\"" if goal_title else "open this goal"
     return (
-        "Tell the user exactly what to do next: go back to the ccc-mcp console, click Tasks in the "
+        "Tell the user exactly what to do next: go back to the MemoWagon console, click Tasks in the "
         f"sidebar, {goal}, then switch to the Execution step. If the card at the top says it is "
         "their turn, press \"Copy ChatGPT handoff prompt\" and paste it into ChatGPT; if it does not, "
         "nothing is needed and the goal carries on by itself."
@@ -409,7 +409,7 @@ def chatgpt_handoff_prompt(project_id, pending, language, *, goal_managed=False,
 
 def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=False, goal_title=None):
     """Paste-ready text for a human operator to hand this exact ChatGPT conversation
-    (or a fresh one with the ccc-mcp connection selected) the pending interactive role.
+    (or a fresh one with the MemoWagon connection selected) the pending interactive role.
 
     A pure function of the already-dispatched execution's own durable fields
     (role/instruction/execution id) — like context_policy/operator_policy elsewhere in
@@ -429,7 +429,7 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
             f"execution_id=\"{execution_id}\", path, content, expected_sha256)。"
         )
         return (
-            f"請在這個 ChatGPT 對話接手 ccc-mcp 專案「{project_id}」任務 {task_id} 的 {role} 角色"
+            f"請在這個 ChatGPT 對話接手 MemoWagon 專案「{project_id}」任務 {task_id} 的 {role} 角色"
             f"（execution_id={execution_id}）。這是{'唯讀分析／審查' if readonly else '讀寫實作'}角色：\n"
             f"1. {_read_chatgpt_handoff(project_id, language)}"
             f"{write_step}\n"
@@ -447,7 +447,7 @@ def _chatgpt_handoff_prompt_base(project_id, pending, language, *, goal_managed=
         "path, content, expected_sha256) to make changes."
     )
     return (
-        f"In this ChatGPT conversation, take over the {role} role for ccc-mcp project "
+        f"In this ChatGPT conversation, take over the {role} role for MemoWagon project "
         f"\"{project_id}\" task {task_id} (execution_id={execution_id}). This is a "
         f"{'read-only analysis/review' if readonly else 'read-write implementation'} role:\n"
         f"1. {_read_chatgpt_handoff(project_id, language)}{write_step}\n"
@@ -843,7 +843,7 @@ class TaskHub:
         """One user-facing entry point: create/reuse the workstream and dispatch SA."""
         if self.get_project_access(project_id)["mode"] != "read-write":
             raise PermissionDenied(
-                f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
+                f"Project is read-only. Run memowagon project authorize {project_id} locally once."
             )
         task = self.create_task(project_id, requirement, acceptance, workflow=workflow, title=title,
                                 working_directory=working_directory, new_stream=new_stream, chat_team=chat_team,
@@ -1063,7 +1063,7 @@ class TaskHub:
         if automatic and patch.get("author_role") != "SYSTEM":
             raise BridgeError("Automatic advancement must use a SYSTEM ContextPatch")
         if not automatic and patch.get("author_role") == "SYSTEM":
-            raise PermissionDenied("SYSTEM ContextPatch author is reserved for ccc-mcp automation")
+            raise PermissionDenied("SYSTEM ContextPatch author is reserved for MemoWagon automation")
         source_ids = patch.get("source_execution_ids", [])
         if len(source_ids) != 1:
             raise BridgeError("Advancement requires exactly one completed Agent execution")
@@ -1267,7 +1267,7 @@ class TaskHub:
         return {"advanced": True, **result}
 
     def accept_unchecked_comments(self, project_id, task_id, note=""):
-        """A person looked at the existing files a finished developer step changed that ccc-mcp cannot
+        """A person looked at the existing files a finished developer step changed that MemoWagon cannot
         check for removed comments (only Python comments can be checked), and accepts them.
 
         The task was left BLOCKED for exactly that. It goes on from the step's saved result, as if the
@@ -1555,7 +1555,7 @@ class TaskHub:
                 "plan": plan,
                 "status": "PENDING",
                 "next_action": (
-                    f"本機終端執行 ccc-mcp --project {project_id} "
+                    f"本機終端執行 memowagon --project {project_id} "
                     f"approve {task_id} --plan {plan_id}"
                 ),
             }
@@ -2348,7 +2348,7 @@ class TaskHub:
                     report, test_result, reverted, self.get_project_settings(project_id)["language"]
                 ),
                 "fallback": saved.get("fallback"),
-                # Why a finished role left the task BLOCKED: files whose comments ccc-mcp could not
+                # Why a finished role left the task BLOCKED: files whose comments MemoWagon could not
                 # confirm were kept (only Python comments can be checked exactly).
                 "comment_review": (
                     {
@@ -2489,7 +2489,7 @@ class TaskHub:
         When an interactive ChatGPT execution is the thing actually blocking progress
         (`waiting_on == "CHATGPT_HANDOFF_PENDING"`), this also renders a paste-ready
         prompt a human operator can hand to any ChatGPT conversation with the
-        ccc-mcp connection selected, plus the AgentReport fields it must report back.
+        MemoWagon connection selected, plus the AgentReport fields it must report back.
         """
         task_id = task_id or self.project_workstream_task(project_id)
         status = self.get_task_status(project_id, task_id)
@@ -2545,10 +2545,10 @@ class TaskHub:
                 goal_title=self._goal_title_of_phase(assisted) if assisted else None,
             )
             result["next_action"] = (
-                "把 chatgpt_prompt 貼給任一個已選取 ccc-mcp 連線的 ChatGPT 對話。"
+                "把 chatgpt_prompt 貼給任一個已選取 MemoWagon 連線的 ChatGPT 對話。"
                 if zh
                 else "Paste chatgpt_prompt into any ChatGPT conversation with the "
-                "ccc-mcp connection selected."
+                "MemoWagon connection selected."
             )
         elif waiting_on == "HOST_TEST_RUNNING":
             result["next_action"] = ("主機測試正在執行，請等待結果，不要重新派工。" if zh else
@@ -2579,14 +2579,14 @@ class TaskHub:
                     f"{pending['role']} 關卡需要 PM 決定：{pending['reason']}（問題：{points}）。"
                     "本專案設定為 ask-user：這需要真人使用者決定，不可自行判斷——請把問題呈現給使用者，"
                     "等使用者實際回覆後，才呼叫 resolve_flow_gate。"
-                    "若這個連線沒有提供 resolve_flow_gate：不要說已經處理，請使用者到 ccc-mcp 控制台打開這個任務，"
+                    "若這個連線沒有提供 resolve_flow_gate：不要說已經處理，請使用者到 MemoWagon 控制台打開這個任務，"
                     "按「退回再修一次」、「照現況接受並繼續」或「停止任務」。"
                     if zh
                     else f"The {pending['role']} gate needs a PM decision: {pending['reason']} "
                     f"(findings: {points}). This project is configured ask-user: this needs the real "
                     "human user's decision, do not decide it yourself. Put it to the user in chat and "
                     "call resolve_flow_gate only after they actually reply. If this connection does not offer "
-                    "resolve_flow_gate, do not say it is handled: tell the user to open the task in the ccc-mcp "
+                    "resolve_flow_gate, do not say it is handled: tell the user to open the task in the MemoWagon "
                     "console and press Send back to fix once more, Accept as it is and continue, or Stop task."
                 )
         elif waiting_on == "PM_REFINEMENT":
@@ -2604,10 +2604,10 @@ class TaskHub:
             )
             if pending_approval:
                 result["next_action"] = (
-                    f"本機終端執行 ccc-mcp --project {project_id} approve {task_id} --plan "
+                    f"本機終端執行 memowagon --project {project_id} approve {task_id} --plan "
                     f"{pending_approval['plan_id']}"
                     if zh
-                    else f"Run locally: ccc-mcp --project {project_id} approve {task_id} "
+                    else f"Run locally: memowagon --project {project_id} approve {task_id} "
                     f"--plan {pending_approval['plan_id']}"
                 )
         elif waiting_on == "PM_DECISION":
@@ -2825,7 +2825,7 @@ class TaskHub:
                     "message": "專案目前唯讀，自動 Agent 工作流需要先授權。"
                     if zh
                     else "Project is read-only; the automatic Agent workflow requires authorization.",
-                    "remediation": f"ccc-mcp project authorize {project_id}",
+                    "remediation": f"memowagon project authorize {project_id}",
                 }
             )
 
@@ -2895,13 +2895,13 @@ class TaskHub:
                         "id": f"role_{role}",
                         "status": "blocker" if is_next else "warning",
                         "message": message,
-                        "remediation": f"Install {provider}, or run: ccc-mcp --project {project_id} "
+                        "remediation": f"Install {provider}, or run: memowagon --project {project_id} "
                         f"config role {role} chatgpt",
                     }
                 )
 
         # 3. Tunnel: only relevant when some role is ChatGPT. Missing tunnel-client
-        # is a blocker when the *next* role needs it (ChatGPT cannot reach ccc-mcp
+        # is a blocker when the *next* role needs it (ChatGPT cannot reach MemoWagon
         # at all without it); a warning when only some other, not-yet-reached role
         # does. Even once installed, this can only confirm the binary was
         # downloaded, never that it is actually connected right now — so that case
@@ -2913,11 +2913,11 @@ class TaskHub:
                     {
                         "id": "tunnel",
                         "status": "blocker",
-                        "message": "此 task 下一角色需要 ChatGPT，但尚未安裝 tunnel-client，ChatGPT 完全無法連上 ccc-mcp。"
+                        "message": "此 task 下一角色需要 ChatGPT，但尚未安裝 tunnel-client，ChatGPT 完全無法連上 MemoWagon。"
                         if zh
                         else "This task's next role needs ChatGPT, but tunnel-client is not installed; "
-                        "ChatGPT cannot reach ccc-mcp at all yet.",
-                        "remediation": "ccc-mcp connect <tunnel_id>",
+                        "ChatGPT cannot reach MemoWagon at all yet.",
+                        "remediation": "memowagon connect <tunnel_id>",
                     }
                 )
             elif not installed:
@@ -2929,7 +2929,7 @@ class TaskHub:
                         if zh
                         else f"{', '.join(chatgpt_other_roles)} needs ChatGPT, but tunnel-client is not "
                         "installed yet.",
-                        "remediation": "ccc-mcp connect <tunnel_id>",
+                        "remediation": "memowagon connect <tunnel_id>",
                     }
                 )
             else:
@@ -2959,7 +2959,7 @@ class TaskHub:
                     "message": f"執行 {live['id']}（{live['role']}）目前仍在 QUEUED／RUNNING。"
                     if zh
                     else f"Execution {live['id']} ({live['role']}) is still QUEUED/RUNNING for this task.",
-                    "remediation": "ccc-mcp task status",
+                    "remediation": "memowagon task status",
                 }
             )
         pointer = self._pending_dispatch_row(project_id, task_id)
@@ -2972,7 +2972,7 @@ class TaskHub:
                     if zh
                     else f"Context was already committed for the prior round, but the dispatch "
                     f"after {pointer['role']} was never confirmed.",
-                    "remediation": "ccc-mcp task resume",
+                    "remediation": "memowagon task resume",
                 }
             )
         sync = self.context_sync_status(project_id)
@@ -3005,7 +3005,7 @@ class TaskHub:
                     if zh
                     else f"Plan {pending_approval['plan_id']} v{pending_approval['plan_version']} is "
                     "awaiting local approval.",
-                    "remediation": f"ccc-mcp --project {project_id} approve {task_id} "
+                    "remediation": f"memowagon --project {project_id} approve {task_id} "
                     f"--plan {pending_approval['plan_id']}",
                 }
             )
@@ -3028,7 +3028,7 @@ class TaskHub:
                     "id": "skills",
                     "status": "warning",
                     "message": f"無法讀取已安裝的 Skill：{exc}" if zh else f"Could not read installed Skills: {exc}",
-                    "remediation": "ccc-mcp skill list",
+                    "remediation": "memowagon skill list",
                 }
             )
         budget = settings.get("context_token_budget")
@@ -3119,7 +3119,7 @@ class TaskHub:
                 )
                 if resolved
                 else test_command["reason"],
-                "remediation": None if resolved else "ccc-mcp config test-command \"...\"",
+                "remediation": None if resolved else "memowagon config test-command \"...\"",
             }
         )
 
@@ -3524,14 +3524,14 @@ class TaskHub:
             raise BridgeError(
                 f"A host test was left running, but it cannot be recovered automatically: {why}. "
                 "After checking that no test process is still running, an operator can clear it "
-                "with `ccc-mcp task recover --confirm-host-tests-stopped`."
+                "with `memowagon task recover --confirm-host-tests-stopped`."
             )
         if flag and not runs and not operator_confirmed:
             raise BridgeError(
-                "A host test was left running with no run record (an earlier ccc-mcp version set "
-                "it), so ccc-mcp cannot tell whether it is still running. After checking that no "
+                "A host test was left running with no run record (an earlier MemoWagon version set "
+                "it), so MemoWagon cannot tell whether it is still running. After checking that no "
                 "test process is still running, an operator can clear it with "
-                "`ccc-mcp task recover --confirm-host-tests-stopped`."
+                "`memowagon task recover --confirm-host-tests-stopped`."
             )
 
     @staticmethod
@@ -4564,7 +4564,7 @@ class TaskHub:
                                 "TEST-RESULT.md",
                                 execution_id,
                                 f"# {headings[2]}\n\n"
-                                + attribution(language, "ccc-mcp host", row["role"])
+                                + attribution(language, "MemoWagon host", row["role"])
                                 + canonical(extras["test_evidence"])
                                 + "\n",
                             )

@@ -7,22 +7,22 @@
 先在本機授權一次專案——`project add`／`project create` 都支援 `--write`，在註冊／建立的同一步完成授權：
 
 ```text
-ccc-mcp project create 專案ID --write
+memowagon project create 專案ID --write
 # 或對已存在的資料夾：
-ccc-mcp project add 路徑 --id 專案ID --write
+memowagon project add 路徑 --id 專案ID --write
 ```
 
 只想先註冊、晚點再授權也可以，拿掉 `--write` 即可，之後再單獨執行（這個指令仍然可用，只是會在 stderr 印一行棄用提示，建議改用上面的 `--write`）：
 
 ```text
-ccc-mcp project authorize 專案ID
+memowagon project authorize 專案ID
 ```
 
-要把單一專案的設定與工作紀錄搬到另一個 ccc-mcp 工作空間，可在專案沒有執行中 Agent／待派工交接時匯出，再匯入一個**已存在但尚未註冊**的原始碼資料夾：
+要把單一專案的設定與工作紀錄搬到另一個 MemoWagon 工作空間，可在專案沒有執行中 Agent／待派工交接時匯出，再匯入一個**已存在但尚未註冊**的原始碼資料夾：
 
 ```text
-ccc-mcp project export 專案ID --out 專案備份.json
-ccc-mcp project import 專案備份.json --path /新電腦/專案資料夾
+memowagon project export 專案ID --out 專案備份.json
+memowagon project import 專案備份.json --path /新電腦/專案資料夾
 ```
 
 Web 控制台也可在專案總覽按「匯出備份」，再到「專案」按「匯入備份」。備份包含這個專案的角色／工作流等設定、Context 版本、任務對話、執行報告、審查與測試紀錄；不含 Git 儲存庫、原始碼、受管理 worktree、全域 Skills、Tunnel 憑證、每次執行完整的 provider 文字或已安裝 MCP 伺服器。有目標、對話、主機測試或大型紀錄時，會自動使用版本 3 備份，包含各階段、驗收、資安例外、已送出的對話附件和子專案相對路徑。仍可匯入版本 1 和 2。備份檔上限為 256 MiB，壓縮欄位解壓後合計上限為 512 MiB。換機前請先暫停工作，等測試和對話結束。新電腦請先備妥相同的原始碼與子專案，不要先新增專案，直接使用「匯入備份」。對話可看完整歷史，新工具連線會帶入最近一段對話。控制台已不再建立或確認角色，所以匯入的角色會維持未確認、不會被使用。匯入不覆蓋既有註冊或 `.ccc-mcp`，新裝置上的寫入授權一律重設為唯讀，未完成任務會先暫停。備份可能含需求、報告、存取稽核與程式片段，請當成專案資料保管。
@@ -34,7 +34,7 @@ Web 控制台也可在專案總覽按「匯出備份」，再到「專案」按�
 設定格式（`ROLE`、`PROVIDER` 是要替換的欄位）：
 
 ```text
-ccc-mcp --project 專案ID config role ROLE PROVIDER [--model 模型ID] [--effort 等級] [--quota-fallback 執行者]
+memowagon --project 專案ID config role ROLE PROVIDER [--model 模型ID] [--effort 等級] [--quota-fallback 執行者]
 ```
 
 | `ROLE`（大小寫照寫） | 工作 | 限制 |
@@ -70,9 +70,9 @@ ccc-mcp --project 專案ID config role ROLE PROVIDER [--model 模型ID] [--effor
 - **Claude Code**：常用別名為 `sonnet`、`opus`、`haiku`，也可使用完整模型 ID。可開啟 `claude`，輸入 `/model` 查看帳號選項；別名對應版本可能更新。見 [Claude 官方模型說明](https://code.claude.com/docs/en/model-config)。
 - **ChatGPT**：在網頁選擇模型與思考模式，不能透過這裡的 `--model`／`--effort` 切換。
 
-以下是 ccc-mcp 目前接受的 effort 值，**不代表你的 CLI／模型全部支援**。不支援時會失敗，不會當成額度不足而自動接手。
+以下是 MemoWagon 目前接受的 effort 值，**不代表你的 CLI／模型全部支援**。不支援時會失敗，不會當成額度不足而自動接手。
 
-| 執行者 | ccc-mcp 接受的 `--effort` |
+| 執行者 | MemoWagon 接受的 `--effort` |
 |---|---|
 | Codex | `minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra` |
 | Claude | `low`、`medium`、`high`、`xhigh`、`max`、`ultracode` |
@@ -80,18 +80,18 @@ ccc-mcp --project 專案ID config role ROLE PROVIDER [--model 模型ID] [--effor
 全部交給 ChatGPT 最簡單的方式是套用 `chatgpt-only` profile，會一次把全部五個角色（`SA`、`SD`、`RD`、`SD/RD`、`REVIEW`）設好且不殘留 Codex／Claude 的 model/effort/fallback；自動派工只會用到其中 `SA`、`SD/RD`、`REVIEW` 三個，但獨立的 `SD`、`RD` 也會一起設定，`config show` 才不會看起來還混著 Claude：
 
 ```bash
-ccc-mcp --project demo-app config profile chatgpt-only
+memowagon --project demo-app config profile chatgpt-only
 ```
 
 `config role` 逐一設定也仍然有效（只有 `SA`、`SD/RD`、`REVIEW` 會被自動派工用到）：
 
 ```bash
-ccc-mcp --project demo-app config role SA chatgpt
-ccc-mcp --project demo-app config role SD/RD chatgpt
-ccc-mcp --project demo-app config role REVIEW chatgpt
+memowagon --project demo-app config role SA chatgpt
+memowagon --project demo-app config role SD/RD chatgpt
+memowagon --project demo-app config role REVIEW chatgpt
 ```
 
-`ccc-mcp --project demo-app config show` 會回報目前的 `profile`（`chatgpt-only`／`best-model`／`custom`）；要切回最佳模型工作流，執行 `ccc-mcp --project demo-app config profile best-model`——這個 `best-model` 會依本機實際裝了哪些 CLI 動態決定（兩個都裝＝原本的 Codex/Claude 分工；只裝一個＝全部角色用那一個；一個都沒裝會直接拒絕），不是固定寫死的組合。
+`memowagon --project demo-app config show` 會回報目前的 `profile`（`chatgpt-only`／`best-model`／`custom`）；要切回最佳模型工作流，執行 `memowagon --project demo-app config profile best-model`——這個 `best-model` 會依本機實際裝了哪些 CLI 動態決定（兩個都裝＝原本的 Codex/Claude 分工；只裝一個＝全部角色用那一個；一個都沒裝會直接拒絕），不是固定寫死的組合。
 
 ## 評估引擎指令
 
@@ -106,9 +106,9 @@ ccc-mcp --project demo-app config role REVIEW chatgpt
 只想快速看一眼時：
 
 ```bash
-ccc-mcp --project demo-app task --oneline
-ccc-mcp --project demo-app task TASK-0001 --oneline
-ccc-mcp --project demo-app task TASK-0001 --oneline id=8f0bc17
+memowagon --project demo-app task --oneline
+memowagon --project demo-app task TASK-0001 --oneline
+memowagon --project demo-app task TASK-0001 --oneline id=8f0bc17
 ```
 
 第一行每個 Task 只列 `TASK-ID 總狀態`。指定 `TASK-ID` 後，會依序列出 SA、PM refinement、SD/RD、主機測試與 REVIEW；真實 Agent 執行會把完整 `EXEC-...` 縮成類似 Git 的 7 碼十六進位代號。再加上 `id=短代號` 會輸出該流程的完整資料；短前綴必須唯一（碰撞時會要求多輸入幾碼）。也可用 `id=SA`、`id=PM-REFINEMENT`、`id=SD-RD`、`id=HOST-TEST`、`id=REVIEW` 查最近一次角色執行或虛擬階段。
@@ -116,12 +116,12 @@ ccc-mcp --project demo-app task TASK-0001 --oneline id=8f0bc17
 需要完整交接內容時：
 
 ```bash
-ccc-mcp --project demo-app task handoff
+memowagon --project demo-app task handoff
 ```
 
 唯讀，純粹從既有的 `task status`／Context／`pending_chatgpt_handoffs` 推算，不會另外保存一份可能跟它們脫鉤的狀態。正在等的是這個 ChatGPT 對話自己動手（`waiting_on: "CHATGPT_HANDOFF_PENDING"`）時，會多附上：
 
-- `chatgpt_prompt`：可以直接複製貼進任一個已選取 ccc-mcp 連線的 ChatGPT 對話的提示詞，內容依角色是唯讀（SA／REVIEW）還是讀寫（SD/RD）而不同。
+- `chatgpt_prompt`：可以直接複製貼進任一個已選取 MemoWagon 連線的 ChatGPT 對話的提示詞，內容依角色是唯讀（SA／REVIEW）還是讀寫（SD/RD）而不同。
 - `expected_report_fields`：提醒該角色完成後 `submit_agent_report` 要帶的欄位（`summary`、`findings`、`risks`、`next_action`、`tests`、`needs_revision` 等）。
 
 其他情況（背景 Agent 執行中、PM 需要用 `advance_project` 整理報告、派工中斷需要 `task resume`、等待本機核准方案等）會直接回報目前真正在等什麼，文字跟 `task status`／`context sync` 既有欄位一致，不會另外編一套說法。
@@ -131,21 +131,21 @@ ccc-mcp --project demo-app task handoff
 不要用 `project delete` 來重跑專案；那是永久註銷，舊 project ID 按設計不能再使用。要清除目前工作流、但保留相同 project ID、原始碼、設定與讀寫授權，請在本機終端執行：
 
 ```bash
-ccc-mcp --project demo-app clear history
+memowagon --project demo-app clear history
 # 同義的單字指令
-ccc-mcp --project demo-app clear-history
+memowagon --project demo-app clear-history
 ```
 
 指令會要求輸入 `CLEAR HISTORY demo-app` 確認，且有 Agent 正在 `QUEUED`／`RUNNING` 時會拒絕執行。成功後會清除該專案的 Task、Agent execution、PLAN、approval、decision、artifact 與舊 Context，重建 `Context v1`；下一個 Task 會重新從 `TASK-0001` 開始。
 
-這不是刪除原始碼或 Git reset。專案資料夾、project ID、角色／測試設定、專案授權與直接寫檔稽核都會保留。清除前的完整 SQLite、`.ccc-mcp` metadata 和受管理 task worktree 會移到回傳的 `archive` 路徑（預設位於 `~/.ccc-mcp/archives/`），因此仍可稽核或人工復原。
+這不是刪除原始碼或 Git reset。專案資料夾、project ID、角色／測試設定、專案授權與直接寫檔稽核都會保留。清除前的完整 SQLite、`.ccc-mcp` metadata 和受管理 task worktree 會移到回傳的 `archive` 路徑（預設位於 `~/.memowagon/archives/`），因此仍可稽核或人工復原。
 
-若要把專案從 `project list` 移除，請用 `ccc-mcp project remove demo-app`；預設保留原資料夾並清除 ccc-mcp 歷史與管理資料，之後用相同 ID 重新註冊會從空白紀錄開始。加 `--delete-files` 才會連資料夾一起刪除；若要保留舊紀錄的封存備份，可在任一模式加 `--keep-records`，重新註冊不會自動恢復封存紀錄。先前操作產生的封存檔不會被這次移除刪除。兩種資料夾處理方式分別要求輸入 `REMOVE demo-app` 或 `REMOVE FILES demo-app`，且有 Agent 執行中時會拒絕。這與 `project delete` 的「永久註銷 ID」不同。
+若要把專案從 `project list` 移除，請用 `memowagon project remove demo-app`；預設保留原資料夾並清除 MemoWagon 歷史與管理資料，之後用相同 ID 重新註冊會從空白紀錄開始。加 `--delete-files` 才會連資料夾一起刪除；若要保留舊紀錄的封存備份，可在任一模式加 `--keep-records`，重新註冊不會自動恢復封存紀錄。先前操作產生的封存檔不會被這次移除刪除。兩種資料夾處理方式分別要求輸入 `REMOVE demo-app` 或 `REMOVE FILES demo-app`，且有 Agent 執行中時會拒絕。這與 `project delete` 的「永久註銷 ID」不同。
 
-## 用瀏覽器操作：`ccc-mcp ui`
+## 用瀏覽器操作：`memowagon ui`
 
 ```bash
-ccc-mcp ui [--port 埠號] [--no-browser]
+memowagon ui [--port 埠號] [--no-browser]
 ```
 
 跟 CLI、MCP 伺服器同一個行程，啟動本機 Web 控制台，不需另外建置或啟動前端。只綁 `127.0.0.1`，涵蓋上面提到的加入／建立／授權／撤銷／刪除／清除歷史這些流程，破壞性操作一樣要求輸入跟終端機相同的確認字串。詳見 [README](../../README_ZH.md#web-控制台) 與[可靠性與安全邊界](7-reliability-and-security.md#10-web-控制台)。
@@ -153,7 +153,7 @@ ccc-mcp ui [--port 埠號] [--no-browser]
 ## 派工前先檢查環境
 
 ```bash
-ccc-mcp --project demo-app task preflight
+memowagon --project demo-app task preflight
 ```
 
 唯讀，**不會安裝任何套件、不會真的跑測試、不會動 Git、不會派工或提交任何東西**。輸出是一組分級 `checks[]`（每項是 `ready`／`warning`／`blocker`，非 `ready` 一定附 `remediation` 說明怎麼修）加上 `summary` 統計，`ready` 欄位代表「目前有沒有任何 `blocker`」：
@@ -163,7 +163,7 @@ ccc-mcp --project demo-app task preflight
   "ready": false,
   "summary": {"ready": 7, "warning": 1, "blocker": 1},
   "checks": [
-    {"id": "authorization", "status": "blocker", "message": "...", "remediation": "ccc-mcp project authorize demo-app"}
+    {"id": "authorization", "status": "blocker", "message": "...", "remediation": "memowagon project authorize demo-app"}
   ]
 }
 ```
@@ -174,7 +174,7 @@ ccc-mcp --project demo-app task preflight
 
 - `authorization`：專案是否已持續授權（唯讀專案仍可用人工核准流程，但這裡標 `blocker`，因為自動 Agent 工作流確實需要它）。
 - `role_SA`／`role_SD`／`role_RD`／`role_SD/RD`／`role_REVIEW`：全部五個角色目前設定的 provider 是否真的可用——`chatgpt` 一定視為可用（連線狀態另外看 `tunnel`），本機 CLI（`codex`／`claude`）則實際檢查有沒有安裝。**只有 `next_role` 那一個沒裝才是 `blocker`**；其他四個角色這個 task 現在還用不到，沒裝只算 `warning`，訊息裡會標明是不是「此 task 下一角色」。
-- `tunnel`：只有某個角色設定了 `chatgpt` 才會出現，且只能確認 tunnel-client **有沒有下載過**，無法確認現在是否連線中。`next_role` 需要 ChatGPT 而 tunnel-client 根本沒裝是 `blocker`（ChatGPT 完全連不上 ccc-mcp）；只有其他角色需要是 `warning`；就算已經裝了，因為沒辦法確認當下是否真的連線中，也只能停在 `warning`，不會回報 `ready`。
+- `tunnel`：只有某個角色設定了 `chatgpt` 才會出現，且只能確認 tunnel-client **有沒有下載過**，無法確認現在是否連線中。`next_role` 需要 ChatGPT 而 tunnel-client 根本沒裝是 `blocker`（ChatGPT 完全連不上 MemoWagon）；只有其他角色需要是 `warning`；就算已經裝了，因為沒辦法確認當下是否真的連線中，也只能停在 `warning`，不會回報 `ready`。
 - `live_execution`／`pending_dispatch`／`pm_refinement`／`pending_approval`：目前是否有執行中的 Agent、上一輪中斷未確認的派工、尚未整理的 PM 報告、等待本機核准的方案——這幾項都是「現在真的派工下去會被拒絕」或接近的狀態，持續授權下 `pm_refinement` 是 `blocker`，其餘依情況是 `blocker` 或 `warning`。
 - `skills`：已安裝的 Skill 檔案能不能正常讀取。
 - `context_budget`：只有設定了 `context_token_budget` 才會出現；直接呼叫 `build_handoff` 檢查 PM 套件是否超額，跟真正派工用的是同一套計算，不會自己另外估算。
@@ -200,16 +200,16 @@ ccc-mcp --project demo-app task preflight
 | `Context Version` | 派工使用的共享上下文版本 | 不必背數字，由 ChatGPT 查詢目前版本 |
 | `PLAN-A`、`TASK-0001` | 內部稽核 ID | 上一個任務未結束時，新需求沿用同一個 TASK；任務完成、取消或駁回後，下一個需求建立新編號（TASK-0002…），編號不會重複使用 |
 
-ChatGPT 透過 MCP 工具操作，不是看到單字就必然執行。請確認回覆有實際任務／執行 ID 與原始結果；若只提供一般建議，可說「請實際呼叫 ccc-mcp 工具」。
+ChatGPT 透過 MCP 工具操作，不是看到單字就必然執行。請確認回覆有實際任務／執行 ID 與原始結果；若只提供一般建議，可說「請實際呼叫 MemoWagon 工具」。
 
 ## 專案語言
 
 新專案預設為 `zh-TW`（繁體中文）。初始化時可用 `--language ch`（簡體中文）或 `--language en`（英文），既有專案可切換：
 
 ```bash
-ccc-mcp --project demo-app config language zh-TW
-ccc-mcp --project demo-app config language ch
-ccc-mcp --project demo-app config language en
+memowagon --project demo-app config language zh-TW
+memowagon --project demo-app config language ch
+memowagon --project demo-app config language en
 ```
 
 這會控制後續產生的共用 Context、投影文件、交接政策與 Agent 報告語言；已儲存的內容不會自動翻譯。

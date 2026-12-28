@@ -1,18 +1,18 @@
 # 4. PM、SA、SD/RD 協作操作
 
-此流程的工作記憶是 SQLite 與 `.ccc-mcp`，各 Agent 不讀取彼此聊天紀錄。SA 的方案仍由 PM 整理；其後低風險的 SD/RD 成功報告會自動寫入 Context、執行主機測試並派出 REVIEW，低風險 REVIEW 成功則自動完成。失敗、測試未驗證、需要修訂或決策時才會停給 PM。所有 CLI 全域參數放在子命令之前，例如 `ccc-mcp --project my-project context show`。
+此流程的工作記憶是 SQLite 與 `.ccc-mcp`，各 Agent 不讀取彼此聊天紀錄。SA 的方案仍由 PM 整理；其後低風險的 SD/RD 成功報告會自動寫入 Context、執行主機測試並派出 REVIEW，低風險 REVIEW 成功則自動完成。失敗、測試未驗證、需要修訂或決策時才會停給 PM。所有 CLI 全域參數放在子命令之前，例如 `memowagon --project my-project context show`。
 
 ## 同一輪 ChatGPT 對話等待工作流
 
 透過 MCP 提出新的修改需求時，`start_project_request` 會派 SA 並先等待進度；`advance_project` 派出下一角色後也會等待。若單次長輪詢到期但 Agent 還在跑，回應的 `workflow.must_continue_in_this_turn` 會是 `true`，ChatGPT 必須在同一輪再次呼叫 `wait_for_task`，不能只回覆「執行中」後結束。SA 完成而需要 PM 整理時，ChatGPT 應在同一輪讀取報告、建立有來源的 ContextPatch／PLAN、呼叫 `advance_project`，再繼續等待 SD/RD、主機測試與 REVIEW。
 
-只有以下情況才應停止等待並回覆使用者：任務已完成；真實失敗／阻擋；或需要使用者提供產品決策、本機核准等新資訊／權限。使用者若只是明確要求「查狀態」，則只回傳快照，不擅自推進。這是 MCP 呼叫端的同輪完成合約；ccc-mcp 不會替 PM 偽造 SA 報告的語意審查，但會把每次應繼續的動作與 `must_continue_in_this_turn` 一起回傳。
+只有以下情況才應停止等待並回覆使用者：任務已完成；真實失敗／阻擋；或需要使用者提供產品決策、本機核准等新資訊／權限。使用者若只是明確要求「查狀態」，則只回傳快照，不擅自推進。這是 MCP 呼叫端的同輪完成合約；MemoWagon 不會替 PM 偽造 SA 報告的語意審查，但會把每次應繼續的動作與 `must_continue_in_this_turn` 一起回傳。
 
 ## 1. PM 建立需求
 
 ```powershell
-ccc-mcp init --id my-project --purpose "維護服務並保留 API 相容性"
-ccc-mcp task create "新增健康檢查端點" --acceptance "GET /health 回傳 200" --acceptance "既有 API 不變"
+memowagon init --id my-project --purpose "維護服務並保留 API 相容性"
+memowagon task create "新增健康檢查端點" --acceptance "GET /health 回傳 200" --acceptance "既有 API 不變"
 ```
 
 需求與驗收原件持久保存，Context Patch 沒有更新原件的權限。若需求改變，另建任務並追加決策，保持歷史可追溯。
@@ -40,8 +40,8 @@ SA Context Package 包含需求、驗收、架構與來源驗證、限制、相�
 ## 3. PM 整理成果與提案
 
 ```powershell
-ccc-mcp context collect
-ccc-mcp context source .ccc-mcp/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
+memowagon context collect
+memowagon context source .ccc-mcp/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPORT.md
 ```
 
 使用來源工具回傳的 path/sha256，不要自行猜測雜湊。Patch 例如：
@@ -74,9 +74,9 @@ ccc-mcp context source .ccc-mcp/tasks/TASK-0001/executions/EXEC-實際ID/SA-REPO
 先將預期修改範圍、限制、驗收與測試計畫寫入本機 PLAN-A.md：
 
 ```powershell
-ccc-mcp task plan TASK-0001 PLAN-A PLAN-A.md --version 2
-ccc-mcp task request-approval TASK-0001 PLAN-A
-ccc-mcp approve TASK-0001 --plan PLAN-A
+memowagon task plan TASK-0001 PLAN-A PLAN-A.md --version 2
+memowagon task request-approval TASK-0001 PLAN-A
+memowagon approve TASK-0001 --plan PLAN-A
 ```
 
 核准需操作者本人在終端輸入 Task ID。PM/MCP 呼叫只能建立 PENDING 請求，沒有 `approved=true` 的核准 API。方案 hash、方案版本、Context 版本與本機 OS principal 均留存。
@@ -84,14 +84,14 @@ ccc-mcp approve TASK-0001 --plan PLAN-A
 若不同意：
 
 ```powershell
-ccc-mcp reject TASK-0001 --plan PLAN-A --reason "驗收範圍尚未釐清"
+memowagon reject TASK-0001 --plan PLAN-A --reason "驗收範圍尚未釐清"
 ```
 
 重要業務決策可以在本機追加：
 
 ```powershell
-ccc-mcp task decision TASK-0001 "保留既有回應格式" "避免破壞舊版呼叫端"
-ccc-mcp task decision TASK-0001 "新決策內容" "取代原因" --status Superseded --supersedes DEC-實際ID
+memowagon task decision TASK-0001 "保留既有回應格式" "避免破壞舊版呼叫端"
+memowagon task decision TASK-0001 "新決策內容" "取代原因" --status Superseded --supersedes DEC-實際ID
 ```
 
 決策追加不會把舊列改掉。SQLite trigger 禁止更新/刪除既有決策與 Context 歷史。當前版本的方案變動或 Context 更新均會使舊核准不再適用，必須再次審閱。
@@ -101,16 +101,16 @@ ccc-mcp task decision TASK-0001 "新決策內容" "取代原因" --status Supers
 > **這一節同樣只適用於「逐步人工核准模式」。** Worktree 隔離與最後的 `task accept` 驗收，都是未授權專案才使用的流程；已執行 `project authorize` 的專案會自動把 `workspace_mode` 設為 `project`，實作 Agent 直接在原專案修改，REVIEW 通過後自動完成本輪，不經過這裡的核准與驗收步驟。
 
 ```powershell
-ccc-mcp task dispatch TASK-0001 claude SD/RD "依 PLAN-A 實作並保留原始註解" --version 2 --adapter fake
-ccc-mcp task status TASK-0001
-ccc-mcp task result TASK-0001
+memowagon task dispatch TASK-0001 claude SD/RD "依 PLAN-A 實作並保留原始註解" --version 2 --adapter fake
+memowagon task status TASK-0001
+memowagon task result TASK-0001
 ```
 
 每個 task 使用固定的獨立 Worktree；修訂任務沿用該 Worktree，不會丟失先前修改。Diff 是 Git 實際輸出，新增檔案另列 untracked_files 與可讀內容。模型的 TestClaim 僅是宣稱；由本機操作者授權的 `task test` 才是 host 測試證據。
 
 ```powershell
-ccc-mcp task test TASK-0001
-ccc-mcp task review TASK-0001 --version 2 --adapter fake
+memowagon task test TASK-0001
+memowagon task review TASK-0001 --version 2 --adapter fake
 ```
 
 Review 有問題可回到 NEEDS_REVISION，PM 再指派 SD/RD；也可請 SA 再分析。若變更超出原方案，先提出新版本並重新核准。Python 原始註解被改動會 BLOCKED。Go 檔會自動檢查：原有註解都還在就直接往下（gofmt 之類只動排版不算），少了任何一則才停下來請人看，並列出不見的註解。其他語言或無法判定的修改仍要求人工確認，不會自動完成任務。比對基準是最後一次 commit。你按過「我看過這些檔案了」的檔案，只要內容和那次完全相同（最後一次 commit 的版本也沒變），同一個專案之後就不再問；任何改動都會重新問。Python 註解被刪不受此影響。
@@ -118,23 +118,23 @@ Review 有問題可回到 NEEDS_REVISION，PM 再指派 SD/RD；也可請 SA 再
 最後由 PM 與使用者檢查結果：
 
 ```powershell
-ccc-mcp task accept TASK-0001
-ccc-mcp context export --out session-handoff.txt
+memowagon task accept TASK-0001
+memowagon context export --out session-handoff.txt
 ```
 
 本工具不合併 Worktree、不推送、不部署。合併前請人工審閱 Diff、註解與實際測試證據。
 
 ## 6. 全新 Session
 
-啟用 ccc-mcp 連線並提出：
+啟用 MemoWagon 連線並提出：
 
-> 請使用 ccc-mcp 恢復目前專案的上下文，說明目前進度、最近決策、未完成工作與建議下一步。project_id 是 my-project。
+> 請使用 MemoWagon 恢復目前專案的上下文，說明目前進度、最近決策、未完成工作與建議下一步。project_id 是 my-project。
 
 只需 `bootstrap_project` 即能取得完整恢復入口。沒有 MCP 時貼入 `context export`。兩種方式都不要求歷史聊天、ChatGPT 個人 Memory 或先前模型 Session ID。
 
 ## 單次任務指定技能
 
-在「任務」選「單次任務」，展開「指定這次任務必用的技能」，選一個已安裝在 ccc-mcp 的技能，再按「開始任務」。從專案對話切到「單次任務」也能選。保留「智慧判斷」時，系統會照原有方式挑選適合的技能。
+在「任務」選「單次任務」，展開「指定這次任務必用的技能」，選一個已安裝在 MemoWagon 的技能，再按「開始任務」。從專案對話切到「單次任務」也能選。保留「智慧判斷」時，系統會照原有方式挑選適合的技能。
 
 這次任務每次交給 Codex、Claude Code 或 Gemini 修改檔案時，都會附上完整技能說明。讀不到時會在該步驟改檔前停下。任務頁會列出已收到說明的角色。是否照做，還要看成品和驗收結果。
 
@@ -154,7 +154,7 @@ ccc-mcp context export --out session-handoff.txt
 
 **關卡會退回。** 關卡發現阻擋問題時，由它前面最近的產出步驟依發現重做，之後的每一步都重新跑，所以不會有審查者評判過期的成果。關卡預設不限退回次數。你可以用 `config review-gate --max-rounds` 設定次數，0 表示不限。意見重複且沒有進展，或超過指定次數時，任務會停在 `waiting_on: PM_FLOW_DECISION`，不再循環；PM 呼叫 `resolve_flow_gate`，選 `proceed`（接受並繼續）、`retry`（再退回一次）或 `stop`。`--escalation ask-user`（預設）要求 ChatGPT 把決定交給真人使用者；`auto-pm` 則讓 ChatGPT 自行決定並說明理由。
 
-**AR 不能用沒有證據的主張卡住流程。** AR 的每個發現都寫成 `[blocker|major|minor|assumption] 主張 | evidence: ...`，沒有證據的發現會被捨棄。強度（`--ar normal|strict|extreme`）決定哪些嚴重度能擋下流程：normal 擋 `major` 以上，strict 連 `minor` 也擋，extreme 連 `assumption` 也擋。`blocker` 表示整個做法有根本問題：直接交給 PM（`REJECT`），不退回產出步驟。判定由 ccc-mcp 依發現計算，不採信模型自己的結論。其他關卡信任審查者自己的 `needs_revision`；CR 與 QA 在 host 執行的測試失敗或沒驗證到任何東西時，也一律不通過。
+**AR 不能用沒有證據的主張卡住流程。** AR 的每個發現都寫成 `[blocker|major|minor|assumption] 主張 | evidence: ...`，沒有證據的發現會被捨棄。強度（`--ar normal|strict|extreme`）決定哪些嚴重度能擋下流程：normal 擋 `major` 以上，strict 連 `minor` 也擋，extreme 連 `assumption` 也擋。`blocker` 表示整個做法有根本問題：直接交給 PM（`REJECT`），不退回產出步驟。判定由 MemoWagon 依發現計算，不採信模型自己的結論。其他關卡信任審查者自己的 `needs_revision`；CR 與 QA 在 host 執行的測試失敗或沒驗證到任何東西時，也一律不通過。
 
 每個關卡的判定都會保存（`flow_gate_results`），關卡已退回幾次是從這些紀錄算出來的，所以上限在當機或續派後仍然有效。結果為 `PASS` 的關卡會自動前進；SA 仍如以往需要 PM 提供方案。
 
@@ -196,7 +196,7 @@ SW 把討論得出的結論（需求、SA 的分析、SD 的設計，以及審�
 |---|---|
 | `fixed`（預設） | 固定用選定的那條。 |
 | `pm` | 為既有專案保留：現在等同 `fixed`，因為 ChatGPT 已沒有挑選工作流的工具。 |
-| `auto` | ccc-mcp 依任務文字自動挑。安全相關（登入、密碼、token、權限、付款…）需要含 SEC 的工作流；大型或有風險的改動（重構、遷移、架構、schema…）需要 SD 與 AR；小修改（錯字、改名、文件…）用最短的；其他維持選定的那條。符合條件的裡面選步驟最少的。 |
+| `auto` | MemoWagon 依任務文字自動挑。安全相關（登入、密碼、token、權限、付款…）需要含 SEC 的工作流；大型或有風險的改動（重構、遷移、架構、schema…）需要 SD 與 AR；小修改（錯字、改名、文件…）用最短的；其他維持選定的那條。符合條件的裡面選步驟最少的。 |
 
 選了哪條、怎麼選的、為什麼，都會和任務一起保存（`task status` → `brief.workflow`）。只有 `pm` 模式才會採用 `workflow` 參數，其他模式會忽略。
 
@@ -222,9 +222,9 @@ SW 把討論得出的結論（需求、SA 的分析、SD 的設計，以及審�
 
 ## 被安全檢查擋下時
 
-回報或修改裡有看起來像密碼或金鑰的文字時，ccc-mcp 不會把那一步記為完成。那一步改過的檔案仍留在你的專案裡。任務頁會列出每一行符合的內容（符合的文字會遮住）和所在檔案。
+回報或修改裡有看起來像密碼或金鑰的文字時，MemoWagon 不會把那一步記為完成。那一步改過的檔案仍留在你的專案裡。任務頁會列出每一行符合的內容（符合的文字會遮住）和所在檔案。
 
-- **都不是真的密鑰**（範例、測試用假資料、程式裡的比對樣式）：按 **這些是誤判：放行**。從此這個專案只放行這幾行完全相同的文字，其他的照樣會擋。放行的那幾行會存進 ccc-mcp 的紀錄，AI 工具可能讀得到。
+- **都不是真的密鑰**（範例、測試用假資料、程式裡的比對樣式）：按 **這些是誤判：放行**。從此這個專案只放行這幾行完全相同的文字，其他的照樣會擋。放行的那幾行會存進 MemoWagon 的紀錄，AI 工具可能讀得到。
 - **有一行是真的：** 不要放行。在卡片下方寫要怎麼改，讓那個角色重做這一步。
 
 只有使用者能在控制台放行。看起來是真正私鑰的內容完全不能放行。

@@ -48,7 +48,7 @@ window.cccAlive = (function () {
       return line("ok", "Really running.", fill("{tool} has been working for {elapsed}. Its AI tool has used {cpu} s of processor time so far.", {
         tool, elapsed: span(data.elapsed_seconds), cpu: data.tool ? data.tool.cpu_seconds : 0 }), testing + (testing ? `<br>${esc(detail)}` : "") + tail + panel);
     }
-    if (data.verdict === "finishing") return line("ok", "Nearly done.", ui.translate("The AI tool has ended and ccc-mcp is saving what it produced."));
+    if (data.verdict === "finishing") return line("ok", "Nearly done.", ui.translate("The AI tool has ended and MemoWagon is saving what it produced."));
     if (data.verdict === "starting") return line("wait", "Starting.", fill("The background process was started {elapsed} ago and the AI tool has not begun yet.", { elapsed: span(data.elapsed_seconds) }));
     return line("gone", "Nothing is running.", ui.translate("The record says this step is working, but its background process is gone. The console notices this by itself within about a minute: it starts the step again when that is safe, or asks you."));
   }

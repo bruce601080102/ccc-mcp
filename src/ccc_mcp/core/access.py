@@ -29,11 +29,11 @@ from ..infra.security import digest
 
 def _authorize_description(project_id, project):
     return (
-        f"授權 ccc-mcp 的 Agent 工作串讀寫整個專案：{project_id}\n{project['root']}\n\n"
+        f"授權 MemoWagon 的 Agent 工作串讀寫整個專案：{project_id}\n{project['root']}\n\n"
         "授權後由設定的 SA／實作／審查 Agent 持續處理需求，不需逐檔核准；"
-        "工作串與 PLAN 由 ccc-mcp 內部管理，不需逐次 approve 或 accept。\n"
+        "工作串與 PLAN 由 MemoWagon 內部管理，不需逐次 approve 或 accept。\n"
         "修改會核對 SHA256 並保存原始內容及紀錄；憑證、管理資料與外部路徑仍不開放。\n"
-        "此授權同時代表同意：若有設定 test_command（ccc-mcp config test-command），"
+        "此授權同時代表同意：若有設定 test_command（memowagon config test-command），"
         "每輪實作完成、REVIEW 派工前會自動在本機執行該命令並存證；未設定則不會自動執行任何命令。\n"
         "授權持續有效，直到執行 project revoke。"
     )
@@ -42,9 +42,9 @@ def _authorize_description(project_id, project):
 def _deregister_description(project_id, project):
     return (
         f"永久註銷專案：{project_id}\n{project['root']}\n\n"
-        "此操作無法復原：之後 `ccc-mcp project list` 不再顯示它，任何指令對這個 "
+        "此操作無法復原：之後 `memowagon project list` 不再顯示它，任何指令對這個 "
         "project ID 都會拒絕執行。歷史 Context、task、決策與驗收證據仍完整保留在 "
-        "ccc-mcp 的資料庫中以供追溯，但不會再被存取；這個 ID 之後也不能重新註冊。\n"
+        "MemoWagon 的資料庫中以供追溯，但不會再被存取；這個 ID 之後也不能重新註冊。\n"
         "此操作不會刪除或搬移磁碟上的檔案，請自行用 Finder／檔案管理器處理。"
     )
 
@@ -56,12 +56,12 @@ def _remove_description(project_id, project, delete_files, keep_records=False):
         else "原始專案資料夾及程式碼會保留，僅 .ccc-mcp 管理資料會搬入封存。"
     )
     return (
-        f"移除 ccc-mcp 專案註冊：{project_id}\n{project['root']}\n\n"
+        f"移除 MemoWagon 專案註冊：{project_id}\n{project['root']}\n\n"
         "此專案會從 project list 消失，之後可使用同一 ID 重新註冊。"
         + (
-            "完整 ccc-mcp 資料庫（可能包含其他專案）與此專案管理資料會備份到 archives，不會在重新註冊時自動恢復。"
+            "完整 MemoWagon 資料庫（可能包含其他專案）與此專案管理資料會備份到 archives，不會在重新註冊時自動恢復。"
             if keep_records
-            else "ccc-mcp 任務、Context、設定與管理紀錄會清除，不建立新的封存備份；既有封存檔不受影響。重新註冊會從空白紀錄開始。"
+            else "MemoWagon 任務、Context、設定與管理紀錄會清除，不建立新的封存備份；既有封存檔不受影響。重新註冊會從空白紀錄開始。"
         )
         + files
     )
@@ -71,15 +71,15 @@ def _remove_description_en(project_id, project, delete_files, keep_records=False
     files = (
         "The entire project folder and all its contents will be permanently deleted."
         if delete_files
-        else "The project folder and source files will be kept; only ccc-mcp metadata is archived."
+        else "The project folder and source files will be kept; only MemoWagon metadata is archived."
     )
     return (
-        f"Remove ccc-mcp registration: {project_id}\n{project['root']}\n\n"
+        f"Remove MemoWagon registration: {project_id}\n{project['root']}\n\n"
         "The project will disappear from project list. The same ID can be registered again. "
         + (
-            "A full ccc-mcp database snapshot (possibly including other projects) and this project's metadata will be backed up under archives; re-registering will not restore them automatically. "
+            "A full MemoWagon database snapshot (possibly including other projects) and this project's metadata will be backed up under archives; re-registering will not restore them automatically. "
             if keep_records
-            else "Its ccc-mcp tasks, Context, settings, and management records will be cleared without an archive for this removal; earlier archives remain untouched. Re-registering starts with empty records. "
+            else "Its MemoWagon tasks, Context, settings, and management records will be cleared without an archive for this removal; earlier archives remain untouched. Re-registering starts with empty records. "
         )
         + files
     )
@@ -142,9 +142,9 @@ class ProjectAccessHub:
         if root.parent == root or Path.home().resolve().is_relative_to(resolved):
             raise BridgeError("Refusing to delete the home directory or an ancestor")
         if self.home.resolve().is_relative_to(resolved):
-            raise BridgeError("Refusing to delete the ccc-mcp data directory or an ancestor")
+            raise BridgeError("Refusing to delete the MemoWagon data directory or an ancestor")
         if Path.cwd().resolve().is_relative_to(resolved):
-            raise BridgeError("Current working directory is inside this project; run ccc-mcp from outside it before deleting files")
+            raise BridgeError("Current working directory is inside this project; run memowagon from outside it before deleting files")
         for other in self.store.all("SELECT id,root FROM projects"):
             other_root = Path(other["root"]).resolve()
             if other_root != resolved and other_root.is_relative_to(resolved):
@@ -441,7 +441,7 @@ class ProjectAccessHub:
         project = self.project(project_id)
         if self.get_project_access(project_id)["mode"] == "read-write":
             raise PermissionDenied(
-                f"Revoke project authorization first: ccc-mcp project revoke {project_id}"
+                f"Revoke project authorization first: memowagon project revoke {project_id}"
             )
         if self.store.one(
             "SELECT 1 FROM agent_executions WHERE project_id=? AND status IN ('QUEUED','RUNNING')",
@@ -452,7 +452,7 @@ class ProjectAccessHub:
         with self.lock(project_id):
             if self.get_project_access(project_id)["mode"] == "read-write":
                 raise PermissionDenied(
-                    f"Revoke project authorization first: ccc-mcp project revoke {project_id}"
+                    f"Revoke project authorization first: memowagon project revoke {project_id}"
                 )
             if self.store.one(
                 "SELECT 1 FROM agent_executions WHERE project_id=? "
@@ -470,7 +470,7 @@ class ProjectAccessHub:
         access = self.get_project_access(project_id)
         if access["mode"] != "read-write":
             raise PermissionDenied(
-                f"Project is read-only. Run ccc-mcp project authorize {project_id} locally once."
+                f"Project is read-only. Run memowagon project authorize {project_id} locally once."
             )
         return access
 

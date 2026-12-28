@@ -7,7 +7,9 @@ LONG_TEXT = 100_000
 
 
 def bridge_home(home: str | Path | None = None) -> Path:
-    default = Path.home() / ".ccc-mcp"
+    default = Path.home() / ".memowagon"
+    if not default.exists() and (Path.home() / ".ccc-mcp").is_dir():
+        default = Path.home() / ".ccc-mcp"
     legacy = Path.home() / ".agentbridge"
     if not default.exists() and legacy.exists():
         default = legacy
@@ -19,7 +21,10 @@ def bridge_home(home: str | Path | None = None) -> Path:
 
 def setting_env(name, default=None):
     """New names take precedence; existing operator environments remain usable."""
-    return os.environ.get("CCC_MCP_" + name, os.environ.get("AGENTBRIDGE_" + name, default))
+    for prefix in ("MEMOWAGON_", "CCC_MCP_", "AGENTBRIDGE_"):
+        if prefix + name in os.environ:
+            return os.environ[prefix + name]
+    return default
 
 
 def cli_language(default="zh-TW"):

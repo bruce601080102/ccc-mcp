@@ -335,7 +335,7 @@ window.cccSkills = function (ctx) {
     const listed = builtin.skills.some((skill) => skill.listed && skill.id === item.name && skill.repo === item.repo);
     showModal({
       title: "Install this skill?",
-      body: `${item.name}  (github.com/${item.repo})\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")} ${UI.translate("Its instructions are given to an AI that can change files here, so install only what you trust.")}\n\n${tools.map(([tool]) => places[tool]).join("\n")}${have ? `\n\n${UI.translate("A skill of this name is already there. Its copy is kept in ccc-mcp's backups and replaced.")}` : ""}`,
+      body: `${item.name}  (github.com/${item.repo})\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by MemoWagon.")} ${UI.translate("Its instructions are given to an AI that can change files here, so install only what you trust.")}\n\n${tools.map(([tool]) => places[tool]).join("\n")}${have ? `\n\n${UI.translate("A skill of this name is already there. Its copy is kept in MemoWagon's backups and replaced.")}` : ""}`,
       fields: [
         ...tools.map(([, name]) => ({ type: "checkbox", label: name, checked: true })),
         { type: "checkbox", label: UI.translate("Also install its Python packages, if it has any"), checked: listed,
@@ -415,7 +415,7 @@ window.cccSkills = function (ctx) {
       </details>`;
   }
 
-  // Installing, reinstalling and removing a skill ccc-mcp knows the source of.
+  // Installing, reinstalling and removing a skill MemoWagon knows the source of.
   function builtinDetail(builtin, skill, job) {
     const tools = Object.entries(builtin.tools);
     const mine = job.skill === skill.id ? job : null;
@@ -423,7 +423,7 @@ window.cccSkills = function (ctx) {
     const have = Object.values(skill.installed).some(Boolean);
     const how = skill.method === "npx"
       ? UI.translate("Installed with the npx skills command.")
-      : UI.translate("This computer's Node ({node}) is older than {needed}, so ccc-mcp downloads the skill from GitHub itself and puts it in the same places.").replace("{node}", builtin.node || UI.translate("not found")).replace("{needed}", builtin.needed_node);
+      : UI.translate("This computer's Node ({node}) is older than {needed}, so MemoWagon downloads the skill from GitHub itself and puts it in the same places.").replace("{node}", builtin.node || UI.translate("not found")).replace("{needed}", builtin.needed_node);
     const packages = !skill.needs_python ? "" : skill.python ? UI.translate("Python packages: ready.") : UI.translate("Its Python packages are installed into their own environment; your own Python is not changed.");
     const result = mine && mine.state === "done"
       ? mine.result?.packages === false
@@ -452,7 +452,7 @@ window.cccSkills = function (ctx) {
         const steps = tools.map((tool) => skill.plan[tool]).concat(skill.needs_python ? [`pip install -r requirements.txt → ${skill.env_dir}`] : []);
         showModal({
           title: "Install this skill?",
-          body: `${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")}\n\n${steps.join("\n")}${replace ? `\n\n${UI.translate("The copy already there is kept in ccc-mcp's backups and replaced.")}` : ""}`,
+          body: `${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by MemoWagon.")}\n\n${steps.join("\n")}${replace ? `\n\n${UI.translate("The copy already there is kept in MemoWagon's backups and replaced.")}` : ""}`,
           confirmLabel: "Install",
           onSubmit: async () => {
             await api(`/skills/builtin/${encodeURIComponent(skill.id)}/install`, { method: "POST", body: { repo: skill.repo, tools, replace } });
@@ -465,7 +465,7 @@ window.cccSkills = function (ctx) {
         const tools = Object.keys(builtin.tools).filter((tool) => skill.installed[tool]);
         showModal({
           title: "Remove this skill?", danger: true,
-          body: `${UI.translate("It is taken out of Claude Code and Codex. The files are moved to ccc-mcp's backups, not deleted.")}\n\n${tools.map((tool) => skill.paths[tool]).join("\n")}`,
+          body: `${UI.translate("It is taken out of Claude Code and Codex. The files are moved to MemoWagon's backups, not deleted.")}\n\n${tools.map((tool) => skill.paths[tool]).join("\n")}`,
           confirmLabel: "Remove",
           onSubmit: async () => {
             await api(`/skills/builtin/${encodeURIComponent(skill.id)}/remove`, { method: "POST", body: { tools } });
@@ -540,7 +540,7 @@ window.cccSkills = function (ctx) {
     let chosen = null;
     showModal({
       title: "Install this MCP server?",
-      body: `${item.registry_name}  (${item.kind}: ${item.identifier} ${item.version})\n${UI.translate("Project")}: ${projectId}\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by ccc-mcp.")} ${UI.translate("After it starts you choose which of its tools the AI may use.")}${installed[item.name] ? `\n\n${UI.translate("A server of this name is already installed here and will be replaced.")}` : ""}`,
+      body: `${item.registry_name}  (${item.kind}: ${item.identifier} ${item.version})\n${UI.translate("Project")}: ${projectId}\n\n${UI.translate("This downloads software from the internet and runs on this computer. It is made by others, not by MemoWagon.")} ${UI.translate("After it starts you choose which of its tools the AI may use.")}${installed[item.name] ? `\n\n${UI.translate("A server of this name is already installed here and will be replaced.")}` : ""}`,
       fields: item.arguments.map((arg) => ({ label: arg.label, hint: arg.description })),
       confirmLabel: "Download and check",
       pendingLabel: "Downloading and checking…",
@@ -713,7 +713,7 @@ window.cccSkills = function (ctx) {
         <h2>${esc(server.name)}</h2>
         <div class="body">${esc(UI.translate("The MCP process will be started to verify its tools. Only selected tools will be available to this project's agents."))}</div>
         <div class="mcp-command mono">${esc(preview.command)}</div>
-        ${server.has_env ? `<div class="notice">${esc(UI.translate("The server defines environment variables in another client. They are not copied into ccc-mcp."))}</div>` : ""}
+        ${server.has_env ? `<div class="notice">${esc(UI.translate("The server defines environment variables in another client. They are not copied into MemoWagon."))}</div>` : ""}
         <div class="field"><label>${esc(UI.translate("Select tools to enable"))} <span class="muted">(${tools.length})</span></label></div>
         <div class="tool-list">${tools.length ? tools.map((tool, index) => `<label class="tool-choice"><input type="checkbox" data-tool="${index}" /><span><strong>${esc(tool.name)} <em class="tool-risk ${tool.read_only ? "read" : "write"}">${esc(UI.translate(tool.read_only ? "Read only" : "Can change data"))}</em></strong><small>${esc(tool.description || "")}</small></span></label>`).join("") : `<div class="empty">${esc(UI.translate("No tools were exposed by this server."))}</div>`}</div>
         <div class="actions"><button class="btn" id="mcp-cancel">${esc(UI.translate("Cancel"))}</button><button class="btn primary" id="mcp-confirm" ${tools.length ? "" : "disabled"}>${esc(UI.translate("Install to project"))}</button></div>

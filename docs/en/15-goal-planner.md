@@ -1,13 +1,13 @@
 # 15. Tasks and Goals: ask ChatGPT, watch it in one place
 
-You say what you want in ChatGPT. ccc-mcp arranges the AI team, runs the tests on your computer, reviews, repairs, and stops only when it is finished or needs a decision from you. The console shows the **same** rows ChatGPT reads and writes, under **Tasks**.
+You say what you want in ChatGPT. MemoWagon arranges the AI team, runs the tests on your computer, reviews, repairs, and stops only when it is finished or needs a decision from you. The console shows the **same** rows ChatGPT reads and writes, under **Tasks**.
 
 ## Work in a nested Git repository
 
 If the registered project `demo` contains an independent Git repository at `tools/sdk`, mention `demo/tools/sdk` in the request for automatic selection or choose `tools/sdk` under **Tasks → New task → Working directory**. This works even when the parent ignores that folder. Planning, development, repairs, Git diffs, host tests and final verification use the selected repository. Write test commands relative to it, such as `python -m pytest tests/test_api.py`. Authorization and shared Context remain with the parent project.
 
 ```bash
-ccc-mcp --project demo goal create "Fix the API" --working-directory tools/sdk
+memowagon --project demo goal create "Fix the API" --working-directory tools/sdk
 ```
 
 - The same option works with `task create`. Inside a nested checkout, the CLI uses the nearest Git root when you omit both the project and the directory. ChatGPT can pass `working_directory` to `start_goal` or `start_project_request`. Use `.` to explicitly select the parent.
@@ -45,22 +45,22 @@ Expand **MCP and Skills by completed step** in the goal usage section. This list
 New goals from ChatGPT, the console and the CLI share a local default of Standard. A project override replaces the global default. Automatic selection chooses Quick for small edits using local rules. Existing goals retain their settings. A single goal can lower a configured token threshold. The threshold counts reported planning, repair, role and security usage. It blocks future dispatches once reached. Missing figures and calls in flight can result in overruns.
 
 ```sh
-ccc-mcp goal defaults standard --global-default
-ccc-mcp --project demo goal defaults auto --token-limit 80000
-ccc-mcp --project demo goal create "Fix a typo" --mode quick --token-limit 30000
-ccc-mcp --project demo goal defaults inherit
-ccc-mcp --project demo goal recover-files EXEC-ID NEW-FOLDER
+memowagon goal defaults standard --global-default
+memowagon --project demo goal defaults auto --token-limit 80000
+memowagon --project demo goal create "Fix a typo" --mode quick --token-limit 30000
+memowagon --project demo goal defaults inherit
+memowagon --project demo goal recover-files EXEC-ID NEW-FOLDER
 ```
 
 Replace the project and execution IDs. Choose a new folder outside the project. Recovery reconstructs changed text from the base commit, saved patch and available new files. It checks hashes before publishing the directory. It leaves the live workspace untouched. Missing content, sensitive data, links or binary changes can prevent recovery. Check the skipped list. The attempt with the fewest named failures still needs verification.
 
 Notifications require browser permission and an open goal page. History shows medians from up to eight successful local goals, with a minimum of three samples. Codebase Memory symbol hints are checked against project file hashes and never count as a live MCP call. An explicitly empty tool response or a reported edit before the required call fails the evidence check. Unreported actions cannot be ordered.
 
-## What ChatGPT decides, and what ccc-mcp checks
+## What ChatGPT decides, and what MemoWagon checks
 
 ChatGPT sorts each message; the server enforces the parts that must not depend on a model's judgement.
 
-| Your message | What ChatGPT does | What ccc-mcp guarantees |
+| Your message | What ChatGPT does | What MemoWagon guarantees |
 |---|---|---|
 | A question, or chat | Answers. Nothing is created. | — |
 | One small change | `start_project_request` (a single task, no Goal). | The task appears under **Single tasks**. |
@@ -81,7 +81,7 @@ A Goal is real only when a tool result says so; ChatGPT's wording is never the r
 | `plan_goal` | write | Store a plan written in the chat, or ask the planner (Codex or Claude Code) to write or revise one. |
 | `control_goal` | write | `start`, `pause`, `resume`, `cancel`, `rename`. Starting needs an approved plan, a read-write project and a test command. |
 
-The write tools are absent from read-only HTTP connections. Long runs are done by ccc-mcp's own execution service, so they continue after the chat ends; ChatGPT can only answer when you write, so ask it for status or open **Tasks**.
+The write tools are absent from read-only HTTP connections. Long runs are done by MemoWagon's own execution service, so they continue after the chat ends; ChatGPT can only answer when you write, so ask it for status or open **Tasks**.
 
 ## What needs you, and what does not
 
@@ -105,7 +105,7 @@ Custom roles are no longer created in the console. A role that arrives inside an
 
 A **Goal** is a whole requirement you state once. A Delivery PM turns it into a plan of phases; you review the plan, ask for changes, and approve it. Planning and approving **start no work**: no Task, no Agent, no host test, no change to your files. How the approved plan is run is described in [16. Phases](16-phase-runner.md) and [17. Running a whole goal](17-goal-run.md).
 
-Open a Goal from **Tasks** in the local console (`ccc-mcp ui`), or use `ccc-mcp goal ...`. Traditional Chinese: [docs/ch/15-goal-planner.md](../ch/15-goal-planner.md).
+Open a Goal from **Tasks** in the local console (`memowagon ui`), or use `memowagon goal ...`. Traditional Chinese: [docs/ch/15-goal-planner.md](../ch/15-goal-planner.md).
 
 ## What a plan contains
 
@@ -117,7 +117,7 @@ Everything a model returns is **data**. It must pass strict validation (unique p
 
 ## The Delivery PM
 
-The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `ccc-mcp goal import`. A goal may also name ChatGPT as its Delivery PM: ccc-mcp cannot start ChatGPT, so it never drafts or revises a plan itself (ask ChatGPT in your chat), and when a step fails nothing is analysed — the findings and test output go straight to the writing role. Real agents require an authorized project or `CCC_MCP_ENABLE_REAL_AGENTS=1`.
+The Delivery PM makes one read-only run of the **Codex or Claude Code CLI** per request. Only one planning run may be active per goal. If the project's analyst uses ChatGPT in a browser, choose a local tool on the goal or import a plan written elsewhere with `memowagon goal import`. A goal may also name ChatGPT as its Delivery PM: MemoWagon cannot start ChatGPT, so it never drafts or revises a plan itself (ask ChatGPT in your chat), and when a step fails nothing is analysed — the findings and test output go straight to the writing role. Real agents require an authorized project or `MEMOWAGON_ENABLE_REAL_AGENTS=1`.
 
 ## States
 
@@ -133,7 +133,7 @@ A state is worked out from the stored rows and is never stored, so it cannot dis
 
 ## Approval
 
-Approving is your act, at this machine: an interactive terminal (`ccc-mcp goal approve`) or the console with the typed phrase `APPROVE <goal> v<version>`. It binds to one version and its hash, is recorded with who and when and which project authorization was active, and repeating it changes nothing. A project's `--write` authorization never approves a plan. **Approving a plan does not approve** commit, push, release, deploy, wider access, a larger budget, an untrusted role or a changed contract.
+Approving is your act, at this machine: an interactive terminal (`memowagon goal approve`) or the console with the typed phrase `APPROVE <goal> v<version>`. It binds to one version and its hash, is recorded with who and when and which project authorization was active, and repeating it changes nothing. A project's `--write` authorization never approves a plan. **Approving a plan does not approve** commit, push, release, deploy, wider access, a larger budget, an untrusted role or a changed contract.
 
 ## Budget
 
@@ -143,7 +143,7 @@ A plan can declare limits. Attempts, dispatches and elapsed time are unlimited b
 
 Goals live only in SQLite (`goals`, `goal_plan_versions`, `goal_plan_phases`, `goal_approvals`, `goal_events`, `goal_plan_runs`), append-only. Nothing is written to the shared Context. Removing a project removes its goals; clearing task history does not (and is refused while the project has phase runs). A project bundle that contains goals is refused for now rather than silently dropping them.
 
-Limits inherited from the host-test work (they apply to phase runs): there is no resident executor; a test process left by a killed run can need manual care; Windows is not verified; network file systems and two machines sharing one home are not covered; an older ccc-mcp sharing the same home is not covered by the host-test lease.
+Limits inherited from the host-test work (they apply to phase runs): there is no resident executor; a test process left by a killed run can need manual care; Windows is not verified; network file systems and two machines sharing one home are not covered; an older MemoWagon sharing the same home is not covered by the host-test lease.
 
 **Task names.** A single task is listed under one line, like a commit subject. ChatGPT writes it when it starts the change (the `title` of `start_project_request`); a task without one takes the first sentence of its request. **Rename** on the Tasks page changes it, and each new work round gets a new one. The request itself is never changed.
 
@@ -151,7 +151,7 @@ Limits inherited from the host-test work (they apply to phase runs): there is no
 
 The goal page shows planning attempts and reported tokens before execution. A restart or continuation gets a fresh allowance. The cumulative figure follows explicit links back to the first goal and identifies steps with missing usage. With a cap, the page warns when the balance is below the median of 3–12 recent calls matching the last step’s provider, role and model among the project's last 120 completed local planning and phase calls. This estimate does not pause work.
 
-After a real goal passes with usage figures available, enter the tokens and seconds of a passing direct run with the same revision, task, model and checks. Negative changes mean ccc-mcp used less. Elapsed time includes planning, waiting and restarts from the first goal’s creation. The calculation stays in the tab and starts no AI calls.
+After a real goal passes with usage figures available, enter the tokens and seconds of a passing direct run with the same revision, task, model and checks. Negative changes mean MemoWagon used less. Elapsed time includes planning, waiting and restarts from the first goal’s creation. The calculation stays in the tab and starts no AI calls.
 
 With Codebase Memory enabled, Quick and Standard preview the index date and matching symbols before execution. No matches do not establish freshness. Use the refresh instructions to reindex manually. New records distinguish missing or blank content and project listings or index management from substantive calls. A nonempty response alone cannot prove relevance.
 

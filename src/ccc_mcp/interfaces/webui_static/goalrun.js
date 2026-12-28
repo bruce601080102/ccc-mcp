@@ -313,7 +313,7 @@ window.cccGoalRun = function (ctx) {
       <p class="muted" data-no-i18n>${esc(phase?.title || handoff.phase_id)} · ${esc(role)}</p>
       <ol class="goal-git-steps">
         <li>${T("Copy the handoff prompt below.")}</li>
-        <li>${T("Open a ChatGPT conversation with the ccc-mcp connection selected. Choose your model and thinking level there, then paste and send the prompt.")}</li>
+        <li>${T("Open a ChatGPT conversation with the MemoWagon connection selected. Choose your model and thinking level there, then paste and send the prompt.")}</li>
         <li>${T("Return to this page. The goal resumes automatically once ChatGPT submits its result.")}</li>
       </ol>
       <div class="goal-buttons"><button class="btn primary" type="button" id="goalrun-copy-handoff">${T("Copy ChatGPT handoff prompt")}</button></div>
@@ -382,7 +382,7 @@ window.cccGoalRun = function (ctx) {
       click(start, () => showModal({
         title: "Start execution",
         body: assisted
-          ? "This goal uses ChatGPT for some roles. When one is ready, copy its prompt into a ChatGPT conversation with the ccc-mcp connection selected. The goal resumes when ChatGPT submits the result. The AI chooses relevant checks for each phase."
+          ? "This goal uses ChatGPT for some roles. When one is ready, copy its prompt into a ChatGPT conversation with the MemoWagon connection selected. The goal resumes when ChatGPT submits the result. The AI chooses relevant checks for each phase."
           : "The developer roles will change project files. The AI chooses relevant checks for each phase. One set of limits (agent runs and minutes) covers the whole goal. Nothing is committed, pushed or released.",
         confirmLabel: "Start execution",
         onSubmit: async () => {
@@ -539,7 +539,7 @@ window.cccGoalRun = function (ctx) {
               const mine = byRole[changedNow.running_role];
               showModal({
                 title: "The step that is working still uses the old tool",
-                body: UI.translate("Your change is saved, but a step that has already started finishes with the tool it began with. To use the new tool now, ccc-mcp can stop that step and do it again from the files as they are now. What it already wrote stays. This takes a short moment."),
+                body: UI.translate("Your change is saved, but a step that has already started finishes with the tool it began with. To use the new tool now, MemoWagon can stop that step and do it again from the files as they are now. What it already wrote stays. This takes a short moment."),
                 confirmLabel: "Stop it and redo it with the new tool", pendingLabel: "Redoing…", cancelLabel: "Keep waiting for it",
                 onSubmit: async () => {
                   const done = await api(url("tools"), { method: "POST", body: { redo_now: true, roles: { [changedNow.running_role]: mine } } });
@@ -567,7 +567,7 @@ window.cccGoalRun = function (ctx) {
             title: "Accept these changes",
             body: [UI.translate((run.detail?.removed || []).length
               ? "Some comments are gone from these files. You looked at the changes and accept them. The developer's result is kept and the phase goes on from there. This is written to the history."
-              : "ccc-mcp could not check whether these existing files lost comments. You looked at the changes and accept them. The developer's result is kept and the phase goes on from there. This is written to the history."),
+              : "MemoWagon could not check whether these existing files lost comments. You looked at the changes and accept them. The developer's result is kept and the phase goes on from there. This is written to the history."),
               files.join("\n"), (run.detail?.removed || []).join("\n")].filter(Boolean).join("\n\n"),
             fields: [{ type: "textarea", label: UI.translate("A note for the history (optional)"), placeholder: "" }],
             confirmLabel: "Accept and continue", pendingLabel: "Continuing…",
@@ -626,7 +626,7 @@ window.cccGoalRun = function (ctx) {
         } else if (act === "resume" && run.detail?.needs_acknowledgement) {
           askResume({
             title: "Resume the run",
-            body: [UI.translate("A change touched git's or ccc-mcp's own files. Look at them before you continue."),
+            body: [UI.translate("A change touched git's or MemoWagon's own files. Look at them before you continue."),
               ...(run.detail.files || []).map((name) => "• " + name)].join("\n"),
             fields: [{ type: "textarea", label: UI.translate("A note for the Delivery PM (optional)"), placeholder: "" }],
             confirmLabel: "I looked at the files: continue", pendingLabel: "Sending…",
@@ -750,7 +750,7 @@ window.cccGoalRun = function (ctx) {
             onSubmit: async ([reason]) => { await api(url("cancel"), { method: "POST", body: { reason } }); await reload(); },
           });
         } else if (act === "accept") {
-          // The verification is out of date (the stages changed): ccc-mcp checks again by itself.
+          // The verification is out of date (the stages changed): MemoWagon checks again by itself.
           const checkingAgain = async () => {
             toast("The project changed after the last check. Checking everything again now; accept once it has passed.");
             await reload();

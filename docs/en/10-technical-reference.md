@@ -2,7 +2,9 @@
 
 ## Project records
 
-ccc-mcp stores readable project summaries under `.ccc-mcp/` and preserves raw task reports and evidence under `.ccc-mcp/tasks/`. The authoritative store retains context versions, task state, executions, approvals, and the evidence references used to create a context patch.
+New installations use `~/.memowagon/` for personal data. Upgrades reuse the existing data folder. Keep the project record folder in place so links to earlier work still resolve.
+
+MemoWagon stores readable project summaries under `.ccc-mcp/` and preserves raw task reports and evidence under `.ccc-mcp/tasks/`. The authoritative store retains context versions, task state, executions, approvals, and the evidence references used to create a context patch.
 
 ## Workspaces
 

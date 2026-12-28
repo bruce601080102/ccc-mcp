@@ -1,14 +1,16 @@
 # 1. 安裝與登入
 
-ccc-mcp 有兩條設定路線，**大多數人只需要路線 A**。
+MemoWagon 有兩條設定路線，**大多數人只需要路線 A**。
+
+在 Python 虛擬環境裡從 PyPI 安裝或更新 MemoWagon。
 
 ## 路線 A（主要）：ChatGPT-only — 不需要安裝 Codex 或 Claude Code
 
 只需要 Git 與 Python 3.11 以上；ChatGPT-only 另外需要一個 OpenAI Platform Tunnel，見[下一步](2-connect-chatgpt.md)。
 
 ```bash
-pip install ccc-mcp
-ccc-mcp ui
+pip install -U memowagon
+memowagon ui
 ```
 
 接著在介面裡：
@@ -17,11 +19,11 @@ ccc-mcp ui
 2. 連接 ChatGPT（見[下一步](2-connect-chatgpt.md)）：在控制台輸入 Tunnel ID 與 runtime API key。
 3. 在設定頁選擇 `chatgpt-only` profile。
 
-這條路線**不需要**執行 `ccc-mcp setup`，也不需要任何 Codex 或 Claude Code 帳號。
+這條路線**不需要**執行 `memowagon setup`，也不需要任何 Codex 或 Claude Code 帳號。
 
 繼續閱讀[連接 ChatGPT](2-connect-chatgpt.md)。
 
-PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本」。按下去再按「更新」，然後重新執行 `ccc-mcp ui` 就會使用新版本。有工作正在執行時不會更新。從原始碼執行的版本（`pip install -e .`）請改用 `git pull` 更新。
+PyPI 上有更新的 MemoWagon 時，主控台名稱下方會出現「有新版本」。按下去再按「更新」，然後重新執行 `memowagon ui` 就會使用新版本。有工作正在執行時不會更新。從原始碼執行的版本（`pip install -e .`）請改用 `git pull` 更新。
 
 ---
 
@@ -37,7 +39,7 @@ PyPI 上有更新的 ccc-mcp 時，主控台名稱下方會出現「有新版本
 
 用自己電腦上的模型：[Ollama](https://ollama.com) 或 LM Studio 有在執行時，它們的模型會出現在每一個 Codex 模型選單裡，顯示為 `<名稱> · Ollama`（存成 `ollama:<名稱>` 或 `lmstudio:<名稱>`）。Codex 會改連那個伺服器，不經過 OpenAI。這類模型比線上模型慢，而且 Codex 需要至少 32k 的上下文長度，請在 Ollama 或 LM Studio 的設定裡調整。
 
-兩個角色透過 ccc-mcp 的報告與核准方案交接。ChatGPT PM 依進度決定每次派工，不依賴 Agent 彼此的聊天紀錄。
+兩個角色透過 MemoWagon 的報告與核准方案交接。ChatGPT PM 依進度決定每次派工，不依賴 Agent 彼此的聊天紀錄。
 
 ```text
 ChatGPT PM → Codex SA → SA-REPORT.md
@@ -50,37 +52,37 @@ ChatGPT PM → Codex SA → SA-REPORT.md
 
 ### 1. 安裝與登入
 
-先從 PyPI 安裝 ccc-mcp；接著把安裝缺少的 CLI、引導登入交給 `ccc-mcp setup`：
+安裝 MemoWagon 後，選一條 `memowagon setup` 指令來安裝需要的工具並登入。
 
 ```bash
-pip install ccc-mcp
+pip install -U memowagon
 
 # 預設只準備 Codex
-ccc-mcp setup codex
+memowagon setup codex
 
 # 只準備 Claude Code
-ccc-mcp setup claude
+memowagon setup claude
 
 # 只準備 Gemini CLI
-ccc-mcp setup gemini
+memowagon setup gemini
 
 # 同時準備三個 CLI
-ccc-mcp setup all
+memowagon setup all
 ```
 
 若要開發目前的原始碼版本，再改用 repository 內的設定腳本：
 
 ```bash
-git clone https://github.com/bruce601080102/ccc-mcp.git
-cd ccc-mcp
+git clone https://github.com/bruce601080102/MemoWagon.git
+cd MemoWagon
 source scripts/setup-real-agents.sh
 ```
 
-若 Node.js／npm 不存在，`ccc-mcp setup` 會嘗試透過 WinGet 安裝 Node.js LTS；安裝後若在同一個指令裡還找不到 npm，開新的 Git Bash 再跑一次 `ccc-mcp setup` 即可。
+若 Node.js／npm 不存在，`memowagon setup` 會嘗試透過 WinGet 安裝 Node.js LTS；安裝後若在同一個指令裡還找不到 npm，開新的 Git Bash 再跑一次 `memowagon setup` 即可。
 
 以下是需要手動排錯時使用的個別安裝方式。
 
-需要各自的官方原生 CLI 及帳戶登入。已有 VS Code Codex 擴充套件的 Windows 安裝，`ccc-mcp setup codex`／`ccc-mcp doctor` 可以找到其隨附的 codex.exe；版本更新後重跑一次即可重新尋找。
+需要各自的官方原生 CLI 及帳戶登入。已有 VS Code Codex 擴充套件的 Windows 安裝，`memowagon setup codex`／`memowagon doctor` 可以找到其隨附的 codex.exe；版本更新後重跑一次即可重新尋找。
 
 Codex CLI 可依 [OpenAI 官方安裝方式](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex) 使用 npm 安裝或更新：
 
@@ -101,7 +103,7 @@ claude --version
 claude
 ```
 
-安裝後開新的 Git Bash，執行 `claude` 並依瀏覽器提示完成登入；`claude auth status --text` 可進一步確認狀態。ccc-mcp 不替代兩個 CLI 各自的登入或模型使用權限；Tunnel runtime key 用途是連接 Tunnel。
+安裝後開新的 Git Bash，執行 `claude` 並依瀏覽器提示完成登入；`claude auth status --text` 可進一步確認狀態。MemoWagon 不替代兩個 CLI 各自的登入或模型使用權限；Tunnel runtime key 用途是連接 Tunnel。
 
 不想使用 npm 時，也可在 Windows PowerShell 或 Git Bash 呼叫 Windows 的 WinGet 作為備選：
 
@@ -109,16 +111,16 @@ claude
 winget.exe install --id Anthropic.ClaudeCode --exact --source winget
 ```
 
-若 WinGet 顯示已安裝，但 Git Bash 回報 `claude: command not found`，不必自己修 PATH——直接執行 `ccc-mcp setup claude` 或 `ccc-mcp doctor`，它們會自己找到 WinGet 裝的 Claude 套件目錄，不依賴目前終端的 PATH。
+若 WinGet 顯示已安裝，但 Git Bash 回報 `claude: command not found`，不必自己修 PATH——直接執行 `memowagon setup claude` 或 `memowagon doctor`，它們會自己找到 WinGet 裝的 Claude 套件目錄，不依賴目前終端的 PATH。
 
-若同時啟用了 Conda，npm 產生的 Git Bash `claude` shell shim 可能誤用 Anaconda 的 `cygpath`，形成 `anaconda3/Library/c/Users/...` 之類的錯誤路徑。`ccc-mcp setup claude` 會優先解析 npm 套件內真正的 `claude.exe`，繞過該 shim；重新執行一次即可，不必重裝套件。
+若同時啟用了 Conda，npm 產生的 Git Bash `claude` shell shim 可能誤用 Anaconda 的 `cygpath`，形成 `anaconda3/Library/c/Users/...` 之類的錯誤路徑。`memowagon setup claude` 會優先解析 npm 套件內真正的 `claude.exe`，繞過該 shim；重新執行一次即可，不必重裝套件。
 
 ### 2. 在 Git Bash 重啟 Tunnel
 
 先在原本連線的終端按 Ctrl+C。接著於專案根目錄執行：
 
 ```bash
-ccc-mcp connect tunnel_你的實際ID
+memowagon connect tunnel_你的實際ID
 ```
 
 連線指令會自動尋找原生 Codex／Claude CLI，不必先手動 `source`。它只檢查路徑與登入狀態，本身不執行模型任務。已授權專案不需要額外的 real-agent 環境開關，但仍需安裝並登入角色所用的 CLI。更新程式後須重啟 Tunnel，讓既有 Server 載入新版本。
@@ -141,7 +143,7 @@ Codex 的唯讀 SA/Review 支援尚未建立 Git 的已註冊專案：Adapter �
 
 實作 Worktree 以已提交的 HEAD 建立。先在要開發的 Repository 中審閱檔案與 `.gitignore`，建立初始 commit，確認要提供給 Agent 的程式已提交。不要將 `.env`、秘密金鑰、`.tunnel/` 或工具資料夾納入提交。
 
-在 ccc-mcp 本專案第一次建立 Git 基準，可先 `git init`、以 `git add` 加入你已審閱的原始碼，再 `git commit`。若要開發另一個已有 Git 的專案，改用 `ccc-mcp project add 路徑 --id 專案ID` 註冊該專案。
+在 MemoWagon 本專案第一次建立 Git 基準，可先 `git init`、以 `git add` 加入你已審閱的原始碼，再 `git commit`。若要開發另一個已有 Git 的專案，改用 `memowagon project add 路徑 --id 專案ID` 註冊該專案。
 
 ### 4. 若尚未執行 `project authorize`（逐步人工核准模式）
 
@@ -168,12 +170,12 @@ SA 的 `dispatch_agent` 參數：
 SA 完成後，PM 用 propose_plan 提出具體方案，request_approval 建立 PENDING 請求。Context 更新完成後，再針對目前版本提出要核准的方案。你本人在本機審閱後執行：
 
 ```bash
-./.venv/Scripts/ccc-mcp.exe --project 你的專案ID approve 新任務ID --plan PLAN-A
+./.venv/Scripts/memowagon.exe --project 你的專案ID approve 新任務ID --plan PLAN-A
 ```
 
-核准後，PM 再派 SD/RD：`agent=claude`、`role=SD/RD`、`adapter=real`，Context Version 必須與核准紀錄相符。ccc-mcp 自動建立含 SA 報告與核准方案的交接套件；Claude 在獨立 Worktree 執行。
+核准後，PM 再派 SD/RD：`agent=claude`、`role=SD/RD`、`adapter=real`，Context Version 必須與核准紀錄相符。MemoWagon 自動建立含 SA 報告與核准方案的交接套件；Claude 在獨立 Worktree 執行。
 
-目前的實作使用獨立 CLI 程序。結果存於 ccc-mcp，可由網頁工具或 CLI 查詢；未與目前 VS Code Codex 對話視窗同步。
+目前的實作使用獨立 CLI 程序。結果存於 MemoWagon，可由網頁工具或 CLI 查詢；未與目前 VS Code Codex 對話視窗同步。
 
 ### 操作與核准規則（逐步人工核准模式）
 

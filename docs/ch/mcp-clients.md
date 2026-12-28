@@ -1,8 +1,8 @@
-# 在其他聊天工具使用 ccc-mcp
+# 在其他聊天工具使用 MemoWagon
 
 [English](../en/mcp-clients.md) · [回到快速開始](../../README_ZH.md#快速開始)
 
-MCP 讓其他工具向 ccc-mcp 查詢專案、交辦工作和讀取進度。連到同一份本機資料、選擇同一個專案，就能接續之前的紀錄。聊天服務本身的私人對話不會自動同步。
+MCP 讓其他工具向 MemoWagon 查詢專案、交辦工作和讀取進度。連到同一份本機資料、選擇同一個專案，就能接續之前的紀錄。聊天服務本身的私人對話不會自動同步。
 
 | 從哪裡使用 | 連線方式 |
 |---|---|
@@ -14,9 +14,9 @@ MCP 讓其他工具向 ccc-mcp 查詢專案、交辦工作和讀取進度。連�
 
 ## 同一台電腦
 
-1. 開啟 ccc-mcp 的「設定 → ChatGPT · Claude · Gemini → 查看連線步驟與設定」，複製本機設定。
-2. 在 Claude Desktop 開啟「設定 → 開發者 → 編輯設定」。空白設定檔可貼上整段。若已有其他工具，只把 `ccc-mcp` 項目加到原本的 `mcpServers` 裡。儲存後重啟 Claude Desktop。其他本機用戶端可使用同一組啟動指令與參數。
-3. 在新對話選取 ccc-mcp，試問「列出 hello-demo 現有的工作，不要建立新任務」。把範例換成你的專案代號。
+1. 開啟 MemoWagon 的「設定 → ChatGPT · Claude · Gemini → 查看連線步驟與設定」，複製本機設定。
+2. 在 Claude Desktop 開啟「設定 → 開發者 → 編輯設定」。空白設定檔可貼上整段。若已有其他工具，只把 `MemoWagon` 項目加到原本的 `mcpServers` 裡。儲存後重啟 Claude Desktop。其他本機用戶端可使用同一組啟動指令與參數。
+3. 在新對話選取 MemoWagon，試問「列出 hello-demo 現有的工作，不要建立新任務」。把範例換成你的專案代號。
 
 本機 stdio 提供寫入工具。只交給信任的用戶端，且不要公開貼出含本機路徑的設定。
 
@@ -24,7 +24,7 @@ MCP 讓其他工具向 ccc-mcp 查詢專案、交辦工作和讀取進度。連�
 
 雲端服務需要能連線的 HTTPS MCP 網址。若已有部署，在上表對應的新增連接器畫面填入網址，例如 `https://bridge.example.com/mcp`，依提供者提示登入。控制台若讀得到 OAuth 設定，可以複製已設定的網址。這不表示遠端已上線。ChatGPT 專用通道、控制台網址和 localhost 均不能代替它。
 
-自行架設請參考 [HTTPS 和 OAuth 部署](2-connect-chatgpt.md#選項-bhttps--oauth)。先以唯讀模式測試，需要交辦工作才啟用 `--enable-writes`。ccc-mcp 驗證權杖，登入服務和 TLS 由部署者提供。使用同一個資料目錄的連線共用專案範圍，需隔離使用者時請分開部署。
+自行架設請參考 [HTTPS 和 OAuth 部署](2-connect-chatgpt.md#選項-bhttps--oauth)。先以唯讀模式測試，需要交辦工作才啟用 `--enable-writes`。MemoWagon 驗證權杖，登入服務和 TLS 由部署者提供。使用同一個資料目錄的連線共用專案範圍，需隔離使用者時請分開部署。
 
 ## 接到自己的產品
 

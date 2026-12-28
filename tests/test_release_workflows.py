@@ -51,6 +51,19 @@ def test_all_workflows_are_manual_or_reusable_only():
     assert set(release["jobs"]["publish"]["needs"]) == {"verify", "github-release"}
 
 
+def test_memowagon_releases_leave_existing_ccc_mcp_tags_alone():
+    release = _workflow("release.yaml")
+    assert release["env"]["RELEASE_TAG"] == "memowagon-v${{ inputs.version }}"
+    jobs = release["jobs"]
+    for name in ("require-main", "github-release"):
+        commands = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
+        assert 'git ls-remote --tags origin "refs/tags/${RELEASE_TAG}"' in commands
+    assert 'git tag -a "$RELEASE_TAG"' in commands
+    assert 'git push origin "refs/tags/${RELEASE_TAG}"' in commands
+    assert 'gh release create "$RELEASE_TAG"' in commands
+    assert jobs["publish"]["environment"] == {"name": "pypi", "url": "https://pypi.org/p/memowagon"}
+
+
 def test_every_supported_ci_platform_runs_all_its_shards():
     matrix = _workflow("checks.yaml")["jobs"]["test"]["strategy"]["matrix"]
     keys = ("os", "python-version", "shard")

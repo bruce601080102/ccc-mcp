@@ -17,9 +17,9 @@ B17 站有六筆決策。單價從 31 改到 27 元，最低收費保留 90 元�
 | 執行方式 | 6 筆 | 706 筆 | 短版 Token | 長版 Token | 秒數，短 → 長 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 原生 Claude Code | [34/34](artifacts/short-cli.py.txt) | [34/34](artifacts/long-cli.py.txt) | 31,355 | 160,672 | 12.37 → 20.99 |
-| ccc-mcp 專案對話 | [34/34](artifacts/short-chat.py.txt) | [34/34](artifacts/long-chat.py.txt) | 68,387 | 136,568 | 16.56 → 21.21 |
-| ccc-mcp 單次任務 | [34/34](artifacts/short-task.py.txt) | [34/34](artifacts/long-task.py.txt) | 66,453 | 216,131 | 45.27 → 71.59 |
-| ccc-mcp Goal | [34/34](artifacts/short-goal.py.txt) | [34/34](artifacts/long-goal.py.txt) | 125,001 | 311,602 | 80.47 → 99.49 |
+| MemoWagon 專案對話 | [34/34](artifacts/short-chat.py.txt) | [34/34](artifacts/long-chat.py.txt) | 68,387 | 136,568 | 16.56 → 21.21 |
+| MemoWagon 單次任務 | [34/34](artifacts/short-task.py.txt) | [34/34](artifacts/long-task.py.txt) | 66,453 | 216,131 | 45.27 → 71.59 |
+| MemoWagon Goal | [34/34](artifacts/short-goal.py.txt) | [34/34](artifacts/long-goal.py.txt) | 125,001 | 311,602 | 80.47 → 99.49 |
 | Orca 單人 | [34/34](artifacts/short-orcasolo.py.txt) | [34/34](artifacts/long-orcasolo.py.txt) | 44,881 | 197,942 | 20.22 → 21.67 |
 | Orca 交接 | [34/34](artifacts/short-orcateam.py.txt) | [34/34](artifacts/long-orcateam.py.txt) | 184,623 | 456,044 | 71.24 → 84.94 |
 | Vibe Kanban 單人 | [34/34](artifacts/short-vksolo.py.txt) | [34/34](artifacts/long-vksolo.py.txt) | 59,009 | 202,761 | 19.29 → 21.26 |
@@ -40,9 +40,9 @@ B17 站有六筆決策。單價從 31 改到 27 元，最低收費保留 90 元�
 | 做法 | 功能 | Token | 秒 | 成品中出現的紀錄編號 |
 | --- | ---: | ---: | ---: | --- |
 | 原生 Claude Code | [34/34](artifacts/stress-cli.py.txt) | 291,412 | 16.40 | 0001 · 0432 · **0725** · 0863 · 1294 |
-| ccc-mcp 專案對話 | [34/34](artifacts/stress-chat.py.txt) | 310,537 | 19.94 | 0001 · 0432 · 0863 · 1294 · 1725 |
-| ccc-mcp 單次任務 | [34/34](artifacts/stress-task.py.txt) | 618,528 | 71.60 | 未列編號 |
-| ccc-mcp Goal | [34/34](artifacts/stress-goal.py.txt) | 944,937 | 110.75 | 未列編號 |
+| MemoWagon 專案對話 | [34/34](artifacts/stress-chat.py.txt) | 310,537 | 19.94 | 0001 · 0432 · 0863 · 1294 · 1725 |
+| MemoWagon 單次任務 | [34/34](artifacts/stress-task.py.txt) | 618,528 | 71.60 | 未列編號 |
+| MemoWagon Goal | [34/34](artifacts/stress-goal.py.txt) | 944,937 | 110.75 | 未列編號 |
 | Orca 單人 | [34/34](artifacts/stress-orcasolo.py.txt) | 393,650 | 24.58 | 0001 · 0432 · **0725** · 0863 · 1294 |
 | Orca 交接 | [34/34](artifacts/stress-orcateam.py.txt) | 1,294,729 | 76.80 | 0001 · 0432 · **0725** · 0863 · 1294 |
 | Vibe Kanban 單人 | [34/34](artifacts/stress-vksolo.py.txt) | 697,767 | 30.30 | 0001 · 0432 · **0725** · 0863 · 1294 |
@@ -98,7 +98,7 @@ python -IB grade.py artifacts/long-chat.py.txt
 
 | 執行方式 | 正確性（名次） | Token（名次） | 總秒數（名次） | 每輪秒數中位數 |
 | --- | ---: | ---: | ---: | ---: |
-| ccc-mcp 專案對話 | 16/16 (1) | 1,255,411 (1) | 127.69 (1) | 0.606 |
+| MemoWagon 專案對話 | 16/16 (1) | 1,255,411 (1) | 127.69 (1) | 0.606 |
 | OpenHands | 16/16 (1) | 2,976,461 (2) | 147.74 (3) | 0.700 |
 | Orca | 13/16 (6) | 3,003,648 (3) | 289.15 (6) | 1.419 |
 | 原生 Claude Code | 16/16 (1) | 3,013,130 (4) | 135.07 (2) | 0.637 |

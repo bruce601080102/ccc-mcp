@@ -6,10 +6,10 @@
 
 `advance_project` 每次執行分兩個階段：先把 PM 整理好的 ContextPatch 提交進共用 Context，再自動派出下一個角色。這兩步**不是同一個不可分割的操作**——如果第二步失敗（worker 行程起不來、暫時性版本衝突、CLI 當掉），Context 已經提交，不能重來一次（重送同一份 Patch 會被拒絕，因為來源報告已經「消化」過了），但下一個角色也還沒真的派出去。
 
-ccc-mcp 把這個「已提交、未派工」的狀態寫進資料庫的 `pending_dispatch`，而且**跟 Context 提交是同一個 SQL transaction**——commit_context_patch 把 `context_versions` 的新版本與 `pending_dispatch` 的指標用同一個 `conn` 寫入，要嘛兩者一起成功，要嘛一起失敗。（初版實作曾經把這兩個寫入拆成先後兩步，中間若真的當機，會留下「Context 已提交、指標沒寫入」的窗口；已改成上述的單一交易，不會再有這個中間狀態。）所以就算整個 MCP 連線斷線、Tunnel 重啟、甚至是寫入指標那一步自己當機，這個狀態也不會丟失或卡在不上不下的地方：
+MemoWagon 把這個「已提交、未派工」的狀態寫進資料庫的 `pending_dispatch`，而且**跟 Context 提交是同一個 SQL transaction**——commit_context_patch 把 `context_versions` 的新版本與 `pending_dispatch` 的指標用同一個 `conn` 寫入，要嘛兩者一起成功，要嘛一起失敗。（初版實作曾經把這兩個寫入拆成先後兩步，中間若真的當機，會留下「Context 已提交、指標沒寫入」的窗口；已改成上述的單一交易，不會再有這個中間狀態。）所以就算整個 MCP 連線斷線、Tunnel 重啟、甚至是寫入指標那一步自己當機，這個狀態也不會丟失或卡在不上不下的地方：
 
 ```bash
-ccc-mcp --project hello-demo task status
+memowagon --project hello-demo task status
 ```
 
 ```jsonc
@@ -30,7 +30,7 @@ ccc-mcp --project hello-demo task status
 看到 `waiting_on == "DISPATCH_RETRY_NEEDED"`（等同於 `brief.pending_dispatch` 不是 `null`）時，續跑方式是：
 
 ```bash
-ccc-mcp --project hello-demo task resume
+memowagon --project hello-demo task resume
 ```
 
 對應的 MCP 工具是 `resume_pending_dispatch(project_id, task_id?)`。這個操作**不需要重新提供 ContextPatch**——所有需要的資訊（該派哪個角色、原本的實作指令／計畫內容）在提交 Context 的當下就已經連同 commit 結果一起存進 `pending_dispatch`。PM 也可以直接重打一次原本那次 `advance_project`（同一份 patch），行為是等價的：系統偵測到這個任務有未解決的指標時，會略過重新提交 Context，只續跑派工那一步。
@@ -49,7 +49,7 @@ ccc-mcp --project hello-demo task resume
 現在 `commit_context_patch` 在判斷「這次 REVIEW 是不是真的完成了」時，會額外確認主機測試沒有失敗；只要測試是 `executed_by_host: true` 且 `passed: false`，就算 REVIEW 本身說沒問題，任務也不會被標成 `COMPLETED`，接力會自動退回 SD/RD，並在指令裡清楚寫明「是主機測試失敗，不是 REVIEW 自己發現問題」：
 
 ```bash
-ccc-mcp --project hello-demo task status
+memowagon --project hello-demo task status
 ```
 ```jsonc
 {
@@ -119,7 +119,7 @@ or reduce decision/report history, then dispatch again. Already omitted: [...]
 
 真正會卡住本機測試的常見情況，不是程式邏輯錯，而是**環境根本沒裝套件**——SD/RD 在實作時於 `requirements.txt`／`package.json` 加了新套件，但執行 `test_command` 的環境從來沒人幫它 `pip install`，結果測試在收集階段就 `ImportError`，看起來很像程式壞了，其實只是沒裝東西。
 
-`execute_test_command`（`run_configured_test_command` 與手動 `ccc-mcp task test` 共用的同一條路徑）現在會在真正執行 `test_command` **之前**，先在同一個工作目錄（worktree 或 `workspace_mode=project` 時的原專案目錄）依序偵測：
+`execute_test_command`（`run_configured_test_command` 與手動 `memowagon task test` 共用的同一條路徑）現在會在真正執行 `test_command` **之前**，先在同一個工作目錄（worktree 或 `workspace_mode=project` 時的原專案目錄）依序偵測：
 
 | 偵測到的檔案 | 執行的安裝指令 |
 |---|---|
@@ -129,11 +129,11 @@ or reduce decision/report history, then dispatch again. Already omitted: [...]
 | `package.json`（沒有 lockfile） | `npm install` |
 | 以上皆無 | 不執行任何安裝指令，直接跑 `test_command`（跟改動前完全一樣） |
 
-**Python 專案會自動建立並重複使用一個專屬 venv**，不需要你自己 `config test-command` 指到某個 venv 的絕對路徑：第一次偵測到 `requirements.txt`／`pyproject.toml` 時，ccc-mcp 會在 `~/.ccc-mcp/venvs/<project_id>/` 建立一個獨立虛擬環境（跟你自己本機開發用的 `.venv`完全分開，不用猜名稱或位置），把套件裝進這個 venv，之後每輪都重複使用、不會重建。接著執行 `test_command` 時，即使你只設定 `"pytest -q"` 或 `"python -m pytest -q"` 這種不帶路徑的指令，也會自動解析到這個 venv 的直譯器——不需要手動改成絕對路徑。Node/npm 專案沒有對應的獨立環境機制：`npm install`／`npm ci` 本來就是裝進專案自己的 `node_modules`，跟著程式碼放在一起。
+**Python 專案會自動建立並重複使用一個專屬 venv**，不需要你自己 `config test-command` 指到某個 venv 的絕對路徑：第一次偵測到 `requirements.txt`／`pyproject.toml` 時，MemoWagon 會在 `~/.memowagon/venvs/<project_id>/` 建立一個獨立虛擬環境（跟你自己本機開發用的 `.venv`完全分開，不用猜名稱或位置），把套件裝進這個 venv，之後每輪都重複使用、不會重建。接著執行 `test_command` 時，即使你只設定 `"pytest -q"` 或 `"python -m pytest -q"` 這種不帶路徑的指令，也會自動解析到這個 venv 的直譯器——不需要手動改成絕對路徑。Node/npm 專案沒有對應的獨立環境機制：`npm install`／`npm ci` 本來就是裝進專案自己的 `node_modules`，跟著程式碼放在一起。
 
 > **實作細節（Windows 專用的坑）**：單純把 venv 的 Scripts 目錄加進子行程的 `PATH` 環境變數**不夠**——Windows 的 `CreateProcess` 在解析不帶路徑的執行檔名稱（例如 `"python"`）時，用的是**呼叫端**行程當下的 `PATH`，不是即將交給子行程的那份環境變數，所以光改 `env["PATH"]` 不會讓 `"python"` 真的指向 venv（這不是臆測，是本次開發時自己的測試先抓到的）。實際做法是把 `test_command` 的第一個元素直接改寫成 venv 內對應執行檔的絕對路徑，`env["PATH"]` 只用來讓指令本身再往下開的子行程（例如 pytest 自己呼叫的子程序）也能繼續在這個 venv 裡解析套件。
 
-**安全邊界**：套件安裝指令由 ccc-mcp 選擇，但安裝目標清單來自專案檔案；`setup.py` 和 npm `postinstall` 可在安裝時執行程式碼。自動選取的測試檔也來自 Git 工作樹，測試本身同樣會執行程式碼。這些行為都沿用 `project authorize` 的授權範圍。審閱 Diff 時應包含相依設定與測試檔；專屬 venv 可避免污染 ccc-mcp 自己的執行環境。
+**安全邊界**：套件安裝指令由 MemoWagon 選擇，但安裝目標清單來自專案檔案；`setup.py` 和 npm `postinstall` 可在安裝時執行程式碼。自動選取的測試檔也來自 Git 工作樹，測試本身同樣會執行程式碼。這些行為都沿用 `project authorize` 的授權範圍。審閱 Diff 時應包含相依設定與測試檔；專屬 venv 可避免污染 MemoWagon 自己的執行環境。
 
 安裝結果記錄在測試證據的 `dependencies` 欄位，`brief.tests.dependencies` 可查（`venv: true` 代表這次用了專屬 venv）：
 
@@ -145,9 +145,9 @@ or reduce decision/report history, then dispatch again. Already omitted: [...]
 
 ## 6. `project authorize` 預設就會自動跑測試，不需要另外設定 `test_command`
 
-`project authorize` 本身就允許自動執行主機測試。未設定 `test_command` 時，若 Git 工作樹中有修改或新增的 Python 測試檔，ccc-mcp 會自動以 `python -m pytest -q <這些測試檔>` 驗證；若 pytest 設定檔也被修改，則不另外指定檔案，由 pytest 採用該設定的測試範圍；其餘情況執行 `python -m pytest -q`，範圍依專案原有設定。測試結果會記錄實際指令與範圍；只跑目標測試不代表全套通過。只有要覆寫此規則時才需設定 `test_command`。安裝依賴若失敗，仍會如實回報，不會自行猜測或改寫套件版本限制。
+`project authorize` 本身就允許自動執行主機測試。未設定 `test_command` 時，若 Git 工作樹中有修改或新增的 Python 測試檔，MemoWagon 會自動以 `python -m pytest -q <這些測試檔>` 驗證；若 pytest 設定檔也被修改，則不另外指定檔案，由 pytest 採用該設定的測試範圍；其餘情況執行 `python -m pytest -q`，範圍依專案原有設定。測試結果會記錄實際指令與範圍；只跑目標測試不代表全套通過。只有要覆寫此規則時才需設定 `test_command`。安裝依賴若失敗，仍會如實回報，不會自行猜測或改寫套件版本限制。
 
-**新專案還沒寫任何測試時怎麼辦？** `pytest -q` 在一個測試檔都沒有時會回傳退出碼 5（「沒收集到測試」），這跟「測試執行但失敗」（退出碼 1）語意不同。ccc-mcp 會辨識這個狀況，回報成：
+**新專案還沒寫任何測試時怎麼辦？** `pytest -q` 在一個測試檔都沒有時會回傳退出碼 5（「沒收集到測試」），這跟「測試執行但失敗」（退出碼 1）語意不同。MemoWagon 會辨識這個狀況，回報成：
 
 ```jsonc
 {"executed_by_host": true, "passed": true, "no_tests_collected": true}
@@ -157,13 +157,13 @@ or reduce decision/report history, then dispatch again. Already omitted: [...]
 
 ## 7. 專案根目錄被刪掉後，不會永久卡死
 
-`project_access_events`、`context_versions`、`decisions` 都是刻意設計成不可刪除（append-only，刪除會直接觸發 SQLite trigger 擋下來）。這代表根目錄被使用者在 ccc-mcp 外手動 `rm -rf` 刪掉時，ccc-mcp 不會、也不能把這個專案的歷史憑空清掉。
+`project_access_events`、`context_versions`、`decisions` 都是刻意設計成不可刪除（append-only，刪除會直接觸發 SQLite trigger 擋下來）。這代表根目錄被使用者在 MemoWagon 外手動 `rm -rf` 刪掉時，MemoWagon 不會、也不能把這個專案的歷史憑空清掉。
 
-在這種情況下，下一次任何操作碰到這個專案（`self.project(project_id)`）時，ccc-mcp 會自動重建一個空目錄並重新 `git init` 一次初始 commit，而不是讓這個 ID 永久卡在「註冊了但用不了」的狀態。原始檔案與 Git 歷史無法復原，但 Context、任務、決策全部還留在 ccc-mcp 自己的 SQLite 裡，不受影響：
+在這種情況下，下一次任何操作碰到這個專案（`self.project(project_id)`）時，MemoWagon 會自動重建一個空目錄並重新 `git init` 一次初始 commit，而不是讓這個 ID 永久卡在「註冊了但用不了」的狀態。原始檔案與 Git 歷史無法復原，但 Context、任務、決策全部還留在 MemoWagon 自己的 SQLite 裡，不受影響：
 
 ```bash
-ccc-mcp --project hello-demo config show   # 看起來像唯讀，但背後會先自動修復
-ccc-mcp --project hello-demo context show  # 會看到 SYSTEM 自動記錄的這次修復
+memowagon --project hello-demo config show   # 看起來像唯讀，但背後會先自動修復
+memowagon --project hello-demo context show  # 會看到 SYSTEM 自動記錄的這次修復
 ```
 
 這個修復**不是悄悄發生**：每次修復都會額外產生一筆 `author_role: "SYSTEM"` 的 Context 版本，更新 `status`／`next_action` 說明「偵測到根目錄遺失、已自動重建、原始內容無法復原」，往後任何人讀 `context show`／`bootstrap_project`／`task status` 都看得到，不會以為專案一直都是這個狀態。重複呼叫是安全的：目錄已存在時不會重複 `git init` 或重複寫入 Context。
@@ -172,20 +172,20 @@ ccc-mcp --project hello-demo context show  # 會看到 SYSTEM 自動記錄的這
 
 ## 8. 不想再用某個專案了：`project delete` 永久註銷
 
-上一節講的是「根目錄不見了但這個 ID 還要繼續用」；如果是反過來——**這個 ID 以後都不會再用了**，例如一個做完的 demo 或測試專案——`ccc-mcp project delete <id>` 提供一個明確、不可復原的註銷動作：
+上一節講的是「根目錄不見了但這個 ID 還要繼續用」；如果是反過來——**這個 ID 以後都不會再用了**，例如一個做完的 demo 或測試專案——`memowagon project delete <id>` 提供一個明確、不可復原的註銷動作：
 
 ```bash
-ccc-mcp project revoke demo-app   # 若目前是 read-write 持續授權，必須先撤銷
-ccc-mcp project delete demo-app   # 互動確認，需輸入 DELETE demo-app
+memowagon project revoke demo-app   # 若目前是 read-write 持續授權，必須先撤銷
+memowagon project delete demo-app   # 互動確認，需輸入 DELETE demo-app
 ```
 
 它做的事跟「根目錄遺失自動修復」是同一個不可刪除 append-only 原則的另一面，而不是矛盾：
 
 - 新增一筆 `project_deletions` 紀錄（跟 `project_access_events` 同樣風格：append-only、有 trigger 擋 UPDATE/DELETE），一個 project_id 只要出現過一筆就永久視為已註銷。
-- `ccc-mcp project list` 之後不會再顯示它。
+- `memowagon project list` 之後不會再顯示它。
 - 幾乎所有操作的入口 `ContextHub.project()` 會直接拒絕已註銷的 project_id，訊息明確寫「已被永久註銷」——不會變成「註冊了但重建一個空殼」那種狀態。
 - 這個 ID **永遠不能重新註冊**（`project create`／`project add` 都會擋，並提示換一個 ID），避免未來同名新專案意外繼承舊專案的審計紀錄。
-- **不會刪除磁碟上的任何檔案**（這部分請自行用 Finder／檔案總管處理），**也不會刪除任何一筆 Context／task／決策／證據資料**——全部照舊留在 ccc-mcp 自己的 SQLite 裡，只是被永久封存、無法再透過任何指令存取。
+- **不會刪除磁碟上的任何檔案**（這部分請自行用 Finder／檔案總管處理），**也不會刪除任何一筆 Context／task／決策／證據資料**——全部照舊留在 MemoWagon 自己的 SQLite 裡，只是被永久封存、無法再透過任何指令存取。
 
 安全防線：
 
@@ -196,10 +196,10 @@ ccc-mcp project delete demo-app   # 互動確認，需輸入 DELETE demo-app
 
 ## 10. Web 控制台
 
-`authorize_project_local`／`deregister_project_local`／`clear_project_history_local`（也就是 `project authorize`、`project delete`、`clear-history` 背後的函式）一直都要求互動式本機終端機（`sys.stdin.isatty()`），而且從未暴露給 MCP 伺服器——不論是遠端呼叫還是 ChatGPT 都無法觸發。`ccc-mcp ui` 是跟 CLI、MCP 伺服器並列的第四個本機呼叫端（同一個 `CCCMCP` bridge、同一套 core 邏輯，見 [9-protocol.md](9-protocol.md)）；因為它沒有終端機可以檢查，於是用另一種方式建立同樣「必須是這台機器前的真人主動做出的選擇」的保證：
+`authorize_project_local`／`deregister_project_local`／`clear_project_history_local`（也就是 `project authorize`、`project delete`、`clear-history` 背後的函式）一直都要求互動式本機終端機（`sys.stdin.isatty()`），而且從未暴露給 MCP 伺服器——不論是遠端呼叫還是 ChatGPT 都無法觸發。`memowagon ui` 是跟 CLI、MCP 伺服器並列的第四個本機呼叫端（同一個 `CCCMCP` bridge、同一套 core 邏輯，見 [9-protocol.md](9-protocol.md)）；因為它沒有終端機可以檢查，於是用另一種方式建立同樣「必須是這台機器前的真人主動做出的選擇」的保證：
 
 - 控制台永遠只綁 `127.0.0.1`——不論傳什麼 `--port`，都不會聽區網或公開位址。
-- 每次啟動 `ccc-mcp ui` 都會產生一個全新、隨機、只存在於該行程記憶體中的 session token，透過 URL fragment（`#token=...`）交給瀏覽器一次——fragment 的性質決定它不會被送上網路，也不會進伺服器的任何 log；頁面收到後存進該分頁自己的 `sessionStorage`，之後每個 API 請求都帶上 `X-CCC-UI-Token` header。這個 token 不落地、不寫 log，每次重啟 `ccc-mcp ui` 都會換一個新的。
+- 每次啟動 `memowagon ui` 都會產生一個全新、隨機、只存在於該行程記憶體中的 session token，透過 URL fragment（`#token=...`）交給瀏覽器一次——fragment 的性質決定它不會被送上網路，也不會進伺服器的任何 log；頁面收到後存進該分頁自己的 `sessionStorage`，之後每個 API 請求都帶上 `X-CCC-UI-Token` header。這個 token 不落地、不寫 log，每次重啟 `memowagon ui` 都會換一個新的。
 - 控制台的每個 API 請求都必須帶上完全相符的 token，否則在碰到任何專案資料之前就直接拒絕（401）——這是 Web 版本的 `isatty()` 檢查：證明呼叫者就是這個本機剛啟動的控制台本身，而不是任意一個 HTTP client。
 - `authorize`、`delete`、`clear-history` 額外要求在瀏覽器的確認對話框裡輸入跟終端機提示完全相同的確認字串（project id、`DELETE <id>`、或 `CLEAR HISTORY <id>`），而且伺服器端會再驗證一次——跟 CLI 的「TTY 檢查 + 輸入確認字串」是同一種雙重強度。
 - 啟用寫入永遠是一個獨立、明確的動作，而且會先完整揭露後果（會寫入檔案、會自動執行測試命令、依賴安裝可能跑 package script）——不論是替已註冊的唯讀專案按下「啟用寫入」，還是在「加入／建立」流程裡一併勾選。既有的唯讀專案不會因為被打開瀏覽、被查看設定而被悄悄升級。
@@ -209,9 +209,9 @@ ccc-mcp project delete demo-app   # 互動確認，需輸入 DELETE demo-app
 
 ## 給 agent 使用的 MCP 伺服器
 
-除非操作者執行 `ccc-mcp skill install mcp <名稱>`——不加 `--project` 為全域（所有專案），加 `--project <id>` 則只給單一專案；只有明確寫出的 `--project` 才會縮小範圍——否則 agent 一律不帶 MCP。安裝時會驗證指令並記下完整路徑；只有本機 CLI 能安裝（沒有 MCP 工具，`settings.json` 也不是匯入來源），而且三種 provider 都能用：Claude 與 Codex 以啟動時的設定取得，ChatGPT 則透過 `list_installed_mcp_tools`／`call_installed_mcp_tool` 由 ccc-mcp 代為執行，範圍僅限操作者啟用過的伺服器＋工具。已安裝的 MCP 工具不受角色唯讀檔案工具限制，它能做什麼取決於該伺服器，且 Claude 此時不帶 `--safe-mode`（詳見 [Skills](6-skills.md)）。請把安裝 MCP 視為「把它的工具授權給它涵蓋範圍內所有專案的所有角色（全域安裝就是所有專案），包含 ChatGPT PM」。
+除非操作者執行 `memowagon skill install mcp <名稱>`——不加 `--project` 為全域（所有專案），加 `--project <id>` 則只給單一專案；只有明確寫出的 `--project` 才會縮小範圍——否則 agent 一律不帶 MCP。安裝時會驗證指令並記下完整路徑；只有本機 CLI 能安裝（沒有 MCP 工具，`settings.json` 也不是匯入來源），而且三種 provider 都能用：Claude 與 Codex 以啟動時的設定取得，ChatGPT 則透過 `list_installed_mcp_tools`／`call_installed_mcp_tool` 由 MemoWagon 代為執行，範圍僅限操作者啟用過的伺服器＋工具。已安裝的 MCP 工具不受角色唯讀檔案工具限制，它能做什麼取決於該伺服器，且 Claude 此時不帶 `--safe-mode`（詳見 [Skills](6-skills.md)）。請把安裝 MCP 視為「把它的工具授權給它涵蓋範圍內所有專案的所有角色（全域安裝就是所有專案），包含 ChatGPT PM」。
 
-**Connect 與記住的 runtime 金鑰。** 控制台的「設定」頁走的是跟 `ccc-mcp connect` 相同的流程（`admin tunnels get` → profile `init`／修復 → `doctor --explain` → `tunnel-client run`，共用 `adapters/tunnel_client.prepare_tunnel_connection`），但以背景 subprocess 監督，讓頁面能顯示即時狀態與 log。勾選「記住這台裝置上的金鑰」、明確儲存具名稱的連線設定，或使用 CLI 的 `connect --remember`，會把 runtime Secret Key 寫進 `<home>/tunnel/credentials.json`，POSIX 上 `chmod 600`；只有本機 OS 帳號可讀，並非另行加密的金鑰庫。可儲存多筆名稱與金鑰，同一 Tunnel ID 也可有不同金鑰，但同時間只執行一組連線。網頁輸入的金鑰會送到受 session token 保護的 localhost API，之後僅供 `tunnel-client` 的 `CONTROL_PLANE_API_KEY` 環境變數使用。存檔後不會回傳給瀏覽器；忘記設定只刪除對應紀錄，舊版 CLI 紀錄仍可讀取。
+**Connect 與記住的 runtime 金鑰。** 控制台的「設定」頁走的是跟 `memowagon connect` 相同的流程（`admin tunnels get` → profile `init`／修復 → `doctor --explain` → `tunnel-client run`，共用 `adapters/tunnel_client.prepare_tunnel_connection`），但以背景 subprocess 監督，讓頁面能顯示即時狀態與 log。勾選「記住這台裝置上的金鑰」、明確儲存具名稱的連線設定，或使用 CLI 的 `connect --remember`，會把 runtime Secret Key 寫進 `<home>/tunnel/credentials.json`，POSIX 上 `chmod 600`；只有本機 OS 帳號可讀，並非另行加密的金鑰庫。可儲存多筆名稱與金鑰，同一 Tunnel ID 也可有不同金鑰，但同時間只執行一組連線。網頁輸入的金鑰會送到受 session token 保護的 localhost API，之後僅供 `tunnel-client` 的 `CONTROL_PLANE_API_KEY` 環境變數使用。存檔後不會回傳給瀏覽器；忘記設定只刪除對應紀錄，舊版 CLI 紀錄仍可讀取。
 
 ## 測試涵蓋
 

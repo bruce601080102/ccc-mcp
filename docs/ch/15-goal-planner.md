@@ -1,13 +1,13 @@
 # 15. 任務與目標：對 ChatGPT 說，在同一處觀看
 
-你在 ChatGPT 說出需求，ccc-mcp 安排 AI 團隊、在你的電腦上跑測試、審查、修正，直到完成或需要你做決定才停下來。控制台的**任務**頁顯示的，是 ChatGPT 讀寫的**同一批資料**。
+你在 ChatGPT 說出需求，MemoWagon 安排 AI 團隊、在你的電腦上跑測試、審查、修正，直到完成或需要你做決定才停下來。控制台的**任務**頁顯示的，是 ChatGPT 讀寫的**同一批資料**。
 
 ## 在子儲存庫工作
 
 如果已登記的 `demo` 裡另有一個獨立的 Git 儲存庫 `tools/sdk`，在需求寫出 `demo/tools/sdk` 即可自動選定。也可以在「任務 → 新任務 → 工作目錄」指定。就算父專案的 `.gitignore` 忽略了它，也可以選。規劃、開發、修復、Git 差異、主機測試與最後驗收都從該目錄開始。測試指令寫 `python -m pytest tests/test_api.py` 即可。專案授權和共用 Context 仍由父專案管理。
 
 ```bash
-ccc-mcp --project demo goal create "修正 API" --working-directory tools/sdk
+memowagon --project demo goal create "修正 API" --working-directory tools/sdk
 ```
 
 - `task create` 也支援這個選項。在子儲存庫內執行 CLI 且未指定專案或目錄時，會採用最近的 Git 根目錄。ChatGPT 呼叫 `start_goal` 或 `start_project_request` 時可指定 `working_directory`。用 `.` 明確指定父目錄。
@@ -53,10 +53,10 @@ ccc-mcp --project demo goal create "修正 API" --working-directory tools/sdk
 下列為設定範例。請將 demo 換成專案代號。專案設定會取代全域預設，inherit 會清除專案覆寫。單次目標只能調低既有的 Token 上限。
 
 ```sh
-ccc-mcp goal defaults standard --global-default
-ccc-mcp --project demo goal defaults auto --token-limit 80000
-ccc-mcp --project demo goal create "修正登入頁錯字" --mode quick --token-limit 30000
-ccc-mcp --project demo goal defaults inherit
+memowagon goal defaults standard --global-default
+memowagon --project demo goal defaults auto --token-limit 80000
+memowagon --project demo goal create "修正登入頁錯字" --mode quick --token-limit 30000
+memowagon --project demo goal defaults inherit
 ```
 
 Token 門檻包含已回報的規劃、修復分析、角色執行與資安審查。達上限後會阻止後續派工。執行中的呼叫可能超出門檻，未提供用量的模型也可能低估總數。用量區會提示已達 70%、90% 或上限。控制台提供近期最多八個成功本機目標的中位數，未滿三筆就不估算。過去工作的難度可能不同。
@@ -69,7 +69,7 @@ Token 門檻包含已回報的規劃、修復分析、角色執行與資安審�
 
 目標頁從規劃階段就顯示規劃次數和已回報用量。重新開始或接續時，額度以新目標計算，歷次累積只追溯明確連結的前身，沒有回報的步驟會另外列出。設定上限後，系統參考同專案最近 120 筆已結束的本機規劃與階段執行。若最近一步的工具、角色與模型有至少 3 筆可用的同類紀錄，剩餘額度又小於最近最多 12 筆的中位數，頁面會提醒你。這項預警不會自動暫停，也不保證下一步的實際用量。
 
-本機目標驗收通過且用量可比較時，可以展開「與直接使用 AI 的結果比較」。輸入相同條件下直接使用 AI 並驗收通過的 Token 總數與總秒數。時間從第一個目標建立算到本次通過，包含規劃、等待與重新開始。負百分比表示 ccc-mcp 較少。數字只在當頁計算，沒有額外 AI 呼叫。
+本機目標驗收通過且用量可比較時，可以展開「與直接使用 AI 的結果比較」。輸入相同條件下直接使用 AI 並驗收通過的 Token 總數與總秒數。時間從第一個目標建立算到本次通過，包含規劃、等待與重新開始。負百分比表示 MemoWagon 較少。數字只在當頁計算，沒有額外 AI 呼叫。
 
 若有啟用 Codebase Memory，快速與標準模式在執行前顯示索引時間，以及需求中能核對的符號。沒有匹配不代表整個索引都是最新的。可以展開更新指引手動重建。新版紀錄中，空白結果、未回報內容、只列專案或管理索引都無法滿足指定 Codebase Memory 的查詢要求。非空白結果也無法證明內容符合任務。
 
@@ -92,16 +92,16 @@ Token 門檻包含已回報的規劃、修復分析、角色執行與資安審�
 快速或標準模式下，若本機開發步驟已存下修改紀錄，可以用以下指令取回。把 EXEC-ID 換成用量區的執行編號，NEW-FOLDER 請指定專案以外、尚未存在的位置。
 
 ```sh
-ccc-mcp --project demo goal recover-files EXEC-ID NEW-FOLDER
+memowagon --project demo goal recover-files EXEC-ID NEW-FOLDER
 ```
 
 指令使用原始 Git 提交、已保存的差異和新增文字內容，在暫存區重新組合後比對檔案雜湊。輸出只包含可復原的變更檔案，不會替換目前專案。二進位、連結、疑似敏感內容、未完整保存的新增檔案等可能略過或使復原停止。請查看 skipped 清單並確認差異後再採用。
 
-## ChatGPT 判斷什麼、ccc-mcp 保證什麼
+## ChatGPT 判斷什麼、MemoWagon 保證什麼
 
 ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器強制執行。
 
-| 你說的話 | ChatGPT 做什麼 | ccc-mcp 保證 |
+| 你說的話 | ChatGPT 做什麼 | MemoWagon 保證 |
 |---|---|---|
 | 一般問答、閒聊 | 直接回答，不建立任何東西 | — |
 | 一次可完成的小修改 | `start_project_request`（單次任務，不建立 Goal） | 任務出現在「單次任務」 |
@@ -122,7 +122,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 | `plan_goal` | 寫 | 存入聊天中寫好的計畫，或請規劃者（Codex 或 Claude Code）撰寫／修訂 |
 | `control_goal` | 寫 | `start`、`pause`、`resume`、`cancel`、`rename`。開始需要已核准的計畫、可寫入的專案與測試指令 |
 
-唯讀 HTTP 連線不會提供寫入工具。長時間執行由 ccc-mcp 自己的執行服務負責，聊天結束後仍會繼續；ChatGPT 只能在你發話時回答，要看進度請問它或打開**任務**頁。
+唯讀 HTTP 連線不會提供寫入工具。長時間執行由 MemoWagon 自己的執行服務負責，聊天結束後仍會繼續；ChatGPT 只能在你發話時回答，要看進度請問它或打開**任務**頁。
 
 ## 什麼需要你、什麼不需要
 
@@ -146,7 +146,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 
 **Goal** 是你只需提出一次的完整需求。Delivery PM 會把它規劃成多個階段（Phase）；你審閱計畫、要求修改，最後核准。規劃與核准**本身不會啟動任何工作**：不建立 Task、不派 Agent、不跑 Host Test、不修改你的檔案。一次執行一個已核准 Phase 的做法見[16. 執行一個 Phase](16-phase-runner.md)。
 
-在本機主控台（`ccc-mcp ui`）從**任務**頁開啟 Goal，或用 `ccc-mcp goal ...`。英文版：[docs/en/15-goal-planner.md](../en/15-goal-planner.md)。
+在本機主控台（`memowagon ui`）從**任務**頁開啟 Goal，或用 `memowagon goal ...`。英文版：[docs/en/15-goal-planner.md](../en/15-goal-planner.md)。
 
 ## 計畫包含什麼
 
@@ -158,7 +158,7 @@ ChatGPT 負責分類每則訊息；不能依賴模型判斷的部分由伺服器
 
 ## Delivery PM
 
-Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `ccc-mcp goal import` 匯入在別處寫好的計畫。目標也可以指定 ChatGPT 當交付協調者：ccc-mcp 無法啟動 ChatGPT，所以不會自己擬定或修改計畫（請在聊天裡請它做），執行中某一步失敗時也不另外分析，問題與測試輸出會直接交給負責寫的角色。啟動真實 Agent 需要專案授權，或設定 `CCC_MCP_ENABLE_REAL_AGENTS=1`。
+Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會呼叫模型一次。每個 Goal 同時只能有一次進行中的規劃。若專案的分析師使用瀏覽器中的 ChatGPT，可在目標上另選本機工具，或用 `memowagon goal import` 匯入在別處寫好的計畫。目標也可以指定 ChatGPT 當交付協調者：MemoWagon 無法啟動 ChatGPT，所以不會自己擬定或修改計畫（請在聊天裡請它做），執行中某一步失敗時也不另外分析，問題與測試輸出會直接交給負責寫的角色。啟動真實 Agent 需要專案授權，或設定 `MEMOWAGON_ENABLE_REAL_AGENTS=1`。
 
 ## 狀態
 
@@ -174,7 +174,7 @@ Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會�
 
 ## 核准
 
-核准是你在這台機器上的行為：互動式終端機（`ccc-mcp goal approve`），或在主控台輸入確認句 `APPROVE <goal> v<版本>`。核准綁定單一版本與其雜湊，記錄操作者、時間與當時的專案授權，重複核准不會改變任何東西。專案的 `--write` 授權絕不會替你核准計畫。**核准計畫不代表同意** commit、push、發佈、部署、提高權限、增加預算、信任不可信任的角色，或接受契約變更。
+核准是你在這台機器上的行為：互動式終端機（`memowagon goal approve`），或在主控台輸入確認句 `APPROVE <goal> v<版本>`。核准綁定單一版本與其雜湊，記錄操作者、時間與當時的專案授權，重複核准不會改變任何東西。專案的 `--write` 授權絕不會替你核准計畫。**核准計畫不代表同意** commit、push、發佈、部署、提高權限、增加預算、信任不可信任的角色，或接受契約變更。
 
 ## 預算
 
@@ -184,7 +184,7 @@ Delivery PM 透過 **Codex 或 Claude Code CLI** 唯讀執行。每次請求會�
 
 Goal 只存在 SQLite（`goals`、`goal_plan_versions`、`goal_plan_phases`、`goal_approvals`、`goal_events`、`goal_plan_runs`），只增不改，不寫入共用 Context。移除專案會一併移除其 Goal；清除任務歷史則不會。含有 Goal 的專案打包目前會被明確拒絕，而不是默默漏掉。
 
-承接自 Host Test 修復的限制（執行 Phase 時會有影響）：沒有常駐執行器；被強制終止的測試子行程可能需要人工處理；Windows 尚未實測；網路檔案系統與兩台機器共用同一個目錄未涵蓋；舊版 ccc-mcp 混用時不受新租約完整保護。
+承接自 Host Test 修復的限制（執行 Phase 時會有影響）：沒有常駐執行器；被強制終止的測試子行程可能需要人工處理；Windows 尚未實測；網路檔案系統與兩台機器共用同一個目錄未涵蓋；舊版 MemoWagon 混用時不受新租約完整保護。
 
 **任務名稱。** 單次任務用一行標題列出，像 commit 的主旨。ChatGPT 開始修改時會寫（`start_project_request` 的 `title`）；沒有的任務取需求的第一句。任務頁的**重新命名**可以改，每一輪新工作會換新標題。需求內容本身不會被改。
 

@@ -1,4 +1,4 @@
-"""Is a newer ccc-mcp on PyPI, and update this copy to it.
+"""Is a newer memowagon on PyPI, and update this copy to it.
 
 The console asks once when it opens. The answer is kept for a few hours, so PyPI is not asked on every page. A copy
 run from source code (`pip install -e .`) is never updated here: its owner updates it with git. Updating needs the
@@ -19,7 +19,7 @@ from importlib import metadata
 from .. import __version__
 from ..infra.net import tls_context
 
-PACKAGE = "ccc-mcp"
+PACKAGE = "memowagon"
 PYPI_URL = f"https://pypi.org/pypi/{PACKAGE}/json"
 CHECK_EVERY = 6 * 3600
 _cache = {"at": 0.0, "latest": None}
@@ -38,7 +38,7 @@ def is_newer(latest, current):
 
 def fetch_latest(timeout=5):
     """The newest version on PyPI, or None when it cannot be reached."""
-    request = urllib.request.Request(PYPI_URL, headers={"User-Agent": f"ccc-mcp/{__version__}",
+    request = urllib.request.Request(PYPI_URL, headers={"User-Agent": f"memowagon/{__version__}",
                                                         "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=tls_context()) as response:
@@ -75,7 +75,7 @@ def install_kind():
 
 
 def update_command(kind, latest):
-    """The command that updates this copy, or None when ccc-mcp cannot run it itself."""
+    """The command that updates this copy, or None when memowagon cannot run it itself."""
     if kind == "uv":
         return ["uv", "tool", "upgrade", PACKAGE] if shutil.which("uv") else None
     if kind == "pipx":
@@ -112,7 +112,7 @@ def status():
 
 
 def installed_version():
-    """The version a newly started ccc-mcp would run, read in a new process so the update is seen."""
+    """The version a newly started memowagon would run, read in a new process so the update is seen."""
     try:
         done = subprocess.run([sys.executable, "-c", f"import importlib.metadata as m; print(m.version({PACKAGE!r}))"],
                               capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, check=False)

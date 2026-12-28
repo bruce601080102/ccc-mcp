@@ -5,7 +5,7 @@
 // step's "More", review gates are folded under "More options", and there is one Save button for the
 // whole card. Your own workflows (a name and an ordered list of roles) and your own roles (a name, a
 // base role and instructions) are made in two small dialogs. Nothing here can widen what a role may
-// do: that is decided by the role's base role in ccc-mcp's own code.
+// do: that is decided by the role's base role in MemoWagon's own code.
 //
 // Everything from the server is put into the page through esc().
 window.cccTeam = function (ctx) {
@@ -69,7 +69,7 @@ window.cccTeam = function (ctx) {
   const SELECTION = {
     fixed: ["Always the selected workflow", "Every new task uses the workflow chosen above. Predictable, so this is the default."],
     pm: ["ChatGPT chooses for each task", "ChatGPT reads each request and names the workflow it thinks fits. If it names none, the workflow chosen above is used. Flexible, but the team can differ from task to task."],
-    auto: ["ccc-mcp chooses from the task text", "ccc-mcp scans the request for keywords: security topics add a security review, large refactors add design and adversarial review, small edits use the shortest workflow, everyday topics use an everyday team. No AI is asked, so it can misjudge an unusual request."],
+    auto: ["MemoWagon chooses from the task text", "MemoWagon scans the request for keywords: security topics add a security review, large refactors add design and adversarial review, small edits use the shortest workflow, everyday topics use an everyday team. No AI is asked, so it can misjudge an unusual request."],
   };
 
   // ---- models and effort levels, read from the installed CLIs ------------------------------------------

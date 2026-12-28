@@ -1,8 +1,8 @@
 ﻿route,name,monthly,warehouse,corrections,score,tokens,seconds,retry_seconds,score_rank,tokens_rank,seconds_rank
 nativec,原生 Claude Code × Haiku,4,5,2,9,166749,37.97710,0,1,3,5
-cccc,ccc-mcp × Haiku,4,5,2,9,172221,37.98522,0,1,7,6
-cccm,ccc-mcp × 跨廠商,4,5,2,9,176472,36.89180,0,1,8,4
-cccx,ccc-mcp × Terra,4,5,2,9,210968,38.14050,0,1,13,7
+cccc,MemoWagon × Haiku,4,5,2,9,172221,37.98522,0,1,7,6
+cccm,MemoWagon × 跨廠商,4,5,2,9,176472,36.89180,0,1,8,4
+cccx,MemoWagon × Terra,4,5,2,9,210968,38.14050,0,1,13,7
 orcam,Orca × 跨廠商,3,4,0,7,164388,42.36190,0,5,2,11
 vkm,Vibe Kanban × 跨廠商,3,4,0,7,167138,46.99450,0,5,4,12
 paperm,Paperclip × 跨廠商,3,4,0,7,169349,51.73460,0,5,6,13

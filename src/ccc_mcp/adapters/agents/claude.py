@@ -335,7 +335,7 @@ class ClaudeCodeAdapter(BaseAgentAdapter):
             if not Path(spec["command"]).is_file():
                 raise BridgeError(
                     f"MCP server '{name}' command is gone: {spec['command']}. Re-run "
-                    f"`ccc-mcp skill install mcp {name}` in the environment where it works."
+                    f"`memowagon skill install mcp {name}` in the environment where it works."
                 )
         local = not readonly and package.get("local_tools") is True
         executable = probe(

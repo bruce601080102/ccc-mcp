@@ -1,5 +1,5 @@
 ﻿route,mode,team,skill,score,strict,tokens,seconds,handoff_turns,handoffs,skill_read,score_rank,strict_rank,tokens_rank,seconds_rank,source
-project1,ccc-mcp Project chat,0,ponytail,191,191,34400026,861.8742,0,0,read,6,2,1,1,retest
+project1,MemoWagon Project chat,0,ponytail,191,191,34400026,861.8742,0,0,read,6,2,1,1,retest
 orca1,Orca,0,ponytail,199,170,59324763,1192.8943,0,0,read,1,5,2,3,archived
 native1,Claude Code,0,ponytail,199,174,61299351,1494.8582,0,0,read,1,4,3,4,archived
 hands1,OpenHands,0,ponytail,199,199,63840129,1191.5598,0,0,read,1,1,4,2,archived

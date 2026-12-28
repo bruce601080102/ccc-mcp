@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "ccc-mcp"
+name = "memowagon"
 dynamic = ["version"]
 readme = "PYPI.md"
 description = "Share project history across Claude Code, Codex and local models. Review changes and run tests in one local console and MCP server."
@@ -40,11 +40,11 @@ dependencies = [
 ]
 
 [project.urls]
-Documentation = "https://github.com/bruce601080102/ccc-mcp/blob/main/docs/en/README.md"
-"繁體中文" = "https://github.com/bruce601080102/ccc-mcp/blob/main/README_ZH.md"
-Homepage = "https://github.com/bruce601080102/ccc-mcp"
-Repository = "https://github.com/bruce601080102/ccc-mcp"
-Issues = "https://github.com/bruce601080102/ccc-mcp/issues"
+Documentation = "https://github.com/bruce601080102/MemoWagon/blob/main/docs/en/README.md"
+"繁體中文" = "https://github.com/bruce601080102/MemoWagon/blob/main/README_ZH.md"
+Homepage = "https://github.com/bruce601080102/MemoWagon"
+Repository = "https://github.com/bruce601080102/MemoWagon"
+Issues = "https://github.com/bruce601080102/MemoWagon/issues"
 
 [project.optional-dependencies]
 walk = ["playwright>=1.51,<2"]
@@ -52,6 +52,7 @@ copilot = ["github-copilot-sdk==1.0.35", "keyring>=25,<27", "httpx>=0.28,<1"]
 dev = ["playwright>=1.51,<2", "pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "httpx>=0.28,<1", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
 
 [project.scripts]
+memowagon = "ccc_mcp.interfaces.cli:main"
 ccc-mcp = "ccc_mcp.interfaces.cli:main"
 
 [tool.hatch.build.targets.wheel.force-include]
@@ -80,4 +81,4 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "PLW1510"]
 path = "src/ccc_mcp/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ccc_mcp"]
+packages = ["src/ccc_mcp", "src/memowagon"]

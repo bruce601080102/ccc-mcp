@@ -10,7 +10,7 @@ Imagine changing a refund fee from $17 to $23. The next day you ask the AI to ad
 2. **Keep the same chat and let the tool compress the history.** As space runs low, it condenses earlier messages so you can keep going in the same window.
 3. **Let a separate tool keep the project history and retrieve decisions on demand.** A question about refunds calls for the latest fee. A scheduling change calls for a different set of decisions.
 
-When I built [ccc-mcp](https://github.com/bruce601080102/ccc-mcp), I wanted to put that third option to a harder test. **If I changed a rule with Codex, could Claude pick it up in a fresh chat?**
+When I built [MemoWagon](https://github.com/bruce601080102/MemoWagon), I wanted to put that third option to a harder test. **If I changed a rule with Codex, could Claude pick it up in a fresh chat?**
 
 One CLI can pass information to another during a run. I wanted to see what survived after I switched chats without pasting a handoff summary.
 
@@ -32,12 +32,12 @@ A test that checked only the box count would have passed all three answers. Some
 
 I reversed the order so Codex got the final question. I also tried a monthly report whose recipient group changed from `pine-35` to `elm-92`. Across the two scenarios I scored nine answers. The two changes mattered most to me.
 
-| Last chat | Switching tools directly | Project chat in ccc-mcp |
+| Last chat | Switching tools directly | Project chat in MemoWagon |
 | --- | --- | --- |
 | Claude Code | 6/9, old group, no Saturday shipping | **9/9, new group, Saturday shipping** |
 | Codex | 0/9, all nine unknown | **9/9, new group, Saturday shipping** |
 
-Claude Code on its own, without switching tools, also got **9/9**. If you only use Claude, these examples show no extra recall benefit. What keeps me using ccc-mcp is that **I can change a rule in Claude and implement it in a fresh Codex chat**.
+Claude Code on its own, without switching tools, also got **9/9**. If you only use Claude, these examples show no extra recall benefit. What keeps me using MemoWagon is that **I can change a rule in Claude and implement it in a fresh Codex chat**.
 
 Finishing in Codex took 499 fewer tokens and 7.71 fewer seconds than switching directly. Finishing in Claude cost 8,872 more tokens and 0.44 more seconds. Either way, what I wanted to keep was the sentence about Saturday shipping.
 
@@ -49,7 +49,7 @@ We ran each direction once, with built-in memory enabled for Claude Haiku 5.5 an
 
 Yes. **The project keeps the history.** I can settle a refund policy in Claude Code, open a fresh chat in the same project, pick Codex and choose a [local model running in Ollama or LM Studio](1-install-and-sign-in.md) to write the tests. The 9/9 scores above cover switches between Claude and Codex. We haven’t measured local model accuracy here.
 
-When I press Send, ccc-mcp searches the project records locally. I adapted the string matching approach from [simlistsel.py](https://github.com/bruce601080102/Chatbot-Transfer/blob/main/simlistsel.py), a script I wrote earlier. Common words carry less weight. Exact file names and settings take priority. The search itself needs no model call.
+When I press Send, MemoWagon searches the project records locally. I adapted the string matching approach from [simlistsel.py](https://github.com/bruce601080102/Chatbot-Transfer/blob/main/simlistsel.py), a script I wrote earlier. Common words carry less weight. Exact file names and settings take priority. The search itself needs no model call.
 
 Each search brings back up to four excerpts with sources. I can use the record IDs above the reply to trace the change to $23. If the AI discovers another rule it needs while reading the code, it can run a follow-up search in chats with access to the project lookup tool.
 
@@ -60,7 +60,7 @@ Each search brings back up to four excerpts with sources. I can use the record I
 Think about the last time you switched tools. What did you still have to do by hand?
 
 - **Your CLIs already call each other.** That works well for a single run. Can the next fresh chat find a correction made during that run?
-- **You already delegate with OpenHands.** Try the same three chats in your setup. Then pick a finished site. Who tried it on a phone, where did they get stuck, and did the next person get screenshots and steps to reproduce it? Those questions led me to build first-use checks into ccc-mcp.
+- **You already delegate with OpenHands.** Try the same three chats in your setup. Then pick a finished site. Who tried it on a phone, where did they get stuck, and did the next person get screenshots and steps to reproduce it? Those questions led me to build first-use checks into MemoWagon.
 - **Your team keeps specs in Notion.** I’d keep the official spec there. I worry about the gap between changing a rule in conversation and updating the page. That’s why I asked the tools to leave project files untouched.
 - **You like a native tool with a Skill.** So do I. A Skill can teach an agent how to review refunds. Someone still has to tell it that this project’s refund fee just changed from $17 to $23.
 
@@ -76,7 +76,7 @@ I mixed six entries into a 706-entry log. Claude Code used 118,268 tokens. My pr
 
 Two things stood out in the logs. The words “the following decision records” triggered a lookup path for project history, even though the user had already supplied every record. Then the model forgot the minimum when writing an extra check. It expected 87 and had to investigate.
 
-Cache reads accounted for 109,063 of the 111,660 extra tokens. I changed how ccc-mcp distinguishes an attached list from a request to look up older decisions. I also let it group compatible edits and checks. The same 706 entries now took two model replies instead of five. The two runs used **76,463 and 76,257 tokens**. Both still took about two seconds longer than Claude Code on this input.
+Cache reads accounted for 109,063 of the 111,660 extra tokens. I changed how MemoWagon distinguishes an attached list from a request to look up older decisions. I also let it group compatible edits and checks. The same 706 entries now took two model replies instead of five. The two runs used **76,463 and 76,257 tokens**. Both still took about two seconds longer than Claude Code on this input.
 
 ![Long input with default settings. Project chat went from five replies to two in both retests.](../assets/readme/billing-en.svg)
 
@@ -137,4 +137,4 @@ I wanted to share Skills across tools, reuse my VS Code Copilot settings and tak
 
 If you try it, pick a rule that changed yesterday. Ask what should happen today. You’ll know right away if the handoff worked.
 
-[Get started](../../README.md#quick-start) · [Browse 112 deliveries](../assets/field-test/RESULTS.md) · [Share a public example](https://github.com/bruce601080102/ccc-mcp/issues)
+[Get started](../../README.md#quick-start) · [Browse 112 deliveries](../assets/field-test/RESULTS.md) · [Share a public example](https://github.com/bruce601080102/MemoWagon/issues)

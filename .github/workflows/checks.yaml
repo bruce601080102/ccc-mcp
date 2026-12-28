@@ -148,8 +148,9 @@ jobs:
         run: python -c "from pathlib import Path; import subprocess, sys; wheels = list(Path('dist').glob('*.whl')); assert len(wheels) == 1, wheels; subprocess.check_call([sys.executable, '-m', 'pip', 'install', str(wheels[0])])"
       - name: Smoke-test the installed CLI
         run: |
+          python -m memowagon --help
           python -m ccc_mcp --help
-          python -c "import ccc_mcp, importlib.metadata as m; assert ccc_mcp.__version__ == m.version('ccc-mcp'); print(ccc_mcp.__version__)"
+          python -c "import memowagon, importlib.metadata as m; assert memowagon.__version__ == m.version('memowagon'); print(memowagon.__version__)"
       - name: Verify the Windows runtime dependency
         if: runner.os == 'Windows'
         run: python -c "import win32job"

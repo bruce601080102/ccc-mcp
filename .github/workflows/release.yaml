@@ -8,6 +8,10 @@ on:
         required: true
         type: string
 
+# The original ccc-mcp tags (including v1.0.0) stay attached to the old releases.
+env:
+  RELEASE_TAG: memowagon-v${{ inputs.version }}
+
 permissions:
   contents: read
 
@@ -39,9 +43,9 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          found=$(git ls-remote --tags origin "refs/tags/v${RELEASE_VERSION}")
+          found=$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}")
           if [ -n "$found" ]; then
-            echo "Tag v${RELEASE_VERSION} already exists" >&2
+            echo "Tag ${RELEASE_TAG} already exists" >&2
             exit 1
           fi
 
@@ -74,9 +78,9 @@ jobs:
         run: |
           test "$RELEASE_VERSION" = "$REQUESTED_VERSION"
           python scripts/release_artifacts.py --expected "$RELEASE_VERSION"
-          found=$(git ls-remote --tags origin "refs/tags/v${RELEASE_VERSION}")
+          found=$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}")
           if [ -n "$found" ]; then
-            echo "Tag v${RELEASE_VERSION} already exists" >&2
+            echo "Tag ${RELEASE_TAG} already exists" >&2
             exit 1
           fi
           python scripts/release_version.py "$RELEASE_VERSION"
@@ -84,15 +88,15 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --quiet -- src/ccc_mcp/__init__.py; then
             git add src/ccc_mcp/__init__.py
-            git commit -m "Release v${RELEASE_VERSION}"
+            git commit -m "MemoWagon v${RELEASE_VERSION}"
           fi
-          git tag -a "v${RELEASE_VERSION}" -m "Release v${RELEASE_VERSION}"
-          git push origin "refs/tags/v${RELEASE_VERSION}"
+          git tag -a "$RELEASE_TAG" -m "MemoWagon v${RELEASE_VERSION}"
+          git push origin "refs/tags/${RELEASE_TAG}"
       - name: Create release with the sdist and wheel
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-        run: gh release create "v${RELEASE_VERSION}" dist/* --repo "${GITHUB_REPOSITORY}" --verify-tag --title "v${RELEASE_VERSION}" --generate-notes
+        run: gh release create "$RELEASE_TAG" dist/* --repo "${GITHUB_REPOSITORY}" --verify-tag --title "MemoWagon v${RELEASE_VERSION}" --generate-notes
 
   publish:
     name: publish
@@ -100,7 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/ccc-mcp
+      url: https://pypi.org/p/memowagon
     permissions:
       id-token: write
     steps:

@@ -51,7 +51,7 @@ def test_a_newer_version_on_pypi_is_offered_and_installed(client, monkeypatch):
     monkeypatch.setattr(self_update, "install_kind", lambda: "pip")
     info = client.get("/api/version").json()
     assert (info["current"], info["latest"], info["newer"], info["can_update"]) == (__version__, "999.0.0", True, True)
-    assert info["command"] == "pip install --upgrade ccc-mcp"
+    assert info["command"] == "pip install --upgrade memowagon"
 
     assert self_update.update(running_work=2) == {"ok": False, "reason": "busy", "running": 2}
     ran = []
@@ -236,7 +236,7 @@ def test_static_shell_is_served_without_a_token(tmp_path):
     anonymous = TestClient(app)
     resp = anonymous.get("/")
     assert resp.status_code == 200
-    assert "ccc-mcp" in resp.text
+    assert "MemoWagon" in resp.text
     assert anonymous.get("/i18n.js").status_code == 200
 
 
@@ -1644,7 +1644,7 @@ def test_chat_clients_present_only_the_mcp_resource_and_the_local_server(client,
         monkeypatch.setenv("CCC_MCP_OAUTH_" + key, url)
     setup = client.get("/api/connect/status").json()["chat_clients"]
     assert setup["remote"] == "https://bridge.example/mcp" and "identity" not in str(setup)
-    assert setup["desktop"]["mcpServers"]["ccc-mcp"] == {
+    assert setup["desktop"]["mcpServers"]["memowagon"] == {
         "command": sys.executable, "args": ["-m", "ccc_mcp", "--home", str((tmp_path / "home").resolve()), "serve"]}
     for value in ("http://bridge.example/mcp", "https://name:key@bridge.example/mcp", "https://bridge.example/mcp?key=x"):
         monkeypatch.setenv("CCC_MCP_OAUTH_AUDIENCE", value)

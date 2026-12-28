@@ -11,7 +11,7 @@ from ccc_mcp.worker import run_execution
 
 
 def test_public_context_patch_cannot_claim_system_author(bridge):
-    with pytest.raises(PermissionDenied, match="reserved for ccc-mcp automation"):
+    with pytest.raises(PermissionDenied, match="reserved for MemoWagon automation"):
         bridge.propose_context_patch(
             "demo",
             {
@@ -300,6 +300,10 @@ def test_existing_home_and_environment_compatibility(tmp_path, monkeypatch):
     current = tmp_path / ".ccc-mcp"
     current.mkdir()
     assert bridge_home() == current
+    monkeypatch.setenv("CCC_MCP_HOME", str(tmp_path / "custom"))
+    assert bridge_home() == tmp_path / "custom"
+    monkeypatch.setenv("MEMOWAGON_HOME", str(tmp_path / "selected"))
+    assert bridge_home() == tmp_path / "selected"
     monkeypatch.setenv("AGENTBRIDGE_ENABLE_REAL_AGENTS", "1")
     assert setting_env("ENABLE_REAL_AGENTS") == "1"
     monkeypatch.setenv("CCC_MCP_ENABLE_REAL_AGENTS", "0")

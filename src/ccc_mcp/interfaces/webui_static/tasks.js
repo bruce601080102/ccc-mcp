@@ -337,7 +337,7 @@ window.cccTasks = function (ctx) {
           <summary>${T("Full GOAL settings")}</summary>
           <div class="work-team">
           <label for="work-team">${T("Which team should do it?")}</label>
-          <select id="work-team" aria-describedby="work-team-help"><option value="auto">${T("Let ccc-mcp choose (recommended)")}</option></select>
+          <select id="work-team" aria-describedby="work-team-help"><option value="auto">${T("Let MemoWagon choose (recommended)")}</option></select>
           <p class="hint" id="work-team-help">${T("It reads your request: a request for a specification goes to the specification team, anything else to your project's own team.")}</p>
           <label for="work-mode">${T("How should the team work?")}</label>
           <select id="work-mode" aria-describedby="work-mode-hint work-conflict">
@@ -498,7 +498,7 @@ window.cccTasks = function (ctx) {
       if (stale(gen)) return;
       teams = (overview.workflow_choices || []).filter((flow) => flow.goal_ready && !flow.legacy);
       const keep = teamSelect.value;
-      teamSelect.innerHTML = `<option value="auto">${esc(UI.translate("Let ccc-mcp choose (recommended)"))}</option>` + teams.map((flow) => {
+      teamSelect.innerHTML = `<option value="auto">${esc(UI.translate("Let MemoWagon choose (recommended)"))}</option>` + teams.map((flow) => {
         const help = (window.cccFlowHelp || {})[flow.id];
         const label = `${flow.builtin ? UI.translate(flow.name) : flow.name}${help && flow.builtin ? ` — ${UI.translate(help.tag)}` : ""}`;
         return `<option value="${esc(flow.id)}" data-no-i18n>${esc(label)}</option>`;

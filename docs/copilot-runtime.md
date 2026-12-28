@@ -20,11 +20,11 @@ Windows x64 與 ARM64 使用 SDK 對應架構的 `copilot-runtime.exe`。macOS 1
 }
 ```
 
-ccc-mcp 會保留 TLS 憑證驗證。公司代理使用內部 CA 時，請在網路設定指定 CA 憑證。只用地端模型可略過 GitHub 登入。
+MemoWagon 會保留 TLS 憑證驗證。公司代理使用內部 CA 時，請在網路設定指定 CA 憑證。只用地端模型可略過 GitHub 登入。
 
 ### 查看 GitHub Copilot 剩餘額度
 
-在 ccc-mcp 登入 GitHub 後，底部會優先顯示進階請求的剩餘百分比。點開「剩餘額度」可查看 GitHub 有回報的各項用量、重設時間與更新時間。只在 VS Code 登入的使用者，可從面板的「GitHub 設定」連結登入。只用地端模型可略過。
+在 MemoWagon 登入 GitHub 後，底部會優先顯示進階請求的剩餘百分比。點開「剩餘額度」可查看 GitHub 有回報的各項用量、重設時間與更新時間。只在 VS Code 登入的使用者，可從面板的「GitHub 設定」連結登入。只用地端模型可略過。
 
 查詢使用 [Copilot SDK 的 account.getQuota](https://github.com/github/docs/blob/main/content/copilot/how-tos/copilot-sdk/features/usage-and-billing.md)，不送出聊天訊息。各分頁共用最多五分鐘的結果，查詢失敗後等一分鐘再試。遇到不限額或暫時無法查詢，畫面會直接說明。對話空間和請求額度各自計算。
 

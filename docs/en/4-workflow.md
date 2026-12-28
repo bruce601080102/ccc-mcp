@@ -12,7 +12,7 @@ The PM creates a requirement and turns the SA report into a versioned context pa
 
 For a new MCP-driven change, `start_project_request` dispatches SA and waits for progress; `advance_project` also waits after dispatching the next role. If one long-poll expires while an Agent is still running, `workflow.must_continue_in_this_turn` is `true`: ChatGPT must call `wait_for_task` again in the same turn, not answer “still running” and stop. When SA finishes, ChatGPT performs the provenance-backed PM refinement and plan in that same turn, calls `advance_project`, then keeps waiting through SD/RD, host tests, and REVIEW.
 
-The loop may stop only at completion, a genuine failure/blocker, or a decision/approval requiring new user information or authority. An explicit status-only request is the exception and must not advance the task. ccc-mcp does not fabricate the PM's semantic review of an SA report; it returns the actionable handoff and `must_continue_in_this_turn` so the calling ChatGPT can make that judgment before continuing.
+The loop may stop only at completion, a genuine failure/blocker, or a decision/approval requiring new user information or authority. An explicit status-only request is the exception and must not advance the task. MemoWagon does not fabricate the PM's semantic review of an SA report; it returns the actionable handoff and `must_continue_in_this_turn` so the calling ChatGPT can make that judgment before continuing.
 
 ## Work safely through the MCP tools
 
@@ -25,18 +25,18 @@ The loop may stop only at completion, a genuine failure/blocker, or a decision/a
 The workflow is intentionally resumable. If a context patch committed but the following dispatch failed, status reports `DISPATCH_RETRY_NEEDED`; run:
 
 ```bash
-ccc-mcp --project hello-demo task resume
+memowagon --project hello-demo task resume
 ```
 
 This resumes the recorded next action rather than creating a new task or losing the completed role's report.
 
 ## Require a Skill for a single task
 
-On **Tasks**, choose **Single task**, expand **Require a Skill for this task**, pick a Skill installed in ccc-mcp and start the task. The same selector appears when switching from Project Chat to a single task. Leave **Choose automatically** selected to keep automatic matching.
+On **Tasks**, choose **Single task**, expand **Require a Skill for this task**, pick a Skill installed in MemoWagon and start the task. The same selector appears when switching from Project Chat to a single task. Leave **Choose automatically** selected to keep automatic matching.
 
 Each local developer step in Codex, Claude Code or Gemini receives the full instructions, including on revisions. If the instructions are unavailable, the step stops before editing. Task details show which roles received the instructions. Check the deliverable to see how well the AI followed them.
 
-The CLI accepts `ccc-mcp task create "Improve help" --require-skill studio-guide`. The existing `start_project_request` tool accepts the same ID in `require_skill`.
+The CLI accepts `memowagon task create "Improve help" --require-skill studio-guide`. The existing `start_project_request` tool accepts the same ID in `require_skill`.
 
 ## Workflows and review gates
 
@@ -52,7 +52,7 @@ The roles: PM (the ChatGPT conversation that starts and accepts the work), SA sy
 
 **A gate sends work back.** When a gate finds blocking problems, the nearest earlier producer redoes the work with the findings, and every later step runs again, so no reviewer judges a stale result. Set a limit with `config review-gate --max-rounds`. The default is 0 (unlimited). With identical repeated feedback or an explicit limit reached, the task stops with `waiting_on: PM_FLOW_DECISION` instead of looping; the PM calls `resolve_flow_gate` with `proceed` (accept and continue), `retry` (send it back once more) or `stop`. `--escalation ask-user` (default) makes ChatGPT put the decision to the real user; `auto-pm` lets ChatGPT decide and report why.
 
-**AR cannot hold the workflow up with unsupported claims.** Every AR finding is written as `[blocker|major|minor|assumption] claim | evidence: ...`. A finding with no evidence is discarded. Strictness (`--ar normal|strict|extreme`) sets which severities can block: normal blocks on `major` and above, strict also on `minor`, extreme also on `assumption`. A `blocker` means the approach itself is unsound: it goes straight to the PM (`REJECT`) rather than back to the producer. The verdict is computed by ccc-mcp from the findings, not taken from the model. Other gates trust the reviewer's own `needs_revision`; CR and QA also fail whenever host-run tests failed or verified nothing.
+**AR cannot hold the workflow up with unsupported claims.** Every AR finding is written as `[blocker|major|minor|assumption] claim | evidence: ...`. A finding with no evidence is discarded. Strictness (`--ar normal|strict|extreme`) sets which severities can block: normal blocks on `major` and above, strict also on `minor`, extreme also on `assumption`. A `blocker` means the approach itself is unsound: it goes straight to the PM (`REJECT`) rather than back to the producer. The verdict is computed by MemoWagon from the findings, not taken from the model. Other gates trust the reviewer's own `needs_revision`; CR and QA also fail whenever host-run tests failed or verified nothing.
 
 Each gate verdict is stored (`flow_gate_results`) and a gate's failed rounds are counted from those rows, so the limit survives a crash or a resumed dispatch. Gate steps that end in `PASS` advance automatically; SA still needs the PM's plan, as before.
 
@@ -94,7 +94,7 @@ A workflow with no SA, for example `SD → AR → RD → CR`, uses your requirem
 |---|---|
 | `fixed` (default) | Always the selected workflow. |
 | `pm` | Kept for existing projects: it now behaves like `fixed`, because ChatGPT no longer has a tool for choosing a workflow. |
-| `auto` | ccc-mcp picks from the task text. Security work (login, password, token, permission, payment…) needs a workflow with SEC; a large or risky change (refactor, migrate, architecture, schema…) needs SD and AR; a small edit (typo, rename, docs…) gets the shortest workflow; anything else keeps the selected one. Among workflows that qualify the shortest wins. |
+| `auto` | MemoWagon picks from the task text. Security work (login, password, token, permission, payment…) needs a workflow with SEC; a large or risky change (refactor, migrate, architecture, schema…) needs SD and AR; a small edit (typo, rename, docs…) gets the shortest workflow; anything else keeps the selected one. Among workflows that qualify the shortest wins. |
 
 The chosen workflow, how it was chosen and why are stored with the task (`task status` → `brief.workflow`).
 
@@ -132,19 +132,19 @@ Stop records a reason and time, requests cancellation of active executions, and 
 
 **Document stages are not judged by your code test.** A phase on the Specification team that lists no `host_test` criterion does not run the project's test command, and a goal made only of such phases does not run it for the final check either. A phase that does list a `host_test` criterion was approved to be tested: the command runs whichever team does the work, a failing test stops the phase, and the project needs a test command configured. There is no code for it to judge, and a command such as `go test ./...` fails in a folder with no Go module no matter how good the document is. What judges the work instead is its reviewers (the specification reviewer and the final review) and you: each finished stage waits for your typed confirmation, and the final criteria are yours too, because nothing machine-verifies a document. A project that only writes documents does not need a test command configured. Code teams (Classic, Standard, Full) are unchanged: they still need the test command to pass.
 
-**When a developer changes files ccc-mcp cannot check.** ccc-mcp checks that a developer did not remove comments from Python or Go files. A Go file that keeps every comment goes straight on (layout changes, as gofmt makes, do not count); one that lost a comment waits for a person, who is told which. Any other existing file a developer changes (`.gitignore`, `go.mod`, a config file) cannot be checked, so the step finishes but waits for a person; it is not a failed run. The comparison is with the last commit. The goal page names the files and offers **I looked at the files: continue**. That keeps the developer's result, writes who accepted which files to the task's history and carries on. A Python file that really lost comments is never accepted this way. The other choice, **Redo the step without changing existing files**, runs the step again and tells the developer to leave existing non-Python files alone; restore or commit the file yourself first, or the same difference is found again. A file you have accepted with “I looked at the files” is not asked about again in that project while both its content and its last committed version stay exactly the same; any change asks again. Lost Python comments are unaffected.
+**When a developer changes files MemoWagon cannot check.** MemoWagon checks that a developer did not remove comments from Python or Go files. A Go file that keeps every comment goes straight on (layout changes, as gofmt makes, do not count); one that lost a comment waits for a person, who is told which. Any other existing file a developer changes (`.gitignore`, `go.mod`, a config file) cannot be checked, so the step finishes but waits for a person; it is not a failed run. The comparison is with the last commit. The goal page names the files and offers **I looked at the files: continue**. That keeps the developer's result, writes who accepted which files to the task's history and carries on. A Python file that really lost comments is never accepted this way. The other choice, **Redo the step without changing existing files**, runs the step again and tells the developer to leave existing non-Python files alone; restore or commit the file yourself first, or the same difference is found again. A file you have accepted with “I looked at the files” is not asked about again in that project while both its content and its last committed version stay exactly the same; any change asks again. Lost Python comments are unaffected.
 
 **From a specification to code.** A finished Specification goal ends with the documents in your project's `docs/` folder and nothing built. The goal's last card says so and offers **Build from this document**, which opens the Tasks page with the request already typed. You can also write it yourself, for example "build what docs/your-file.md describes". The request goes to a code team, not to the Specification team, because it asks to build from a specification and not to write one. The planner reads the file.
 
-**The language is set up for you.** When you press **Approve and start** on a goal that writes code, ccc-mcp reads the language the request, the plan and the specification files it names ask for (for example "develop it in Go"). If exactly one language is clearly asked for and it differs from the project's runtime, it looks for an installed copy in the usual places (the same scan the project page uses) and sets the runtime. It also sets the test command (`go test ./...`, `python -m pytest`, `npm test`, `cargo test`, `dotnet test`) when none is set and the project already has the file that shows there is something to test, such as `go.mod`. If two languages are named about equally or no copy is installed, nothing is changed and you choose by hand. Goals made only of document stages (no `host_test` criterion) leave the runtime alone.
+**The language is set up for you.** When you press **Approve and start** on a goal that writes code, MemoWagon reads the language the request, the plan and the specification files it names ask for (for example "develop it in Go"). If exactly one language is clearly asked for and it differs from the project's runtime, it looks for an installed copy in the usual places (the same scan the project page uses) and sets the runtime. It also sets the test command (`go test ./...`, `python -m pytest`, `npm test`, `cargo test`, `dotnet test`) when none is set and the project already has the file that shows there is something to test, such as `go.mod`. If two languages are named about equally or no copy is installed, nothing is changed and you choose by hand. Goals made only of document stages (no `host_test` criterion) leave the runtime alone.
 
 **Deciding a gate on the task page.** The card puts the choices first: **Send back to fix once more** (the usual one), **Accept as it is and continue**, and **Stop task**, each with what it does; the points raised are folded below. This works even when ChatGPT reports that its connection does not offer `resolve_flow_gate`: ChatGPT is told to send you here in that case, and not to claim it was handled.
 
 ## When the safety check stops a step
 
-ccc-mcp refuses to record a step whose report or changes look like they hold a password or key. The files the step changed stay in your project. The task page lists each matching line, with the matched text hidden, and the file it is in.
+MemoWagon refuses to record a step whose report or changes look like they hold a password or key. The files the step changed stay in your project. The task page lists each matching line, with the matched text hidden, and the file it is in.
 
-- **None of them is a real secret** (an example, a test fixture, a pattern in code): press **These are false positives: let them through**. Exactly those lines pass from then on in that project; anything else is still stopped. A copy of a let-through line is kept in ccc-mcp's records and the AI tools may read it.
+- **None of them is a real secret** (an example, a test fixture, a pattern in code): press **These are false positives: let them through**. Exactly those lines pass from then on in that project; anything else is still stopped. A copy of a let-through line is kept in MemoWagon's records and the AI tools may read it.
 - **One is real:** do not let it through. Write what to change in the box below the card and have that role redo the step.
 
 Only a person on the console can let lines through. A line that looks like a real private key cannot be let through at all.

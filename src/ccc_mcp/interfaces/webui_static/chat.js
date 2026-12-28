@@ -1,6 +1,6 @@
 // "Chat": talk to Codex, Claude Code or Gemini CLI, which works in the project right away. Not a workflow: one
 // message is one turn of the CLI, what it says and does appears as it happens, and what it changed is
-// written back to ccc-mcp's records.
+// written back to MemoWagon's records.
 // Leave fenced code alone. Only web links may navigate. Local references go
 // through the authenticated console so no model text becomes a file:// URL.
 function chatWebLink(url, label, esc) {

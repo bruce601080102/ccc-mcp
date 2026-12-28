@@ -214,7 +214,7 @@ def test_project_bundle_cli_and_web_roundtrip(tmp_path):
     web = TestClient(create_app(home, token="test-token"), headers={"X-CCC-UI-Token": "test-token"})
     response = web.get("/api/projects/demo/export")
     assert response.status_code == 200
-    assert response.headers["content-disposition"].endswith('ccc-mcp-demo.json"')
+    assert response.headers["content-disposition"].endswith('memowagon-demo.json"')
     assert TestClient(web.app).get("/api/projects/demo/export").status_code == 401
 
     target = tmp_path / "target"

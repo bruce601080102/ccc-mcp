@@ -888,7 +888,7 @@ class PhaseHub(EnvironmentDoctorMixin, PhaseRepairMixin):
         if access["mode"] != "read-write":
             raise PermissionDenied(
                 "The project is not authorized for writes. Approving a goal does not authorize "
-                f"work on the project; run `ccc-mcp project authorize {project_id}` locally first"
+                f"work on the project; run `memowagon project authorize {project_id}` locally first"
             )
         settings = self.work_settings(project_id, goal_id=goal["id"])
         test_command = settings.get("test_command")

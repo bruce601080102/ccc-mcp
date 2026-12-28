@@ -138,6 +138,7 @@ CONTRACT_TESTS = {"test_the_tunnel_launches_this_exact_server_and_ships_the_goal
 # GitHub (`Package checks` leaves `look` out). A test that also shows something works or is protected does not belong
 # here, even if it looks at the page too.
 LOOK_TESTS = {
+    "test_sidebar_locale_options_have_readable_opaque_colors_in_both_themes",
     "test_experience_cards_group_visual_issues_and_hide_measurements",
     "test_the_stop_page_says_where_the_run_is_and_shows_urgency_as_a_lamp",
     "test_a_stop_is_said_in_plain_words_with_the_original_folded_beneath",

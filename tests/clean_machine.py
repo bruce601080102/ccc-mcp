@@ -70,13 +70,14 @@ def apply():
     (home / ".gitconfig").write_text(GITCONFIG, encoding="utf-8")
     # Chrome does not start with a made-up user folder (macOS hangs, Windows never opens): the browser driver
     # gives it the real one back.
-    os.environ["CCC_TEST_REAL_ENV"] = json.dumps({name: os.environ.get(name) for name in ("HOME", "USERPROFILE")})
+    os.environ["CCC_TEST_REAL_ENV"] = json.dumps({name: os.environ.get(name) for name in ("HOME", "USERPROFILE", "APPDATA")})
     os.environ["CCC_TEST_HOME"] = str(home)
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     for name in list(os.environ):
-        if name.startswith(("CCC_MCP_", "AGENTBRIDGE_", "GEMINI_", "GOOGLE_", "XDG_")) or name in (
-                "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CONTROL_PLANE_API_KEY"):
+        if name.startswith(("MEMOWAGON_", "CCC_MCP_", "AGENTBRIDGE_", "CHUB_", "GEMINI_", "GOOGLE_", "XDG_")) or name in (
+                "COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CONTROL_PLANE_API_KEY"):
             del os.environ[name]
+    os.environ["APPDATA"] = str(home / "AppData" / "Roaming")
     os.environ["TZ"] = "UTC"
     os.environ["CCC_MCP_UPDATE_CHECK"] = "0"           # the console does not ask PyPI for a newer version
     os.environ["CCC_MCP_LOCAL_MODELS"] = "0"           # nor Ollama or LM Studio for the models they have

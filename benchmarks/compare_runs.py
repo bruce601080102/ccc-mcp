@@ -1,4 +1,4 @@
-"""Compare paired, independently verified direct and ccc-mcp runs from a CSV file."""
+"""Compare paired, independently verified direct and MemoWagon runs from a CSV file."""
 
 import argparse
 import csv

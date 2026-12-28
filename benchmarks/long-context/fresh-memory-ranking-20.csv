@@ -1,9 +1,9 @@
 ﻿代號,入口,模型順序,月報,倉儲,記住更正,答對,正確性排名,總Token,用量排名,秒數,速度排名
 nativec,原生 Claude Code,只用 Claude Haiku 5.5,4,5,2,9,1,166749,3,37.9771,6
-cccc,ccc-mcp,只用 Claude Haiku 5.5,4,5,2,9,1,172221,7,37.98522,7
-cccm,ccc-mcp,Claude → Codex → Claude,4,5,2,9,1,176472,8,36.8918,5
-cccr,ccc-mcp,Codex → Claude → Codex,4,5,2,9,1,198855,10,36.87399,4
-cccx,ccc-mcp,只用 Codex Terra,4,5,2,9,1,210968,19,38.1405,8
+cccc,MemoWagon,只用 Claude Haiku 5.5,4,5,2,9,1,172221,7,37.98522,7
+cccm,MemoWagon,Claude → Codex → Claude,4,5,2,9,1,176472,8,36.8918,5
+cccr,MemoWagon,Codex → Claude → Codex,4,5,2,9,1,198855,10,36.87399,4
+cccx,MemoWagon,只用 Codex Terra,4,5,2,9,1,210968,19,38.1405,8
 orcam,Orca,Claude → Codex → Claude,3,4,0,7,6,164388,2,42.3619,13
 vkm,Vibe Kanban,Claude → Codex → Claude,3,4,0,7,6,167138,4,46.9945,17
 paperm,Paperclip,Claude → Codex → Claude,3,4,0,7,6,169349,6,51.7346,18

@@ -443,7 +443,7 @@ async def export_project(request: Request):
         bundle,
         media_type="application/json",
         headers={
-            "Content-Disposition": f'attachment; filename="ccc-mcp-{project_id}.json"',
+            "Content-Disposition": f'attachment; filename="memowagon-{project_id}.json"',
             "Cache-Control": "no-store",
         },
     )
@@ -616,7 +616,7 @@ async def harness_export(request: Request):
         summary = await run(bridge.export_harness, body.get("selection"), path)
         data = path.read_bytes()
     return Response(data, media_type="application/zip", headers={
-        "Content-Disposition": 'attachment; filename="ccc-mcp-harness.zip"', "Cache-Control": "no-store",
+        "Content-Disposition": 'attachment; filename="memowagon-harness.zip"', "Cache-Control": "no-store",
         "X-CCC-Harness-Left-Out": str(len(summary["left_out"]))})
 
 
@@ -1626,7 +1626,7 @@ def _chat_clients(home):
     except ValueError:
         pass
     server = {"command": sys.executable, "args": ["-m", "ccc_mcp", "--home", str(home), "serve"]}
-    return {"remote": remote, "desktop": {"mcpServers": {"ccc-mcp": server}}}
+    return {"remote": remote, "desktop": {"mcpServers": {"memowagon": server}}}
 
 
 @endpoint

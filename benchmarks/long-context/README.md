@@ -17,9 +17,9 @@ One run per length for each workflow. **Select a score to inspect the delivered 
 | Workflow | 6 entries | 706 entries | Short tokens | Long tokens | Seconds, short → long |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Claude Code | [34/34](artifacts/short-cli.py.txt) | [34/34](artifacts/long-cli.py.txt) | 31,355 | 160,672 | 12.37 → 20.99 |
-| ccc-mcp chat | [34/34](artifacts/short-chat.py.txt) | [34/34](artifacts/long-chat.py.txt) | 68,387 | 136,568 | 16.56 → 21.21 |
-| ccc-mcp task | [34/34](artifacts/short-task.py.txt) | [34/34](artifacts/long-task.py.txt) | 66,453 | 216,131 | 45.27 → 71.59 |
-| ccc-mcp Goal | [34/34](artifacts/short-goal.py.txt) | [34/34](artifacts/long-goal.py.txt) | 125,001 | 311,602 | 80.47 → 99.49 |
+| MemoWagon chat | [34/34](artifacts/short-chat.py.txt) | [34/34](artifacts/long-chat.py.txt) | 68,387 | 136,568 | 16.56 → 21.21 |
+| MemoWagon task | [34/34](artifacts/short-task.py.txt) | [34/34](artifacts/long-task.py.txt) | 66,453 | 216,131 | 45.27 → 71.59 |
+| MemoWagon Goal | [34/34](artifacts/short-goal.py.txt) | [34/34](artifacts/long-goal.py.txt) | 125,001 | 311,602 | 80.47 → 99.49 |
 | Orca solo | [34/34](artifacts/short-orcasolo.py.txt) | [34/34](artifacts/long-orcasolo.py.txt) | 44,881 | 197,942 | 20.22 → 21.67 |
 | Orca handoff | [34/34](artifacts/short-orcateam.py.txt) | [34/34](artifacts/long-orcateam.py.txt) | 184,623 | 456,044 | 71.24 → 84.94 |
 | Vibe Kanban solo | [34/34](artifacts/short-vksolo.py.txt) | [34/34](artifacts/long-vksolo.py.txt) | 59,009 | 202,761 | 19.29 → 21.26 |
@@ -40,9 +40,9 @@ On the 706-entry input, task used 52.6% fewer tokens than Orca handoff and 56.5%
 | Workflow | Checks | Tokens | Seconds | Record IDs in the code |
 | --- | ---: | ---: | ---: | --- |
 | Claude Code | [34/34](artifacts/stress-cli.py.txt) | 291,412 | 16.40 | 0001 · 0432 · **0725** · 0863 · 1294 |
-| ccc-mcp chat | [34/34](artifacts/stress-chat.py.txt) | 310,537 | 19.94 | 0001 · 0432 · 0863 · 1294 · 1725 |
-| ccc-mcp task | [34/34](artifacts/stress-task.py.txt) | 618,528 | 71.60 | No IDs |
-| ccc-mcp Goal | [34/34](artifacts/stress-goal.py.txt) | 944,937 | 110.75 | No IDs |
+| MemoWagon chat | [34/34](artifacts/stress-chat.py.txt) | 310,537 | 19.94 | 0001 · 0432 · 0863 · 1294 · 1725 |
+| MemoWagon task | [34/34](artifacts/stress-task.py.txt) | 618,528 | 71.60 | No IDs |
+| MemoWagon Goal | [34/34](artifacts/stress-goal.py.txt) | 944,937 | 110.75 | No IDs |
 | Orca solo | [34/34](artifacts/stress-orcasolo.py.txt) | 393,650 | 24.58 | 0001 · 0432 · **0725** · 0863 · 1294 |
 | Orca handoff | [34/34](artifacts/stress-orcateam.py.txt) | 1,294,729 | 76.80 | 0001 · 0432 · **0725** · 0863 · 1294 |
 | Vibe Kanban solo | [34/34](artifacts/stress-vksolo.py.txt) | 697,767 | 30.30 | 0001 · 0432 · **0725** · 0863 · 1294 |
@@ -86,7 +86,7 @@ python -IB grade.py artifacts/long-chat.py.txt
 ### Limits of this comparison
 
 - No Skill was explicitly requested. Four roles in task and Goal received the ponytail guide. Other routes have no recorded read of this guide.
-- We invoked Claude Code directly or used the local ccc-mcp service. Task included analysis, design, implementation and review. Goal also planned one approved phase. All three Goal runs stopped at final user acceptance. Scores come from the independent checks.
+- We invoked Claude Code directly or used the local MemoWagon service. Task included analysis, design, implementation and review. Goal also planned one approved phase. All three Goal runs stopped at final user acceptance. Scores come from the independent checks.
 - Orca used its terminal and orchestration service. Vibe Kanban used workspaces and sessions. A harness passed the previous report to the next role in their three-role runs and checked the received message. Neither performed the same planning as Goal. These differences preclude a like-for-like full-project ranking.
 - [Paperclip](https://docs.paperclip.ing/guides/org/agent-adapters/) ran its official local Claude adapter 2026.1221.0 in CLI mode with the task as its prompt. [OpenHands](https://docs.openhands.dev/openhands/usage/agent-canvas/acp-agents) used ACPAgent in SDK 1.73.1 with claude-agent-acp 0.73.0 and local Claude Code. The comparison covers those entry points only. Dashboard and hosted services were outside the test.
 - A harness started separate analysis, implementation and review sessions for both added handoff routes. We checked the incoming prompt, previous report and model in Claude Code transcripts. [Launch timings](launches.csv) cover both added tools. Each OpenHands step includes Python and SDK startup. Its short solo run includes 31.37 seconds from two failed connections before a prompt reached the model, then 21.12 seconds for the completed run. The four added workflows followed the first eight, partly overlapping the regression run.
@@ -98,7 +98,7 @@ python -IB grade.py artifacts/long-chat.py.txt
 
 | Route | Correct (rank) | Tokens (rank) | Total seconds (rank) | Median seconds per turn |
 | --- | ---: | ---: | ---: | ---: |
-| ccc-mcp project chat | 16/16 (1) | 1,255,411 (1) | 127.69 (1) | 0.606 |
+| memowagon project chat | 16/16 (1) | 1,255,411 (1) | 127.69 (1) | 0.606 |
 | OpenHands | 16/16 (1) | 2,976,461 (2) | 147.74 (3) | 0.700 |
 | Orca | 13/16 (6) | 3,003,648 (3) | 289.15 (6) | 1.419 |
 | Claude Code | 16/16 (1) | 3,013,130 (4) | 135.07 (2) | 0.637 |

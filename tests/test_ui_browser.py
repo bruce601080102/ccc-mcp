@@ -131,7 +131,7 @@ def test_github_support_remembers_opening_the_link_without_contacting_github(env
         assert page.eval("""
             const a = document.getElementById('github-support');
             return [a.href, a.target, a.relList.contains('noopener'), a.relList.contains('noreferrer')];
-        """) == ["https://github.com/bruce601080102/ccc-mcp", "_blank", True, True]
+        """) == ["https://github.com/bruce601080102/MemoWagon", "_blank", True, True]
         # Block only the browser's navigation. No response from GitHub is needed.
         page.eval("""
             const a = document.getElementById('github-support');
@@ -6143,3 +6143,78 @@ def test_required_task_skill_survives_navigation_and_reaches_the_saved_task(env,
         page.close()
         path.unlink()
         path.parent.rmdir()
+
+
+def test_editor_sources_multiple_selection_and_live_catalog(env, tmp_path, monkeypatch):
+    from test_session_hook import editor_files
+
+    from ccc_mcp.adapters.runtime_profiles import Profiles
+
+    bg = env["bg"]
+    project = "editor-demo"
+    repo = editor_files(tmp_path / "project")
+    bg.register_project(repo, project, "Editor settings")
+    bg.authorize_project_web(project, project)
+    profiles = Profiles(bg.home)
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "profile"))
+    key = profiles.save("model", "", dict(name="Local demo", model="demo", provider="compatible",
+                                        url="http://local.invalid/v1"))
+    page = open_page(env, "#/p/editor-demo?hook")
+    try:
+        page.wait_for("document.querySelectorAll('.hook-source input').length === 5")
+        assert page.eval("return document.querySelector('#hook-enable').disabled")
+        page.eval(f"""const s = document.querySelector('#hook-model');
+            s.value = '{key}'; s.onchange();
+            document.querySelectorAll('.hook-source input').forEach(x=>x.click());
+            document.querySelector('#hook-enable').click()""")
+        page.wait_for("document.querySelector('#hook-test')")
+        page.eval("document.querySelector('#hook-test').click()")
+        page.wait_for("document.querySelector('.hook-box [role=status]').textContent.includes('1718')", timeout=40)
+        assert "example_private_value" not in page.eval("return document.querySelector('.hook-box').innerHTML")
+        if target := os.environ.get("EDITOR_SHOTS"):
+            page.eval("localStorage.setItem('ccc_ui_locale','zh-TW')")
+            page.reload()
+            page.wait_for("document.querySelector('#hook-test')")
+            page.eval("document.querySelector('#hook-test').click()")
+            page.wait_for("document.querySelector('.hook-box [role=status]').textContent.includes('1718')", timeout=40)
+            for width in (1280, 375):
+                page.send("Emulation.setDeviceMetricsOverride", width=width, height=960, deviceScaleFactor=1, mobile=False)
+                for theme in ("light", "dark"):
+                    page.eval(f"""document.documentElement.dataset.theme = '{theme}';
+                        document.querySelector('.hook-box').closest("details").scrollIntoView({{block:"start"}});
+                        await document.fonts.ready;
+                        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+                        await Promise.allSettled(document.getAnimations().filter(a=>a.playState==="running"
+                            && a.effect.getTiming().iterations!==Infinity).map(a=>a.finished));""")
+                    page.wait_for("document.querySelector('.hook-box').getBoundingClientRect().top < 330")
+                    data = page.send("Page.captureScreenshot", format="png")["data"]
+                    (Path(target) / f"{width}-{theme}.png").write_bytes(base64.b64decode(data))
+        page.eval("document.querySelector('#hook-disable').click()")
+        page.wait_for("!document.querySelector('#hook-test')")
+    finally:
+        page.eval("localStorage.removeItem('ccc_ui_locale')")
+        page.close()
+        profiles.remove(key)
+
+
+def test_sidebar_locale_options_have_readable_opaque_colors_in_both_themes(env):
+    page = open_page(env, "#/")
+    try:
+        page.wait_for("document.querySelector('#ui-locale')")
+        for theme in ("light", "dark"):
+            contrast = page.eval(f"""document.documentElement.dataset.theme = '{theme}';
+                const select = document.querySelector('#ui-locale');
+                function luminance(color) {{
+                    if (!color.startsWith('rgb(')) return NaN;
+                    const [r, g, b] = color.match(/[0-9]+/g).map(n => n / 255)
+                        .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+                    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                }}
+                return [select, ...select.options].map(el => {{
+                    const style = getComputedStyle(el);
+                    if (style.colorScheme !== 'dark') return 0;
+                    return (luminance(style.color) + 0.05) / (luminance(style.backgroundColor) + 0.05);
+                }});""")
+            assert len(contrast) >= 3 and all(ratio and ratio >= 4.5 for ratio in contrast)
+    finally:
+        page.close()

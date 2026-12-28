@@ -376,7 +376,7 @@ def run_execution(bridge, execution_id):
                     "reason": "Fake simulation"
                     if row["adapter"] == "fake"
                     else "Not yet run: advance_project auto-runs a configured test_command "
-                    "under project authorization, or run `ccc-mcp task test` manually",
+                    "under project authorization, or run `memowagon task test` manually",
                 },
             }
             state = None

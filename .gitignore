@@ -51,6 +51,7 @@ dist/
 # ==========================================
 # ccc-mcp / Agent Local Runtime
 # ==========================================
+.memowagon/
 .ccc-mcp/
 .agentbridge/
 .demo/

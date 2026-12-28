@@ -49,17 +49,17 @@ A custom role is **a name and instructions layered over one built-in role**. The
 | Kind of rule | Who writes it | Can your instructions change it? |
 | --- | --- | --- |
 | Your instructions | you | yes |
-| Fixed execution contract (operator policy, report formats, handoff and gate rules) | ccc-mcp, versioned and hashed | no |
-| Rules enforced by code (read or write access, sandbox, plan approval, project authorization, host-run tests, gate verdicts, quota fallback) | ccc-mcp code | no |
+| Fixed execution contract (operator policy, report formats, handoff and gate rules) | MemoWagon, versioned and hashed | no |
+| Rules enforced by code (read or write access, sandbox, plan approval, project authorization, host-run tests, gate verdicts, quota fallback) | MemoWagon code | no |
 
 All of these reach the provider in one message. The markers show the structure, but a model may ignore them: this is not privilege separation between messages, and safety rests on the third row.
 
 ## 5. Versions, pinning and imports
 
 - **Versions.** Every save of a role is a new immutable version with a SHA-256 fingerprint. Saving needs the version you started from, so two editors cannot overwrite each other.
-- **Pinning.** When a task starts a work round, ccc-mcp freezes each custom role it uses into a snapshot (definition, base role, resolved provider settings and the fixed-contract manifest). Editing or disabling the role afterwards cannot change that task, and a plan approval is bound to the pinned team. Goals do the same: a plan keeps the team it was written with, and only plans written after a change use the new settings.
-- **Contract changes.** If ccc-mcp's own fixed contract changes while a task is pinned to an older one, the change is classified. Same-meaning wording is recorded and the task continues. A change in meaning stops the task before the next step until you review it on the task page and type the phrase naming that task, step and contract. Project write authorization never accepts it for you.
-- **Export and import.** **Export backup** and `ccc-mcp project export` include custom roles, their versions, snapshots, roster pins and the roles your workflows name. They leave out the full provider text stored for each run, stored runtime API keys and executable MCP server registrations, and an export refuses to proceed if a role looks like it holds a credential. A backup still contains Context, reports and task history, so treat it as a sensitive file.
+- **Pinning.** When a task starts a work round, MemoWagon freezes each custom role it uses into a snapshot (definition, base role, resolved provider settings and the fixed-contract manifest). Editing or disabling the role afterwards cannot change that task, and a plan approval is bound to the pinned team. Goals do the same: a plan keeps the team it was written with, and only plans written after a change use the new settings.
+- **Contract changes.** If MemoWagon's own fixed contract changes while a task is pinned to an older one, the change is classified. Same-meaning wording is recorded and the task continues. A change in meaning stops the task before the next step until you review it on the task page and type the phrase naming that task, step and contract. Project write authorization never accepts it for you.
+- **Export and import.** **Export backup** and `memowagon project export` include custom roles, their versions, snapshots, roster pins and the roles your workflows name. They leave out the full provider text stored for each run, stored runtime API keys and executable MCP server registrations, and an export refuses to proceed if a role looks like it holds a credential. A backup still contains Context, reports and task history, so treat it as a sensitive file.
 - **Trust on import.** An imported file is untrusted data. Every role in it arrives **waiting for you**, whatever the file claims, and nothing can run it, edit it or add it to a task until you confirm it. The **Imported roles waiting for you** card on the project's page lists them. **Review and trust** shows where it came from, what its base role may do and its instructions, and asks you to type a phrase that names that exact role and version. ChatGPT, MCP tools, workers, the CLI and the project's write authorization cannot confirm a role.
 
 A bundle with no custom roles is still written as version 1 and read by older releases. A bundle with role records is version 2, which older releases refuse as "Unsupported project bundle version" instead of importing half a project.

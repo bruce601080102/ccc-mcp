@@ -1,4 +1,4 @@
-# ccc-mcp documentation
+# MemoWagon documentation
 
 Read these files in order. Steps 1–4 are the complete first-run path; later documents cover configuration, operations, and internals.
 

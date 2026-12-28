@@ -18,25 +18,25 @@ A chat response or `agent_claim: "complete"` alone is not sufficient.
 
 ## 1. Create an isolated project and save its configuration evidence
 
-Run in the Python environment where ccc-mcp is installed:
+Run in the Python environment where MemoWagon is installed:
 
 ```bash
 conda activate stock311
 
-ccc-mcp project create chatgpt-e2e-demo --profile chatgpt-only
-ccc-mcp project authorize chatgpt-e2e-demo
+memowagon project create chatgpt-e2e-demo --profile chatgpt-only
+memowagon project authorize chatgpt-e2e-demo
 
-cd ~/ccc-mcp-projects/chatgpt-e2e-demo || cd ~/ccc-mcpProjects/chatgpt-e2e-demo
+cd ~/MemoWagon-projects/chatgpt-e2e-demo || cd ~/MemoWagonProjects/chatgpt-e2e-demo
 mkdir -p evidence
-ccc-mcp --project chatgpt-e2e-demo config show | tee evidence/01-config-show.json
+memowagon --project chatgpt-e2e-demo config show | tee evidence/01-config-show.json
 ```
 
-`project authorize` is explicit local consent: ccc-mcp may write only through authorized task executions in this project. `--profile chatgpt-only` assigns every role to ChatGPT. `config show` must report `profile: "chatgpt-only"` and `provider: "chatgpt"` for every role.
+`project authorize` is explicit local consent: MemoWagon may write only through authorized task executions in this project. `--profile chatgpt-only` assigns every role to ChatGPT. `config show` must report `profile: "chatgpt-only"` and `provider: "chatgpt"` for every role.
 
 Set the host test command explicitly so the walkthrough does not depend on an implicit default:
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo config test-command "python -m pytest -q"
+memowagon --project chatgpt-e2e-demo config test-command "python -m pytest -q"
 ```
 
 The host executes this command; an Agent never does. Some older output may show `test_command: null` while still selecting default pytest behavior. This walkthrough configures it explicitly so it remains reproducible across versions.
@@ -46,12 +46,12 @@ The host executes this command; an Agent never does. Some older output may show 
 Set up the Tunnel as described in [Connect ChatGPT](2-connect-chatgpt.md), and leave its process running:
 
 ```bash
-ccc-mcp connect tunnel_YOUR_ID
+memowagon connect tunnel_YOUR_ID
 ```
 
-In a ChatGPT conversation with the ccc-mcp connection selected, ask it to **actually call the tools**:
+In a ChatGPT conversation with the MemoWagon connection selected, ask it to **actually call the tools**:
 
-> Use ccc-mcp to create a task in `chatgpt-e2e-demo`: create `hello.py`, which prints `Hello, World!` followed by a newline; create a pytest-collectable `test_hello.py` that runs `hello.py` through subprocess and checks stdout and the return code. Complete SA → SD/RD → REVIEW. Do not merely give me code or advice; host test evidence is the only passing evidence.
+> Use MemoWagon to create a task in `chatgpt-e2e-demo`: create `hello.py`, which prints `Hello, World!` followed by a newline; create a pytest-collectable `test_hello.py` that runs `hello.py` through subprocess and checks stdout and the return code. Complete SA → SD/RD → REVIEW. Do not merely give me code or advice; host test evidence is the only passing evidence.
 
 This creates the task and dispatches interactive SA first. `task preflight` requires an existing task; if it returns `Project workstream has not started` before the task exists, that is expected rather than an environment failure.
 
@@ -60,9 +60,9 @@ This creates the task and dispatches interactive SA first. `task preflight` requ
 After ChatGPT creates the task, inspect it locally:
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task preflight
-ccc-mcp --project chatgpt-e2e-demo task handoff | tee evidence/02-handoff-sa.json
-ccc-mcp --project chatgpt-e2e-demo task status
+memowagon --project chatgpt-e2e-demo task preflight
+memowagon --project chatgpt-e2e-demo task handoff | tee evidence/02-handoff-sa.json
+memowagon --project chatgpt-e2e-demo task status
 ```
 
 At the start, `task handoff` should resemble:
@@ -78,20 +78,20 @@ At the start, `task handoff` should resemble:
 }
 ```
 
-Paste `chatgpt_prompt` into the ChatGPT conversation that has the ccc-mcp connection selected. SA is read-only: it reads context and files, then calls `submit_agent_report` with that execution ID. It must not write `hello.py` or claim that it ran host tests.
+Paste `chatgpt_prompt` into the ChatGPT conversation that has the MemoWagon connection selected. SA is read-only: it reads context and files, then calls `submit_agent_report` with that execution ID. It must not write `hello.py` or claim that it ran host tests.
 
 ## 4. Complete SD/RD, host testing, and REVIEW
 
 After the SA report, the PM refines context, creates or automatically authorizes the current plan, then dispatches SD/RD. Continue checking:
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task handoff
-ccc-mcp --project chatgpt-e2e-demo task status
+memowagon --project chatgpt-e2e-demo task handoff
+memowagon --project chatgpt-e2e-demo task status
 ```
 
 When the handoff role is `SD/RD`, paste its new `chatgpt_prompt` into ChatGPT. SD/RD must use `write_task_file` to create `hello.py` and `test_hello.py`, then submit its report. Chat text is not a replacement for file writes or a report.
 
-After the PM refines the SD/RD report, ccc-mcp runs the configured pytest command on the **host** before dispatching REVIEW. The next handoff is REVIEW; give its prompt to ChatGPT so it can inspect files and evidence read-only, then submit its REVIEW report.
+After the PM refines the SD/RD report, MemoWagon runs the configured pytest command on the **host** before dispatching REVIEW. The next handoff is REVIEW; give its prompt to ChatGPT so it can inspect files and evidence read-only, then submit its REVIEW report.
 
 The observed run had this event sequence:
 
@@ -108,8 +108,8 @@ Do not assume any stage completed because ChatGPT replied. Use `task status` or 
 ## 5. Read the final acceptance evidence
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task status | tee evidence/03-final-status.json
-ccc-mcp --project chatgpt-e2e-demo task show
+memowagon --project chatgpt-e2e-demo task status | tee evidence/03-final-status.json
+memowagon --project chatgpt-e2e-demo task show
 ```
 
 The important final output in the real run was equivalent to:
@@ -137,17 +137,17 @@ The important final output in the real run was equivalent to:
 Optionally, after local human confirmation, rerun the test to capture the complete stdout, exit code, and command:
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task test TASK-0001
+memowagon --project chatgpt-e2e-demo task test TASK-0001
 ```
 
 This is not a substitute for the automatic evidence recorded before REVIEW. It is useful as a final human check or screenshot.
 
 ## 6. What to do on failure
 
-If `brief.tests.no_tests_collected` is `true`, or `host_verification` is `failed`, do **not** present the run as a successful README example. ccc-mcp should return the workflow to SD/RD. Run:
+If `brief.tests.no_tests_collected` is `true`, or `host_verification` is `failed`, do **not** present the run as a successful README example. MemoWagon should return the workflow to SD/RD. Run:
 
 ```bash
-ccc-mcp --project chatgpt-e2e-demo task handoff
+memowagon --project chatgpt-e2e-demo task handoff
 ```
 
 Give the new SD/RD prompt to ChatGPT and ask it to add or correct pytest-collectable tests. Once it submits a new report, let the workflow return through REVIEW. Only a new host pass changes `host_verification` to `passed`.

@@ -5,7 +5,7 @@ window.cccHarness = function (ctx) {
   const { api, request, esc, UI, toast, showModal, pageCard } = ctx;
   const T = (text) => esc(UI.translate(text));
   const tr = (text, values = {}) => Object.entries(values).reduce((out, [key, value]) => out.replace(`{${key}}`, value), UI.translate(text));
-  const TOOL = { ccc: "ccc-mcp", "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini CLI (Beta)" };
+  const TOOL = { ccc: "MemoWagon", "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini CLI (Beta)" };
 
   const box = () => document.getElementById("harness-card");
 
@@ -64,7 +64,7 @@ window.cccHarness = function (ctx) {
   // ---- export ----------------------------------------------------------------------------------------
   function exportDialog(have) {
     const rows = [
-      ...have.ccc_skills.map((item) => ["ccc_skills", item.id, `${UI.translate("ccc-mcp skill")}：${item.id}`, true]),
+      ...have.ccc_skills.map((item) => ["ccc_skills", item.id, `${UI.translate("MemoWagon skill")}：${item.id}`, true]),
       ...have.installed.map((item) => ["installed", item.id, `${UI.translate("From the directory")}：${item.id}（${item.repo}）`, true]),
       ...have.mcp.map((item) => ["mcp", item.name, `MCP：${item.name}（${item.command}）`, true]),
       ...have.global_skills.map((item) => ["global_skills", item.key, `${UI.translate("Other skill")}（${TOOL[item.tool]}）：${item.name}`, false]),
@@ -87,7 +87,7 @@ window.cccHarness = function (ctx) {
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement("a");
         link.href = url;
-        link.download = `ccc-mcp-harness-${new Date().toISOString().slice(0, 10)}.zip`;
+        link.download = `memowagon-harness-${new Date().toISOString().slice(0, 10)}.zip`;
         document.body.appendChild(link);
         link.click();
         link.remove();

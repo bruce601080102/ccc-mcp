@@ -138,7 +138,7 @@ class CodexAdapter(BaseAgentAdapter):
                 if not Path(spec["command"]).is_file():
                     raise BridgeError(
                         f"MCP server '{name}' command is gone: {spec['command']}. Re-run "
-                        f"`ccc-mcp skill install mcp {name}` in the environment where it works."
+                        f"`memowagon skill install mcp {name}` in the environment where it works."
                     )
             # `--ignore-user-config` keeps their permissions and MCP servers out of a run, but it also drops
             # their model and thinking level: pass those, or "Default" is not what the console says it is.

@@ -136,7 +136,11 @@ class CopilotRuntime:
                 if password:
                     self.sensitive.update((password, unquote(password)))
         self.readonly = readonly
-        self.servers = servers or {}
+        self.original_servers = servers or {}
+        self.servers = self.original_servers
+        self.editor_options = {}
+        self.file_hooks = {}
+        self.instruction_rules = []
         self.probe = probe
         self.called = False
         self.streamed = False
@@ -213,7 +217,8 @@ class CopilotRuntime:
                 categories = ["mcp", "browser", "desktop", "network"]
             else:
                 return deny
-            if self.readonly and categories != ["read"]:
+            if self.readonly and categories != ["read"] and not (
+                    req.kind == "mcp" and "editor" in self.servers[req.server_name]):
                 return deny
             self.emit("tool", redact(detail))
             if await self.approve(categories, detail):
@@ -259,7 +264,7 @@ class CopilotRuntime:
     async def _turn(self, client, folder, prompt, cancelled):
         from copilot import define_tool
 
-        options = {}
+        options = dict(self.editor_options)
         if self.probe:
             @define_tool(name="connection_probe", description="Return the connection test result.", skip_permission=True)
             def connection_probe() -> str:
@@ -272,19 +277,30 @@ class CopilotRuntime:
             if not self.readonly:
                 options["available_tools"] += ["edit", "create", "powershell" if os.name == "nt" else "bash",
                                                "web_fetch"]
-            if self.servers and not self.readonly and self.prefs.get("network") != "deny" and await self.approve(
-                    ["mcp"], "MCP · " + ", ".join(self.servers)):
+            if self.file_hooks:
+                directory = Path(folder) / "approved-hooks"
+                directory.mkdir(mode=0o700)
+                (directory / "hooks.json").write_text(json.dumps({"version": 1, "hooks": self.file_hooks}), encoding="utf-8")
+                options["hook_directories"] = [str(directory)]
+            if options.get("skill_directories"):
+                options["available_tools"].append("skill")
+            servers = {k: v for k, v in self.servers.items() if not self.readonly or "editor" in v}
+            if servers and self.prefs.get("network") != "deny" and await self.approve(
+                    ["mcp"], "MCP · " + ", ".join(servers)):
 
                 allowed = options["available_tools"]
                 options["mcp_servers"] = {
-                    name: {"type": "stdio", "command": server["command"], "args": server.get("args", []),
+                    name: {**(server.get("editor") or {"type": "stdio", "command": server["command"], "args": server.get("args", [])}),
                            "tools": list(server["allowed_tools"])}
-                    for name, server in self.servers.items()
-                    if server.get("allowed_tools") and Path(server["command"]).is_file()
+                    for name, server in servers.items()
+                    if server.get("allowed_tools") and ("editor" in server or Path(server["command"]).is_file())
                 }
                 for name, config in options["mcp_servers"].items():
                     for tool in config["tools"]:
                         allowed.extend([name + "-" + tool, name + "__" + tool, "mcp__" + name + "__" + tool])
+
+        registered = set(options["available_tools"]) - {"view", "grep", "glob", "edit", "create", "skill",
+                                                         "powershell", "bash", "web_fetch", "connection_probe"}
 
         async def before(event, _):
             tool = event["toolName"]
@@ -298,7 +314,7 @@ class CopilotRuntime:
                     if tool in ("grep", "glob") and args.get("glob"):
                         workspace_path(self.root, args["glob"])
                     path = args.get("path", ".")
-                    workspace_path(self.root, path)
+                    target = workspace_path(self.root, path)
                     if tool == "glob":
                         workspace_path(self.root, args.get("pattern", "."))
                     if tool in ("edit", "create") and self.readonly:
@@ -306,10 +322,19 @@ class CopilotRuntime:
                     self.emit("tool", redact(f"{tool} {path}"))
                     if not await self.approve(["write" if tool in ("edit", "create") else "read"], path):
                         return {"permissionDecision": "deny"}
+                    if self.instruction_rules and tool in ("view", "create", "edit"):
+                        from .editor_sources import instructions_for
+
+                        if context := instructions_for(self, target.relative_to(self.root)):
+                            return {"permissionDecision": "allow", "additionalContext": context}
                     return {"permissionDecision": "allow"}
                 if self.probe and tool == "connection_probe":
                     return {"permissionDecision": "allow"}
-                if (not self.probe and not self.readonly and
+                if tool == "skill" and options.get("skill_directories") and not self.probe:
+                    if await self.approve(["read"], "Skill"):
+                        return {"permissionDecision": "allow"}
+                    return {"permissionDecision": "deny"}
+                if (not self.probe and (not self.readonly or tool in registered) and
                         tool in options["available_tools"]):
                     if tool in ("bash", "powershell"):
                         detail = args.get("command", "")
@@ -341,8 +366,11 @@ class CopilotRuntime:
         session = await client.create_session(
             model=self.model.model, provider=provider, reasoning_effort=self.effort or None,
             working_directory=str(self.root), config_directory=folder, streaming=True,
-            enable_config_discovery=False, enable_session_store=False, enable_skills=False,
-            skip_custom_instructions=True, on_permission_request=self.permission,
+            enable_config_discovery=False, enable_session_store=False, enable_skills=bool(options.get("skill_directories")),
+            # Enabling SDK instruction discovery also reads unchecked AGENTS.md and
+            # copilot-instructions.md even with enable_config_discovery=False.
+            skip_custom_instructions=True, enable_on_demand_instruction_discovery=False,
+            on_permission_request=self.permission,
             hooks={"on_pre_tool_use": before}, **options)
         done = asyncio.Event()
         messages, errors = [], []
@@ -374,7 +402,7 @@ class CopilotRuntime:
                 if usage:
                     self.emit("usage", json.dumps({"turn": usage}))
             elif kind == "tool.execution_complete":
-                self.emit("tool", f"{data.tool_call_id} · {data.success}")
+                self.emit("tool", "Tool finished" if data.success else "Tool did not finish")
                 result = getattr(data, "result", None)
                 content = getattr(result, "content", None)
                 if isinstance(content, str) and content:

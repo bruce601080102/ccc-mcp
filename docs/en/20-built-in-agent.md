@@ -1,6 +1,6 @@
 # 20. The built-in assistant
 
-*Current source.* The **built-in assistant** is an AI that ccc-mcp runs itself, using the [GitHub Copilot SDK](https://github.com/microsoft/copilot-sdk/tree/main/python). It is optional: ChatGPT, Codex and Claude Code work the same without it. Use it when you have neither Codex nor Claude Code, or when you want a model they do not offer: a GitHub Copilot model, or one you reach with your own address and key (OpenAI-compatible services such as Ollama or LM Studio, OpenAI, Anthropic, or Azure OpenAI).
+*Current source.* The **built-in assistant** is an AI that MemoWagon runs itself, using the [GitHub Copilot SDK](https://github.com/microsoft/copilot-sdk/tree/main/python). It is optional: ChatGPT, Codex and Claude Code work the same without it. Use it when you have neither Codex nor Claude Code, or when you want a model they do not offer: a GitHub Copilot model, or one you reach with your own address and key (OpenAI-compatible services such as Ollama or LM Studio, OpenAI, Anthropic, or Azure OpenAI).
 
 Everything below is on **Settings → Built-in assistant**. It is a short path of three steps with a checklist at the top; each step opens below it.
 
@@ -8,7 +8,7 @@ Everything below is on **Settings → Built-in assistant**. It is a short path o
 
 ## 1. Install the engine
 
-The engine is the Copilot SDK, version 1.0.35. **Install Copilot SDK** installs it once, together with `keyring`, into a folder ccc-mcp manages for you (`~/.ccc-mcp-runtime/`), not into your project and not into your own Python packages. From a clone you can instead run `pip install -e ".[copilot]"`.
+The engine is the Copilot SDK, version 1.0.35. **Install Copilot SDK** installs it once, together with `keyring`, into a folder MemoWagon manages for you (`~/.ccc-mcp-runtime/`), not into your project and not into your own Python packages. From a clone you can instead run `pip install -e ".[copilot]"`.
 
 With no internet on this computer, download the SDK's `.whl` files on another one, copy them over, open **No internet on this computer? Install from a folder** and give the full path of that folder.
 
@@ -44,7 +44,7 @@ Open **Import VS Code Copilot JSON** below the model list. Paste a `customendpoi
 
 ### Network (advanced)
 
-**Advanced · Network** is for company proxies and firewalls. A network profile is *System default*, *Direct* or *Custom proxy*, with optional allowed and blocked hosts, a bypass list and a custom CA certificate. TLS verification always stays on. The host lists only decide which addresses ccc-mcp will contact; they are not a firewall, and a proxy bypass is not authorization.
+**Advanced · Network** is for company proxies and firewalls. A network profile is *System default*, *Direct* or *Custom proxy*, with optional allowed and blocked hosts, a bypass list and a custom CA certificate. TLS verification always stays on. The host lists only decide which addresses MemoWagon will contact; they are not a firewall, and a proxy bypass is not authorization.
 
 ## 3. Decide what it may do
 
@@ -54,15 +54,32 @@ When an action is set to ask, a box appears at the bottom of the console with wh
 
 These prompts are not an operating-system sandbox. A command you allow runs as your account and can reach anything your account can. Allow terminal, install and Git actions only for projects you trust. [Reliability and security](7-reliability-and-security.md)
 
+## Reuse VS Code and Copilot settings
+
+Open **Projects → Use VS Code and Copilot settings**, select trusted sources and the receiving model, then choose **Trust and enable for this project**. Project chats, single tasks and goals use these settings for steps run by that built-in assistant model. Changes to reviewed inputs require a new review.
+
+| Source | Files read in place |
+| --- | --- |
+| Hooks | `~/.copilot/hooks/*.json`, `.github/hooks/*.json` and inline hooks in `~/.copilot/settings.json` and `.github/copilot/settings{,.local}.json` |
+| MCP | `~/.copilot/mcp-config.json`, VS Code user `mcp.json`, `.vscode/mcp.json` and `.mcp.json`. Project settings take priority |
+| Skills | `*/SKILL.md` under `.github/skills`, `.agents/skills`, `.claude/skills` and personal skill folders |
+| Instructions | `AGENTS.md`, `.github/copilot-instructions.md`, `~/.copilot/copilot-instructions.md` and `*.instructions.md` in `.github/instructions` and `~/.copilot/instructions` |
+
+On Windows, `~` means `%USERPROFILE%`. Set `COPILOT_HOME` to change the Copilot directory. VS Code user settings live under `%APPDATA%\Code\User`, `~/Library/Application Support/Code/User` or `~/.config/Code/User`. User and workspace settings can set `chat.hookFilesLocations`, `chat.agentSkillsLocations` and `chat.instructionsFilesLocations`.
+
+**Check Context Hub** by selecting both the startup hook and the server. After enabling them, choose **Test selected sources without AI**. This counts characters from the hook and separately queries the server for document counts via `chub_list` and `chub_search` when available. If these return zero, compare the working directory, environment and index location used by each process.
+
+Review commands before enabling them. Enabling connects to selected servers to list tools. Startup commands run as your user and their results are reused per chat or task for up to 24 hours. Direct commands including Python, Node and PowerShell scripts are supported. Shell chains and interactive VS Code inputs are skipped. Other selected events run through the Copilot SDK.
+
 ## Using it
 
 - **Chat.** Once a model is enabled, **Copilot SDK** appears in the Chat tool list next to Codex and Claude Code. Its permissions and settings apply from the next message. [The Chat page](18-chat.md)
 - **Teams and goals.** Where the console lets you choose an AI tool for a role or for the Delivery PM, the built-in assistant is listed (as Copilot SDK) after it is set up.
-- **No silent switching.** If the chosen model fails, ccc-mcp does not fall back to another provider by itself.
+- **No silent switching.** If the chosen model fails, MemoWagon does not fall back to another provider by itself.
 - **Skills and MCP.** Slash commands and outside tools use the servers you have already trusted on the Skills & MCP page. [Skills guide](6-skills.md)
 
 ## Where things are kept
 
-Model and network profiles and your permission choices live in `agent-profiles.sqlite3` in the ccc-mcp home, which belongs to you as the operator. They are never copied into a project snapshot. Keys and proxy passwords are in the operating system's secure storage, not in that file.
+Model and network profiles and your permission choices live in `agent-profiles.sqlite3` in the MemoWagon home, which belongs to you as the operator. They are never copied into a project snapshot. Keys and proxy passwords are in the operating system's secure storage, not in that file.
 
 Continue with [The Settings page](19-settings-page.md) or return to [the documentation index](README.md).

@@ -305,7 +305,7 @@ def _provider_skill_roots() -> list[tuple[str, Path]]:
         ("Claude Code", home / ".claude" / "skills"),
         ("Codex", home / ".codex" / "skills"),
         ("Codex", home / ".agents" / "skills"),
-        ("GitHub Copilot", home / ".copilot" / "skills"),
+        ("GitHub Copilot", Path(os.environ.get("COPILOT_HOME") or home / ".copilot") / "skills"),
     ]
 
 

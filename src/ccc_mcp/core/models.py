@@ -114,12 +114,12 @@ class ContextPatch(StrictModel):
     update_reason: str = Field(
         min_length=1, description="Why the context changes, recorded in the version history."
     )
-    # SYSTEM is reserved for ccc-mcp's internal, guarded auto-advance path.  Public
+    # SYSTEM is reserved for MemoWagon's internal, guarded auto-advance path.  Public
     # callers cannot use it to bypass PM review (ContextHub rejects it unless its
     # private automatic flag is supplied by the worker).
     author_role: Literal["PM", "SYSTEM"] = Field(
         default="PM",
-        description="Always PM for callers; SYSTEM is reserved for ccc-mcp automation and is rejected.",
+        description="Always PM for callers; SYSTEM is reserved for MemoWagon automation and is rejected.",
     )
     semantic_review_ack: bool = Field(
         default=False,

@@ -44,7 +44,7 @@ def t(zh: str, en: str, ch: str | None = None) -> str:
     Independent from a project's `language` setting (zh-TW/ch/en), which controls
     what Codex/Claude/ChatGPT receive, not what this terminal shows. Re-reads the env
     var on every call (cheap) instead of caching at import time, so e.g. `CCC_MCP_LANG=en
-    ccc-mcp ...` works per-invocation without needing a fresh process/import. `ch`
+    MemoWagon ...` works per-invocation without needing a fresh process/import. `ch`
     (simplified Chinese) is optional per string — strings that haven't been given one
     yet fall back to the zh-TW (Traditional) text, which a simplified-Chinese reader
     can still follow, unlike the original problem (no English at all for en readers).
@@ -75,9 +75,9 @@ class TaskGroup(TyperGroup):
 app = typer.Typer(
     no_args_is_help=True,
     help=t(
-        "ccc-mcp Context Hub 與 Agent 協作工具",
-        "ccc-mcp context hub and agent collaboration tool",
-        "ccc-mcp Context Hub 与 Agent 协作工具",
+        "MemoWagon Context Hub 與 Agent 協作工具",
+        "memowagon context hub and agent collaboration tool",
+        "MemoWagon Context Hub 与 Agent 协作工具",
     ),
 )
 project_app = typer.Typer(no_args_is_help=True)
@@ -128,9 +128,9 @@ config_app = typer.Typer(
 schema_app = typer.Typer(
     no_args_is_help=True,
     help=t(
-        "發布給外部消費者（例如 ccc-mcp ui）的協議 JSON Schema",
-        "Protocol JSON Schema published for external consumers (e.g. ccc-mcp ui)",
-        "发布给外部消费者（例如 ccc-mcp ui）的协议 JSON Schema",
+        "發布給外部消費者（例如 memowagon ui）的協議 JSON Schema",
+        "Protocol JSON Schema published for external consumers (e.g. memowagon ui)",
+        "发布给外部消费者（例如 memowagon ui）的协议 JSON Schema",
     ),
 )
 skill_app = typer.Typer(
@@ -425,7 +425,7 @@ def init(
     purpose: str | None = None,
     language: str = "zh-TW",
 ):
-    deprecated("ccc-mcp project add")
+    deprecated("memowagon project add")
     registered = bridge(ctx).register_project(path, id, purpose, language)
     bridge(ctx).apply_new_project_workflow(registered["id"])
     output(registered)
@@ -460,12 +460,12 @@ def clear_history_alias(ctx: typer.Context):
     help=t(
         "把一個已存在、尚未註冊的資料夾登記為專案（不會建立新目錄）。"
         "加 --write 在同一步啟用持續寫入授權（仍需在終端機內互動確認），不需事後再跑 "
-        "project authorize。例如：ccc-mcp project add ./my-folder --id my-project --write",
+        "project authorize。例如：memowagon project add ./my-folder --id my-project --write",
         "Register an existing, not-yet-registered folder as a project (never creates a "
         "new directory). Pass --write to also grant continuous write authorization in "
         "the same step (still asks for an interactive terminal confirmation) instead of "
         "a separate project authorize afterwards. "
-        "Example: ccc-mcp project add ./my-folder --id my-project --write",
+        "Example: memowagon project add ./my-folder --id my-project --write",
     ),
 )
 def project_add(
@@ -550,7 +550,7 @@ def project_import(
     ),
 )
 def project_authorize(ctx: typer.Context, id: str):
-    deprecated("ccc-mcp project add --write (or project create --write)")
+    deprecated("memowagon project add --write (or project create --write)")
     output(bridge(ctx).authorize_project_local(id))
 
 
@@ -582,8 +582,8 @@ def project_delete(ctx: typer.Context, id: str):
 @project_app.command(
     "remove",
     help=t(
-        "從 ccc-mcp 清單移除專案並清除工作紀錄；預設保留原資料夾。加 --delete-files 才刪除資料夾；加 --keep-records 才封存紀錄。ID 可重新註冊。",
-        "Remove a project from ccc-mcp and clear its records. Keep its folder by default; "
+        "從 MemoWagon 清單移除專案並清除工作紀錄；預設保留原資料夾。加 --delete-files 才刪除資料夾；加 --keep-records 才封存紀錄。ID 可重新註冊。",
+        "Remove a project from MemoWagon and clear its records. Keep its folder by default; "
         "--delete-files removes the folder and --keep-records archives records. The ID can be registered again.",
     ),
 )
@@ -596,7 +596,7 @@ def project_remove(
     ] = False,
     keep_records: Annotated[
         bool,
-        typer.Option("--keep-records", help="Keep an archive of ccc-mcp records"),
+        typer.Option("--keep-records", help="Keep an archive of MemoWagon records"),
     ] = False,
 ):
     output(bridge(ctx).remove_project_local(id, delete_files=delete_files, keep_records=keep_records))
@@ -607,11 +607,11 @@ def project_remove(
     help=t(
         "建立新專案與 Git 基準；不搬移或覆寫既有目錄。"
         "可用 --profile 一步套用角色組合，省去後續再執行 config profile。"
-        "例如：ccc-mcp project create hello-demo --profile chatgpt-only",
+        "例如：memowagon project create hello-demo --profile chatgpt-only",
         "Create a new project with a Git baseline; never moves or overwrites an "
         "existing directory. Pass --profile to apply a role combination in the same "
         "step, instead of a separate config profile call afterwards. "
-        "Example: ccc-mcp project create hello-demo --profile chatgpt-only",
+        "Example: memowagon project create hello-demo --profile chatgpt-only",
     ),
 )
 def project_create(
@@ -680,13 +680,13 @@ def config_providers(ctx: typer.Context):
         "全部設為 ChatGPT（清除任何 CLI 專屬 model/effort/quota-fallback）；"
         "best-model 依本機實際安裝的 Codex／Claude Code／Gemini CLI 動態決定（Codex 與 Claude 都裝＝原本的 "
         "codex/claude 分工；只裝一個＝全部角色用那一個；一個都沒裝則拒絕）。"
-        "例如：ccc-mcp config profile chatgpt-only",
+        "例如：memowagon config profile chatgpt-only",
         "Apply a bundled provider combination to every role (SA, SD, RD, SD/RD, REVIEW): "
         "chatgpt-only sets all of them to ChatGPT (clearing any CLI-specific "
         "model/effort/quota-fallback); best-model is resolved dynamically from whichever "
         "native CLIs are actually installed on this machine (Codex plus Claude keeps the "
         "original Codex/Claude split; only one installed assigns every role to it; "
-        "requires at least one CLI). Example: ccc-mcp config profile chatgpt-only",
+        "requires at least one CLI). Example: memowagon config profile chatgpt-only",
     ),
 )
 def config_profile(
@@ -738,11 +738,11 @@ def config_context_budget(
     help=t(
         "選擇新任務使用的工作流：classic（SA → SD/RD → CR，預設）或 full（SA → SD → AR → SR → SEC → RD → CR → SEC → QA）。"
         "任務開始時就固定使用當時的工作流，之後改設定不影響進行中的任務。"
-        "例如：ccc-mcp config workflow full",
+        "例如：memowagon config workflow full",
         "Choose the workflow new tasks run: classic (SA -> SD/RD -> CR, the default) or full "
         "(SA -> SD -> AR -> SR -> SEC -> RD -> CR -> SEC -> QA). A task keeps the workflow it "
         "started with, so changing this never affects work in flight. "
-        "Example: ccc-mcp config workflow full",
+        "Example: memowagon config workflow full",
     ),
 )
 def config_workflow(
@@ -769,11 +769,11 @@ def config_workflows(ctx: typer.Context):
     help=t(
         "建立或修改自己的工作流。--steps 用逗號分隔角色，第一步必須是 SA、SD、RD 或 SD/RD。"
         "不給 --id 就新增一條，預設命名為「工作流 2」「工作流 3」…；給 --id 則修改該條。"
-        "例如：ccc-mcp config workflow-save --steps SD,AR,RD,REVIEW --name 快速流程",
+        "例如：memowagon config workflow-save --steps SD,AR,RD,REVIEW --name 快速流程",
         "Create or change a workflow of your own. --steps is a comma-separated list of roles; the "
         "first must be SA, SD, RD or SD/RD. Without --id a new one is added, named 'Workflow 2', "
         "'Workflow 3', ...; with --id that one is changed. "
-        "Example: ccc-mcp config workflow-save --steps SD,AR,RD,REVIEW --name Quick",
+        "Example: memowagon config workflow-save --steps SD,AR,RD,REVIEW --name Quick",
     ),
 )
 def config_workflow_save(
@@ -807,9 +807,9 @@ def config_workflow_delete(
     "workflow-selection",
     help=t(
         "誰來挑新任務的工作流：fixed（預設，固定用選定的那條）、pm（由 ChatGPT 依任務挑，沒挑就用選定的）、"
-        "auto（ccc-mcp 依任務內容自動挑：碰到登入、權限等安全相關帶 SEC，大型重構帶 SD 與 AR，小修改用最短的）。",
+        "auto（MemoWagon 依任務內容自動挑：碰到登入、權限等安全相關帶 SEC，大型重構帶 SD 與 AR，小修改用最短的）。",
         "Who picks a new task's workflow: fixed (default, always the selected one), pm (ChatGPT "
-        "chooses per task, the selected one if it does not), auto (ccc-mcp picks from the task's "
+        "chooses per task, the selected one if it does not), auto (MemoWagon picks from the task's "
         "text: security work gets SEC, large refactors get SD and AR, small edits the shortest).",
     ),
 )
@@ -825,13 +825,13 @@ def config_workflow_selection(
         "設定審查關卡的力道。--ar 為 AR 對抗式審查強度：normal（只擋明確錯誤）、strict（連次要問題也擋）、"
         "extreme（挑戰每個假設）；AR 每個發現都必須附證據，沒證據的不算。--max-rounds 是一個關卡最多可退回幾次（0 表示不設上限），"
         "超過後交給 PM 決定；--escalation 決定誰來決定：ask-user（預設）要求 ChatGPT 問真人使用者，auto-pm 讓 ChatGPT 自行決定。"
-        "省略的選項維持現有設定。例如：ccc-mcp config review-gate --ar strict --max-rounds 3",
+        "省略的選項維持現有設定。例如：memowagon config review-gate --ar strict --max-rounds 3",
         "Set how hard the review gates push back. --ar is the adversarial reviewer's strictness: "
         "normal (blocks only clear faults), strict (also minor problems), extreme (challenges every "
         "assumption); every AR finding must cite evidence or it does not count. --max-rounds is how "
         "many times a gate may send work back (0 means unlimited) before the PM decides; --escalation says who "
         "decides: ask-user (default) makes ChatGPT ask the real user, auto-pm lets ChatGPT decide. "
-        "Omitted options keep their current setting. Example: ccc-mcp config review-gate --ar strict --max-rounds 3",
+        "Omitted options keep their current setting. Example: memowagon config review-gate --ar strict --max-rounds 3",
     ),
 )
 def config_review_gate(
@@ -865,10 +865,10 @@ def config_review_gate(
     help=t(
         "指定一個角色使用哪個 provider，並可選擇 model/effort/額度備援；每次呼叫會整組取代"
         "該角色設定，要保留的選項請一起填。"
-        "例如：ccc-mcp config role REVIEW codex --effort high --quota-fallback chatgpt",
+        "例如：memowagon config role REVIEW codex --effort high --quota-fallback chatgpt",
         "Assign a role to a provider, with optional model/effort/quota fallback; each call "
         "replaces the whole role config, so include every option you want to keep. "
-        "Example: ccc-mcp config role REVIEW codex --effort high --quota-fallback chatgpt",
+        "Example: memowagon config role REVIEW codex --effort high --quota-fallback chatgpt",
     ),
 )
 def config_role(
@@ -921,9 +921,9 @@ def config_role(
     "read-root",
     help=t(
         "新增一個唯讀掛載點：Agent 可讀但不能寫入 path 底下的內容，用自訂 name 當識別碼。"
-        "例如：ccc-mcp config read-root shared-lib /Users/you/Code/shared-lib",
+        "例如：memowagon config read-root shared-lib /Users/you/Code/shared-lib",
         "Add a read-only mount: Agents can read, but never write, everything under path, "
-        "identified by name. Example: ccc-mcp config read-root shared-lib /Users/you/Code/shared-lib",
+        "identified by name. Example: memowagon config read-root shared-lib /Users/you/Code/shared-lib",
     ),
 )
 def config_read_root(
@@ -946,9 +946,9 @@ def config_read_root(
     "worktree-dir",
     help=t(
         "設定實作角色（SD/RD）worktree 的存放位置；已有任務 worktree 時不可更改。"
-        "例如：ccc-mcp config worktree-dir /Users/you/ccc-mcp-worktrees",
+        "例如：memowagon config worktree-dir /Users/you/MemoWagon-worktrees",
         "Set where implementation-role (SD/RD) worktrees are created; cannot be changed "
-        "once a task already has one. Example: ccc-mcp config worktree-dir /Users/you/ccc-mcp-worktrees",
+        "once a task already has one. Example: memowagon config worktree-dir /Users/you/MemoWagon-worktrees",
     ),
 )
 def config_worktree_dir(ctx: typer.Context, path: Path):
@@ -1054,8 +1054,8 @@ def config_language(ctx: typer.Context, language: str):
 @config_app.command(
     "revoke-root",
     help=t(
-        "移除一個用 config read-root 新增的唯讀掛載點。例如：ccc-mcp config revoke-root shared-lib",
-        "Remove a read-only mount added with config read-root. Example: ccc-mcp config revoke-root shared-lib",
+        "移除一個用 config read-root 新增的唯讀掛載點。例如：memowagon config revoke-root shared-lib",
+        "Remove a read-only mount added with config read-root. Example: memowagon config revoke-root shared-lib",
     ),
 )
 def config_revoke_root(ctx: typer.Context, name: str):
@@ -1066,10 +1066,10 @@ def config_revoke_root(ctx: typer.Context, name: str):
     "projects-dir",
     help=t(
         "設定全域預設：之後 project create（未帶 --path 時）新建專案的所在目錄；不影響既有專案。"
-        "例如：ccc-mcp config projects-dir /Users/you/Code/ccc-mcp-projects",
+        "例如：memowagon config projects-dir /Users/you/Code/MemoWagon-projects",
         "Set the global default directory where project create (without --path) makes "
         "new projects; existing projects are never moved. Example: "
-        "ccc-mcp config projects-dir /Users/you/Code/ccc-mcp-projects",
+        "memowagon config projects-dir /Users/you/Code/MemoWagon-projects",
     ),
 )
 def config_projects_dir(ctx: typer.Context, path: Path):
@@ -1080,9 +1080,9 @@ def config_projects_dir(ctx: typer.Context, path: Path):
     "show",
     help=t(
         "讀取角色專屬的 Context 套件（含版本號與來源佐證）；預設角色 PM。"
-        "例如：ccc-mcp context show --role REVIEW --task TASK-0001",
+        "例如：memowagon context show --role REVIEW --task TASK-0001",
         "Read a role-specific Context package (with a pinned version and provenance); "
-        "defaults to role PM. Example: ccc-mcp context show --role REVIEW --task TASK-0001",
+        "defaults to role PM. Example: memowagon context show --role REVIEW --task TASK-0001",
     ),
 )
 def context_show(
@@ -1105,9 +1105,9 @@ def context_collect(ctx: typer.Context):
 @context_app.command(
     "history",
     help=t(
-        "分頁讀取不可變的歷史 Context 版本與差異。例如：ccc-mcp context history --offset 0 --limit 20",
+        "分頁讀取不可變的歷史 Context 版本與差異。例如：memowagon context history --offset 0 --limit 20",
         "Read immutable historical Context versions and diffs, paginated. Example: "
-        "ccc-mcp context history --offset 0 --limit 20",
+        "memowagon context history --offset 0 --limit 20",
     ),
 )
 def context_history(ctx: typer.Context, offset: int = 0, limit: int = 20):
@@ -1118,9 +1118,9 @@ def context_history(ctx: typer.Context, offset: int = 0, limit: int = 20):
     "export",
     help=t(
         "把目前共用 Context 輸出成 Markdown；不給 --out 就印到終端機。"
-        "例如：ccc-mcp context export --out CONTEXT.md",
+        "例如：memowagon context export --out CONTEXT.md",
         "Export the current shared Context as Markdown; without --out it prints to the "
-        "terminal. Example: ccc-mcp context export --out CONTEXT.md",
+        "terminal. Example: memowagon context export --out CONTEXT.md",
     ),
 )
 def context_export(ctx: typer.Context, out: Path | None = None):
@@ -1161,9 +1161,9 @@ def context_recover(ctx: typer.Context):
     "propose",
     help=t(
         "從本機 JSON 檔案提交一份 ContextPatch 提案，回傳可審閱的差異（尚未真的套用）。"
-        "例如：ccc-mcp context propose patch.json",
+        "例如：memowagon context propose patch.json",
         "Submit a ContextPatch proposal from a local JSON file and return a reviewable "
-        "diff (not yet applied). Example: ccc-mcp context propose patch.json",
+        "diff (not yet applied). Example: memowagon context propose patch.json",
     ),
 )
 def context_propose(ctx: typer.Context, patch: Path):
@@ -1175,9 +1175,9 @@ def context_propose(ctx: typer.Context, patch: Path):
     "commit",
     help=t(
         "重新驗證版本後，原子性套用一個已提案的 Patch（用 context propose 回傳的 patch_id）。"
-        "例如：ccc-mcp context commit PATCH-xxxx",
+        "例如：memowagon context commit PATCH-xxxx",
         "Revalidate the version and atomically apply a proposed Patch (the patch_id from "
-        "context propose). Example: ccc-mcp context commit PATCH-xxxx",
+        "context propose). Example: memowagon context commit PATCH-xxxx",
     ),
 )
 def context_commit(ctx: typer.Context, patch_id: str):
@@ -1200,9 +1200,9 @@ def context_import(ctx: typer.Context, patch: Path):
 @context_app.command(
     "source",
     help=t(
-        "查詢一個專案相對路徑目前的 SHA256，作為佐證引用。例如：ccc-mcp context source src/app.py",
+        "查詢一個專案相對路徑目前的 SHA256，作為佐證引用。例如：memowagon context source src/app.py",
         "Get the current SHA256 of one project-relative path, for use as a provenance "
-        "reference. Example: ccc-mcp context source src/app.py",
+        "reference. Example: memowagon context source src/app.py",
     ),
 )
 def context_source(ctx: typer.Context, path: str):
@@ -1213,10 +1213,10 @@ def context_source(ctx: typer.Context, path: str):
     "create",
     help=t(
         "建立/重用工作串的需求與驗收條件（低階操作；一般請在 ChatGPT 直接提需求，它會自動呼叫）。"
-        '例如：ccc-mcp task create "新增 hello.py" --acceptance "執行輸出 Hello, World!"',
+        '例如：memowagon task create "新增 hello.py" --acceptance "執行輸出 Hello, World!"',
         "Create/reuse the workstream's requirement and acceptance criteria (a low-level "
         "operation; normally just ask ChatGPT, which calls this automatically). Example: "
-        'ccc-mcp task create "Add hello.py" --acceptance "Running it prints Hello, World!"',
+        'memowagon task create "Add hello.py" --acceptance "Running it prints Hello, World!"',
     ),
 )
 def task_create(
@@ -1248,9 +1248,9 @@ def task_list(ctx: typer.Context):
     "status",
     help=t(
         "查看任務目前狀態（進度、是否卡住、等待誰）；省略 task_id 時用目前的工作串任務。"
-        "例如：ccc-mcp task status TASK-0001",
+        "例如：memowagon task status TASK-0001",
         "View a task's current state (progress, whether it's stuck, who it's waiting on); "
-        "omitting task_id uses the current workstream task. Example: ccc-mcp task status TASK-0001",
+        "omitting task_id uses the current workstream task. Example: memowagon task status TASK-0001",
     ),
 )
 def task_status(ctx: typer.Context, task_id: Annotated[str | None, typer.Argument()] = None):
@@ -1375,13 +1375,13 @@ def task_handoff(ctx: typer.Context, task_id: Annotated[str | None, typer.Argume
     help=t(
         "唯讀：把這個任務目前的狀態組成一份可直接貼給另一個 Coding Agent（例如從 Claude Code "
         "換到 Codex，或反過來）的純文字接續包。重用既有的 bootstrap_project／task status，"
-        "只新增即時的 git status／diff；每段都標示是主機證據、Agent 自述，還是 ccc-mcp 的"
+        "只新增即時的 git status／diff；每段都標示是主機證據、Agent 自述，還是 MemoWagon 的"
         "既有 Context。",
         "Read-only: assemble this task's current state into one plain-text continuation "
         "package, ready to paste into another coding Agent (for example switching from "
         "Claude Code to Codex, or back). Reuses existing bootstrap_project/task status; "
         "only adds a live git status/diff. Every section is labeled as Host evidence, "
-        "an Agent's own self-report, or ccc-mcp's existing Context.",
+        "an Agent's own self-report, or MemoWagon's existing Context.",
     ),
 )
 def task_continue(
@@ -1429,9 +1429,9 @@ def task_preflight(ctx: typer.Context, task_id: Annotated[str | None, typer.Argu
     "dispatch",
     help=t(
         "低階操作：手動派工單一角色，不經過 advance_project 的自動流程。"
-        '例如：ccc-mcp task dispatch TASK-0001 codex SA "分析需求" --version 3',
+        '例如：memowagon task dispatch TASK-0001 codex SA "分析需求" --version 3',
         "Low-level operation: manually dispatch a single role, bypassing advance_project's "
-        'automatic flow. Example: ccc-mcp task dispatch TASK-0001 codex SA "Analyze the '
+        'automatic flow. Example: memowagon task dispatch TASK-0001 codex SA "Analyze the '
         'requirement" --version 3',
     ),
 )
@@ -1467,9 +1467,9 @@ def task_dispatch(
     "plan",
     help=t(
         "提交一份計畫檔案給 PM 評估／核准；非持續授權專案仍需人工在終端機核准。"
-        "例如：ccc-mcp task plan TASK-0001 PLAN-A plan.md --version 3",
+        "例如：memowagon task plan TASK-0001 PLAN-A plan.md --version 3",
         "Submit a plan file for PM evaluation/approval; without continuous authorization "
-        "it still needs local terminal approval. Example: ccc-mcp task plan TASK-0001 "
+        "it still needs local terminal approval. Example: memowagon task plan TASK-0001 "
         "PLAN-A plan.md --version 3",
     ),
 )
@@ -1499,9 +1499,9 @@ def request_approval(ctx: typer.Context, task_id: str, plan: str):
 @task_app.command(
     "review",
     help=t(
-        "派出一次獨立的 Codex 唯讀審查（REVIEW 角色）。例如：ccc-mcp task review TASK-0001 --version 5",
+        "派出一次獨立的 Codex 唯讀審查（REVIEW 角色）。例如：memowagon task review TASK-0001 --version 5",
         "Dispatch one independent, read-only Codex review (REVIEW role). Example: "
-        "ccc-mcp task review TASK-0001 --version 5",
+        "memowagon task review TASK-0001 --version 5",
     ),
 )
 def task_review(
@@ -1513,9 +1513,9 @@ def task_review(
 @task_app.command(
     "cancel",
     help=t(
-        "取消任務並要求終止其 worker 的 Agent 行程樹。例如：ccc-mcp task cancel TASK-0001",
+        "取消任務並要求終止其 worker 的 Agent 行程樹。例如：memowagon task cancel TASK-0001",
         "Cancel a task and request termination of its worker's agent process tree. "
-        "Example: ccc-mcp task cancel TASK-0001",
+        "Example: memowagon task cancel TASK-0001",
     ),
 )
 def task_cancel(ctx: typer.Context, task_id: str):
@@ -1539,10 +1539,10 @@ def task_recover(
         typer.Option(
             "--confirm-host-tests-stopped",
             help=t(
-                "我已確認沒有任何 Host Test 行程仍在執行：清除 ccc-mcp 無法自行證明已中斷的殘留"
+                "我已確認沒有任何 Host Test 行程仍在執行：清除 MemoWagon 無法自行證明已中斷的殘留"
                 "（舊版留下的旗標，或無法可靠上鎖的平台）。仍被持有的租約不會因此被忽略。",
                 "I have checked that no host test process is still running: clear a leftover "
-                "ccc-mcp cannot prove is dead (a flag set by an earlier version, or a platform "
+                "MemoWagon cannot prove is dead (a flag set by an earlier version, or a platform "
                 "without reliable locks). A lease that is still held is never overridden.",
             ),
         ),
@@ -1871,11 +1871,11 @@ def goal_run_recover(
     help=t(
         "接續上一輪因派工失敗而中斷的 advance_project（task status 顯示 "
         "waiting_on=DISPATCH_RETRY_NEEDED 時使用）；不需重新提供 ContextPatch，也不會重複提交 "
-        "Context 或重複派工。例如：ccc-mcp task resume TASK-0001",
+        "Context 或重複派工。例如：memowagon task resume TASK-0001",
         "Resume a previous round's advance_project that was interrupted before the next "
         "role was confirmed dispatched (use when task status shows "
         "waiting_on=DISPATCH_RETRY_NEEDED); needs no ContextPatch and never re-submits "
-        "Context or double-dispatches. Example: ccc-mcp task resume TASK-0001",
+        "Context or double-dispatches. Example: memowagon task resume TASK-0001",
     ),
 )
 def task_resume(ctx: typer.Context, task_id: Annotated[str | None, typer.Argument()] = None):
@@ -1929,9 +1929,9 @@ def approve(ctx: typer.Context, task_id: str, plan: Annotated[str, typer.Option(
 @app.command(
     help=t(
         "拒絕一個待核准計畫，並記錄原因（需終端機確認）。"
-        '例如：ccc-mcp reject TASK-0001 --plan PLAN-A --reason "範圍太大"',
+        '例如：memowagon reject TASK-0001 --plan PLAN-A --reason "範圍太大"',
         "Reject a plan awaiting approval and record the reason (needs terminal "
-        'confirmation). Example: ccc-mcp reject TASK-0001 --plan PLAN-A --reason "Scope too large"',
+        'confirmation). Example: memowagon reject TASK-0001 --plan PLAN-A --reason "Scope too large"',
     )
 )
 def reject(
@@ -1947,9 +1947,9 @@ def reject(
     "decision",
     help=t(
         "本機記錄一筆決策（需終端機確認），寫入共用 Context 的稽核紀錄。"
-        '例如：ccc-mcp task decision TASK-0001 "採用方案 A" "風險最低"',
+        '例如：memowagon task decision TASK-0001 "採用方案 A" "風險最低"',
         "Record a decision locally (needs terminal confirmation) into the shared "
-        'Context\'s audit trail. Example: ccc-mcp task decision TASK-0001 "Go with option A" "Lowest risk"',
+        'Context\'s audit trail. Example: memowagon task decision TASK-0001 "Go with option A" "Lowest risk"',
     ),
 )
 def task_decision(
@@ -2038,9 +2038,9 @@ def doctor(ctx: typer.Context):
             None
             if tunnel_binary.is_file()
             else t(
-                "尚未安裝；執行 ccc-mcp connect <tunnel_id> 會自動下載並驗證官方 tunnel-client"
+                "尚未安裝；執行 memowagon connect <tunnel_id> 會自動下載並驗證官方 tunnel-client"
                 "（兩種工作流都需要它連上 ChatGPT）",
-                "Not installed yet; `ccc-mcp connect <tunnel_id>` downloads and verifies "
+                "Not installed yet; `memowagon connect <tunnel_id>` downloads and verifies "
                 "the official tunnel-client automatically (both workflows need it to "
                 "connect ChatGPT)",
             )
@@ -2050,12 +2050,12 @@ def doctor(ctx: typer.Context):
     checks["workflows"] = {
         "chatgpt_only": t(
             "不需要 Codex 或 Claude Code CLI；仍需要 git、python 與已連線的 ChatGPT MCP "
-            "Tunnel（見上面的 tunnel_client）。套用：ccc-mcp --project <id> config profile "
+            "Tunnel（見上面的 tunnel_client）。套用：memowagon --project <id> config profile "
             "chatgpt-only，或建立專案時加 --profile chatgpt-only。ChatGPT 執行一律互動式"
             "（task usage 會標示 interactive／chatgpt_web），不會偽裝成已呼叫 CLI。",
             "Needs neither the Codex nor the Claude Code CLI; still needs git, python, "
             "and a connected ChatGPT MCP Tunnel (see tunnel_client above). Apply with "
-            "ccc-mcp --project <id> config profile chatgpt-only, or pass --profile "
+            "memowagon --project <id> config profile chatgpt-only, or pass --profile "
             "chatgpt-only on project create. Every ChatGPT execution stays honestly "
             "interactive (task usage marks it interactive/chatgpt_web) — never faked as "
             "a CLI call.",
@@ -2203,9 +2203,9 @@ def mcp_list(
 @mcp_app.command(
     "calls",
     help=t(
-        "唯讀：最近經由 ccc-mcp 中介（list/call_installed_mcp_tool）發生的 MCP 呼叫紀錄——"
+        "唯讀：最近經由 MemoWagon 中介（list/call_installed_mcp_tool）發生的 MCP 呼叫紀錄——"
         "ChatGPT 有沒有真的呼叫的證據。只記錄參數摘要與結果狀態，不記錄回傳內容。",
-        "Read-only: recent MCP calls made through ccc-mcp's bridge (call_installed_mcp_tool) — "
+        "Read-only: recent MCP calls made through MemoWagon's bridge (call_installed_mcp_tool) — "
         "evidence of whether ChatGPT really called. Records argument summaries and outcome, "
         "never the returned content.",
     ),
@@ -2235,12 +2235,12 @@ def mcp_remove(ctx: typer.Context, name: str):
     help=t(
         "列出本機 Claude Code、Codex、Gemini CLI 與 Copilot 全域目錄中找得到的 "
         "Skill——例如由 `npx <工具> init --global` 這類第三方安裝器裝的。每筆標示是否可安裝"
-        "（usable：SKILL.md 讀得到且有內容）以及是否已安裝到 ccc-mcp。可安裝的直接用 "
+        "（usable：SKILL.md 讀得到且有內容）以及是否已安裝到 MemoWagon。可安裝的直接用 "
         "`skill install <path>` 安裝。",
         "List skills found in Claude Code, Codex, Gemini CLI and Copilot "
         "global directories on this machine — for example ones a third-party installer put "
         "there via `npx <tool> init --global`. Each entry marks whether it is usable (a "
-        "readable SKILL.md with content) and whether it is already installed into ccc-mcp. "
+        "readable SKILL.md with content) and whether it is already installed into MemoWagon. "
         "Install a usable one with `skill install <path>`.",
     ),
 )
@@ -2338,9 +2338,9 @@ def setup(provider: Annotated[str, typer.Argument()] = "codex"):
         {
             "ready": ready,
             "next_action": t(
-                "ccc-mcp connect tunnel_你的實際ID",
-                "ccc-mcp connect tunnel_YOUR_ACTUAL_ID",
-                "ccc-mcp connect tunnel_你的实际ID",
+                "memowagon connect tunnel_你的實際ID",
+                "memowagon connect tunnel_YOUR_ACTUAL_ID",
+                "memowagon connect tunnel_你的实际ID",
             ),
         }
     )
@@ -2490,9 +2490,9 @@ def ui(
     url = f"http://{host}:{chosen}/#token={token}"
     typer.echo(
         t(
-            f"ccc-mcp 控制台：{url}\n（網址帶有一次性本機 session token，不會寫入磁碟或紀錄；"
+            f"MemoWagon 控制台：{url}\n（網址帶有一次性本機 session token，不會寫入磁碟或紀錄；"
             "請勿分享這個連結）\n按 Ctrl+C 停止。",
-            f"ccc-mcp console: {url}\n(The URL carries a one-time local session token that is "
+            f"MemoWagon console: {url}\n(The URL carries a one-time local session token that is "
             "never written to disk or any log; do not share this link.)\nPress Ctrl+C to stop.",
         )
     )
@@ -2549,7 +2549,7 @@ def _package_signature():
     editable reinstall/`git pull` that changes file content without bumping the
     (currently static) version string; the mtime alone misses a PyPI upgrade that
     happens to extract with unchanged timestamps. Together they catch both update paths
-    `ccc-mcp update` supports.
+    `memowagon update` supports.
     """
     import importlib.metadata
 
@@ -2561,7 +2561,7 @@ def _package_signature():
         except OSError:
             continue
     try:
-        version = importlib.metadata.version("ccc-mcp")
+        version = importlib.metadata.version("memowagon")
     except importlib.metadata.PackageNotFoundError:
         version = None
     return version, newest
@@ -2604,7 +2604,7 @@ def _run_tunnel_with_reload(client, profile, profile_dir, env, poll_seconds=5):
                         signature = current
                         updated = True
                         typer.echo(
-                            "\nDetected an updated ccc-mcp install; restarting the tunnel "
+                            "\nDetected an updated memowagon install; restarting the tunnel "
                             "connection to pick it up (the runtime key already entered is "
                             "reused; no need to re-enter it)...\n"
                         )
@@ -2625,14 +2625,14 @@ def _run_tunnel_with_reload(client, profile, profile_dir, env, poll_seconds=5):
 @app.command(
     help=t(
         "連接 ChatGPT：安裝/驗證 tunnel-client 並啟動長駐連線（取代 scripts/connect-chatgpt.sh）。"
-        "--reload 時，偵測到 ccc-mcp 套件本身被更新（版本或檔案變更）就自動重啟連線，"
+        "--reload 時，偵測到 MemoWagon 套件本身被更新（版本或檔案變更）就自動重啟連線，"
         "沿用已輸入的金鑰，不必重新輸入密碼。",
         "Connect to ChatGPT: install/verify tunnel-client and start a persistent connection "
         "(replaces scripts/connect-chatgpt.sh). With --reload, automatically restarts the "
-        "connection whenever the installed ccc-mcp package itself changes (version or "
+        "connection whenever the installed MemoWagon package itself changes (version or "
         "files), reusing the already-entered runtime key instead of prompting again.",
         "连接 ChatGPT：安装/验证 tunnel-client 并启动长驻连接（取代 scripts/connect-chatgpt.sh）。"
-        "--reload 时，侦测到 ccc-mcp 套件本身被更新（版本或文件变更）就自动重启连接，"
+        "--reload 时，侦测到 MemoWagon 套件本身被更新（版本或文件变更）就自动重启连接，"
         "沿用已输入的密钥，不必重新输入密码。",
     )
 )
@@ -2644,8 +2644,8 @@ def connect(
         typer.Option(
             "--reload",
             help=t(
-                "偵測到 ccc-mcp 套件更新就自動重啟連線，不必重新輸入密碼。",
-                "Automatically restart the connection when the installed ccc-mcp "
+                "偵測到 MemoWagon 套件更新就自動重啟連線，不必重新輸入密碼。",
+                "Automatically restart the connection when the installed MemoWagon "
                 "package changes, without re-entering the key.",
             ),
         ),
@@ -2675,7 +2675,7 @@ def connect(
     ] = False,
 ):
     if not re.fullmatch(r"tunnel_[a-z0-9]{32}", tunnel_id):
-        raise BridgeError("Usage: ccc-mcp connect tunnel_YOUR_ID")
+        raise BridgeError("Usage: memowagon connect tunnel_YOUR_ID")
     home = bridge(ctx).home
     if forget:
         output({"tunnel_id": tunnel_id, "forgotten": forget_tunnel_key(home, tunnel_id)})
@@ -2809,13 +2809,13 @@ def connect(
         raise BridgeError("tunnel-client doctor failed; the connection was not started")
     if reload:
         typer.echo(
-            "\nKeep this terminal open while ChatGPT uses ccc-mcp. Press Ctrl+C to stop.\n"
-            "--reload is on: an update to the installed ccc-mcp package restarts the "
+            "\nKeep this terminal open while ChatGPT uses MemoWagon. Press Ctrl+C to stop.\n"
+            "--reload is on: an update to the installed MemoWagon package restarts the "
             "connection automatically.\n"
         )
         _run_tunnel_with_reload(client, profile, profile_dir, full_env)
         return
-    typer.echo("\nKeep this terminal open while ChatGPT uses ccc-mcp. Press Ctrl+C to stop.\n")
+    typer.echo("\nKeep this terminal open while ChatGPT uses MemoWagon. Press Ctrl+C to stop.\n")
     connected = subprocess.run(
         [str(client), "run", "--profile", profile, "--profile-dir", str(profile_dir)],
         env=full_env,
@@ -2828,9 +2828,9 @@ def connect(
 
 @app.command(
     help=t(
-        "更新 ccc-mcp；--dev 在原始碼目錄重新可編輯安裝，--tunnel-client 一併更新 tunnel-client。",
-        "Update ccc-mcp; --dev reinstalls editable from the source directory, --tunnel-client also updates tunnel-client.",
-        "更新 ccc-mcp；--dev 在源码目录重新可编辑安装，--tunnel-client 一并更新 tunnel-client。",
+        "更新 MemoWagon；--dev 在原始碼目錄重新可編輯安裝，--tunnel-client 一併更新 tunnel-client。",
+        "Update MemoWagon; --dev reinstalls editable from the source directory, --tunnel-client also updates tunnel-client.",
+        "更新 MemoWagon；--dev 在源码目录重新可编辑安装，--tunnel-client 一并更新 tunnel-client。",
     )
 )
 def update(
@@ -2854,7 +2854,7 @@ def update(
         )
     else:
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--upgrade", "ccc-mcp"],
+            [sys.executable, "-m", "pip", "install", "--upgrade", "memowagon"],
             shell=False,
             check=False,
         )
@@ -2865,9 +2865,9 @@ def update(
         typer.echo(f"tunnel-client updated: {path}")
     typer.echo(
         t(
-            "更新完成；請重新執行 ccc-mcp connect <tunnel_id> 讓新版生效。",
-            "Update complete; re-run ccc-mcp connect <tunnel_id> for the new version to take effect.",
-            "更新完成；请重新执行 ccc-mcp connect <tunnel_id> 让新版生效。",
+            "更新完成；請重新執行 memowagon connect <tunnel_id> 讓新版生效。",
+            "Update complete; re-run memowagon connect <tunnel_id> for the new version to take effect.",
+            "更新完成；请重新执行 memowagon connect <tunnel_id> 让新版生效。",
         )
     )
 

@@ -70,7 +70,7 @@
     },
     "author_role": {
       "default": "PM",
-      "description": "Always PM for callers; SYSTEM is reserved for ccc-mcp automation and is rejected.",
+      "description": "Always PM for callers; SYSTEM is reserved for MemoWagon automation and is rejected.",
       "enum": [
         "PM",
         "SYSTEM"

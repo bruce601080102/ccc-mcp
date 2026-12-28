@@ -4,13 +4,13 @@
 
 **19 Dec 2026** · macOS · Python 3.14.4 · 7 tasks × 2 tools × 4 routes × 1 trial
 
-**A** Codex or Claude Code alone · **B** Same tool + Skill · **C** ccc-mcp · **D** ccc-mcp + Skill
+**A** Codex or Claude Code alone · **B** Same tool + Skill · **C** MemoWagon · **D** MemoWagon + Skill
 
 ## Results 結果
 
-Using Codex or Claude Code directly (A+B) → using the same tool through ccc-mcp (C+D). Changes use sums, including failed runs. Negative means fewer tokens or less time. Each task row compares four runs per side.
+Using Codex or Claude Code directly (A+B) → using the same tool through MemoWagon (C+D). Changes use sums, including failed runs. Negative means fewer tokens or less time. Each task row compares four runs per side.
 
-直接用 Codex 或 Claude Code（A+B）→ 透過 ccc-mcp 使用相同工具（C+D）。每題每邊四次，含失敗。以總和計算變化，負值表示用量或時間減少。
+直接用 Codex 或 Claude Code（A+B）→ 透過 MemoWagon 使用相同工具（C+D）。每題每邊四次，含失敗。以總和計算變化，負值表示用量或時間減少。
 
 | Sample 樣本 | Passed 通過 | Tokens | Δ | Seconds 秒 | Δ |
 |---|---:|---:|---:|---:|---:|
@@ -33,9 +33,9 @@ Using Codex or Claude Code directly (A+B) → using the same tool through ccc-mc
 | Claude B → D | 7/7 → 7/7 | 1,268,473 → 839,320 | -33.8% | 446.83 → 454.35 | +1.7% |
 | Claude AB → CD | 13/14 → 14/14 | 2,136,585 → 1,390,310 | -34.9% | 882.77 → 881.13 | -0.2% |
 
-Of 27 pairs where both passed, ccc-mcp used fewer tokens in 20, finished sooner in 16 and did both in 14. Slides cost more on both measures. The checks cover the brief. They cannot rank taste.
+Of 27 pairs where both passed, MemoWagon used fewer tokens in 20, finished sooner in 16 and did both in 14. Slides cost more on both measures. The checks cover the brief. They cannot rank taste.
 
-雙方都通過的 27 對中，ccc-mcp 在 20 對用量較低、16 對較快、14 對同時改善。簡報兩項都增加。驗收檢查題目要求，美感請對照作品自行判斷。
+雙方都通過的 27 對中，MemoWagon 在 20 對用量較低、16 對較快、14 對同時改善。簡報兩項都增加。驗收檢查題目要求，美感請對照作品自行判斷。
 
 ## Method 方法
 

@@ -2,7 +2,7 @@
 <title id="title">The same 706 entries, fewer round trips</title><desc id="desc">Claude Code used 118,268 tokens. Project chat went from 229,928 to 76,463 and 76,257.</desc>
 <rect width="1120" height="508" fill="#0e292b" rx="22"/>
 <g font-family="Arial,PingFang TC,Microsoft JhengHei,sans-serif" fill="#f7f0da">
-<g font-size="19" font-weight="bold" fill="#98ddc7" letter-spacing="2"><text x="46" y="47">ccc-mcp  /  PROJECT CHAT</text><text x="1074" y="47" text-anchor="end">HAIKU 5.5  ·  LOW</text></g>
+<g font-size="19" font-weight="bold" fill="#98ddc7" letter-spacing="2"><text x="46" y="47">MemoWagon  /  PROJECT CHAT</text><text x="1074" y="47" text-anchor="end">HAIKU 5.5  ·  LOW</text></g>
 <text x="44" y="110" font-size="45" font-weight="bold">The same 706 entries, fewer round trips</text>
 <text x="46" y="154" font-size="25" fill="#c5d8cd">Long input, default settings  /  All four passed 34 checks</text>
 <path d="M46 189H1074" stroke="#54716c"/>

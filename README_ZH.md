@@ -1,39 +1,41 @@
-![ccc-mcp 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
+![MemoWagon 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
 
-<h1 align="center">換 AI，也不用重講一次</h1>
+<h1 align="center">MemoWagon · 換 AI，也不用重講一次</h1>
 
 <p align="center"><strong>雲端 AI 和地端模型，共用同一份專案紀錄。</strong><br>
 一個本機控制台，從開發、審查到實際試用。</p>
 <p align="center"><a href="#快速開始"><b>快速開始</b></a>　<a href="#跨聊天室實測"><b>換 AI 實測</b></a>　<a href="#開發實測"><b>開發排名</b></a>　<a href="README.md"><b>English</b></a></p>
 
-**在 Claude 改需求，開一個全新的 Codex 對話，接著做。** 也可以透過 Codex 換成 [Ollama 或 LM Studio 上的地端模型](docs/ch/1-install-and-sign-in.md)。在同一個專案裡，ccc-mcp 會找出相關決定並附上來源，讓你核對這次用的是哪一版。
+**在 Claude 改需求，開一個全新的 Codex 對話，接著做。** 也可以透過 Codex 換成 [Ollama 或 LM Studio 上的地端模型](docs/ch/1-install-and-sign-in.md)。在同一個專案裡，MemoWagon 會找出相關決定並附上來源，讓你核對這次用的是哪一版。
 
 只用一個 AI 也能開始。輸入 `/` 選 Skill 直接做，或讓不同角色分工。從改動到[測試、資安、試用與美感評審](#交付前四個角度看同一張票)，每一步的結果和 Token 用量都能回頭查。
 
+**已經在用 VS Code 或 Copilot？** [沿用現有的 Hook、MCP、技能和專案指示](docs/ch/20-built-in-agent.md#沿用-vs-code-和-copilot-設定)，三種工作模式都能用。
+
 ## 跨聊天室實測
 
-**聊久了，AI 好像「降智」了？** 換個聊天室試試。ccc-mcp 會依照眼前的問題，從專案裡找回相關決定。你可以直接問下去，省下整理交接摘要的時間。
+**聊久了，AI 好像「降智」了？** 換個聊天室試試。MemoWagon 會依照眼前的問題，從專案裡找回相關決定。你可以直接問下去，省下整理交接摘要的時間。
 
-**同一個專案，三個全新聊天室，切換兩次 AI。** 六種做法裡，只有 ccc-mcp 在兩個方向都答對 **9/9**。
+**同一個專案，三個全新聊天室，切換兩次 AI。** 六種做法裡，只有 MemoWagon 在兩個方向都答對 **9/9**。
 
 > **① Codex**　每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。<br>
 > **② Claude**　改成週六也出貨，週日照常休息。<br>
 > **③ Codex**　週六寄 46 件，至少要幾箱？
 
-在 ccc-mcp 裡，Codex 回答**週六可以出貨，需要 4 箱**。它沿用了第一個聊天室的容量限制，也記得第二個聊天室改過出貨日。
+在 MemoWagon 裡，Codex 回答**週六可以出貨，需要 4 箱**。它沿用了第一個聊天室的容量限制，也記得第二個聊天室改過出貨日。
 
 我們把這道出貨題和另一道月報題各測一次，再把 AI 順序反過來重做。每個方向各 9 分，其中 2 分看它能否記得更正後的收件群組和週六出貨規則。
 
 | 執行方式 | 換回 Codex | 換回 Claude |
 | --- | ---: | ---: |
-| **ccc-mcp** | **9/9** | **9/9** |
+| **MemoWagon** | **9/9** | **9/9** |
 | 原生工具 | 0/9 | 6/9 |
 | Orca | 0/9 | 7/9 |
 | Vibe Kanban | 0/9 | 7/9 |
 | Paperclip | 0/9 | 7/9 |
 | OpenHands | 0/9 | 6/9 |
 
-[![下載跨聊天室實測報告 · 20 組比較，120 個聊天室 · ZIP](docs/assets/readme/memory-report-zh.svg)](docs/assets/readme/ccc-memory.zip?raw=true)
+[![下載跨聊天室實測報告 · 20 組比較，120 個聊天室 · ZIP](docs/assets/readme/memory-report-zh.svg)](docs/assets/readme/memowagon-memory.zip?raw=true)
 
 <details>
 <summary>查看測試條件與逐筆回答</summary>
@@ -54,8 +56,8 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 準備好 [Python 3.11 以上](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads/)，在 Python 虛擬環境裡執行兩行指令。
 
 ```bash
-python -m pip install -U ccc-mcp
-ccc-mcp ui
+pip install -U memowagon
+memowagon ui
 ```
 
 <details>
@@ -64,21 +66,21 @@ ccc-mcp ui
 **macOS / Linux**
 
 ```bash
-python3 -m venv ~/.venvs/ccc-mcp
-source ~/.venvs/ccc-mcp/bin/activate
-python -m pip install -U ccc-mcp
-ccc-mcp ui
+python3 -m venv ~/.venvs/memowagon
+source ~/.venvs/memowagon/bin/activate
+pip install -U memowagon
+memowagon ui
 ```
 
 **Windows PowerShell**
 
 ```powershell
 py -3 -m venv "$HOME\ccc-env"
-& "$HOME\ccc-env\Scripts\python.exe" -m pip install -U ccc-mcp
-& "$HOME\ccc-env\Scripts\ccc-mcp.exe" ui
+& "$HOME\ccc-env\Scripts\python.exe" -m pip install -U memowagon
+& "$HOME\ccc-env\Scripts\memowagon.exe" ui
 ```
 
-之後在 macOS 或 Linux 先執行上面的 `source` 再執行 `ccc-mcp ui`，Windows 只要最後一行。
+之後在 macOS 或 Linux 先執行上面的 `source` 再執行 `memowagon ui`，Windows 只要最後一行。
 
 </details>
 
@@ -93,9 +95,9 @@ py -3 -m venv "$HOME\ccc-env"
 預期是 **47 元、0 元**。看看回答上方帶入了哪些專案紀錄，再核對它有沒有沿用舊的 17 元。
 
 <details>
-<summary>怎麼試最新版？AI 能存取哪些檔案？</summary>
+<summary>怎麼更新 MemoWagon？AI 能存取哪些檔案？</summary>
 
-上面的指令安裝 PyPI 發行版。要試用本頁展示的最新功能，請在下載的原始碼目錄執行 `python -m pip install -e .`，再啟動 `ccc-mcp ui`。
+在原本的虛擬環境執行 `pip install -U memowagon`，再重新啟動控制台。MemoWagon 會沿用原有的專案資料和紀錄。
 
 只替信任的資料夾啟用寫入。本機 AI 工具可以執行指令，權限可能涵蓋專案以外的檔案。模型服務會收到處理工作所需的內容，用量依你的帳號計算。[權限與資料](docs/ch/7-reliability-and-security.md)
 
@@ -116,28 +118,28 @@ py -3 -m venv "$HOME\ccc-env"
 <a href="docs/assets/readme/architecture-zh.svg">
   <picture>
     <source media="(max-width: 640px)" srcset="docs/assets/readme/architecture-zh-mobile.svg">
-    <img src="docs/assets/readme/architecture-zh.svg" alt="ccc-mcp 架構圖。控制台或 MCP 接收需求，三種工作模式共用本機專案記憶，按需帶入相關紀錄並寫回改動。任務經過開發、測試、審查和適用的體驗檢查後交付。">
+    <img src="docs/assets/readme/architecture-zh.svg" alt="MemoWagon 架構圖。控制台或 MCP 接收需求，三種工作模式共用本機專案記憶，按需帶入相關紀錄並寫回改動。任務經過開發、測試、審查和適用的體驗檢查後交付。">
   </picture>
 </a>
 
 ## 已經有 AI 和 Skill，還需要什麼？
 
-| 你現在的做法 | ccc-mcp 能替你省下哪一步 |
+| 你現在的做法 | MemoWagon 能替你省下哪一步 |
 | --- | --- |
 | 讓兩個 CLI 互相呼叫 | 換新對話時，自動找回同專案的相關決定。從來源編號核對這次採用哪一版規則。 |
 | 用 OpenHands 等工具分工 | 在同一個任務看改動、測試和各角色的用量。體驗師發現操作問題時，能帶著截圖和步驟建立修正任務。 |
 | 把規格記在 Notion 或文件裡 | 文件照常維護。對話裡剛改、還沒寫進文件的決定，也能在同一專案被找回。 |
 | 直接用原生 AI 加 Skill | 在專案對話輸入 `/` 選技能，直接處理小改動。需要獨立審查時，確認提案就能帶著原需求開任務。 |
 
-想知道換聊天室之後，AI 怎麼找回上次的決定？讀讀[開發故事與實測](docs/ch/why-ccc-mcp.md)。
+想知道換聊天室之後，AI 怎麼找回上次的決定？讀讀[開發故事與實測](docs/ch/why-memowagon.md)。
 
 ## 同一份需求，兩張車票
 
 [同一份訂票網站需求](docs/assets/rail/brief.txt)，兩邊都能切換月夜與夕照班次、計算票價、領票再重選。點圖可放大。
 
-| 原生 Claude Code | ccc-mcp |
+| 原生 Claude Code | MemoWagon |
 |:---:|:---:|
-| [![原生 Claude Code 的夕照班訂票畫面](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![ccc-mcp 的夕照班訂票畫面](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
+| [![原生 Claude Code 的夕照班訂票畫面](docs/assets/rail/opus-native-sunset.webp)](docs/assets/rail/opus-native-sunset.webp) | [![MemoWagon 的夕照班訂票畫面](docs/assets/rail/opus-ccc-sunset.webp)](docs/assets/rail/opus-ccc-sunset.webp) |
 
 [電腦和手機都實際試過](docs/assets/rail/README.md)。月夜班一人 680 元，換到夕照班四人 2,080 元，兩版票面上的時間和金額都正確。
 
@@ -214,7 +216,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 | # | 單人開發 | 角色交接 | Skill 紀錄 | 總 Token ↓ | 秒數 ↓ | 預設 Token ↓ | 指定 Skill Token ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 專案對話 | 無 | 僅指定組 | **225,654** | **54.59** | **99,638** | **126,016** |
+| 1 | MemoWagon 專案對話 | 無 | 僅指定組 | **225,654** | **54.59** | **99,638** | **126,016** |
 | 2 | 原生 Claude Code | 無 | 僅指定組 | 363,061 | 61.83 | 161,847 | 201,214 |
 | 3 | Orca | 無 | 僅指定組 | 444,899 | 84.00 | 204,200 | 240,699 |
 | 4 | Paperclip | 無 | 僅指定組 | 464,532 | 68.60 | 206,715 | 257,817 |
@@ -225,9 +227,9 @@ py -3 -m venv "$HOME\ccc-env"
 
 | # | 團隊開發 | 角色交接 | Skill 紀錄 | 總 Token ↓ | 秒數 ↓ | 預設 Token ↓ | 指定 Skill Token ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 單次任務 | 3 次 | 兩組都有 | **608,250** | **204.77** | **293,669** | **314,581** |
+| 1 | MemoWagon 單次任務 | 3 次 | 兩組都有 | **608,250** | **204.77** | **293,669** | **314,581** |
 | 2 | Paperclip | 2 次 | 僅指定組 | 909,649 | 215.86 | 395,774 | 513,875 |
-| 3 | ccc-mcp Goal | 3 次 | 兩組都有 | 1,008,385 | 312.30 | 485,360 | 523,025 |
+| 3 | MemoWagon Goal | 3 次 | 兩組都有 | 1,008,385 | 312.30 | 485,360 | 523,025 |
 | 4 | OpenHands | 2 次 | 僅指定組 | 1,140,516 | 273.05 | 574,903 | 565,613 |
 | 5 | Vibe Kanban | 2 次 | 僅指定組 | 1,205,275 | 233.55 | 594,551 | 610,724 |
 | 6 | Orca | 2 次 | 僅指定組 | 1,633,806 | 285.25 | 885,631 | 748,175 |
@@ -250,7 +252,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 | # | 單人開發 · 預設 | 角色交接 | Skill 紀錄 | Token ↓ | 秒數 ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 專案對話 | 無 | — | **99,638** | **26.35** |
+| 1 | MemoWagon 專案對話 | 無 | — | **99,638** | **26.35** |
 | 2 | 原生 Claude Code | 無 | — | 161,847 | 27.35 |
 | 3 | Orca | 無 | — | 204,200 | 38.03 |
 | 4 | Paperclip | 無 | — | 206,715 | 31.21 |
@@ -259,7 +261,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 | # | 單人開發 · 指定 ponytail | 角色交接 | Skill 紀錄 | Token ↓ | 秒數 ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 專案對話 | 無 | 全文 | **126,016** | **28.25** |
+| 1 | MemoWagon 專案對話 | 無 | 全文 | **126,016** | **28.25** |
 | 2 | 原生 Claude Code | 無 | 讀檔 | 201,214 | 34.48 |
 | 3 | OpenHands | 無 | 讀檔 | 235,800 | 38.32 |
 | 4 | Orca | 無 | 讀檔 | 240,699 | 45.97 |
@@ -268,18 +270,18 @@ py -3 -m venv "$HOME\ccc-env"
 
 | # | 角色交接 · 預設 | 角色交接 | Skill 紀錄 | Token ↓ | 秒數 ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 單次任務 | 3 次 | 全文 | **293,669** | 103.12 |
+| 1 | MemoWagon 單次任務 | 3 次 | 全文 | **293,669** | 103.12 |
 | 2 | Paperclip | 2 次 | — | 395,774 | **98.26** |
-| 3 | ccc-mcp Goal | 3 次 | 全文 | 485,360 | 157.07 |
+| 3 | MemoWagon Goal | 3 次 | 全文 | 485,360 | 157.07 |
 | 4 | OpenHands | 2 次 | — | 574,903 | 130.61 |
 | 5 | Vibe Kanban | 2 次 | — | 594,551 | 103.74 |
 | 6 | Orca | 2 次 | — | 885,631 | 140.31 |
 
 | # | 角色交接 · 指定 ponytail | 角色交接 | Skill 紀錄 | Token ↓ | 秒數 ↓ |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | ccc-mcp 單次任務 | 3 次 | 全文 | **314,581** | **101.65** |
+| 1 | MemoWagon 單次任務 | 3 次 | 全文 | **314,581** | **101.65** |
 | 2 | Paperclip | 2 次 | 讀檔 | 513,875 | 117.60 |
-| 3 | ccc-mcp Goal | 3 次 | 全文 | 523,025 | 155.23 |
+| 3 | MemoWagon Goal | 3 次 | 全文 | 523,025 | 155.23 |
 | 4 | OpenHands | 2 次 | 讀檔 | 565,613 | 142.44 |
 | 5 | Vibe Kanban | 2 次 | 讀檔 | 610,724 | 129.81 |
 | 6 | Orca | 2 次 | 讀檔 | 748,175 | 144.94 |
@@ -291,7 +293,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 </details>
 
-[![下載開發排名與程式 · 24 組比較，56 份程式 · ZIP](docs/assets/readme/code-report-zh.svg)](docs/assets/readme/ccc-code.zip?raw=true)
+[![下載開發排名與程式 · 24 組比較，56 份程式 · ZIP](docs/assets/readme/code-report-zh.svg)](docs/assets/readme/memowagon-code.zip?raw=true)
 
 ### 連續開發 200 輪，先前的規則還記得嗎？
 
@@ -310,7 +312,7 @@ py -3 -m venv "$HOME\ccc-env"
 | Orca | ⑥ 197/200 | ⑥ 197/200 | **① 19,443,744** | ③ 2,167.30 | 0 | 無 |
 | Vibe Kanban | **① 200/200** | **① 200/200** | ② 20,100,635 | ⑥ 3,853.84 | 0 | 無 |
 | Paperclip | ⑤ 198/200 | ⑤ 198/200 | ③ 21,195,985 | ② 2,093.57 | 0 | 無 |
-| ccc-mcp 專案對話 | ④ 199/200 | ④ 199/200 | ④ 23,371,129 | ④ 2,547.33 | 0 | 無 |
+| MemoWagon 專案對話 | ④ 199/200 | ④ 199/200 | ④ 23,371,129 | ④ 2,547.33 | 0 | 無 |
 | 原生 Codex CLI | **① 200/200** | **① 200/200** | ⑤ 25,318,710 | ⑤ 2,567.39 | 0 | 無 |
 | OpenHands | **① 200/200** | **① 200/200** | ⑥ 26,203,542 | **① 1,896.29** | 0 | 無 |
 
@@ -318,7 +320,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 | 執行方式 | 工作通過 ↑ | 連格式也對 ↑ | 總 Token ↓ | 秒數 ↓ | 交接輪數 | 指定 Skill |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| ccc-mcp 專案對話 | ⑤ 198/200 | ⑤ 198/200 | **① 55,466,808** | ② 3,068.88 | 0 | ponytail |
+| MemoWagon 專案對話 | ⑤ 198/200 | ⑤ 198/200 | **① 55,466,808** | ② 3,068.88 | 0 | ponytail |
 | Paperclip | **① 200/200** | **① 200/200** | ② 83,606,402 | ③ 3,116.04 | 0 | ponytail |
 | Vibe Kanban | **① 200/200** | **① 200/200** | ③ 102,128,703 | ⑥ 4,801.28 | 0 | ponytail |
 | OpenHands | **① 200/200** | **① 200/200** | ④ 123,800,844 | **① 2,693.26** | 0 | ponytail |
@@ -343,7 +345,7 @@ py -3 -m venv "$HOME\ccc-env"
 
 ## 一家暗房，七份委託
 
-從選課網站、暗房遊戲到經營簡報，我們把同一組委託交給[四種工作方式](docs/assets/field-test/RESULTS_ZH.md)。112 份交付中，**ccc-mcp 的 28 份都通過了各題的指定檢查**。
+從選課網站、暗房遊戲到經營簡報，我們把同一組委託交給[四種工作方式](docs/assets/field-test/RESULTS_ZH.md)。112 份交付中，**MemoWagon 的 28 份都通過了各題的指定檢查**。
 
 想自己試玩？下載[暗房遊戲](docs/assets/field-test/darkroom.zip)或[比較兩版沖印試算器](docs/assets/readme/film-demo.zip)。
 

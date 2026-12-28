@@ -25,7 +25,7 @@ def test_published_schema_files_match_current_models():
         current = strict_json_schema(model)
         assert published == current, (
             f"docs/schema/{name}.json is stale; regenerate with "
-            "`ccc-mcp schema export docs/schema`"
+            "`memowagon schema export docs/schema`"
         )
 
 

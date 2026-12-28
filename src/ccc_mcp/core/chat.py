@@ -35,7 +35,7 @@ from ..infra.tool_evidence import inventory, observe
 from .context import identifier
 
 EDIT_GUIDANCE = ("Project root is cwd. Never push, merge, deploy, read or print credentials, "
-                 "use ccc-mcp CLI/DB or approve anything. User constraints override guides. "
+                 "use memowagon or ccc-mcp CLI/DB or approve anything. User constraints override guides. "
                  "This turn only, the app applies the edit.\n")
 CHAT_TOOLS = ("codex", "claude", "gemini")
 MESSAGE_MAX = LONG_TEXT
@@ -317,7 +317,7 @@ class ChatHub:
         for item in list_skills(self.home, localized=True):
             add(item["id"], item.get("description"), "ccc-mcp", item["path"], item.get("descriptions"))
         root = Path(self.project(project_id)["root"])
-        for parent in (root / ".claude", root / ".gemini"):
+        for parent in (root / ".github", root / ".agents", root / ".claude", root / ".gemini"):
             local = parent / "skills"
             if parent.is_symlink() or not local.is_dir() or local.is_symlink():
                 continue
@@ -1182,7 +1182,7 @@ class ChatHub:
                                  for name, spec in servers.items()}}
         argv = [native_executable("claude"), "--print", "--verbose", "--output-format", "stream-json",
                 "--permission-mode", "plan" if readonly else "acceptEdits", "--tools", tools, "--allowedTools", ",".join(allowed),
-                "--disallowedTools", "Bash(ccc-mcp:*),Bash(git push:*)",
+                "--disallowedTools", "Bash(memowagon:*),Bash(ccc-mcp:*),Bash(git push:*)",
                 "--setting-sources", "", "--strict-mcp-config", "--mcp-config", json.dumps(config)]
         if model:
             argv += ["--model", model]
@@ -1246,7 +1246,7 @@ class ChatHub:
             if exact_edit:
                 return EDIT_GUIDANCE
             return (
-                "Project root is cwd. Never push, merge, deploy, read or print credentials, or use ccc-mcp CLI/DB. "
+                "Project root is cwd. Never push, merge, deploy, read or print credentials, or use memowagon or ccc-mcp CLI/DB. "
                 "Never approve or accept for the user. " + locale.get(language, "")
                 + " User constraints override guides. Preserve required checks and order. "
                 + ("Keep scratch in memory or within user limits." if code else
@@ -1268,7 +1268,7 @@ class ChatHub:
                 "permissions. Ask only for missing facts.\n"
             ))
             + f"{work}"
-            "Do not push, merge or deploy. Do not read or print credentials. Do not run the ccc-mcp command line or "
+            "Do not push, merge or deploy. Do not read or print credentials. Do not run the memowagon or ccc-mcp command line or "
             "touch its database, and never approve or accept anything for the person. Files you change are recorded "
             "for the other work automatically.\n"
             + ("Reply in Traditional Chinese.\n" if language == "zh-TW" else

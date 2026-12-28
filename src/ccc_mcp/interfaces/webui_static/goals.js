@@ -122,8 +122,8 @@ window.cccGoals = function (ctx) {
     problems.filter((p) => p.code === "other_goal_open").forEach((p) => {
       const waiting = ["WAITING_USER", "PAUSED"].includes(p.status);
       items.push(`<li class="goal-problem"><strong>${esc(UI.translate("Another goal is still open: {title}").replace("{title}", p.title))}</strong>
-        <p>${T(waiting ? "It is only waiting for you, but ccc-mcp lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files."
-          : "It is working right now, and ccc-mcp lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files.")}</p>
+        <p>${T(waiting ? "It is only waiting for you, but MemoWagon lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files."
+          : "It is working right now, and MemoWagon lets one goal at a time work on the project's files. Stop it to start this one; what it already wrote stays in your files.")}</p>
         <div class="goal-buttons"><a class="btn" href="#/p/${encodeURIComponent(goal.project_id)}/tasks/${encodeURIComponent(p.goal_id)}">${T("Look at that goal first")}</a>
           <button class="btn primary" type="button" data-goal-stop-other="${esc(p.run_id)}"${disabled}>${T("Stop that goal, then start this one")}</button></div></li>`);
     });
@@ -253,13 +253,13 @@ window.cccGoals = function (ctx) {
         T("The latest check has no remaining issues.")}</section>`;
     if (!correctionDraft(goal)) return "";
     const ready = plannerCanPlan(goal.role_settings);
-    const message = UI.translate("Please use ccc-mcp to plan the fixes for {goal} in project {project}. Show me the plan before making changes.")
+    const message = UI.translate("Please use MemoWagon to plan the fixes for {goal} in project {project}. Show me the plan before making changes.")
       .replace("{goal}", goal.id).replace("{project}", project);
     const handoff = alternative
       ? `<div class="goal-buttons"><button type="button" class="btn primary" id="xp-plan-local"${busy ? " disabled":""}>${esc(UI.translate("Plan the fixes with {tool}").replace("{tool}", TOOLS[alternative]))}</button></div>
          <p class="hint">${T("Use this AI for this task only. Review the plan before making changes.")}</p>`
       : `<div class="goal-buttons"><button type="button" class="btn primary" id="xp-copy-plan"${busy ? " disabled":""}>${T("Copy the request for ChatGPT")}</button></div>
-         <p class="hint">${T("Paste this in a ChatGPT conversation connected to ccc-mcp and send it.")}</p>
+         <p class="hint">${T("Paste this in a ChatGPT conversation connected to MemoWagon and send it.")}</p>
          <p id="xp-plan-message" data-no-i18n>${esc(message)}</p>`;
     return `<section class="goal-plan" id="xp-handoff">
       <h2>${T("Issues to fix")}</h2>
@@ -290,7 +290,7 @@ window.cccGoals = function (ctx) {
       <p class="muted" id="goal-planner-help">${ready
         ? T("This tool drafts the plan and handles repairs for this goal.")
         : byChatgpt
-          ? T("ChatGPT is the Delivery PM: ask it in your chat to write the plan. When a step fails, ccc-mcp sends the findings straight to the writer, with no separate analysis.")
+          ? T("ChatGPT is the Delivery PM: ask it in your chat to write the plan. When a step fails, MemoWagon sends the findings straight to the writer, with no separate analysis.")
           : T("Choose a local AI tool to plan this goal. This setting is separate from the workflow.")}</p>
       ${settings.planner_runtime ? modelSettingsHtml(toolRuntime(settings.planner_runtime, settings.planner),
         'id="goal-planner-model"', UI.translate("Delivery PM"), busy || goal.live_run) : ""}
@@ -345,7 +345,7 @@ window.cccGoals = function (ctx) {
       <div class="goal-buttons">
         <button id="goal-make-git" class="btn primary" type="button"${disabled}>${T("Create it for me")}</button>
       </div>
-      <p class="muted">${T("ccc-mcp starts a repository if there is none, leaves out keys, passwords and very large files, and saves the first commit.")}</p>
+      <p class="muted">${T("MemoWagon starts a repository if there is none, leaves out keys, passwords and very large files, and saves the first commit.")}</p>
       <details class="goal-git-manual"><summary>${T("Or do it yourself in a Git app")}</summary>
         <ol class="goal-git-steps">
           <li>${T("Open this project’s folder in your Git app. Initialize a repository if it does not have one.")}</li>
@@ -358,7 +358,7 @@ window.cccGoals = function (ctx) {
         </div>
       </details>`);
     if (next.id === "access") return step("Allow this project to run", `
-      <p>${T("Write access lets ccc-mcp edit the project and run its test command.")}</p>
+      <p>${T("Write access lets MemoWagon edit the project and run its test command.")}</p>
       <div class="goal-buttons"><button class="btn primary" type="button" id="goal-enable-write"${disabled}>${T("Enable write")}</button></div>`);
 
     if (startProblems(goal).length) return step("Fix what stops the start", problemsHtml(goal, busy));
@@ -518,7 +518,7 @@ window.cccGoals = function (ctx) {
     }
     return `<details data-key="compare-direct"><summary>${T("Compare with a direct run")}</summary>
       <p>${T("Use a passing run with the same task, starting revision, model and checks. Include planning, restarts and waiting. Values stay on this page.")}</p>
-      <p>ccc-mcp · ${esc(chain.used)} Token · ${esc(seconds)} ${T("Seconds")}</p>
+      <p>MemoWagon · ${esc(chain.used)} Token · ${esc(seconds)} ${T("Seconds")}</p>
       <label>${T("Direct run tokens")} <input type="number" min="1" step="1" data-baseline="${esc(chain.used)}"></label>
       <label>${T("Direct run seconds")} <input type="number" min="0.01" step="any" data-baseline="${esc(seconds)}"></label>
       <p><output aria-live="polite"></output></p></details>`;
@@ -567,7 +567,7 @@ window.cccGoals = function (ctx) {
     const attempts = (data.history || []).filter(item => item.failed.length);
     const trend = attempts.length ? `<details data-key="repair-trend"><summary>${T("Failed checks by attempt")}</summary>
       <p class="muted">${T("Only names found in the test output are shown. A missing name does not prove a pass.")}</p>
-      <p class="muted">${T("Recover saved text changes to a new folder with the execution ID below.")} <code data-no-i18n>ccc-mcp --project ${esc(data.project_id)} goal recover-files EXEC-ID NEW-FOLDER</code></p>
+      <p class="muted">${T("Recover saved text changes to a new folder with the execution ID below.")} <code data-no-i18n>memowagon --project ${esc(data.project_id)} goal recover-files EXEC-ID NEW-FOLDER</code></p>
       <ol>${attempts.map(item => `<li><span data-no-i18n>${esc(item.phase)} #${esc(item.attempt)} · ${esc(item.failed.join(", "))}</span>
       ${item.builder_tokens != null ? ` · ${T("Developer tokens")} ${esc(item.builder_tokens)}` : ""}
       ${item.failure_delta != null ? `<strong>${T("Change in pytest failures")} ${item.failure_delta > 0 ? "+" : ""}${esc(item.failure_delta)}</strong>` : ""}
@@ -834,8 +834,8 @@ window.cccGoals = function (ctx) {
         ${extra(item)}</li>`).join("")}</ul></section>`;
   }
 
-  const FYI_WORDS = { host: "ccc-mcp does this itself after the step: nothing to do", note: "Only a remark: nothing to change",
-    env: "This computer lacks something ccc-mcp cannot change: it does not hold the stage",
+  const FYI_WORDS = { host: "MemoWagon does this itself after the step: nothing to do", note: "Only a remark: nothing to change",
+    env: "This computer lacks something MemoWagon cannot change: it does not hold the stage",
     later: "Noticed while checking a fix: it does not hold the stage" };
   function fyiHtml(items) {
     if (!items.length) return "";
@@ -849,7 +849,7 @@ window.cccGoals = function (ctx) {
     const all = run.issues || [];
     const inflight = all.filter((item) => item.state === "sent" || item.state === "planned");
     const tried = all.filter((item) => item.state === "tried");
-    // What nobody can fix by working on it (this computer lacks something, ccc-mcp does it itself, only a remark)
+    // What nobody can fix by working on it (this computer lacks something, MemoWagon does it itself, only a remark)
     // is not a problem to solve: it is listed apart, folded, and never offered for the box.
     const fyi = all.filter((item) => item.environment && !["sent", "planned", "tried"].includes(item.state));
     const issues = all.filter((item) => !item.environment && !["sent", "planned", "tried"].includes(item.state));
@@ -1324,9 +1324,9 @@ window.cccGoals = function (ctx) {
         const stuck = run.detail.auto > 0 && has("revise");
         const small = run.detail.can_split !== false;
         text = stuck && !small
-          ? "This is already a small piece of a split stage, so ccc-mcp does not split it again by itself."
+          ? "This is already a small piece of a split stage, so MemoWagon does not split it again by itself."
           : "It asked you nothing: part of the work is still unwritten. This is not a test or a review failing.";
-        const again = run.detail.auto ? ["ccc-mcp already sent it on by itself {n} times and it is still not done.", run.detail.auto]
+        const again = run.detail.auto ? ["MemoWagon already sent it on by itself {n} times and it is still not done.", run.detail.auto]
           : run.detail.times > 1 ? ["It has reported this {n} times in a row.", run.detail.times] : null;
         extra = `<p class="goal-inline-error" role="alert"><strong>${T("This stage is not done. What it was meant to fix is not fixed.")}</strong></p>`
           + (again ? `<p class="goal-next-fact">${esc(UI.translate(again[0]).replace("{n}", again[1]))}</p>` : "")
@@ -1370,7 +1370,7 @@ window.cccGoals = function (ctx) {
         const gone = run.detail.removed || [];
         text = gone.length
           ? "Some comments that were there are gone. Look before it goes on. Nothing failed."
-          : "ccc-mcp checks that comments were kept in Python and Go files. Changes to other existing files wait for you. Nothing failed.";
+          : "MemoWagon checks that comments were kept in Python and Go files. Changes to other existing files wait for you. Nothing failed.";
         const tried = (run.issues || []).some((item) => item.role === "person" && item.state === "tried");
         const left = run.detail?.left || [];
         extra = `${tried ? `<p><strong>${T("Your card was worked on, but not checked yet: after you press continue, the reviewer checks it.")}</strong></p>` : ""}
@@ -1487,7 +1487,7 @@ window.cccGoals = function (ctx) {
         extra += triesHtml(h?.tries);
         // Say why there is pasting at all, and what ends it.
         const tools = ["codex", "claude", "gemini"].filter((name) => goal.role_settings.tools?.[name]);
-        extra += `<p class="goal-next-fact">${T("Why you have to paste: ccc-mcp cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex, Claude Code or Gemini CLI on this computer.")}</p>`;
+        extra += `<p class="goal-next-fact">${T("Why you have to paste: MemoWagon cannot send messages into a ChatGPT conversation, so every ChatGPT role needs its own copy and paste. Fully automatic runs need those roles played by Codex, Claude Code or Gemini CLI on this computer.")}</p>`;
         if (!tools.length) extra += `<p class="muted">${T("No native CLI was found on this computer. Install one on the Settings page to run automatically.")}</p>`;
         const switches = [...tools.map((name) => [name, name === "gemini" ? "Full auto with Gemini CLI" : name === "codex" ? "Full auto with Codex" : "Full auto with Claude Code"]),
           ...(tools.length > 1 ? [["mixed", "Choose a CLI for each role"]] : [])];
@@ -1982,7 +1982,7 @@ window.cccGoals = function (ctx) {
       const manual = d.source === "manual";
       const who = manual ? UI.translate("Imported plan") : UI.translate("Delivery PM");
       return post("pm", who,
-        `${d.message ? `<p>${esc(UI.translate(d.message))}</p>` : ""}<p class="muted">${T("Version")} ${esc(d.version)} · ${esc(d.phases)} ${T("phases")}${manual ? ` · ${T("written outside ccc-mcp, not by the Delivery PM")}` : ""}</p>`,
+        `${d.message ? `<p>${esc(UI.translate(d.message))}</p>` : ""}<p class="muted">${T("Version")} ${esc(d.version)} · ${esc(d.phases)} ${T("phases")}${manual ? ` · ${T("written outside MemoWagon, not by the Delivery PM")}` : ""}</p>`,
         event.created);
     }
     if (event.kind === "plan_run_failed") {
@@ -2388,7 +2388,7 @@ window.cccGoals = function (ctx) {
     function bind() {
       const state = goal.goal_run?.status || goal.state;
       if (notify && previous && previous !== state && ["PASSED","FAILED","EXHAUSTED","WAITING_USER","AWAITING_APPROVAL","PAUSED"].includes(state)) {
-        try { new Notification("ccc-mcp", { body: UI.translate(state === "PASSED" ? "Goal completed" : "Please review your goal"), tag: goalId }); }
+        try { new Notification("MemoWagon", { body: UI.translate(state === "PASSED" ? "Goal completed" : "Please review your goal"), tag: goalId }); }
         catch (_) { notify = false; }
       }
       previous = state;

@@ -141,7 +141,7 @@ class WorkHub:
             return None, {
                 "status": "needs_choice", "reason": "no_project",
                 "question": "No project is registered yet. Add one in the console or with "
-                            "`ccc-mcp project add` first.",
+                            "`memowagon project add` first.",
                 "choices": [],
             }
         return None, {
@@ -583,8 +583,8 @@ class WorkHub:
             "sha256": preview["sha256"], "phrase_to_type": preview["challenge"],
             "what_you_approve": preview["description"],
             "where": [
-                f"Console: Tasks -> {view['title']} -> Approve (ccc-mcp ui)",
-                f"Terminal: ccc-mcp --project {project_id} goal approve {view['id']}",
+                f"Console: Tasks -> {view['title']} -> Approve (memowagon ui)",
+                f"Terminal: memowagon --project {project_id} goal approve {view['id']}",
             ],
             "note": "ChatGPT cannot approve. Show the person this text and wait for them to "
                     "approve, then call get_goal.",

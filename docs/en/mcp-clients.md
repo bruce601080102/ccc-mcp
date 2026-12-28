@@ -1,8 +1,8 @@
-# Use ccc-mcp from another chat or app
+# Use MemoWagon from another chat or app
 
 [繁體中文](../ch/mcp-clients.md) · [Quick start](../../README.md#quick-start)
 
-MCP lets another app look up a project, start work and read progress. Connect to the same ccc-mcp home and choose the same registered project to pick up its records. Private conversations held by another service stay there.
+MCP lets another app look up a project, start work and read progress. Connect to the same MemoWagon home and choose the same registered project to pick up its records. Private conversations held by another service stay there.
 
 | Client | Connection |
 |---|---|
@@ -14,9 +14,9 @@ MCP lets another app look up a project, start work and read progress. Connect to
 
 ## On the same computer
 
-1. In the ccc-mcp console, open **Settings → ChatGPT · Claude · Gemini → Set up a chat connection**. Copy the local configuration.
-2. In Claude Desktop, open **Settings → Developer → Edit Config**. For an empty configuration, paste the whole block. Otherwise merge just the `ccc-mcp` entry into the existing `mcpServers` object. Save and restart Claude Desktop. Other local clients can launch the same command with the same arguments.
-3. Select ccc-mcp in a new chat. Try “List existing work in hello-demo without creating a task.” Substitute your project ID.
+1. In the MemoWagon console, open **Settings → ChatGPT · Claude · Gemini → Set up a chat connection**. Copy the local configuration.
+2. In Claude Desktop, open **Settings → Developer → Edit Config**. For an empty configuration, paste the whole block. Otherwise merge just the `MemoWagon` entry into the existing `mcpServers` object. Save and restart Claude Desktop. Other local clients can launch the same command with the same arguments.
+3. Select MemoWagon in a new chat. Try “List existing work in hello-demo without creating a task.” Substitute your project ID.
 
 Local stdio exposes write tools. Only give this configuration to trusted clients and keep the machine-specific paths private.
 
@@ -27,13 +27,13 @@ The chat service needs a reachable HTTPS MCP endpoint. If you already have one, 
 For a self-hosted deployment, point a TLS reverse proxy at `http://127.0.0.1:8765/mcp` and preserve the public Host and Authorization headers. Provide an MCP-compatible OAuth authorization server with discovery, authorization code and PKCE support. Register the client's redirect URI with that service if needed. Replace the following example values with your issuer, resource and key set.
 
 ```bash
-export CCC_MCP_OAUTH_ISSUER=https://identity.example.com/
-export CCC_MCP_OAUTH_AUDIENCE=https://bridge.example.com/mcp
-export CCC_MCP_OAUTH_JWKS_URL=https://identity.example.com/.well-known/jwks.json
-ccc-mcp serve --transport streamable-http
+export MEMOWAGON_OAUTH_ISSUER=https://identity.example.com/
+export MEMOWAGON_OAUTH_AUDIENCE=https://bridge.example.com/mcp
+export MEMOWAGON_OAUTH_JWKS_URL=https://identity.example.com/.well-known/jwks.json
+memowagon serve --transport streamable-http
 ```
 
-Start read-only. Add `--enable-writes` only when you want to dispatch work. ccc-mcp verifies JWTs carrying the `ccc-mcp` scope. You supply the login service and TLS. Clients using one home share access to its projects. Use separate homes and deployments for separate trust boundaries.
+Start read-only. Add `--enable-writes` only when you want to dispatch work. MemoWagon verifies JWTs carrying the `ccc-mcp` scope. You supply the login service and TLS. Clients using one home share access to its projects. Use separate homes and deployments for separate trust boundaries.
 
 ## Integrate your app
 

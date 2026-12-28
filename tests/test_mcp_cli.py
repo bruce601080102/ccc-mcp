@@ -260,13 +260,13 @@ async def test_stdio_protocol_initialize_list_and_call(bridge):
     from ccc_mcp.interfaces.web import _chat_clients
 
     parameters = StdioServerParameters(
-        **_chat_clients(bridge.home)["desktop"]["mcpServers"]["ccc-mcp"],
+        **_chat_clients(bridge.home)["desktop"]["mcpServers"]["memowagon"],
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
     async with stdio_client(parameters) as (reader, writer):
         async with ClientSession(reader, writer, read_timeout_seconds=10) as session:
             initialized = await session.initialize()
-            assert initialized.server_info.name == "ccc-mcp"
+            assert initialized.server_info.name == "memowagon"
             assert len((await session.list_tools()).tools) >= 14
             result = await session.call_tool("bootstrap_project", {"project_id": "demo"})
             assert not result.is_error
@@ -321,7 +321,7 @@ async def test_chatgpt_discover_then_list_and_write_without_initialize(bridge, h
         discovered = await exchange("server/discover")
         assert "2026-07-28" in discovered["supportedVersions"]
         assert "tools" in discovered["capabilities"]
-        assert discovered["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "ccc-mcp"
+        assert discovered["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "memowagon"
         listing = await exchange("tools/list")
         names = {tool["name"] for tool in listing["tools"]}
         assert {"start_project_request", "start_goal"} <= names
@@ -441,7 +441,7 @@ def test_connect_rejects_invalid_tunnel_id(tmp_path):
     result = runner.invoke(app, ["--home", str(tmp_path / "home"), "connect", "bad_id"])
     assert result.exit_code == 1
     assert isinstance(result.exception, BridgeError)
-    assert "Usage: ccc-mcp connect" in str(result.exception)
+    assert "Usage: memowagon connect" in str(result.exception)
 
 
 def test_connect_stops_after_failed_admin_auth_check(tmp_path, monkeypatch):
@@ -662,7 +662,7 @@ def test_update_invokes_pip_upgrade(tmp_path, monkeypatch):
     result = runner.invoke(app, ["--home", str(tmp_path / "home"), "update"])
 
     assert result.exit_code == 0, result.output
-    assert calls[0][0] == [cli_module.sys.executable, "-m", "pip", "install", "--upgrade", "ccc-mcp"]
+    assert calls[0][0] == [cli_module.sys.executable, "-m", "pip", "install", "--upgrade", "memowagon"]
 
 
 def test_update_dev_installs_editable_from_repo_root(tmp_path, monkeypatch):
@@ -736,7 +736,7 @@ def test_setup_single_provider_reports_next_action(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["ready"] == [{"provider": "codex", "path": "C:/codex.exe", "logged_in": True}]
-    assert "ccc-mcp connect" in payload["next_action"]
+    assert "memowagon connect" in payload["next_action"]
 
 
 def test_skill_install_list_remove_roundtrip(tmp_path):

@@ -1,6 +1,6 @@
-# ccc-mcp: SWE-bench Verified — selected instances
+# MemoWagon: SWE-bench Verified — selected instances
 
-**3/3 selected Astropy instances: SOLVED** using the official SWE-bench evaluation harness and the ccc-mcp **ChatGPT-only** workflow, **after multiple repair and evaluation iterations**.
+**3/3 selected Astropy instances: SOLVED** using the official SWE-bench evaluation harness and the MemoWagon **ChatGPT-only** workflow, **after multiple repair and evaluation iterations**.
 
 This is **not** a one-shot score, not a result for all 500 Verified instances, not an official leaderboard submission, and not an independently certified evaluation. Each row is tied to its own local official-harness run.
 
