@@ -71,22 +71,24 @@ def editor(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
     script = Path(__file__).with_name("vscode_copilot.cjs")
-    log = tmp_path / "bridge.log"
-    with log.open("wb") as output:
-        proc = subprocess.Popen([node, str(script), str(tmp_path)], stdin=subprocess.PIPE, stdout=output)
+    # Windows runners may take tens of seconds to start a fresh executable.
+    # The extension publishes this file atomically only after listen() succeeds.
+    descriptor = tmp_path / ".memowagon-vscode" / "connection.json"
+    proc = subprocess.Popen([node, str(script), str(tmp_path)], stdin=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + (60 if os.name == "nt" else 10)
+        while not descriptor.exists():
+            assert proc.poll() is None, "VS Code stand-in exited before listening"
+            assert time.monotonic() < deadline, "VS Code stand-in did not publish its port"
+            time.sleep(.05)
+        yield tmp_path
+    finally:
         try:
-            deadline = time.monotonic() + 10
-            while b"ready" not in log.read_bytes():
-                assert proc.poll() is None and time.monotonic() < deadline
-                time.sleep(.05)
-            yield log
-        finally:
-            try:
-                proc.communicate(b"end", timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-    assert not (tmp_path / ".memowagon-vscode" / "connection.json").exists()
+            proc.communicate(b"end", timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+    assert proc.returncode == 0 and not descriptor.exists()
 
 
 async def test_editor_sdk_and_private_catalog(tmp_path, monkeypatch, editor):
@@ -139,14 +141,20 @@ async def test_editor_stream_permission_tools_and_cancellation(editor):
         messages.extend([result["message"], {"role": "tool", "tool_call_id": "call_123", "content": "probe-ok"}])
         stream = await client.post(path, json=body | {"stream": True}, headers=auth)
         assert '"probe-"' in stream.text and '"ok"' in stream.text and stream.text.endswith("data: [DONE]\n\n")
-        with pytest.raises(httpx.ReadTimeout):
-            await client.post(path, json=body | {"messages": [{"role": "user", "content": "cancel"}]},
-                              headers=auth, timeout=.4)
-        for _ in range(100):
-            if b"cancelled" in editor.read_bytes():
-                break
-            await asyncio.sleep(.05)
-        assert b"cancelled" in editor.read_bytes()
+        async def wait_for_event(name):
+            async with asyncio.timeout(20):
+                while not (editor / name).exists():
+                    await asyncio.sleep(.05)
+
+        # Disconnect only once the stand-in has actually started the request.
+        request = asyncio.create_task(client.post(
+            path, json=body | {"messages": [{"role": "user", "content": "cancel"}]}, headers=auth, timeout=30))
+        try:
+            await wait_for_event("started")
+        finally:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await wait_for_event("cancelled")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows home directories use ACLs, not POSIX modes")

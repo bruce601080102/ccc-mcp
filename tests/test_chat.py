@@ -1539,14 +1539,15 @@ def test_parallel_questions_keep_an_independent_reader_and_one_writer(client, tm
         seen.append(args)
         assert not chat["servers"] and not chat["network_access"]
         (root / "app.py").write_text("VALUE = 1", encoding="utf-8")  # concurrent writer
-        return [sys.executable, "-c", "import sys;sys.stdin.read()"]
+        return [sys.executable, "-I", "-S", "-c", "import sys;sys.stdin.read()"]
 
     monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda provider: provider)
     monkeypatch.setattr("ccc_mcp.adapters.agents.gemini.native_executable", lambda provider: provider)
     monkeypatch.setattr(CCCMCP, "chat_command", reader_command)
 
     def finish(self, process, *args, **kwargs):
-        process.communicate(timeout=10)
+        process.communicate(timeout=60 if os.name == "nt" else 10)
+        assert process.returncode == 0
         return "DONE", None, "Explanation [[ccc:goal-ready]]"
 
     monkeypatch.setattr(CCCMCP, "_follow_chat", finish)
@@ -1558,7 +1559,8 @@ def test_parallel_questions_keep_an_independent_reader_and_one_writer(client, tm
                    "gemini": ("--approval-mode", "plan")}[tool]
     assert seen[0][seen[0].index(flag) + 1] == value
     assert not result["suggestion"]
-    assert result["turns"][-1]["status"] == "DONE" and not result["turns"][-1]["files"]
+    assert result["turns"][-1]["status"] == "DONE", result["turns"][-1].get("error")
+    assert not result["turns"][-1]["files"]
     assert hub.get_chat("demo", writer)["running"]
     hub._finish_chat_turn("demo", writer, hub.get_chat("demo", writer)["turns"][-1]["id"], "DONE")
     assert hub._chat_writer("demo") is None

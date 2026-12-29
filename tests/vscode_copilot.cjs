@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 class Text { constructor(value) { this.value = value; } }
 class Call { constructor(callId, name, input) { Object.assign(this, {callId, name, input}); } }
 class Result { constructor(callId, content) { Object.assign(this, {callId, content}); } }
+function notify(name) {
+  require('node:fs').writeFileSync(require('node:path').join(process.argv[2], name), '');
+}
 const api = {
   LanguageModelTextPart:Text, LanguageModelToolCallPart:Call, LanguageModelToolResultPart:Result,
   LanguageModelChatMessageRole:{User:1, Assistant:2},
@@ -26,8 +29,9 @@ const model = {
       return {stream:[new Text('probe-'), new Text('ok')]};
     }
     if (parts.some(p => p.value === 'cancel')) {
+      notify('started');
       return new Promise(resolve => { token.onCancel = () => {
-        process.stdout.write('cancelled\n');
+        notify('cancelled');
         resolve({stream:[]});
       }; });
     }
@@ -61,7 +65,6 @@ async function init() {
   return start(api, [model], process.argv[2], quota);
 }
 init().then(bridge => {
-  process.stdout.write('ready\n');
   process.stdin.on('data', () => { bridge.dispose(); process.stdin.destroy(); });
   process.stdin.on('end', () => bridge.dispose());
 });
