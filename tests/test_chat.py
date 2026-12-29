@@ -1514,7 +1514,11 @@ def test_parallel_questions_keep_an_independent_reader_and_one_writer(client, tm
     hub = client.app.state.bridge
     hub.authorize_project_local("demo")
     monkeypatch.setattr(CCCMCP, "_tool_installed", staticmethod(lambda provider: True))
-    monkeypatch.setattr(CCCMCP, "spawn_chat_worker", lambda *args: None)
+    # Claude dispatches through the pool. Neither route should race the in-process
+    # reader below or look for a native CLI in a separate process.
+    dispatched = []
+    monkeypatch.setattr(hub, "spawn_chat_worker", dispatched.append)
+    monkeypatch.setattr(hub.chat_workers, "send", lambda owner, chat_id, turn_id: dispatched.append(turn_id))
     writer, reader, third = new_chat(client), new_chat(client, tool), new_chat(client)
 
     def send(key, **fields):
@@ -1528,6 +1532,7 @@ def test_parallel_questions_keep_an_independent_reader_and_one_writer(client, tm
     assert send(third, read_only=True).status_code == 200
     assert hub._chat_writer("demo")["chat_id"] == writer
     turn = hub.get_chat("demo", reader)["turns"][-1]
+    assert dispatched == [hub.get_chat("demo", key)["turns"][-1]["id"] for key in (writer, reader, third)]
     assert not turn["network_access"]
     assert hub.store.one("SELECT discussion FROM chat_turns WHERE id=?", (turn["id"],))["discussion"] == "parallel"
 
