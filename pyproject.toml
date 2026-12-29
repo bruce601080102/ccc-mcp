@@ -31,6 +31,7 @@ dependencies = [
   "portalocker>=3,<4", "psutil>=7,<8", "PyJWT[crypto]>=2.10,<3",
   # Our own downloads check certificates with the operating system's store (infra/net.py); mcp installs it too.
   "truststore>=0.10,<1",
+  "httpx>=0.28,<1",  # The console and editor bridge load before the optional SDK.
   # Already installed transitively by mcp (its HTTP transport); listed explicitly
   # because interfaces/web.py (the `ccc-mcp ui` local console) now depends on them
   # directly too.
@@ -48,8 +49,8 @@ Issues = "https://github.com/bruce601080102/MemoWagon/issues"
 
 [project.optional-dependencies]
 walk = ["playwright>=1.51,<2"]
-copilot = ["github-copilot-sdk==1.0.35", "keyring>=25,<27", "httpx>=0.28,<1"]
-dev = ["playwright>=1.51,<2", "pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "httpx>=0.28,<1", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
+copilot = ["github-copilot-sdk==1.0.35", "keyring>=25,<27"]
+dev = ["playwright>=1.51,<2", "pytest>=8,<10", "pytest-asyncio>=1,<2", "pytest-xdist>=3.6,<4", "aiohttp>=3.9,<4", "ruff>=0.13,<1", "packaging>=24", "PyYAML>=6"]
 
 [project.scripts]
 memowagon = "ccc_mcp.interfaces.cli:main"
