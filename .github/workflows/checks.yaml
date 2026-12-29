@@ -41,7 +41,8 @@ jobs:
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python-version }}, part ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # On Windows a shard can take 24 minutes just for pytest. Allow setup and teardown too.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
