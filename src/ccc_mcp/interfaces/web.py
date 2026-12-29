@@ -1676,6 +1676,9 @@ async def provider_model_catalog(request: Request):
     adapters/model_catalog.py); `?refresh=1` asks the CLIs again instead of using the cache."""
     refresh = request.query_params.get("refresh") == "1"
     providers = dict(await run(provider_models, refresh))
+    from ..adapters.vscode_copilot import sync_models
+
+    await sync_models(bridge_of(request).home)
     models = await run(bridge_of(request).builtin_models)
     if models:
         providers["copilot"] = {"models": models, "efforts": [],
@@ -2438,6 +2441,9 @@ async def runtime_options(request: Request):
 
 @endpoint
 async def chat_options_view(request: Request):
+    from ..adapters.vscode_copilot import sync_models
+
+    await sync_models(bridge_of(request).home)
     return JSONResponse(await run(bridge_of(request).chat_options, request.path_params["project_id"]))
 
 

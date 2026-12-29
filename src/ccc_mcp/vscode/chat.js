@@ -37,7 +37,11 @@ async function complete(v, model, body, res, token) {
     name: fn.name, description: fn.description || fn.name, inputSchema: fn.parameters
   }));
   const input = messages(v, body.messages);
-  const response = await model.sendRequest(input, tools.length ? {tools} : {}, token);
+  const options = tools.length ? {tools} : {};
+  // VS Code forwards configuration to the provider as modelConfiguration.
+  // Omit the key altogether to respect an existing editor default.
+  if (body.effortPreference) options.configuration = {reasoningEffort:body.effortPreference};
+  const response = await model.sendRequest(input, options, token);
   const meta = {id:'chatcmpl-' + require('node:crypto').randomUUID(), model:model.id,
     created:Math.floor(Date.now()/1000), object:body.stream ? 'chat.completion.chunk' : 'chat.completion'};
   function chunk(delta, finish_reason = null) {

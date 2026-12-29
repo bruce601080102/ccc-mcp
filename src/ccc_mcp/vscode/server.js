@@ -23,6 +23,15 @@ async function start(v, models, home = os.homedir(), quota) {
   const key = crypto.randomBytes(32).toString('hex');
   const sign = value => crypto.createHmac('sha256', key).update(value).digest('hex');
   const catalog = new Map(models.map(m => [m.id, m]));
+  const efforts = ['low', 'medium', 'high', 'xhigh'];
+  const changed = v.lm?.onDidChangeChatModels?.(async () => {
+    try {
+      const latest = await v.lm.selectChatModels({vendor:'copilot'});
+      if (closed) return;
+      catalog.clear();
+      for (const m of latest) if (m.vendor === 'copilot') catalog.set(m.id, m);
+    } catch { /* Keep the last valid catalog until VS Code reports another change. */ }
+  });
   const pending = new Set();
   let port, closed = false;
   const server = http.createServer(async (req, res) => {
@@ -36,7 +45,7 @@ async function start(v, models, home = os.homedir(), quota) {
       // Authenticate the listener before sending prompts to a possibly recycled port.
       const nonce = req.headers['x-memowagon-nonce'] || '';
       if (!/^[0-9a-f]{64}$/.test(nonce) || !matches(req.headers.authorization, 'Bearer ' + sign('client:' + req.url + ':' + nonce))) return fail(401);
-      const data = models.map(m => ({id:m.id, name:m.name, max_input:m.maxInputTokens}));
+      const data = [...catalog.values()].map(m => ({id:m.id, name:m.name, max_input:m.maxInputTokens, efforts}));
       res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store',
         'X-MemoWagon-Proof':sign('server:' + req.url + ':' + nonce)});
       if (req.url === '/v1/quota') {
@@ -60,6 +69,9 @@ async function start(v, models, home = os.homedir(), quota) {
       }
       const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
       if (!catalog.has(body.model) || !Array.isArray(body.messages)) return fail(400);
+      const effort = req.headers['x-memowagon-effort'];
+      if (effort && !efforts.includes(effort)) return fail(400);
+      body.effortPreference = effort;
       if (!closed && !cancel.token.isCancellationRequested)
         await complete(v, catalog.get(body.model), body, res, cancel.token);
     } catch (error) {
@@ -86,6 +98,7 @@ async function start(v, models, home = os.homedir(), quota) {
   return {dispose() {
     if (closed) return;
     closed = true;
+    changed?.dispose();
     for (const c of pending) c.cancel();
     server.close();
     server.closeAllConnections();

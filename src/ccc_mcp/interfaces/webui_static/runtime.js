@@ -192,9 +192,13 @@ window.cccRuntime = (() => {
       if (!models.length) return say(UI.translate("No models available. Check Copilot access for this account."), "error", slot);
       const target = el.querySelector("#agent-edit");
       const current = state.profiles.find(x => x.id === id);
+      const effortLevels = models[0].efforts || [];
       target.innerHTML = `<form class="assistant-form" data-kind="copilot" data-source="${source}" data-id="${esc(id)}">
         ${source === "vscode" ? "<strong>VS Code · Copilot</strong>" : ""}
-        ${field("ae-model", "Choose a Copilot model", choose("model", Object.fromEntries(models.map(m => [m.id, m.name || m.id])), current?.model || ""))}
+        ${field("ae-model", "Choose a Copilot model", choose("model", Object.fromEntries(models.map(m => [m.id, m.label || m.name || m.id])), current?.model || ""))}
+        ${source !== "vscode" ? "" : effortLevels.length
+          ? field("ae-effort", "Thinking level", choose("effort", {"": "Provider default", ...Object.fromEntries(effortLevels.map(k => [k, k]))}, current?.effort || ""), "VS Code receives your preferred effort. Models that do not support it may use their default.")
+          : `<p class="hint">${t("Update MemoWagon for Copilot in VS Code and reconnect to choose a thinking level.")}</p>`}
         ${toggle("default", "Set as default", current ? id === state.prefs.default_model : !state.prefs.default_model)}
         <div class="assistant-form-actions">${btn("close", "Cancel")}<button class="btn small primary">${t("Save")}</button></div>
       </form>`;
@@ -283,9 +287,10 @@ window.cccRuntime = (() => {
         ${fold("vscode", "Use Copilot through VS Code", `
           <p class="hint">${t("Keep VS Code open. Copilot uses the account and network settings in that window. No separate GitHub login is needed.")}</p>
           <div class="assistant-row">
+            ${btn("vscode_extension", "Download VS Code extension")}
             <a class="btn small" href="vscode://bruce601080102.memowagon-copilot/connect">${t("Connect in VS Code")}</a>
             ${btn("vscode_models", "Choose a VS Code model", "", "primary")}
-            ${btn("vscode_extension", "Download VS Code extension")}</div>
+          </div>
           <p class="hint">${t("First time? In VS Code, install the downloaded file with Extensions: Install from VSIX. Then run")} <code data-no-i18n>MemoWagon: Connect Copilot</code></p>
           ${note("vscode")}`, !models.length || models.some(x => x.provider === "vscode"))}
         ${fold("import", "Import VS Code Copilot JSON", `<form class="assistant-form" data-kind="import">
@@ -372,7 +377,9 @@ window.cccRuntime = (() => {
             const editor = form.dataset.source === "vscode";
             await call({action: "save", kind: "model", id: form.dataset.id, default: Boolean(values.default),
               data: {provider: editor ? "vscode" : "github", auth: editor ? "none" : "github", model,
-                name: ((editor ? "VS Code · " : "Copilot · ") + model).slice(0, 100)}});
+                ...(editor && form.elements.effort ? {effort: values.effort,
+                  efforts: Array.from(form.elements.effort.options, option => option.value).filter(Boolean)} : {}),
+                name: ((editor ? "VS Code · " : "Copilot · ") + (editor ? form.elements.model.selectedOptions[0].text : model)).slice(0, 100)}});
           } finally { submit.disabled = false; }
         } else if (kind === "settings") await call({action: "settings", data: values});
         else {

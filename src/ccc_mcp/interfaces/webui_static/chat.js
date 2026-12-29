@@ -578,7 +578,7 @@ window.cccChat = function (ctx) {
       const own = selected?.efforts;
       const efforts = picked.tool === "gemini" || selected?.supports_effort === false ? [] : picked.tool === "copilot" ? own || [] : own?.length ? own : info.efforts?.length ? info.efforts : ["low", "medium", "high"];
       const locked = chat?.running || saving ? " disabled" : "";
-      const summary = !available() ? UI.translate("AI sign-in needed") : [NAMES[picked.tool], picked.model || standard.model || UI.translate("Default"),
+      const summary = !available() ? UI.translate("AI sign-in needed") : [NAMES[picked.tool], (picked.tool === "copilot" && selected?.label) || picked.model || standard.model || UI.translate("Default"),
         picked.effort || standard.effort, picked.goal_id].filter(Boolean).join(" · ");
       const goals = options.goals;
       return `<div class="chat-settings">
@@ -599,9 +599,10 @@ window.cccChat = function (ctx) {
         ${!available() ? ctx.aiHelp(options, signedIn, {route:"chat",current:picked.tool}) : ""}
         <div class="chat-controls"${Object.values(options.tools).some(Boolean) ? "" : " hidden"}>
         <label>${T("AI tool")}<select id="chat-tool"${locked}>${["codex", "claude", "gemini", "copilot"].filter((name) => options.tools[name]).map((name) => option(name, NAMES[name], picked.tool)).join("")}</select></label>
-        <label>${T("Model")}<select id="chat-model"${locked}>${option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
+        <label>${T("Model")}<select id="chat-model"${locked}>${picked.tool === "copilot" && !list.some(m => m.default) ? "" : option("", fallback(standard.model), picked.model)}${list.map((m) => option(m.id, m.label || m.id, picked.model)).join("")}${picked.model && !known ? option(picked.model, picked.model, picked.model) : ""}</select></label>
         <label${picked.tool === "gemini" ? " hidden" : ""}>${T("Thinking level")}<select id="chat-effort"${!efforts.length || list.find((m) => m.id === picked.model)?.local ? " disabled" : locked}>${option("", fallback(standard.effort), picked.effort)}${efforts.map((level) => option(level, level, picked.effort)).join("")}</select></label>
       </div>
+      ${selected?.editor ? `<p class="hint">${T(efforts.length ? "VS Code receives your preferred effort. Models that do not support it may use their default." : "Update MemoWagon for Copilot in VS Code and reconnect to choose a thinking level.")}</p>` : ""}
       ${picked.tool === "claude" ? `<p class="hint">${T("Claude aliases use the version available to your account.")}</p>` : ""}
       ${goals.length ? `<div class="chat-association">
         <label for="chat-goal">${T("Link to a GOAL")}</label>

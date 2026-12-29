@@ -3,7 +3,7 @@
   "displayName": "MemoWagon for Copilot",
   "publisher": "bruce601080102",
   "description": "Connect MemoWagon on this computer to the Copilot models you authorize in VS Code.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "icon": "icon.png",
   "license": "MIT",
   "engines": { "vscode": "^1.100.0" },

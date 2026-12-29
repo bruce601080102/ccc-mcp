@@ -255,8 +255,9 @@ class ChatHub:
         profiles = Profiles(self.home)
         if not profiles.path.exists():
             return []
-        state = profiles.state()
+        state = profiles.state(editor_choices=True)
         return [{"id": p["id"], "label": p["name"], "efforts": p.get("efforts", []),
+                 **({"editor": True} if p["provider"] == "vscode" else {}),
                  "default_effort": p.get("effort", ""), "default": state["prefs"].get("default_model") == p["id"]}
                 for p in state["profiles"] if p["kind"] == "model" and p["enabled"]]
 

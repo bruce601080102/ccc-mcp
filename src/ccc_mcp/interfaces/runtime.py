@@ -115,7 +115,7 @@ async def account(profiles, action, body):
 async def catalog(runtime):
     model = runtime.model
     if model.provider == "vscode":
-        return await vscode_copilot.catalog()
+        return await vscode_copilot.sync_models(runtime.profiles.home, explicit=True)
     if model.provider == "github":
         with tempfile.TemporaryDirectory() as root:
             async with asyncio.timeout(runtime.network.timeout):
@@ -163,7 +163,7 @@ async def manage(home, body):
 
         return {"vsix": base64.b64encode(await asyncio.to_thread(vsix)).decode("ascii")}
     if action == "vscode_models":
-        return {"models": await vscode_copilot.catalog()}
+        return {"models": await vscode_copilot.sync_models(home, explicit=True)}
     if action == "use_editor_proxy":
         from ..adapters.vscode_import import use_editor_proxy
 

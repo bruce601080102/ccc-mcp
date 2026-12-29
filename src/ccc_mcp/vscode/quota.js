@@ -47,6 +47,7 @@ function snapshot(raw) {
     const row = {kind:item.token_based_billing === true ? 'ai_credits' : kind,
       unlimited, used_percent:unlimited ? null : 100 - percent,
       resets_at:Number.isFinite(reset) && reset > 0 ? Math.floor(reset) : null};
+    if (row.kind === 'ai_credits') row.category = kind;
     // Request counts and AI credit units are not interchangeable.
     if (counts && !unlimited && !item.token_based_billing && Math.abs(100 * left / total - percent) <= 1) {
       row.total = total;

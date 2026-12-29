@@ -133,6 +133,10 @@ async def test_editor_stream_permission_tools_and_cancellation(editor):
     body = {"model": "test-model", "messages": messages,
             "tools": [{"type": "function", "function": {"name": "connection_probe", "parameters": {"type": "object"}}}]}
     async with httpx.AsyncClient(trust_env=False) as client:
+        preference = {"model": "test-model", "messages": [{"role": "user", "content": "effort"}]}
+        level = {"X-MemoWagon-Effort": "high"}
+        reply = await client.post(path, json=preference, headers=auth | level)
+        assert reply.json()["choices"][0]["message"]["content"] == "high"
         assert (await client.post(path, json=body)).status_code == 401
         for bad in ({"Host": "outside.invalid"}, {"Origin": "https://outside.invalid"}):
             assert (await client.post(path, json=body, headers=auth | bad)).status_code == 403
@@ -179,3 +183,29 @@ async def test_editor_quota_without_console_account_or_model_call(tmp_path, edit
     assert premium == dict(kind="premium_interactions", used=72, total=300, used_percent=24,
                            resets_at=2051222400, unlimited=False)
     assert chat["unlimited"] and code["used_percent"] == 100
+
+
+async def test_editor_catalog_works_without_pinning_models_and_keeps_disabled_models_off(tmp_path, monkeypatch):
+    store = Profiles(tmp_path)
+    store.save("model", "", MODEL | {"model": "hidden", "enabled": False})
+    store.save("model", "", MODEL, default=True)
+
+    async def catalog():
+        return [{"id": name, "name": "Shared name", "efforts": ["low", "high"]}
+                for name in ("test-model", "another", "hidden")]
+
+    monkeypatch.setattr(vscode_copilot, "catalog", catalog)
+    await vscode_copilot.sync_models(tmp_path, explicit=True)
+    assert len(store.state()["profiles"]) == 2
+    available = [m for m in store.state(editor_choices=True)["profiles"] if m["enabled"]]
+    assert len(available) == 2
+    assert len({m["name"] for m in available}) == 2
+    assert store.resolve(None)[0].model == "test-model"
+    model = store.resolve(available[-1]["id"])[0]
+    assert model.model == "another" and model.efforts == ["low", "high"]
+    assert not store.state()["prefs"].get("account")
+    pinned = store.save("model", "", MODEL | {"model": "another"})
+    assert pinned == available[-1]["id"]
+    store.save("model", pinned, MODEL | {"model": "switched"})
+    rows = store.state(editor_choices=True)["profiles"]
+    assert len({row["id"] for row in rows}) == len(rows)

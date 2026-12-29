@@ -251,6 +251,10 @@ class CopilotRuntime:
                     endpoint = self.model.model_copy(update={"provider": "compatible", "url": url,
                                                             "auth": "api_key", "max_input": selected["max_input"]})
                     self.editor_provider = provider_config(endpoint, secret)
+                    if self.effort:
+                        if self.effort not in selected.get("efforts", []):
+                            raise BridgeError("Update MemoWagon for Copilot in VS Code and reconnect to choose a thinking level.")
+                        self.editor_provider["headers"] = {"X-MemoWagon-Effort": self.effort}
                 with tempfile.TemporaryDirectory(prefix="ccc-agent-") as folder:
                     client = await asyncio.to_thread(self.client, self.root, folder)
                     try:
@@ -378,7 +382,8 @@ class CopilotRuntime:
         if self.effort and self.effort not in self.model.efforts:
             raise BridgeError("Effort not supported by this provider")
         session = await client.create_session(
-            model=self.model.model, provider=provider, reasoning_effort=self.effort or None,
+            model=self.model.model, provider=provider,
+            reasoning_effort=None if self.model.provider == "vscode" else self.effort or None,
             working_directory=str(self.root), config_directory=folder, streaming=True,
             enable_config_discovery=False, enable_session_store=False, enable_skills=bool(options.get("skill_directories")),
             # Enabling SDK instruction discovery also reads unchecked AGENTS.md and

@@ -86,7 +86,7 @@ def _inspect(root, script, command="python", name=None, raw=None, limit=10):
 
 
 def _models(profiles):
-    for model in profiles.state()["profiles"]:
+    for model in profiles.state(editor_choices=True)["profiles"]:
         if model["kind"] == "model" and model["enabled"]:
             host = model["url"] or "GitHub Copilot"
             yield dict(id=model["id"], name=model["name"], host=host, model=model["model"],

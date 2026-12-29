@@ -42,7 +42,9 @@ If Copilot works in your company’s VS Code window, use that connection without
 2. Install the engine under **Settings → Built-in AI assistant**. Under **Choose a model → Use Copilot through VS Code**, select **Download VS Code extension**.
 3. In VS Code press `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS). Run **Extensions: Install from VSIX** and select `memowagon-copilot.vsix`. Follow your organization’s extension policy.
 4. Choose **Connect in VS Code** or run `MemoWagon: Connect Copilot` from the Command Palette. Confirm the connection and grant access. Keep the window open.
-5. Return to MemoWagon, choose **Choose a VS Code model** and save. Try **Test chat** and **Test tool calling**. Pick this built-in model for project chat, a single task or a staged goal.
+5. In **Model settings → Copilot SDK**, choose any model the connected VS Code window offers. To pin a model and a preferred thinking level, select **Choose a VS Code model** and save. Try **Test chat** and **Test tool calling**.
+
+Project chats, single tasks and staged goals share the editor catalog. Models with the same name show an ID to help you distinguish them. File operations and commands require tool calling. Extension 0.2.0 forwards a preferred thinking level to the editor. Default keeps the VS Code setting. Models may ignore unsupported levels. If you have 0.1.0, download and install the new VSIX and reconnect.
 
 **Quota.** Allow GitHub profile access when connecting and select the account you use for Copilot. Expand **Copilot · VS Code** at the bottom of the console to see the remaining percentage, counts and reset time when GitHub reports them. Direct sign-ins appear separately. The extension queries the editor’s internal entitlement endpoint without sending GitHub credentials to MemoWagon or calling a model. Results are cached for up to one minute. Organization policies or changes to the endpoint may prevent reporting. Declining quota access leaves authorized models available.
 

@@ -23,6 +23,7 @@ SDK = "1.0.35"
 POLICIES = ("read", "write", "terminal", "network", "browser", "desktop", "install", "git", "mcp")
 
 
+EDITOR_EFFORTS = ("low", "medium", "high", "xhigh")
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -173,6 +174,10 @@ def sdk_version():
         return None
 
 
+def _editor_key(model):
+    return uuid.uuid5(uuid.NAMESPACE_URL, "memowagon:vscode:" + model).hex
+
+
 class Profiles:
     def __init__(self, home):
         self.home = Path(home).resolve()
@@ -210,10 +215,34 @@ class Profiles:
         except Exception:
             raise BridgeError("OS credential vault unavailable or locked") from None
 
-    def state(self):
+    def cache_editor(self, models):
+        catalog = {m["id"]: (m["label"], m.get("efforts", [])) for m in models}
+        value = json.dumps(catalog, ensure_ascii=False)
+        with self.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS editor_catalog(id INTEGER PRIMARY KEY, models TEXT)")
+            db.execute("INSERT INTO editor_catalog VALUES(1,?) ON CONFLICT(id) DO UPDATE SET models=excluded.models "
+                       "WHERE models != excluded.models", (value,))
+
+    def state(self, *, editor_choices=False):
         with self.db() as db:
             prefs = dict(db.execute("SELECT k,v FROM prefs"))
             rows = [dict(id=r["id"], kind=r["kind"], **json.loads(r["data"])) for r in db.execute("SELECT * FROM profiles")]
+            if editor_choices and db.execute("SELECT 1 FROM sqlite_master WHERE name='editor_catalog'").fetchone():
+                catalog = json.loads(db.execute("SELECT models FROM editor_catalog WHERE id=1").fetchone()[0])
+                saved = {p["model"] for p in rows if p.get("provider") == "vscode"}
+                for p in rows:
+                    if p.get("provider") == "vscode" and p["model"] in catalog:
+                        label, efforts = catalog[p["model"]]
+                        p.update(efforts=efforts, name=("VS Code · " + label)[:100])
+                for model, (label, efforts) in catalog.items():
+                    if model in saved:
+                        continue
+                    key = _editor_key(model)
+                    # A pinned profile can have been edited to point to another model.
+                    while any(row["id"] == key for row in rows):
+                        key = _editor_key(key)
+                    item = Model(provider="vscode", name=("VS Code · " + label)[:100], model=model, efforts=efforts)
+                    rows.append(dict(id=key, kind="model", **item.model_dump()))
             db.execute("DELETE FROM approvals WHERE expires<?", (time.time(),))
             pending = [dict(r) for r in db.execute("SELECT id,details FROM approvals WHERE answer IS NULL")]
         return dict(profiles=rows, prefs=prefs, pending=pending, sdk=sdk_version(), supported=SDK)
@@ -231,7 +260,7 @@ class Profiles:
             if (obj.provider == "github") != (obj.auth == "github"):
                 raise BridgeError("Select the matching authentication type")
             if obj.provider == "vscode":
-                if obj.url or secret or headers or obj.auth != "none" or obj.network or obj.efforts:
+                if obj.url or secret or headers or obj.auth != "none" or obj.network or set(obj.efforts) - set(EDITOR_EFFORTS):
                     raise BridgeError("Choose a model from VS Code Copilot")
             elif obj.provider != "github":
                 endpoint(obj.url)
@@ -256,6 +285,11 @@ class Profiles:
             old = db.execute("SELECT data FROM profiles WHERE id=? AND kind=?", (key, kind)).fetchone()
             if key and not old:
                 raise BridgeError("Unknown profile")
+            if not key and not new_id and kind == "model" and obj.provider == "vscode":
+                # Pinning a discovered choice must preserve references from existing chats.
+                candidate = _editor_key(obj.model)
+                if not db.execute("SELECT 1 FROM profiles WHERE id=?", (candidate,)).fetchone():
+                    new_id = candidate
             key = key or new_id or uuid.uuid4().hex
             if kind == "model" and obj.network and not db.execute(
                     "SELECT 1 FROM profiles WHERE id=? AND kind='network'", (obj.network,)).fetchone():
@@ -323,7 +357,7 @@ class Profiles:
         return checked_headers(json.loads(raw))
 
     def resolve(self, key):
-        state = self.state()
+        state = self.state(editor_choices=True)
         prefs = state["prefs"]
         items = {i["id"]: {k: v for k, v in i.items() if k not in ("id", "kind")} for i in state["profiles"]}
         key = key or prefs.get("default_model")

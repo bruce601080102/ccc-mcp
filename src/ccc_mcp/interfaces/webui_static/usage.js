@@ -118,18 +118,28 @@ SOFTWARE.
           : "Could not read your Copilot quota. Check your GitHub sign-in and network.")} <a href="#/settings/assistant">${t("GitHub settings")} →</a></div>`;
       }
       const names = {ai_credits: "AI credits", premium_interactions: "Premium requests", chat: "Chat requests", completions: "Code completions"};
-      const rows = (full ? windows : windows.slice(0, 1)).map(w => {
+      // 0.1.0 only emitted these three buckets, in this order. A partial list is ambiguous.
+      const legacy = editor && windows.length === 3 && windows.every(w => w.kind === "ai_credits" && !w.category);
+      const buckets = windows.map((w, i) => legacy ? {...w, category:["premium_interactions", "chat", "completions"][i]} : w);
+      const primary = buckets.find(w => w.category === "chat") || buckets[0];
+      if (!full && buckets.length > 1 && primary.kind === "ai_credits" && !primary.category) {
+        return `<span class="meter-tool copilot">${icon}<b>${label}</b> ${t("View quota details")}</span>`;
+      }
+      const rows = (full ? buckets : [primary]).map((w, index) => {
         const left = expired(w) || w.unlimited ? null : Math.round((100 - w.used_percent) * 10) / 10;
         const state = expired(w) ? t("Reset · no new report") : w.unlimited ? t("Unlimited") :
           esc(fill("{left}% left", {left: left === 0 && w.used_percent < 100 ? "<0.1" : left}));
         const bar = left === null ? "" : `<span class="meter-track"><i class="${left <= 15 ? "low" : ""}" style="width:${left}%"></i></span>`;
-        if (!full) return `<span class="meter-tool copilot" data-no-i18n>${icon}<b>${label}</b>${bar}<span>${state}</span></span>`;
-        const kindLabel = Object.hasOwn(names, w.kind) ? t(names[w.kind]) : esc(w.kind.replaceAll("_", " "));
+        const kind = w.category || w.kind;
+        const name = Object.hasOwn(names, kind) ? t(names[kind]) : esc(kind.replaceAll("_", " "));
+        const kindLabel = kind === "ai_credits" && buckets.length > 1 ? `${name} ${index + 1}` : name;
+        if (!full) return `<span class="meter-tool copilot" data-no-i18n>${icon}<b>${label}</b>${bar}<span>${buckets.length > 1 ? kindLabel + " · " : ""}${state}</span></span>`;
         const count = !expired(w) && !w.unlimited && w.total > 0 && Number.isFinite(w.used) ? fill("{used} of {total} used", w) : "";
         const reset = !expired(w) && w.resets_at ? fill("resets {time}", {time: when(w.resets_at)}) : "";
         return `<li><strong>${kindLabel}</strong>${bar}<span>${state}</span><span>${esc([count, reset].filter(Boolean).join(" · "))}</span></li>`;
       }).join("");
-      return full ? `<div class="chat-quota copilot-quota" data-no-i18n><ul>${rows}</ul><small class="muted">${esc(fill("as of {time}", {time: when(copilot.captured_at)}))} · ${t("Local models do not use this quota.")}</small></div>` : rows;
+      return full ? `<div class="chat-quota copilot-quota" data-no-i18n><ul>${rows}</ul><small class="muted">${esc(fill("as of {time}", {time: when(copilot.captured_at)}))} · ${t(buckets.some(w => w.kind === "ai_credits" && !w.category) && buckets.length > 1
+          ? "Update the VS Code extension to identify each quota." : "Local models do not use this quota.")}</small></div>` : rows;
     }
     async function refreshCopilot() {
       const request = ++generation;

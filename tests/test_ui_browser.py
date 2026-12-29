@@ -5843,9 +5843,21 @@ def test_copilot_quota_survives_chat_refresh_and_clears_on_logout(env, monkeypat
         assert "300" in page.eval("return document.querySelector('.meter-panel').textContent")
         if folder := os.environ.get("CCC_OAUTH_EVIDENCE"):
             Path(folder, "quota.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        # The original VSIX returned three anonymous credits in a fixed order.
+        data["editor"]["windows"] = [dict(kind="ai_credits", used_percent=p) for p in (100, 0, 1.8)]
+        page.eval("window.cccMeter.refreshCopilot()")
+        page.wait_for("document.querySelector('.copilot-quota')?.textContent.includes('98.2%')")
+        assert "100%" in page.eval("return document.querySelector('.meter-tool.copilot').textContent")
+        labels = page.eval("return [...document.querySelectorAll('.copilot-quota li strong')].map(n=>n.textContent)")
+        assert len(set(labels)) == 3
+        data["editor"]["windows"] = [dict(kind="ai_credits", category="completions", used_percent=90),
+                                     dict(kind="ai_credits", category="chat", used_percent=41)]
+        page.eval("window.cccMeter.refreshCopilot()")
+        page.wait_for("document.querySelector('.meter-tool.copilot').textContent.includes('59%')")
+        assert page.eval("return document.querySelector('.copilot-quota li strong').textContent") == labels[2]
         data["editor"] = {"status": "unauthorized"}
         page.eval("window.cccMeter.refreshCopilot()")
-        page.wait_for("!document.querySelector('#agent-meter').textContent.includes('76%')")
+        page.wait_for("!document.querySelector('#agent-meter').textContent.includes('59%')")
     finally:
         page.close()
 
@@ -6413,4 +6425,36 @@ def test_vscode_copilot_choose_save_and_reconnect(env, tmp_path, monkeypatch):
         assert model["provider"] == "vscode" and model["model"] == "second"
         assert model["id"] == state["prefs"]["default_model"] and not state["prefs"].get("account")
     finally:
+        page.close()
+
+
+def test_chat_lists_all_editor_models_and_remembers_effort(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import runtime_profiles, vscode_copilot
+
+    monkeypatch.setattr(runtime_profiles, "sdk_version", lambda: runtime_profiles.SDK)
+    store = runtime_profiles.Profiles(tmp_path)
+    monkeypatch.setattr(runtime_profiles, "Profiles", lambda _: store)
+    store.cache_editor([dict(id="first", label="First", efforts=["medium"]),
+                        dict(id="second", label="Second", efforts=["low", "medium", "high"])])
+    monkeypatch.setattr(vscode_copilot, "Profiles", lambda _: store)
+    page = open_page(env, "#/p/demo/chat")
+    try:
+        page.wait_for("document.querySelector('#chat-tool option[value=copilot]')")
+        page.eval("""const tool=document.querySelector('#chat-tool'); tool.value='copilot';
+            tool.dispatchEvent(new Event('change'));""")
+        page.wait_for("document.querySelector('#chat-model')?.textContent.includes('Second')")
+        page.eval("""document.querySelector('#chat-settings-toggle').click();
+            const model=document.querySelector('#chat-model');
+            model.value=[...model.options].find(o=>o.textContent.includes('Second')).value;
+            model.dispatchEvent(new Event('change'));""")
+        page.wait_for("document.querySelector('#chat-effort option[value=high]')")
+        page.eval("""const effort=document.querySelector('#chat-effort');effort.value='high';
+            effort.dispatchEvent(new Event('change'));""")
+        page.wait_for("document.querySelector('#chat-effort').value==='high'")
+        page.eval("location.reload()")
+        page.wait_for("document.querySelector('.chat-settings strong')?.textContent.includes('Second')")
+        assert page.eval("return document.querySelector('#chat-effort').value") == "high"
+        assert store.state()["profiles"] == []
+    finally:
+        page.eval("localStorage.removeItem('ccc_chat_model_v1:demo')")
         page.close()

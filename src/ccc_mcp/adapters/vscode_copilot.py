@@ -1,4 +1,5 @@
 """Local VS Code LM bridge. Never request a GitHub credential from the editor."""
+import asyncio
 import hashlib
 import hmac
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from ..infra.errors import BridgeError
+from .runtime_profiles import EDITOR_EFFORTS, Profiles
 
 DISCONNECTED = "In VS Code, run MemoWagon: Connect Copilot and keep that window open. Then try again."
 UNAVAILABLE = "This model is unavailable. Reconnect Copilot in VS Code and choose an available model."
@@ -56,8 +58,9 @@ async def _request(route):
 async def connect():
     url, secret, result = await _request("models")
     try:
-        models = [{"id": item["id"], "name": item["name"], "max_input": int(item["max_input"])}
-                  for item in result["data"] if isinstance(item["id"], str) and 0 < len(item["id"]) <= 200]
+        models = [{"id": item["id"], "name": str(item["name"] or item["id"])[:200], "max_input": int(item["max_input"]),
+                   "efforts": [e for e in EDITOR_EFFORTS if e in item.get("efforts", [])]}
+                  for item in result["data"] if isinstance(item["id"], str) and item["id"].strip() and len(item["id"]) <= 200]
         return url, secret, models
     except (OSError, httpx.HTTPError, TypeError, KeyError, ValueError):
         raise BridgeError(DISCONNECTED) from None
@@ -65,6 +68,24 @@ async def connect():
 
 async def catalog():
     return (await connect())[2]
+
+
+async def sync_models(home, *, explicit=False):
+    """Cache selectable models separately from profiles a user has pinned."""
+    if not explicit and not (Path.home() / ".memowagon-vscode" / "connection.json").is_file():
+        return []
+    try:
+        models = await catalog()
+    except BridgeError:
+        if explicit:
+            raise
+        return []
+    names = [m.get("name") for m in models]
+    for m in models:
+        name = m.get("name") or m["id"]
+        m["label"] = f"{name} ({m['id']})" if names.count(name) > 1 else name
+    await asyncio.to_thread(Profiles(home).cache_editor, models)
+    return models
 
 
 async def quota():

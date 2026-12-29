@@ -25,7 +25,7 @@ async function connect() {
       allow);
     if (choice !== allow) return;
     const models = await vscode.lm.selectChatModels({vendor:'copilot'});
-    const available = models.filter(m => m.vendor === 'copilot' && m.capabilities?.toolCalling !== false);
+    const available = models.filter(m => m.vendor === 'copilot');
     if (!available.length) {
       vscode.window.showWarningMessage(text('Sign in to Copilot in VS Code and check model access, then try again.',
         '請先在 VS Code 登入 Copilot，確認能使用模型後再試一次。'));

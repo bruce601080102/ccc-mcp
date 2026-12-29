@@ -28,6 +28,10 @@ const model = {
       assert.ok(parts.some(p => p instanceof Call && p.name === 'connection_probe'));
       return {stream:[new Text('probe-'), new Text('ok')]};
     }
+    if (parts.some(p => p.value === 'effort')) {
+      assert.equal(options.configuration.reasoningEffort, 'high');
+      return {stream:[new Text('high')]};
+    }
     if (parts.some(p => p.value === 'cancel')) {
       notify('started');
       return new Promise(resolve => { token.onCancel = () => {
@@ -47,6 +51,7 @@ const session = {id:'demo', accessToken:'private'};
 api.authentication = {getSession:async () => session};
 const credit = snapshot({quota_snapshots:{premium_interactions:{token_based_billing:true, percent_remaining:12.5}}});
 assert.equal(credit.windows[0].kind, 'ai_credits');
+assert.equal(credit.windows[0].category, 'premium_interactions');
 assert.equal(credit.windows[0].used_percent, 87.5);
 assert.equal(snapshot({quota_snapshots:{chat:{percent_remaining:150}}}).status,'unavailable');
 let queries = 0;
