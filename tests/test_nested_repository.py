@@ -281,3 +281,29 @@ def test_legacy_missing_file_rechecks_once_without_a_new_plan_or_builder(bridge,
     assert done["verifications"][-1]["evidence"]["host_test"]["reused_from"] == gid + "-P1"
     assert bridge.get_goal("demo", gid)["current_version"] == 1
     assert len(bridge.store.all("SELECT 1 FROM goal_events WHERE kind='repository_located'")) == 1
+
+
+def test_list_does_not_scan_directories_or_estimate_costs(bridge, child, monkeypatch):
+    from ccc_mcp.core import run_policy
+
+    app = create_app(bridge.home, token="list-test")
+    client = TestClient(app, headers={"X-CCC-UI-Token": "list-test"})
+    path = "/api/projects/demo/work"
+    calls = []
+    real = app.state.bridge.repository_choices
+
+    def directories(project):
+        calls.append(project)
+        return real(project)
+
+    monkeypatch.setattr(app.state.bridge, "repository_choices", directories)
+    monkeypatch.setattr(run_policy, "history", lambda store, project: calls.append("estimates"))
+    data = client.get(path + "?view=list").json()
+    assert "repositories" not in data and "history" not in data
+    assert client.get(path + "?rev=" + data["revision"]).json()["unchanged"]
+    assert not calls
+    assert client.get(path + "?view=directories").json() == [child.name]
+    assert calls == ["demo"]
+    assert client.get(path + "?view=estimates").json() is None
+    assert calls == ["demo", "estimates"]
+    assert client.get("/api/projects/unknown/work?view=estimates").is_error

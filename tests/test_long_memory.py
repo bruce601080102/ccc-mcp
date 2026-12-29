@@ -752,3 +752,23 @@ def test_repeated_log_pastes_skip_old_traces_but_keep_real_user_rules(bridge):
         conn.execute("UPDATE chat_turns SET prompt=? WHERE id=?", (trace, empty))
         index_turn(conn, "demo", empty)
     assert baseline and baseline == recall(bridge, "demo", query, omit_chat="new")
+
+
+def test_file_lookup_preserves_scoped_overrides_and_exclusions(bridge):
+    from ccc_mcp.core.recall import _records
+
+    note(bridge, 1, "正式環境 INPUT_FILE=receipts.py")
+    note(bridge, 2, "測試環境 INPUT_FILE=receipts.py")
+    note(bridge, 3, "正式環境 INPUT_FILE=new.py")
+    note(bridge, 4, "保留 receipts.py 內的代號")
+    note(bridge, 5, "保留 receipts.py 的金額", key="current")
+    note(bridge, 6, "保留 receipts.py 的筆數", status="STOPPED")
+    note(bridge, 7, "保留 receipts.py 的備註\npassword=examplepassword123456789")
+    with bridge.store.reading() as conn:
+        def matches(**options):
+            return [r for r in _records(bridge, conn, "demo", "current", None, **options)
+                    if r[0] in ("decision", "prior request") and "receipts.py" in r[2]]
+
+        refs = matches(related_file="receipts.py")
+        assert refs == matches()
+        assert [r[2] for r in refs] == ["保留 receipts.py 內的代號", "測試環境 INPUT_FILE=receipts.py"]

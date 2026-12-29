@@ -2610,6 +2610,35 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 "tools": tools, "evidence": evidence, "automatic": actions,
                 "quota": self.agent_usage() if row else {}}
 
+    def _phase_cards(self, plan, runs, skipped):
+        """The list and the detail page must agree on dependencies, integration and stop reasons."""
+        by_phase = {r["phase_id"]: r for r in runs}
+        passed = {pid for pid, r in by_phase.items() if r["status"] == "PASSED"}
+        for item in [*plan["phases"], *[
+            _json(r["synthetic"], {}) for r in runs if (r["kind"] or "PLAN") == "INTEGRATION"
+        ]]:
+            r = by_phase.get(item["id"])
+            if r is not None:
+                state = r["status"]
+            else:
+                state = "READY" if all(d in passed for d in item["depends_on"]) else "BLOCKED"
+            entry = {
+                "id": item["id"], "title": item["title"], "depends_on": item["depends_on"],
+                "kind": "INTEGRATION" if item["id"].startswith("INT-") else "PLAN",
+                "state": state, "outputs": item["outputs"],
+                "phase_run_id": r["id"] if r else None, "task_id": r["task_id"] if r else None,
+                "reason": self._phase_stop_reason(r) if r else None,
+                "waiting_for": [d for d in item["depends_on"] if d not in passed] if r is None else [],
+            }
+            entry["reason_text"] = reason_text(entry["reason"]) if entry["reason"] else None
+            entry["left_undone"] = item["id"] in skipped
+            if r is not None and r["status"] in PHASE_ACTIVE:
+                entry["working"] = self.store.one(
+                    "SELECT role,agent,status,created FROM agent_executions WHERE project_id=? "
+                    "AND task_id=? AND status IN ('QUEUED','RUNNING') ORDER BY created DESC",
+                    (r["project_id"], r["task_id"]))
+            yield entry, r
+
     @reads
     def get_goal_run(self, project_id, run_id):
         """Everything about a goal run for a person to read: where each phase stands, who is working,
@@ -2800,30 +2829,11 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
             "ORDER BY seq", (project_id, row["goal_id"]))]
         # The same words for someone who is not a programmer, when they have been written (core/plain.py).
         summary["plain"] = self.plain_state(project_id, summary)
-        by_phase = {r["phase_id"]: r for r in runs}
         ledger = {r["phase_id"]: r for r in self._ledger(run_id)}
-        passed = {pid for pid, r in by_phase.items() if r["status"] == "PASSED"}
         phases, current, chatgpt_handoff = [], None, None
         skipped = self._phases_with_skipped_parts(project_id, row["goal_id"])
-        for item in [*plan["phases"], *[
-            _json(r["synthetic"], {}) for r in runs if (r["kind"] or "PLAN") == "INTEGRATION"
-        ]]:
-            r = by_phase.get(item["id"])
-            if r is not None:
-                state = r["status"]
-            else:
-                state = "READY" if all(d in passed for d in item["depends_on"]) else "BLOCKED"
-            entry = {
-                "id": item["id"], "title": item["title"], "depends_on": item["depends_on"],
-                "kind": "INTEGRATION" if item["id"].startswith("INT-") else "PLAN",
-                "state": state, "outputs": item["outputs"],
-                "phase_run_id": r["id"] if r else None, "task_id": r["task_id"] if r else None,
-                "reason": self._phase_stop_reason(r) if r else None,
-                "recorded": item["id"] in ledger,
-                "waiting_for": [d for d in item["depends_on"] if d not in passed] if r is None else [],
-            }
-            entry["reason_text"] = reason_text(entry["reason"]) if entry["reason"] else None
-            entry["left_undone"] = item["id"] in skipped
+        for entry, r in self._phase_cards(plan, runs, skipped):
+            entry["recorded"] = entry["id"] in ledger
             if r is not None:
                 full = self._run_summary(r)
                 entry["attempts"] = full["budget"]["attempts"]
@@ -2834,19 +2844,14 @@ class GoalRunHub(GoalVerifyMixin, GoalSecurityMixin):
                 ):
                     detail = _json(r["detail"], {})
                     chatgpt_handoff = {
-                        "phase_id": item["id"], "task_id": r["task_id"],
+                        "phase_id": entry["id"], "task_id": r["task_id"],
                         "execution_id": detail["execution_id"], "role": detail["role"],
                         "tries": self._finished_tries(r),
                     }
                 if r["status"] in PHASE_ACTIVE:
-                    active = self.store.one(
-                        "SELECT role,agent,status,created FROM agent_executions WHERE project_id=? "
-                        "AND task_id=? AND status IN ('QUEUED','RUNNING') ORDER BY created DESC",
-                        (project_id, r["task_id"]))
-                    entry["working"] = dict(active) if active else None
-                    current = {"phase_id": item["id"], "phase_run_id": r["id"],
+                    current = {"phase_id": entry["id"], "phase_run_id": r["id"],
                                "working": entry["working"], "steps": self._stage_steps(r)}
-                    if not active and self.store.one(
+                    if not entry["working"] and self.store.one(
                         "SELECT 1 FROM tasks WHERE project_id=? AND id=? AND state='AWAITING_PM_REVIEW'",
                         (project_id, r["task_id"])):
                         current["handoff"] = self._saved_handoff(project_id, r["task_id"])

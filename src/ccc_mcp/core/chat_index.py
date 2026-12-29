@@ -49,10 +49,14 @@ def index_turn(conn, project, turn):
                          ((project, k, row["id"]) for k in keys))
 
 
-def candidates(conn, project, omit_chat, search):
+def candidates(conn, project, omit_chat, search, *, related_file=None):
     sql = """SELECT rowid,id,chat_id,prompt,files,created,status FROM chat_turns t
              WHERE project_id=? AND chat_id<>? AND status='DONE'"""
     args = [project, omit_chat or ""]
+    if related_file:
+        # Newer assignments can supersede an old file reference without naming that file.
+        sql += " AND (instr(prompt, ?) > 0 OR instr(prompt, '=') > 0)"
+        args.append(related_file)
     if search:
         terms, request = search
         if all(len(t) >= 3 or not t.isascii() for t in terms):

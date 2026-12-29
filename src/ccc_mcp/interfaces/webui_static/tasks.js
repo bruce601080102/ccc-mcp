@@ -287,7 +287,7 @@ window.cccTasks = function (ctx) {
     const base = `/projects/${encodeURIComponent(project)}`;
     layout(loadingView());
     let data, projects;
-    try { [data, projects] = await Promise.all([api(`${base}/work`), api("/projects")]); }
+    try { [data, projects] = await Promise.all([api(`${base}/work?view=list`), api("/projects")]); }
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     const picker = projects.length > 1
@@ -324,12 +324,11 @@ window.cccTasks = function (ctx) {
             <div id="work-reason" class="hint"></div>
           </div>
         </div>
-        ${data.repositories?.length ? `<div class="work-directory"><label for="work-repository">${T("Working directory")}</label>
+        <div class="work-directory" hidden><label for="work-repository">${T("Working directory")}</label>
           <select id="work-repository">
             <option value="">${T("Detect from the request, otherwise use the project folder")}</option>
             <option value=".">${T("Use the project folder")}</option>
-            ${data.repositories.map(path => `<option value="${esc(path)}" data-no-i18n>${esc(path)}</option>`).join("")}
-          </select></div>` : ""}
+          </select></div>
         <label class="work-security" hidden><input type="checkbox" id="work-local-tools" checked>
           <span>${T("Allow the developer to run commands, install dependencies, build and test on this computer")}</span></label>
         <details id="single-required" hidden data-morph-skip>
@@ -353,9 +352,7 @@ window.cccTasks = function (ctx) {
             <option value="custom">${T("Autonomous · no default time or attempt limit")}</option>
           </select>
           <p id="work-mode-hint" class="hint">${T("No default time or AI call limit. Repeated failures still pause work.")}</p>
-          <p class="hint">${data.history ? `${T("Recent successful goals · median active minutes")} ${esc(data.history.minutes)} (${esc(data.history.runs)})
-            · ${data.history.tokens ? `${esc(data.history.tokens)} tokens (${esc(data.history.measured)})` : T("Insufficient token history")}`
-            : T("Fewer than three successful local runs. Cost estimates are unavailable.")}</p>
+          <p class="hint" id="work-estimates">${T("Loading…")}</p>
           <label for="work-limit">${T("Stop new AI steps after this many reported tokens")}</label>
           <input id="work-limit" aria-describedby="work-limit-help" type="number" min="1" max="1000000000" step="1" placeholder="${T("Use project default")}">
           <p class="hint" id="work-limit-help">${T("Planning counts. A running step can exceed the limit. Missing usage cannot be counted.")}</p>
@@ -408,6 +405,7 @@ window.cccTasks = function (ctx) {
     const showForm = (open) => {
       shown.form = open;
       panel.hidden = !open;
+      if (open) loadForm();
       newToggle.setAttribute("aria-expanded", String(open));
     };
     newToggle.onclick = () => {
@@ -426,7 +424,7 @@ window.cccTasks = function (ctx) {
       backlogCount();
     };
     const refresh = async () => {
-      const fresh = await api(`${base}/work`);
+      const fresh = await api(`${base}/work?view=list`);
       if (!stale(gen)) paint(fresh);
     };
     const poll = livePoll(gen, async () => {
@@ -500,7 +498,7 @@ window.cccTasks = function (ctx) {
       const steps = flow.steps.map((s) => UI.translate(WORKER[s.role] || s.role)).join(" → ");
       return `${help && flow.builtin ? `${UI.translate(help.text)} ` : ""}${steps}`;
     };
-    api(`${base}/settings`).then((overview) => {
+    ctx.pageSettings(project).then((overview) => {
       if (stale(gen)) return;
       teams = (overview.workflow_choices || []).filter((flow) => flow.goal_ready && !flow.legacy);
       const keep = teamSelect.value;
@@ -616,7 +614,7 @@ window.cccTasks = function (ctx) {
       settings.hidden = manual && route !== "goal";
       saveButton.hidden = route !== "goal";
       document.getElementById("work-local-note").hidden = manual;
-      if (directory) directory.closest(".work-directory").hidden = route === "chat";
+      directory.closest(".work-directory").hidden = route === "chat" || directory.length <= 2;
       localTools.closest("label").hidden = route !== "task";
       singleBox.hidden = route !== "task";
       startButton.textContent = UI.translate(info ? info[2] : "Start");
@@ -657,6 +655,39 @@ window.cccTasks = function (ctx) {
         // Another tab may have started a different draft while this request was in flight.
         if (saved && localStorage.getItem(draftKey) === saved) localStorage.removeItem(draftKey);
       } catch { toast("Could not clear the draft in this browser."); }
+    };
+    // A draft can already name a subfolder. Never overwrite it as the directory scan arrives.
+    let directories;
+    const loadDirectories = () => directories ||= api(`${base}/work?view=directories`).then(paths => {
+      if (stale(gen)) return;
+      const known = new Set(Array.from(directory.options, o => o.value));
+      for (const path of paths) if (!known.has(path)) directory.add(new Option(path, path));
+      advise();
+    }).catch(err => {
+      directories = null;
+      throw err;
+    });
+    let estimating = false;
+    const estimates = document.getElementById("work-estimates");
+    const loadEstimates = async () => {
+      if (!settings.open || panel.hidden || estimating) return;
+      estimating = true;
+      try {
+        const history = await api(`${base}/work?view=estimates`);
+        if (stale(gen)) return;
+        estimates.textContent = history
+          ? `${UI.translate("Recent successful goals · median active minutes")} ${history.minutes} (${history.runs}) · ` +
+            (history.tokens ? `${history.tokens} tokens (${history.measured})` : UI.translate("Insufficient token history"))
+          : UI.translate("Fewer than three successful local runs. Cost estimates are unavailable.");
+      } catch (err) {
+        estimating = false;
+        if (!stale(gen)) estimates.textContent = UI.error(err.message);
+      }
+    };
+    settings.ontoggle = loadEstimates;
+    const loadForm = () => {
+      loadDirectories().catch(err => { if (!stale(gen)) failure.textContent = UI.error(err.message); });
+      loadEstimates();
     };
     const prefillKey = "ccc-work-prefill:" + project;
     let prefill;
@@ -714,6 +745,7 @@ window.cccTasks = function (ctx) {
     for (const field of fields) field.addEventListener(field === limitInput ? "input" : "change", changed);
     request.addEventListener("input", changed);
     advise();
+    if (!panel.hidden) loadForm();
 
     let pendingChat = "";
     const chatStart = async (text, options) => {
@@ -755,6 +787,10 @@ window.cccTasks = function (ctx) {
         route === "task" ? "Starting your task…" : autoPlan ? "Creating the task and requesting an AI plan…" : "Saving the task without AI…");
       let localAnalysis;
       try {
+        if (route !== "chat") {
+          await loadDirectories();
+          if (stale(gen)) return;
+        }
         if (autoPlan) {
           const options = await api(`${base}/chat-options`);
           if (stale(gen)) return;

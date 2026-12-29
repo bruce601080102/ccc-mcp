@@ -597,6 +597,9 @@
   async function refreshConnectDot() {
     try { lastConnectStatus = await api("/connect/status"); }
     catch (e) { lastConnectStatus = null; }
+    paintConnectDot();
+  }
+  function paintConnectDot() {
     const dot = document.getElementById("nav-connect-dot");
     if (!dot || !lastConnectStatus) return;
     dot.className = "dot" + (lastConnectStatus.state === "connected" ? " on" : lastConnectStatus.state === "error" ? " err" : "");
@@ -1516,12 +1519,12 @@
     }
     if (stale(gen)) return;
     const access = project.access;
-    let tasks = [];
-    try { tasks = await api(`/projects/${encodeURIComponent(id)}/tasks`); } catch (err) { tasks = []; }
-    let settings = null;
-    try { settings = await api(`/projects/${encodeURIComponent(id)}/settings`); } catch (err) { settings = null; }
-    let pendingRoles = [];
-    try { pendingRoles = (await api(`/projects/${encodeURIComponent(id)}/roles/pending`)).pending; } catch (err) { pendingRoles = []; }
+    const base = `/projects/${encodeURIComponent(id)}`;
+    const [tasks, settings, pendingRoles] = await Promise.all([
+      api(`${base}/tasks`).catch(() => []),
+      pageSettings(id).catch(() => null),
+      api(`${base}/roles/pending`).then(result => result.pending).catch(() => []),
+    ]);
     if (stale(gen)) return;
     const finished = tasks.filter((t) => t.state === "COMPLETED").length;
     const running = tasks.filter((t) => !["COMPLETED", "CANCELLED"].includes(t.state)).length;
@@ -3253,6 +3256,7 @@
     catch (err) { if (!stale(gen)) errorView(err); return; }
     if (stale(gen)) return;
     lastConnectStatus = status;
+    paintConnectDot();
     const focusTool = /^cli-(codex|claude|gemini)$/.exec(section)?.[1];
     if (focusTool) section = "cli";
     let guideHidden = Boolean(section);
@@ -3835,11 +3839,14 @@
     const gen = renderGen;
     layout(loadingView());
     let projects, groups;
-    try { [projects, { groups }] = await Promise.all([api("/projects"), api("/project-grouping")]); }
+    const readActivity = async () => {
+      try {
+        const activity = await api("/project-activity");
+        if (!stale(gen)) projectActivity = activity;
+      } catch (e) { if (!stale(gen)) projectActivity = {}; }
+    };
+    try { [projects, { groups }] = await Promise.all([api("/projects"), api("/project-grouping"), readActivity()]); }
     catch (err) { if (!stale(gen)) errorView(err); return; }
-    // the page works without the lights
-    const readActivity = async () => { try { projectActivity = await api("/project-activity"); } catch (e) { projectActivity = {}; } };
-    await readActivity();
     if (stale(gen)) return;
     if (!projects.length) return emptyProjects("Projects");
     let view = projectsView(groups.length);
@@ -3944,7 +3951,13 @@
   }
 
   const teamUi = window.cccTeam({ api, esc, UI, toast, mountModal, closeModal });
+  // The language notice and the initial form share a single read for this navigation.
+  let initialSettings;
+  function pageSettings(project) {
+    return initialSettings ||= api(`/projects/${encodeURIComponent(project)}/settings`);
+  }
   const tasksUi = window.cccTasks({
+    pageSettings,
     api, esc, UI, layout, navTo, toast, showModal, parseRoute, stale, getGen: () => renderGen, livePoll,
     whenHtml, loadingView, errorView, rememberedProject, taskStateTone, confirmDeleteTask, confirmDeleteGoal,
     emptyProjects, signedInTools, aiHelp, promptAuthorize, removableStates: REMOVABLE_STATES,
@@ -3988,7 +4001,7 @@
     const asked = renderGen;
     if (!sheet || !project) { old?.remove(); return; }
     let language;
-    try { language = (await api(`/projects/${encodeURIComponent(project)}/settings`)).editable.language; } catch (err) { return; }
+    try { language = (await pageSettings(project)).editable.language; } catch (err) { return; }
     if (asked !== renderGen) return;
     const ui = UI.getLocale();
     const same = ui === "zh-TW" ? CHINESE.has(language) : language === "en";
@@ -4033,11 +4046,12 @@
 
   function routeView() {
     renderGen += 1;
+    initialSettings = null;
     captureTokenFromHash();
     const dialog = document.getElementById("modal-overlay");
     if (dialog?.dataset.route !== undefined && dialog.dataset.route !== location.hash) closeModal();
     const r = parseRoute();
-    refreshConnectDot();
+    if (r.view !== "settings") refreshConnectDot();
     if (["tasks", "task", "goal", "chat", "settings"].includes(r.view)) {
       livePoll(renderGen, () => window.cccRuntime.approvals(api, UI, esc), 2500);
     }

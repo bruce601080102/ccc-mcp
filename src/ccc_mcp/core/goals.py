@@ -235,6 +235,10 @@ class GoalHub:
             "SELECT id,status,reason FROM goal_runs WHERE project_id=? AND goal_id=?",
             (goal["project_id"], goal["id"]),
         ).fetchone()
+        return self._summary_fields(goal, live, approval, goal_run)
+
+    @staticmethod
+    def _summary_fields(goal, live, approval, goal_run):
         state = _state(goal, live, approval, goal_run)
         return {
             "id": goal["id"], "project_id": goal["project_id"],
@@ -246,17 +250,28 @@ class GoalHub:
             "goal_run_id": goal_run["id"] if goal_run else None,
         }
 
+    def _goal_summaries(self, project_id=None):
+        """List and activity need just the current approval, planning flag and run state."""
+        where = "g.project_id=? AND " if project_id is not None else ""
+        rows = self.store.all(
+            "SELECT g.id,g.project_id,g.title,g.display_title,g.current_version,g.created,g.updated,g.cancelled,"
+            "r.id AS run_id,r.status,a.plan_version,EXISTS (SELECT 1 FROM goal_plan_runs pr "
+            "WHERE pr.project_id=g.project_id AND pr.goal_id=g.id AND pr.status IN ('QUEUED','RUNNING')) AS live "
+            "FROM goals g LEFT JOIN goal_runs r ON r.project_id=g.project_id AND r.goal_id=g.id "
+            "LEFT JOIN goal_approvals a ON a.project_id=g.project_id AND a.goal_id=g.id "
+            "AND a.plan_version=g.current_version AND a.plan_sha256=(SELECT v.sha256 FROM goal_plan_versions v "
+            "WHERE v.project_id=g.project_id AND v.goal_id=g.id AND v.version=g.current_version) "
+            f"WHERE {where}NOT EXISTS (SELECT 1 FROM goal_deletions d "
+            "WHERE d.project_id=g.project_id AND d.goal_id=g.id) ORDER BY g.created,g.id",
+            (project_id,) if project_id is not None else ())
+        return [self._summary_fields(row, row["live"], row if row["plan_version"] else None,
+                                     {"id": row["run_id"], "status": row["status"]} if row["run_id"] else None)
+                for row in rows]
+
     @reads
     def list_goals(self, project_id):
         self.project(project_id)
-        with self.store.connect() as conn:
-            conn.execute("BEGIN")
-            rows = conn.execute(
-                "SELECT * FROM goals WHERE project_id=? AND NOT EXISTS (SELECT 1 FROM goal_deletions d "
-                "WHERE d.project_id=goals.project_id AND d.goal_id=goals.id) ORDER BY created, id",
-                (project_id,),
-            ).fetchall()
-            return [self._summary(conn, dict(row)) for row in rows]
+        return self._goal_summaries(project_id)
 
     def delete_goal(self, project_id, goal_id, stop_first=False):
         """Hide a goal that is not working, with the tasks of its steps. Nothing is erased: the goal,
@@ -1427,6 +1442,7 @@ class GoalHub:
                 continue
         return closed
 
+    @reads
     def _planning_input(self, project_id, goal, run):
         prior = None
         if run["base_version"]:

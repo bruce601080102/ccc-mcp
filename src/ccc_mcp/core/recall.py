@@ -59,7 +59,7 @@ def _statement(line):
         r"(?:what|where|when|why|how|could you|can you|please|check|run|fix|list|find|search|if|suppose)\b)", line.strip(), re.I)
 
 
-def _records(hub, conn, project, omit_chat, omit_task, links=None, search=None):
+def _records(hub, conn, project, omit_chat, omit_task, links=None, search=None, *, related_file=None):
     replaced = set()
     for row in conn.execute("SELECT d.* FROM decisions d WHERE project_id=? AND NOT EXISTS "
                             "(SELECT 1 FROM goal_deletions g WHERE g.project_id=d.project_id AND d.task_id LIKE g.goal_id||'-%') "
@@ -75,7 +75,13 @@ def _records(hub, conn, project, omit_chat, omit_task, links=None, search=None):
 
     # Only the person's stated constraints. Never treat a model answer as an approved decision.
     seen = set()
-    for row, choice in indexed_turns(conn, project, omit_chat, links if links is not None else {}, search):
+    if related_file:
+        from .chat_index import candidates
+
+        rows = ((row, None) for row in candidates(conn, project, omit_chat, None, related_file=related_file))
+    else:
+        rows = indexed_turns(conn, project, omit_chat, links if links is not None else {}, search)
+    for row, choice in rows:
         if choice:
             yield "chat choice", row["chat_id"], choice, row["created"]
             continue
@@ -91,10 +97,13 @@ def _records(hub, conn, project, omit_chat, omit_task, links=None, search=None):
                 seen.add(key)
             if key or _DECISION.search(line) or _DEFINITION.search(line):
                 yield "prior request", row["chat_id"], line, row["created"]
-            elif _statement(line):
+            elif not related_file and _statement(line):
                 yield "chat statement", row["chat_id"], line, row["created"]
-        if row["files"] != "[]":
+        if not related_file and row["files"] != "[]":
             yield from _links(row["chat_id"], row["prompt"], json.loads(row["files"]), row["created"])
+
+    if related_file:
+        return  # The one-hop lookup accepts only decisions and prior requests.
 
     # A chat edit is a lead, not evidence that tests passed. Never index raw tools, logs or attachments.
     for row in conn.execute("""
@@ -218,7 +227,7 @@ def recall(hub, project, query, *, omit_chat=None, omit_task=None, dialogue=True
         name = files.pop()
         paths = _terms(name)
         with hub.store.reading() as conn:
-            records = _records(hub, conn, project, omit_chat, omit_task)
+            records = _records(hub, conn, project, omit_chat, omit_task, related_file=name)
             related = (r for r in records if r[0] in ("decision", "prior request") and name in r[2])
             linked = rank(name, paths, matching_passages(related, paths), _terms)
         ranked[1:1] = [r for r in linked if r[0]][:2]

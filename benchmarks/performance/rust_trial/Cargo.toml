@@ -1,0 +1,14 @@
+[package]
+name = "memo-trial"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "memo_trial"
+path = "trial.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28", features = ["extension-module"] }
+blake2b_simd = "1"

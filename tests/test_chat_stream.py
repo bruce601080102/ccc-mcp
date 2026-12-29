@@ -2,6 +2,8 @@
 import sys
 import time
 
+import pytest
+
 from ccc_mcp.adapters.usage import ClaudeUsage
 from ccc_mcp.core.chat_stream import ChatWorkers, ClaudeStream
 from ccc_mcp.infra.security import canonical, digest
@@ -53,14 +55,19 @@ def test_stream_reuses_only_the_same_session_and_permissions(bridge, tmp_path, m
         stream.close()
 
 
-def test_worker_reuses_python_and_releases_idle_chat(bridge, tmp_path, monkeypatch):
+@pytest.mark.parametrize("tool", ["claude", "codex", "gemini"])
+def test_worker_reuses_python_and_releases_idle_chat(bridge, tmp_path, monkeypatch, tool):
     from test_chat import install_chat_cli
 
-    install_chat_cli(tmp_path, monkeypatch)
+    install_chat_cli(tmp_path, monkeypatch, gemini=tool == "gemini")
     bridge.authorize_project_web("demo", "demo")
-    key = bridge.create_chat("demo", "claude")["id"]
+    key = bridge.create_chat("demo", tool)["id"]
     pool = bridge.chat_workers = ChatWorkers(idle=1)
     try:
+        pool.prepare(bridge.home)
+        standby = pool.standby
+        pool.prepare(bridge.home)
+        assert standby is not None and pool.standby is standby and not pool.workers
         for msg in ["only one", "only two"]:
             bridge.send_chat_message("demo", key, msg)
             deadline = time.monotonic() + 20
@@ -76,6 +83,7 @@ def test_worker_reuses_python_and_releases_idle_chat(bridge, tmp_path, monkeypat
         assert len({r["pid"] for r in bridge.store.all(
             "SELECT json_extract(worker,'$.pid') AS pid FROM chat_turns WHERE chat_id=?", (key,))}) == 1
         worker = pool.workers[key]
+        assert worker is not standby and worker.process is standby.process
         assert worker.process.wait(timeout=12) == 0
         assert pool.watch(key) is None
     finally:

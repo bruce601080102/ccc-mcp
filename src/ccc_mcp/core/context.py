@@ -358,6 +358,7 @@ class ContextHub:
             "(SELECT project_id FROM project_deletions) ORDER BY id"
         )
 
+    @reads
     def project_groups(self):
         """The person's own grouping of the projects page. Projects no longer registered drop out."""
         row = self.store.one("SELECT value FROM operator_settings WHERE key='project_groups'")
@@ -775,6 +776,7 @@ class ContextHub:
             (project_id,))
         return {"task_id": run["goal_id"], "waiting_for_chatgpt": False} if run else None
 
+    @reads
     def project_memory(self, project_id):
         """The project's shared memory in the parts a person reads."""
         latest = self.latest(project_id)

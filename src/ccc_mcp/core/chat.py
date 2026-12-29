@@ -268,6 +268,7 @@ class ChatHub:
             result["gemini"] = self._cli_quota("gemini")
         return result
 
+    @reads
     def chat_options(self, project_id):
         """What the new-chat controls offer, and why sending is not possible right now (if it is not)."""
         access = self.get_project_access(project_id)
@@ -864,11 +865,7 @@ class ChatHub:
                                            "The message was edited, but local files could not be updated. Check file permissions before retrying.")
                     return self.get_chat(project_id, chat_id)
         if spawn:
-            pool = getattr(self, "chat_workers", None)
-            if pool and chat["tool"] == "claude":
-                pool.send(self, chat_id, turn_id)
-            else:
-                self.spawn_chat_worker(turn_id)
+            self.spawn_chat_worker(turn_id)
             if receipt:
                 # The console already has the history and reads only new events.
                 return {"turn_id": turn_id}
@@ -906,6 +903,15 @@ class ChatHub:
         return self.home / "logs" / f"{identifier(turn_id)}.log"
 
     def spawn_chat_worker(self, turn_id):
+        # Share the Python worker and its wakeups, not a provider session.
+        # Only ClaudeStream can reuse a CLI, after checking its full key.
+        pool = getattr(self, "chat_workers", None)
+        if pool:
+            row = self.store.one(
+                "SELECT t.chat_id,c.tool FROM chat_turns t JOIN chats c ON c.id=t.chat_id "
+                "WHERE t.id=? AND t.status='RUNNING'", (turn_id,))
+            if row and row["tool"] in CHAT_TOOLS:
+                return pool.send(self, row["chat_id"], turn_id)
         # What the worker prints when it dies is kept, so "ended unexpectedly" can say why.
         log_path = self._chat_worker_log(turn_id)
         log_path.parent.mkdir(parents=True, exist_ok=True)

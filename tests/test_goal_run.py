@@ -100,6 +100,29 @@ def test_two_dependent_phases_run_in_order_and_the_goal_is_verified(env, tmp_pat
         ["GOAL-0001-P1", "GOAL-0001-P2"]
 
 
+def test_task_list_matches_detail_without_loading_run_evidence(env, tmp_path, monkeypatch):
+    command, plan = two_phases(tmp_path)
+    goal = make_ready_goal(env, command, plan=plan)
+
+    def compare():
+        reference = env._goal_entry("demo", goal, env._task_workers("demo"))
+        with monkeypatch.context() as patch:
+            patch.setattr(env, "get_goal", lambda *args: pytest.fail("read all the goal details"))
+            patch.setattr(env, "get_goal_run", lambda *args: pytest.fail("loaded the run ledger"))
+            assert env.work_overview("demo")["groups"] == [reference]
+
+    compare()
+    run = start(env, goal)
+    compare()
+    assert drive_goal(env, run["id"])["status"] == "PASSED"
+    compare()
+    compare()
+    env.rename_goal("demo", goal["id"], "Renamed after finishing")
+    compare()
+    env.delete_goal("demo", goal["id"])
+    assert env.work_overview("demo")["groups"] == []
+
+
 def test_a_goal_that_has_ended_takes_no_new_plan_and_says_what_to_do(env, tmp_path):
     """A plan saved after the goal passed could be approved and then never ran."""
     command, plan = two_phases(tmp_path)
@@ -126,10 +149,12 @@ def test_stages_saved_after_a_goal_passed_are_shown_and_can_go_into_a_new_goal(e
     seen = env.get_goal_run("demo", done["id"])
     assert [s["id"] for s in seen["newer_stages"]] == ["P2"] and "continue_rest" in seen["actions"]
     listed = env._goal_entry("demo", {"id": goal["id"]}, {})          # the task list shows it as waiting
+    assert env.work_overview("demo")["groups"][0] == listed
     assert (listed["newer_version"], listed["finished"], listed["progress"]) == (2, False, {"done": 1, "total": 2})
     made = env.prepare_goal_continuation("demo", goal["id"])
     assert made["left"] == ["P2"] and made["kept"] == ["P1"]
     assert env._goal_entry("demo", {"id": goal["id"]}, {})["finished"]
+    assert env.work_overview("demo")["groups"][0]["finished"]
     assert [p["id"] for p in env.get_goal("demo", made["id"])["plan"]["plan"]["phases"]] == ["P2"]
 
 

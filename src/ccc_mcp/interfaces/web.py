@@ -289,12 +289,13 @@ class ProviderLoginManager:
 @endpoint
 async def list_projects(request: Request):
     bridge = bridge_of(request)
-    projects = await run(bridge.list_projects)
-    rows = []
-    for project in projects:
-        access = await run(bridge.get_project_access, project["id"])
-        rows.append({**project, "access": access})
-    return JSONResponse(rows)
+
+    def rows():
+        # Keep the normal per-project root and permission checks, but reuse the reader.
+        with bridge.store.reading():
+            return [{**p, "access": bridge.get_project_access(p["id"])} for p in bridge.list_projects()]
+
+    return JSONResponse(await run(rows))
 
 
 @endpoint
@@ -1052,7 +1053,7 @@ async def get_settings(request: Request):
     project_id = request.path_params["project_id"]
 
     def overview():
-        with bridge.lock(project_id):
+        with bridge.lock(project_id), bridge.store.reading():
             return bridge.provider_overview(project_id), bridge.workflow_catalog(project_id)
 
     result, catalog = await run(overview)
@@ -1855,14 +1856,27 @@ async def work_get(request: Request):
     revision nothing is sent back but the revision, so the page can poll cheaply and patch only
     when something moved."""
     bridge = bridge_of(request)
-    overview = await run(bridge.work_overview, request.path_params["project_id"])
-    if request.query_params.get("rev") == overview["revision"]:
-        return JSONResponse({"revision": overview["revision"], "unchanged": True})
-    if "rev" not in request.query_params:
+    project = request.path_params["project_id"]
+    view = request.query_params.get("view")
+    if view == "directories":
+        return JSONResponse(await run(bridge.repository_choices, project))
+
+    def estimates():
         from ..core.run_policy import history
 
-        overview["repositories"] = await run(bridge.repository_choices, request.path_params["project_id"])
-        overview["history"] = await run(history, bridge.store, request.path_params["project_id"])
+        with bridge.store.reading():
+            bridge.project(project)
+            return history(bridge.store, project)
+
+    if view == "estimates":
+        return JSONResponse(await run(estimates))
+    overview = await run(bridge.work_overview, project)
+    if request.query_params.get("rev") == overview["revision"]:
+        return JSONResponse({"revision": overview["revision"], "unchanged": True})
+    # Preserve the combined response for existing clients.
+    if view != "list" and "rev" not in request.query_params:
+        overview["repositories"] = await run(bridge.repository_choices, project)
+        overview["history"] = await run(estimates)
     return JSONResponse(overview)
 
 
@@ -2442,9 +2456,15 @@ async def runtime_options(request: Request):
 @endpoint
 async def chat_options_view(request: Request):
     from ..adapters.vscode_copilot import sync_models
+    from ..core.chat import CHAT_TOOLS
 
-    await sync_models(bridge_of(request).home)
-    return JSONResponse(await run(bridge_of(request).chat_options, request.path_params["project_id"]))
+    bridge = bridge_of(request)
+    await sync_models(bridge.home)
+    options = await run(bridge.chat_options, request.path_params["project_id"])
+    if (request.query_params.get("prepare") == "1" and options["writable"]
+            and any(options["tools"].get(tool) for tool in CHAT_TOOLS)):
+        await run(bridge.chat_workers.prepare, bridge.home)
+    return JSONResponse(options)
 
 
 @endpoint
@@ -2472,12 +2492,22 @@ async def chat_get(request: Request):
     key = request.path_params["chat_id"]
     watching = request.query_params.get("watch") == "1"
     event = bridge.chat_workers.watch(key) if watching else None
-    chat = await run(bridge.get_chat, project, key, int(after))
-    if event and chat["running"] and not chat["events"] and await run(event.wait, 2):
-        chat = await run(bridge.get_chat, project, key, int(after))
+
+    def read(can_wait):
+        # Read events and linked work on one connection, never across the wait.
+        with bridge.store.reading():
+            chat = bridge.get_chat(project, key, int(after))
+            if can_wait and chat["running"] and not chat["events"]:
+                return None
+            chat["work"] = linked(bridge, project, chat)
+            return chat
+
+    chat = await run(read, event is not None)
+    if chat is None:
+        await run(event.wait, 2)
+        chat = await run(read, False)
     if watching:
         chat["watching"] = bool(event)
-    chat["work"] = await run(linked, bridge, project, chat)
     return JSONResponse(chat)
 
 

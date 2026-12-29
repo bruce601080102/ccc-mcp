@@ -201,7 +201,10 @@ class WorkHub:
         return phases
 
     def _goal_entry(self, project_id, summary, workers):
-        goal = self.get_goal(project_id, summary["id"])
+        return self._group_card(self.get_goal(project_id, summary["id"]), workers)
+
+    def _group_card(self, goal, workers):
+        project_id = goal["project_id"]
         phases = self._plan_phases(goal)
         for phase in phases:
             if phase["task_id"] and not phase.get("working"):
@@ -252,19 +255,74 @@ class WorkHub:
             "phases": phases, "actions": (run or {}).get("actions", []),
         }
 
-    def _cached_goal_entry(self, project_id, summary, workers):
-        """A finished goal only changes when it is renamed (which moves `updated`), so polling does not
-        recompute it every time; running goals are always read fresh."""
-        if summary["state"] not in FINISHED_GOAL:
-            return self._goal_entry(project_id, summary, workers)
+    def _list_groups(self, project_id, workers):
+        """Keep evidence, usage ledgers and attempt histories out of list and polling reads."""
+        self.recover_planning_runs(project_id)
+        summaries = self.list_goals(project_id)
         cache = self.__dict__.setdefault("_finished_goal_entries", {})
-        key = (project_id, summary["id"], summary["updated"], summary["state"])
-        if key not in cache:
-            entry = self._goal_entry(project_id, summary, workers)
-            if entry.get("newer_version"):
-                return entry        # it changes when the new goal is made, which does not move `updated`
-            cache[key] = entry
-        return cache[key]
+
+        # Preparing a continuation can remove an action without changing the old run's status.
+        restarted = {r["goal_id"] for r in self.store.all(
+            "SELECT goal_id FROM goal_events WHERE project_id=? AND kind='goal_restart_prepared'", (project_id,))}
+
+        def key(g):
+            return (project_id, g["id"], g["updated"], g["state"], g["current_version"],
+                    g["goal_run_id"], g["id"] in restarted)
+
+        # Pauses and pending decisions require the full action and revision checks.
+        missing = [g["id"] for g in summaries if key(g) not in cache and
+                   g["state"] not in ("PLANNING", "WAITING_USER", "PAUSED")]
+        plans, stages = {}, {}
+        for offset in range(0, len(missing), 400):
+            ids = missing[offset:offset + 400]
+            marks = ",".join("?" for _ in ids)
+            for row in self.store.all(
+                "SELECT g.id,g.current_version,g.updated,v.content,w.path,r.id AS run_id,r.plan_version,"
+                "r.status,r.reason,r.allow_chatgpt FROM goals g "
+                "LEFT JOIN goal_runs r ON r.project_id=g.project_id AND r.goal_id=g.id "
+                "LEFT JOIN goal_plan_versions v ON v.project_id=g.project_id AND v.goal_id=g.id "
+                "AND v.version=COALESCE(r.plan_version,g.current_version) "
+                "LEFT JOIN work_repositories w ON w.project_id=g.project_id AND w.kind='goal' AND w.work_id=g.id "
+                f"WHERE g.project_id=? AND g.id IN ({marks})", (project_id, *ids)):
+                plans[row["id"]] = row
+            for row in self.store.all(
+                "SELECT id,project_id,goal_id,phase_id,task_id,status,kind,synthetic,reason,detail "
+                f"FROM goal_phase_runs WHERE project_id=? AND goal_id IN ({marks}) ORDER BY created,id",
+                (project_id, *ids)):
+                stages.setdefault(row["goal_id"], []).append(row)
+
+        groups = []
+        for g in summaries:
+            card = cache.get(key(g))
+            if card is None:
+                row = plans.get(g["id"])
+                if (not row or row["updated"] != g["updated"] or row["run_id"] != g["goal_run_id"]
+                        or row["current_version"] != g["current_version"]
+                        or (row["run_id"] and row["status"] != g["state"])):
+                    card = self._goal_entry(project_id, g, workers)
+                else:
+                    card = self._list_card(g, row, stages.get(g["id"], []), workers, g["id"] in restarted)
+                    if g["state"] in FINISHED_GOAL:
+                        cache[key(g)] = card
+            groups.append(card)
+        return groups
+
+    def _list_card(self, summary, row, runs, workers, restarted):
+        plan = json.loads(row["content"]) if row["content"] else None
+        goal = dict(summary, working_directory=row["path"] or ".", phase_runs=runs,
+                    plan={"plan": plan} if plan else None)
+        if row["run_id"]:
+            project, goal_id = summary["project_id"], summary["id"]
+            skipped = self._phases_with_skipped_parts(project, goal_id)
+            phases = [entry for entry, _ in self._phase_cards(plan, runs, skipped)]
+            run = dict(row, id=row["run_id"], project_id=project, goal_id=goal_id)
+            goal["goal_run"] = {
+                "newer_stages": self._unrun_newer_stages(run)
+                if not restarted and row["plan_version"] != summary["current_version"] else [],
+                "phases": phases, "actions": self._actions(run, []),
+                "current": next((p for p in reversed(phases) if "working" in p), None),
+            }
+        return self._group_card(goal, workers)
 
     def _task_entry(self, task, workers, owner=None, titles=None):
         state = task["state"]
@@ -294,16 +352,11 @@ class WorkHub:
         def count(project_id, light):
             counts.setdefault(project_id, {"running": 0, "waiting": 0, "failed": 0})[light] += 1
 
-        with self.store.connect() as conn:
-            conn.execute("BEGIN")
-            for row in conn.execute(
-                "SELECT * FROM goals WHERE NOT EXISTS (SELECT 1 FROM goal_deletions d "
-                "WHERE d.project_id=goals.project_id AND d.goal_id=goals.id)"
-            ).fetchall():
-                state = self._summary(conn, dict(row))["state"]
-                if state not in ("PASSED", "CANCELLED"):
-                    count(row["project_id"], "running" if state in ("PLANNING", "RUNNING", "VERIFYING")
-                          else "failed" if state in ("FAILED", "EXHAUSTED") else "waiting")
+        for summary in self._goal_summaries():
+            state = summary["state"]
+            if state not in ("PASSED", "CANCELLED"):
+                count(summary["project_id"], "running" if state in ("PLANNING", "RUNNING", "VERIFYING")
+                      else "failed" if state in ("FAILED", "EXHAUSTED") else "waiting")
 
         def keys(sql):
             return {(row["project_id"], row["task_id"]) for row in self.store.all(sql)}
@@ -341,7 +394,7 @@ class WorkHub:
         self.project(project_id)
         workers = self._task_workers(project_id)
         owner = self._goal_tasks(project_id)
-        groups = [self._cached_goal_entry(project_id, g, workers) for g in self.list_goals(project_id)]
+        groups = self._list_groups(project_id, workers)
         for index, group in enumerate(groups):
             if group["finished"]:
                 check = self.experience(project_id, "goal", group["id"], brief=True)

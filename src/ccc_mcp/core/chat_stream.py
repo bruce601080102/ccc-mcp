@@ -47,6 +47,12 @@ class ChatWorkers:
             worker = self.workers.get(key)
             return worker.changed if worker else None
 
+    def prepare(self, home):
+        """Overlap imports with composing the first message. No project or CLI yet."""
+        with self.lock:
+            if not self.workers:
+                self._prepare(home)
+
     def _release(self, key, worker):
         if worker.timer:
             worker.timer.cancel()

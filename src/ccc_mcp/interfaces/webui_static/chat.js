@@ -236,7 +236,7 @@ window.cccChat = function (ctx) {
     let projects, options, chats, models = null, modelsError = "", chat = null, events = [];
 
     try {
-      [projects, options, chats] = await Promise.all([api("/projects"), api(`${base}/chat-options`), api(`${base}/chats`)]);
+      [projects, options, chats] = await Promise.all([api("/projects"), api(`${base}/chat-options?prepare=1`), api(`${base}/chats`)]);
       if (chatId && !chats.some(c => c.id === chatId) && lastChat.get(project) === chatId) {
         if (!stale(gen)) navTo(`/p/${encodeURIComponent(project)}/chat`);
         return;
@@ -798,7 +798,7 @@ window.cccChat = function (ctx) {
 
     let watching = false;
     const watch = async () => {
-      if (watching || !chatId || chat?.tool !== "claude" || !chat.running) return;
+      if (watching || !chatId || !chat?.running) return;
       watching = true;
       try {
         while (!stale(gen) && chat.running) {
