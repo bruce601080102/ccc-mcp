@@ -40,7 +40,7 @@ def checked_headers(headers):
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=100)
-    provider: Literal["github", "compatible", "openai", "anthropic", "azure"]
+    provider: Literal["github", "vscode", "compatible", "openai", "anthropic", "azure"]
     url: str = ""
     model: str = Field(min_length=1, max_length=200)
     auth: Literal["none", "api_key", "bearer_token", "github"] = "none"
@@ -230,7 +230,10 @@ class Profiles:
                 default = False
             if (obj.provider == "github") != (obj.auth == "github"):
                 raise BridgeError("Select the matching authentication type")
-            if obj.provider != "github":
+            if obj.provider == "vscode":
+                if obj.url or secret or headers or obj.auth != "none" or obj.network or obj.efforts:
+                    raise BridgeError("Choose a model from VS Code Copilot")
+            elif obj.provider != "github":
                 endpoint(obj.url)
             elif obj.url or secret:
                 raise BridgeError("GitHub authentication uses the account panel")
@@ -332,6 +335,9 @@ class Profiles:
         net = model.network or prefs.get("default_network")
         profile = Network(**items[net]) if net else Network(name="Default")
         check_host(profile, model.url or "https://api.github.com")
+        if model.provider == "vscode":
+            # VS Code owns the remote connection. Keep policy for MCP and web tools.
+            return model, profile, child_env(Network(name="VS Code", mode="direct")), "", prefs
         env = child_env(profile, self.secret(net) if profile.username else "")
         if profile.mode == "proxy" and bypassed(profile, model.url or "https://api.github.com"):
             env = child_env(profile.model_copy(update={"mode": "direct"}))

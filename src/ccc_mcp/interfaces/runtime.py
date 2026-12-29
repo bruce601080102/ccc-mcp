@@ -1,5 +1,6 @@
 """Console operations for the optional runtime. Only public settings leave this module."""
 import asyncio
+import base64
 import tempfile
 import time
 import uuid
@@ -8,11 +9,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..adapters import vscode_copilot
 from ..adapters.agents.copilot import CopilotRuntime
 from ..adapters.runtime_profiles import POLICIES, Profiles, bypassed, check_host, child_env
 from ..infra.errors import BridgeError
 from ..infra.net import tls_context
-from . import copilot_login
+from . import copilot_login, github_browser
 
 _devices = {}
 
@@ -31,13 +33,22 @@ def connection(profile, env, address):
 
 
 async def account(profiles, action, body):
+    if action == "poll" and body["id"].startswith("browser-"):
+        return await github_browser.poll(profiles, body["id"], connection)
     if action == "poll" and body["id"].startswith("sdk-"):
         return copilot_login.poll(profiles.service, body["id"])
-    if action in ("login", "logout", "cancel_login"):
+    if action in ("login", "logout", "cancel_login", "oauth_setup", "oauth_forget"):
+        github_browser.cancel(profiles.service)
         copilot_login.cancel(profiles.service)
         for key, entry in list(_devices.items()):
             if entry[0] == profiles.service or entry[3] <= time.monotonic():
                 _devices.pop(key, None)
+    if action == "oauth_setup":
+        github_browser.configure(profiles, body.get("client_id", "").strip(), body.get("secret", "").strip())
+        return {}
+    if action == "oauth_forget":
+        github_browser.forget(profiles)
+        return {}
     if action == "cancel_login":
         return {}
     if action == "logout":
@@ -56,6 +67,9 @@ async def account(profiles, action, body):
         client_id = body.get("client_id", "").strip()
         if not client_id:
             check_host(profile, "https://github.com")
+            if body.get("method") == "browser" or (
+                    not body.get("method") and profiles.state()["prefs"].get("github_client_id")):
+                return await github_browser.begin(profiles)
             return await copilot_login.begin(profiles, env)
         async with connection(profile, env, "https://github.com") as http:
             result = (await http.post("https://github.com/login/device/code",
@@ -100,6 +114,8 @@ async def account(profiles, action, body):
 
 async def catalog(runtime):
     model = runtime.model
+    if model.provider == "vscode":
+        return await vscode_copilot.catalog()
     if model.provider == "github":
         with tempfile.TemporaryDirectory() as root:
             async with asyncio.timeout(runtime.network.timeout):
@@ -134,7 +150,24 @@ async def manage(home, body):
             return {"pending": []}
         return {"pending": profiles.state()["pending"]}
     if action == "state":
-        return profiles.state()
+        state = profiles.state()
+        if not state["prefs"].get("default_network") and not state["prefs"].get("account"):
+            from ..adapters.vscode_import import editor_proxy
+
+            proxy = (await asyncio.to_thread(editor_proxy)).get("http.proxy")
+            if proxy:
+                state["editor_proxy"] = proxy
+        return state
+    if action == "vscode_extension":
+        from .vscode_package import vsix
+
+        return {"vsix": base64.b64encode(await asyncio.to_thread(vsix)).decode("ascii")}
+    if action == "vscode_models":
+        return {"models": await vscode_copilot.catalog()}
+    if action == "use_editor_proxy":
+        from ..adapters.vscode_import import use_editor_proxy
+
+        return await asyncio.to_thread(use_editor_proxy, profiles, body.get("proxy"))
     if action == "install":
         return {"version": await asyncio.to_thread(profiles.install, body.get("wheels"))}
     if action == "import":
@@ -163,7 +196,7 @@ async def manage(home, body):
                     raise BridgeError("Invalid permission")
                 db.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)", (name, value))
         return {}
-    if action in ("login", "logout", "poll", "cancel_login"):
+    if action in ("login", "logout", "poll", "cancel_login", "oauth_setup", "oauth_forget"):
         return await account(profiles, action, body)
     if action == "diagnose":
         with tempfile.TemporaryDirectory() as root:

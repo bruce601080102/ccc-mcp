@@ -2,7 +2,12 @@
 
 [English](README.md) · [繁體中文](README_ZH.md)
 
-## 1.1.0
+## MemoWagon 1.1.0
+
+- [Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code) in all three modes and check the quota reported by GitHub. [沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，三種模式共用模型，分開顯示不同登入來源的額度。
+- [Browser sign-in and device codes](docs/releases/1.1.0.md) are available for direct connections. 直接連線可選瀏覽器登入或裝置碼，也能套用編輯器的 Proxy 設定。
+
+## ccc-mcp 1.1.0
 
 - **Shared project history** — Fresh chats can retrieve earlier decisions and corrections across AI tools, with references to the original records. 換聊天室或換 AI，能帶入同一專案的相關決定與更正，並回查來源。
 - **Long development sessions** — Project chat can rebuild its working context from prior requests and file references. 長時間開發時，專案對話能依先前需求與相關檔案重建上下文。

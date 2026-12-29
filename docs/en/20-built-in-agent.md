@@ -34,9 +34,40 @@ Each model shows **Test chat** and **Edit**. **More checks and options** holds t
 - **Test connection and list models** — reaches the service and lists the model names it offers, then opens the model form with those names to pick from.
 - **Test tool calling** — checks that the model can use a tool, which editing files needs.
 
+### Use Copilot through VS Code
+
+If Copilot works in your company’s VS Code window, use that connection without registering an OAuth app or entering a device code.
+
+1. Open a trusted desktop VS Code window (1.100 or newer) on the same computer and OS account. Check that Copilot Chat answers there.
+2. Install the engine under **Settings → Built-in AI assistant**. Under **Choose a model → Use Copilot through VS Code**, select **Download VS Code extension**.
+3. In VS Code press `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS). Run **Extensions: Install from VSIX** and select `memowagon-copilot.vsix`. Follow your organization’s extension policy.
+4. Choose **Connect in VS Code** or run `MemoWagon: Connect Copilot` from the Command Palette. Confirm the connection and grant access. Keep the window open.
+5. Return to MemoWagon, choose **Choose a VS Code model** and save. Try **Test chat** and **Test tool calling**. Pick this built-in model for project chat, a single task or a staged goal.
+
+**Quota.** Allow GitHub profile access when connecting and select the account you use for Copilot. Expand **Copilot · VS Code** at the bottom of the console to see the remaining percentage, counts and reset time when GitHub reports them. Direct sign-ins appear separately. The extension queries the editor’s internal entitlement endpoint without sending GitHub credentials to MemoWagon or calling a model. Results are cached for up to one minute. Organization policies or changes to the endpoint may prevent reporting. Declining quota access leaves authorized models available.
+
+The [VS Code Language Model API](https://code.visualstudio.com/api/extension-guides/ai/language-model) handles model traffic with the editor’s Copilot access and quota. Engine and runtime downloads still use MemoWagon’s network settings. Import your office proxy or use the offline setup if necessary. For WSL or SSH, run MemoWagon on the desktop side.
+
+The extension listens on `127.0.0.1` while connected. The temporary key in `~/.memowagon-vscode/connection.json` contains no GitHub credentials. Other local programs running as you can use this connection too. Prompts, relevant code and tool results go to Copilot. Click **MemoWagon** in the status bar or run `MemoWagon: Disconnect Copilot` to stop. Reconnect after closing VS Code. Your model selection stays saved.
+
 ### Using GitHub Copilot models
 
-Expand **GitHub account** below the model list. Choose **Sign in with GitHub**, enter the one-time code on GitHub and authorize the connection. Select a GitHub Copilot model available to your account. No separate URL or key is needed. If your organization requires its own OAuth app, open the advanced settings and supply its device-flow client ID.
+Expand **GitHub account** below the model list and choose **Sign in with GitHub in your browser**. The first sign-in requires your own OAuth app. **Use a device code** uses Copilot’s built-in sign-in without registering an app.
+
+#### Set up browser sign-in
+
+1. On the machine running MemoWagon, [register a GitHub OAuth app](https://github.com/settings/applications/new). Check which apps your organization permits.
+2. Use a name such as `MemoWagon Desktop` and set **Homepage URL** to `https://github.com/bruce601080102/MemoWagon`. Set **Authorization callback URL** to `http://127.0.0.1/github/callback` without a trailing slash. Keep exact matching enabled. **Enable Device Flow** is only needed to issue device codes with your own app.
+3. Choose **Register application**, copy the **Client ID**, then choose **Generate a new client secret**. Enter both values under **GitHub OAuth app for this computer** in your local console. Choose **Save and sign in**. The system credential vault stores the secret and the user token. Keep them out of chats, shared settings and project files.
+4. Confirm your account in the browser on this computer. If the tab was blocked, choose **Open GitHub**. Return to the console to select an available Copilot model. On later visits use the browser sign-in button. Signing out retains the app settings. Use **Forget app on this computer** to remove them. Revoke access separately in [GitHub settings](https://github.com/settings/applications).
+
+Each login uses PKCE and random state. A temporary listener binds only to `127.0.0.1` for up to ten minutes. [GitHub allows a dynamic loopback port](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#loopback-urls). Browser sign-in requests only `read:user`. Model access depends on the subscription and organization policy.
+
+#### Corporate proxies
+
+If no default network is set, check the detected VS Code proxy address and choose **Use as default network**. On Windows, MemoWagon checks `%APPDATA%\Code\User\settings.json` and imports only the user proxy and bypass list. To update an existing default, use the import option below and select the checkbox for GitHub sign-in.
+
+With `http.proxySupport` set to `override`, MemoWagon uses `http.proxy` for token exchange and GitHub API calls and respects `http.noProxy`. The browser uses its own network policies. Allow direct access to the local callback. If the browser is blocked, ask your administrator to check the login, authorization and app policies. TLS verification stays on even with `http.proxyStrictSSL: false`. Configure your trusted corporate CA under **Advanced · Network** if needed.
 
 ### Reuse VS Code settings
 

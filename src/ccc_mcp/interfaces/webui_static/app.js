@@ -618,7 +618,7 @@
       root.innerHTML = `
         <button type="button" class="skip-link" id="skip-link">Skip to content</button>
         <nav class="sidebar" aria-label="Main">
-          <div class="brand"><span class="mark">M</span><span>MemoWagon<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
+          <div class="brand"><img class="mark" src="memowagon.svg" alt="" width="34" height="34"><span>MemoWagon<small>CONTROL CENTER <span id="app-version" data-no-i18n>${appVersion ? `· v${esc(appVersion)}` : ""}</span></small></span></div>
           <button class="btn small" type="button" id="nav-toggle" aria-expanded="false">☰ <span>Menu</span></button>
           <a class="nav-item" data-nav="chat" href="#/chat">${ICON.chat}Chat</a>
           <a class="nav-item" data-nav="tasks" href="#/tasks">${ICON.tasks}Tasks<span id="nav-needs-badge" class="nav-badge" hidden></span></a>

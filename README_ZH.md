@@ -62,7 +62,7 @@ py -3 -m venv "$HOME\memowagon-env"
 
 </details>
 
-**1.0.2 新功能**　聊到一半先停下來，換個聊天室說「繼續」。有好幾件工作還沒做完時，控制台會請你選一件。[看更新內容](docs/releases/1.0.2.md)
+**1.1.0 新功能**　[沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，在 MemoWagon 選模型、查看剩餘額度。模型請求由 VS Code 送出。[看更新說明](docs/releases/1.1.0.md)
 
 ## 跨聊天室實測
 

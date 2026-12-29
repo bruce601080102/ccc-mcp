@@ -62,7 +62,7 @@ Only enable writing for projects you trust. Local AI tools can run commands with
 
 </details>
 
-**New in 1.0.2**　Pause a task in project chat. Open a new chat and say “continue”. If several threads are unfinished, choose which one to resume. [Release notes](docs/releases/1.0.2.md)
+**New in 1.1.0**　[Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code). Pick a model in MemoWagon and check your remaining quota while VS Code handles the connection. [Release notes](docs/releases/1.1.0.md)
 
 ## Cross-chat memory
 

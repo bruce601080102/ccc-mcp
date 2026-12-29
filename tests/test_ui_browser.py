@@ -5648,6 +5648,90 @@ def test_stop_during_chat_scan_and_final_file_check(env, tmp_path, monkeypatch, 
         page.close()
 
 
+def test_github_browser_setup_callback_and_device_fallback(env, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    import httpx
+
+    from ccc_mcp.adapters import mcp_servers, runtime_profiles
+    from ccc_mcp.interfaces import runtime
+
+    storage = {}
+    managed = runtime.manage
+    user = tmp_path / "User"
+    user.mkdir()
+    (user / "settings.json").write_text('{"http.proxy":"http://proxy.invalid:80"}', encoding="utf-8")
+    monkeypatch.setattr(mcp_servers, "_app_support", lambda app: tmp_path)
+    monkeypatch.setattr(runtime_profiles, "sdk_version", lambda: runtime_profiles.SDK)
+
+    def secret(self, key, value=None):
+        if value is not None:
+            storage[key] = value
+        return storage.get(key, "")
+
+    def connect(profile, settings, address):
+        assert settings["HTTPS_PROXY"] == "http://proxy.invalid:80"
+
+        def reply(request):
+            if request.url.host == "github.com":
+                return httpx.Response(200, json={"access_token": "mock-token"})
+            return httpx.Response(200, json={"login": "demo"})
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(reply), trust_env=False)
+
+    async def isolated(home, body):
+        if body.get("action") == "models":
+            return {"models": [{"id": "demo-model", "vision": False}]}
+        if body.get("action") == "login" and body.get("method") == "device":
+            return {"key": "ticket", "code": "DEMO-CODE", "interval": 10}
+        return await managed(tmp_path, body)
+
+    monkeypatch.setattr(runtime_profiles.Profiles, "secret", secret)
+    monkeypatch.setattr(runtime, "connection", connect)
+    monkeypatch.setattr(runtime, "manage", isolated)
+    page = open_page(env, "#/settings/assistant")
+
+    def capture(name):
+        if folder := os.environ.get("CCC_OAUTH_EVIDENCE"):
+            Path(folder, name).write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+
+    try:
+        page.wait_for("document.querySelector('[data-op=use_editor_proxy]')?.getClientRects().length")
+        page.eval("document.querySelector('[data-op=use_editor_proxy]').click()")
+        page.wait_for("!document.querySelector('[data-op=use_editor_proxy]')")
+        page.eval("window.open = () => ({location:{replace(url){ window.authUrl = url; }},close(){}});"
+                  "document.querySelector('[data-op=browser_login]').click()")
+        page.wait_for("document.querySelector('#ae-browserClient')?.getClientRects().length")
+        page.eval("document.querySelector('[data-keep=account]').scrollIntoView({block:'center',behavior:'instant'})")
+        capture("setup.png")
+        page.eval("document.querySelector('#ae-browserClient').value='test-application';"
+                  "document.querySelector('#ae-browserSecret').value='mock-secret';"
+                  "document.querySelector('[data-op=oauth_setup]').click()")
+        page.wait_for("window.authUrl && document.querySelector('#agent-device a')")
+        url = urlsplit(page.eval("return window.authUrl"))
+        assert url.hostname == "github.com" and url.path == "/login/oauth/authorize"
+        params = parse_qs(url.query)
+        assert "mock-secret" not in url.query and page.eval("return !document.querySelector('#ae-browserSecret').value")
+        with httpx.Client(trust_env=False) as client:
+            assert client.get(params["redirect_uri"][0], params={"code": "demo", "state": params["state"][0]}).is_success
+        page.wait_for("document.querySelector('#ae-model')?.value === 'demo-model'")
+        assert storage["github"] == "mock-token"
+        page.eval("document.querySelector('[data-op=logout]').click()")
+        page.wait_for("document.querySelector('[data-op=browser_login]')")
+        page.eval("window.open = () => null; document.querySelector('[data-op=browser_login]').click()")
+        page.wait_for("document.querySelector('#agent-device a')?.href.includes('/login/oauth/authorize?')")
+        page.eval("document.querySelector('[data-op=cancel_login]').click()")
+        page.wait_for("document.querySelector('[data-op=login]:enabled') && !document.querySelector('#agent-device a')")
+        page.eval("document.querySelector('[data-keep=account]').scrollIntoView({block:'center',behavior:'instant'})")
+        capture("login.png")
+        page.eval("document.querySelector('[data-op=login]').click()")
+        page.wait_for("document.querySelector('#agent-device code')?.textContent === 'DEMO-CODE'")
+        page.eval("document.querySelector('[data-op=cancel_login]').click()")
+        page.wait_for("!document.querySelector('#agent-device code')")
+    finally:
+        page.close()
+
+
 def test_github_sign_in_can_cancel_and_pick_a_model_without_an_oauth_app(env, monkeypatch):
     from ccc_mcp.interfaces import runtime
 
@@ -5749,6 +5833,19 @@ def test_copilot_quota_survives_chat_refresh_and_clears_on_logout(env, monkeypat
         page.eval("window.cccMeter.refreshCopilot()")
         page.wait_for("document.querySelector('.meter-panel a[href=\"#/settings/assistant\"]')")
         assert "76%" not in page.eval("return document.querySelector('#agent-meter').textContent")
+        data = {"status": "signed_out", "editor": dict(status="ready", captured_at=int(time.time()), windows=[
+            dict(kind="premium_interactions", used_percent=24, used=72, total=300),
+            dict(kind="chat", unlimited=True, used_percent=None)])}
+        page.eval("window.cccMeter.refreshCopilot()")
+        page.wait_for("document.querySelector('#agent-meter summary').textContent.includes('VS Code')")
+        assert "76%" in page.eval("return document.querySelector('#agent-meter summary').textContent")
+        assert page.eval("return document.querySelector('.meter-tool .copilot-icon').getBoundingClientRect().width > 0")
+        assert "300" in page.eval("return document.querySelector('.meter-panel').textContent")
+        if folder := os.environ.get("CCC_OAUTH_EVIDENCE"):
+            Path(folder, "quota.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        data["editor"] = {"status": "unauthorized"}
+        page.eval("window.cccMeter.refreshCopilot()")
+        page.wait_for("!document.querySelector('#agent-meter').textContent.includes('76%')")
     finally:
         page.close()
 
@@ -6271,5 +6368,49 @@ def test_chat_pauses_the_project_goal_and_preserves_the_draft(env, tmp_path, mon
         page.wait_for("!document.querySelector('#chat-pause-goal')")
         assert bg.get_goal_run(project, run["id"])["status"] == "PAUSED"
         assert page.eval("return document.querySelector('#chat-text').value") == "訂票紀錄在哪？"
+    finally:
+        page.close()
+
+
+def test_vscode_copilot_choose_save_and_reconnect(env, tmp_path, monkeypatch):
+    from ccc_mcp.adapters import runtime_profiles, vscode_copilot
+    from ccc_mcp.interfaces import runtime
+
+    manage = runtime.manage
+    connected = False
+
+    async def catalog():
+        if not connected:
+            raise BridgeError(vscode_copilot.DISCONNECTED)
+        return [{"id": "demo", "name": "Demo Copilot"}, {"id": "second", "name": "Demo 2"}]
+
+    async def isolated(home, body):
+        assert body.get("action") not in ("login", "poll")
+        return await manage(tmp_path, body)
+
+    monkeypatch.setattr(runtime_profiles, "sdk_version", lambda: runtime_profiles.SDK)
+    monkeypatch.setattr(vscode_copilot, "catalog", catalog)
+    monkeypatch.setattr(runtime, "manage", isolated)
+    page = open_page(env, "#/settings/assistant")
+    try:
+        page.wait_for("document.querySelector('[data-op=vscode_models]')?.getClientRects().length")
+        page.eval("document.querySelector('[data-op=vscode_models]').click()")
+        page.wait_for("document.querySelector('[data-say=vscode]')?.textContent.includes('Connect Copilot')")
+        connected = True
+        page.eval("document.querySelector('[data-op=vscode_models]').click()")
+        page.wait_for("document.querySelector('#ae-model')?.value === 'demo'")
+        page.eval("document.querySelector('[data-keep=vscode]').scrollIntoView({block:'center',behavior:'instant'})")
+        if folder := os.environ.get("CCC_OAUTH_EVIDENCE"):
+            Path(folder, "editor.png").write_bytes(base64.b64decode(page.send("Page.captureScreenshot")["data"]))
+        page.eval("document.querySelector('#agent-edit form').requestSubmit()")
+        page.wait_for("document.querySelector('.assistant-item [data-op=vscode_models]')")
+        page.eval("document.querySelector('.assistant-item [data-op=vscode_models]').click()")
+        page.wait_for("document.querySelector('#ae-model')?.value === 'demo'")
+        page.eval("document.querySelector('#ae-model').value='second';document.querySelector('#agent-edit form').requestSubmit()")
+        page.wait_for("!document.querySelector('#agent-edit form')")
+        state = runtime_profiles.Profiles(tmp_path).state()
+        model, = state["profiles"]
+        assert model["provider"] == "vscode" and model["model"] == "second"
+        assert model["id"] == state["prefs"]["default_model"] and not state["prefs"].get("account")
     finally:
         page.close()

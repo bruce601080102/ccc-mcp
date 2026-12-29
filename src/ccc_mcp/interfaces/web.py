@@ -2429,7 +2429,7 @@ async def runtime_options(request: Request):
         result = await manage(bridge.home, body)
         if body.get("action") == "logout" or (body.get("action") == "poll" and result.get("account")):
             request.app.state.copilot_plan = CopilotPlan(bridge.home)
-        return JSONResponse(result)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except BridgeError:
         raise
     except Exception:
@@ -2953,6 +2953,10 @@ async def _console_lifetime(app):
     try:
         yield
     finally:
+        from ..adapters.runtime_profiles import Profiles
+        from . import github_browser
+
+        github_browser.cancel(Profiles(app.state.bridge.home).service)
         app.state.bridge.chat_workers.close()
         if stop := getattr(app.state, "goal_watchdog_stop", None):
             stop.set()

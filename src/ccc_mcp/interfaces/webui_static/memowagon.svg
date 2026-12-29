@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 32 32">
+  <title>MemoWagon</title>
+  <rect width="32" height="32" rx="7" fill="#06272e"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#10444c" d="M1 20h2v-3h2v-3h3v12H1zm22-8h3v2h2v3h2v3h1v6h-8z"/>
+    <path fill="#80e4c9" d="M5 5h1v1h1v1H6v1H5V7H4V6h1zm22 6h1v1h-1zM3 12h1v1H3zm10-9h1v1h-1z"/>
+    <path fill="#fff0b5" d="M24 2h2v1h-1v3h1v1h3v1h-1v1h-5V8h-1V7h-1V4h1V3h2z"/>
+    <path fill="#030f1e" d="M8 7h16v2h2v4h2v4h-2v9h-3v2H9v-2H6v-9H4v-4h2V9h2z"/>
+    <path fill="#5cbaa9" d="M9 6h14v1h2v2H7V7h2zM5 13h2v4H5zm20 0h2v4h-2z"/>
+    <path fill="#bcecd4" d="M9 6h12v1H9z"/>
+    <path fill="#feac55" d="M8 9h16v1h1v13H7V10h1z"/>
+    <path fill="#ffe49d" d="M8 9h16v1H8zM7 10h1v8H7z"/>
+    <path fill="#c84f34" d="M24 10h1v12h-1zM7 17h18v5H7z"/>
+    <path fill="#092136" d="M9 10h14v1h1v5h-1v1H9v-1H8v-5h1z"/>
+    <path fill="#377880" d="M9 11h6v5H9zm8 0h6v5h-6z"/>
+    <path fill="#7ed0b7" d="M9 11h5v1h-1v1h-1v1h-1v1h-1v1H9zm8 0h4v1h-1v1h-1v1h-1v1h-1z"/>
+    <path fill="#ff8441" d="M7 17h18v2H7z"/>
+    <path fill="#ffe080" d="M7 20h18v1H7z"/>
+    <path fill="#fff8c4" d="M8 19h3v2H8zm13 0h3v2h-3z"/>
+    <path fill="#153948" d="M12 19h8v3h-8zM7 23h18v2H7z"/>
+    <path fill="#60c9ae" d="M13 20h6v1h-6zM8 23h6v1H8zm10 0h6v1h-6z"/>
+    <path fill="#eff4c9" d="M14 7h4v1h-4z"/>
+    <path fill="#478578" d="M6 27h20v1H6zm-2 2h24v1H4z"/>
+    <path fill="#ffba68" d="M9 26h3v1h-1v1h-1v1H9v1H6v-1h1v-1h1v-1h1zm11 0h3v1h1v1h1v1h1v1h-3v-1h-1v-1h-1v-1h-1z"/>
+  </g>
+</svg>

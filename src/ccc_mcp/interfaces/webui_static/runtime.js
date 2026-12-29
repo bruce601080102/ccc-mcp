@@ -187,15 +187,18 @@ window.cccRuntime = (() => {
       form.elements.name.focus({preventScroll: true});
     }
 
-    function chooseCopilot(models) {
-      if (!models.length) return say(UI.translate("No models available. Check Copilot access for this account."), "error", "account");
+    function chooseCopilot(models, source = "github", id = "") {
+      const slot = source === "vscode" ? (id ? "model" : "vscode") : "account";
+      if (!models.length) return say(UI.translate("No models available. Check Copilot access for this account."), "error", slot);
       const target = el.querySelector("#agent-edit");
-      target.innerHTML = `<form class="assistant-form" data-kind="copilot">
-        ${field("ae-model", "Choose a Copilot model", choose("model", Object.fromEntries(models.map(m => [m.id, m.id])), ""))}
-        ${toggle("default", "Set as default", !state.prefs.default_model)}
+      const current = state.profiles.find(x => x.id === id);
+      target.innerHTML = `<form class="assistant-form" data-kind="copilot" data-source="${source}" data-id="${esc(id)}">
+        ${source === "vscode" ? "<strong>VS Code · Copilot</strong>" : ""}
+        ${field("ae-model", "Choose a Copilot model", choose("model", Object.fromEntries(models.map(m => [m.id, m.name || m.id])), current?.model || ""))}
+        ${toggle("default", "Set as default", current ? id === state.prefs.default_model : !state.prefs.default_model)}
         <div class="assistant-form-actions">${btn("close", "Cancel")}<button class="btn small primary">${t("Save")}</button></div>
       </form>`;
-      say("", "info", "account");
+      say("", "info", slot);
       target.scrollIntoView({block: "nearest"});
       target.querySelector("select").focus();
     }
@@ -206,9 +209,9 @@ window.cccRuntime = (() => {
         <div class="assistant-item-main">
           <span class="server-avatar" aria-hidden="true" data-no-i18n>${esc((providers[x.provider] || x.name || "?").slice(0, 1).toUpperCase())}</span>
           <div class="assistant-item-text"><strong data-no-i18n>${esc(x.name)}</strong>
-            <span class="muted" data-no-i18n>${esc(providers[x.provider] || x.provider || "")} · ${esc(x.model || "")}</span></div>
+            <span class="muted" data-no-i18n>${esc(x.provider === "vscode" ? "VS Code Copilot" : providers[x.provider] || x.provider || "")} · ${esc(x.model || "")}</span></div>
           <div class="assistant-item-pills">${isDefault ? pill("accent", "Default") : ""}${x.enabled === false ? pill("neutral", "Disabled") : ""}</div>
-          <div class="assistant-item-actions">${btn("test", "Test chat", x.id, "primary")}${btn("edit", "Edit", x.id)}</div>
+          <div class="assistant-item-actions">${btn("test", "Test chat", x.id, "primary")}${btn(x.provider === "vscode" ? "vscode_models" : "edit", "Edit", x.id)}</div>
         </div>
         ${fold("checks-" + x.id, "More checks and options", `<ul class="assistant-checks">${checks.map(([op, label, help]) =>
           `<li><span><strong>${t(label)}</strong><span class="muted">${t(help)}</span></span>${btn(op, "Run", x.id)}</li>`).join("")}
@@ -250,18 +253,41 @@ window.cccRuntime = (() => {
             ${field("ae-wheels", "Local wheel folder", `<input id="ae-wheels" name="wheels" type="text" autocomplete="off" value="">`,
               "Download the SDK files (.whl) on another computer, copy them here, then give the full path of that folder.")}
             ${btn("offline", "Install from folder")}`)}`;
-      const accountBody = `<div class="assistant-account">
+      const activeNetwork = networks.find(x => x.id === p.default_network);
+      const networkHint = state.editor_proxy
+        ? `<div class="assistant-row"><span class="hint">${t("VS Code proxy")} <bdi data-no-i18n>${esc(state.editor_proxy)}</bdi></span>
+             ${btn("use_editor_proxy", "Use as default network")}</div>`
+        : `<p class="hint">${t("Sign-in network")} · <bdi data-no-i18n>${activeNetwork ? esc(activeNetwork.name) : t("System default")}</bdi></p>`;
+      const browserApp = fold("browser-oauth", "GitHub OAuth app for this computer", `
+        <a class="assistant-link" href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer">${t("Register a GitHub OAuth app")}</a>
+        <p class="hint">${t("Authorization callback URL")} <code data-no-i18n>http://127.0.0.1/github/callback</code></p>
+        ${field("ae-browserClient", "GitHub OAuth client ID", text("browserClient", p.github_client_id))}
+        ${field("ae-browserSecret", "Client secret", '<input id="ae-browserSecret" type="password" autocomplete="new-password" spellcheck="false">',
+          "Use your own app. Its secret stays in the system credential vault.")}
+        <div class="assistant-row">${btn("oauth_setup", "Save and sign in", "", "primary")}
+          ${p.github_client_id ? btn("oauth_forget", "Forget app on this computer", "", "danger") : ""}</div>`);
+      const accountBody = `${p.account ? "" : networkHint}<div class="assistant-account">
         ${p.account ? `<span class="status-dot on"></span><strong data-no-i18n>${esc(p.account)}</strong>${btn("models", "Choose a Copilot model", "github-account", "primary")}${btn("logout", "Sign out")}`
-          : `${btn("login", "Sign in with GitHub", "", "primary")}<span class="hint">${t("Enter the one-time code on GitHub. Local models do not require sign-in.")}</span>`}
+          : `${btn("browser_login", "Sign in with GitHub in your browser", "", "primary")}${btn("login", "Use a device code")}
+          <span class="hint">${t(p.github_client_id ? "Use the browser on this computer. The console updates after authorization." : "Browser sign-in needs a one-time app setup. Device codes work without it.")}</span>
+          <span class="hint">${t("The browser uses its own network settings. MemoWagon uses the default network and verifies certificates.")}</span>`}
         </div>
         <div id="agent-device" aria-live="polite"></div>${note("account")}
-        ${p.account ? "" : fold("custom-oauth", "Advanced · Use your own OAuth app", `
-          ${field("ae-client", "GitHub OAuth client ID", '<input id="ae-client" name="client" type="text" autocomplete="off">',
+        ${p.account ? "" : browserApp + fold("custom-oauth", "Device code with your own app", `
+          ${field("ae-client", "GitHub OAuth client ID", text("client", p.github_client_id),
             "Only for organizations that require their own GitHub OAuth app with device flow enabled.")}
           <div class="assistant-row">${btn("login", "Sign in with this app", "custom")}
           <a class="assistant-link" href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer">${t("Register a GitHub OAuth app with device flow enabled")}</a></div>`)}`;
       const modelBody = `${models.length ? `<div class="assistant-list">${models.map(x => modelRow(x, p)).join("")}</div>` : `<div class="assistant-empty">
-          <strong>${t("No model yet")}</strong><p>${t("Add a local model or sign in below to choose a GitHub Copilot model.")}</p>${btn("model", "Add model", "", "primary")}</div>`}
+          <strong>${t("No model yet")}</strong><p>${t("Add a local model, use VS Code or sign in to GitHub below.")}</p>${btn("model", "Add model", "", "primary")}</div>`}
+        ${fold("vscode", "Use Copilot through VS Code", `
+          <p class="hint">${t("Keep VS Code open. Copilot uses the account and network settings in that window. No separate GitHub login is needed.")}</p>
+          <div class="assistant-row">
+            <a class="btn small" href="vscode://bruce601080102.memowagon-copilot/connect">${t("Connect in VS Code")}</a>
+            ${btn("vscode_models", "Choose a VS Code model", "", "primary")}
+            ${btn("vscode_extension", "Download VS Code extension")}</div>
+          <p class="hint">${t("First time? In VS Code, install the downloaded file with Extensions: Install from VSIX. Then run")} <code data-no-i18n>MemoWagon: Connect Copilot</code></p>
+          ${note("vscode")}`, !models.length || models.some(x => x.provider === "vscode"))}
         ${fold("import", "Import VS Code Copilot JSON", `<form class="assistant-form" data-kind="import">
           <p>${t("Paste your model or network settings. Remove unrelated secrets first.")}</p>
           <div class="assistant-import-fields">
@@ -314,7 +340,8 @@ window.cccRuntime = (() => {
       node.innerHTML = message ? (tone === "busy" ? '<span class="spinner small" aria-hidden="true"></span> ' : "") + esc(message) : "";
     };
     const slotOf = (action, id) => action === "install" || action === "offline" ? "engine"
-      : id === "github-account" || ["login", "logout", "poll", "cancel_login"].includes(action) ? "account"
+      : action.startsWith("vscode_") && !id ? "vscode"
+      : id === "github-account" || ["login", "logout", "poll", "cancel_login", "browser_login", "oauth_setup", "oauth_forget", "use_editor_proxy"].includes(action) ? "account"
       : (action === "network" || state?.profiles.find(x => x.id === id)?.kind === "network") ? "network" : "model";
     const failure = err => UI.error(err.message, err.status);
     el.onsubmit = async event => {
@@ -342,8 +369,10 @@ window.cccRuntime = (() => {
           if (submit.disabled) return;
           submit.disabled = true;
           try {
-            await call({action: "save", kind: "model", id: "", default: Boolean(values.default),
-              data: {provider: "github", auth: "github", model, name: ("Copilot · " + model).slice(0, 100)}});
+            const editor = form.dataset.source === "vscode";
+            await call({action: "save", kind: "model", id: form.dataset.id, default: Boolean(values.default),
+              data: {provider: editor ? "vscode" : "github", auth: editor ? "none" : "github", model,
+                name: ((editor ? "VS Code · " : "Copilot · ") + model).slice(0, 100)}});
           } finally { submit.disabled = false; }
         } else if (kind === "settings") await call({action: "settings", data: values});
         else {
@@ -393,6 +422,21 @@ window.cccRuntime = (() => {
       b.disabled = true;
       try {
         say(UI.translate("Working…"), "busy", slot);
+        if (action === "vscode_extension") {
+          const {vsix} = await call({action});
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(vsix), c => c.charCodeAt(0))]));
+          link.download = "memowagon-copilot.vsix";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          return say("", "info", slot);
+        }
+        if (action === "vscode_models" || (action === "models" && state.profiles.some(x => x.id === id && x.provider === "vscode"))) {
+          const result = await call({action:"vscode_models"});
+          window.cccMeter?.refreshCopilot();
+          say("", "info", slot);
+          return chooseCopilot(result.models, "vscode", id);
+        }
         if (action === "offline") {
           const wheels = el.querySelector("[name=wheels]").value.trim();
           if (!wheels) return say(UI.translate("Select a local folder containing the SDK wheels"), "error", slot);
@@ -405,7 +449,18 @@ window.cccRuntime = (() => {
           await draw();
           return;
         }
-        if (action === "login") {
+        if (action === "use_editor_proxy") {
+          await call({action, proxy:state.editor_proxy});
+          await draw();
+          return say(UI.translate("Default network updated"), "ok", slot);
+        }
+        if (action === "oauth_forget") {
+          await call({action});
+          await draw();
+          return;
+        }
+        if (["login", "browser_login", "oauth_setup"].includes(action)) {
+          const browser = action !== "login";
           const custom = id === "custom";
           const client = custom ? el.querySelector("[name=client]").value.trim() : "";
           if (custom && !client) return say(UI.translate("Enter the client ID for your app."), "error", slot);
@@ -413,16 +468,47 @@ window.cccRuntime = (() => {
             showStep("agent-step-engine");
             return say(UI.translate("Install the supported Copilot SDK version"), "error", "engine");
           }
+          if (action === "browser_login" && !state.prefs.github_client_id) {
+            el.querySelector("[data-keep=browser-oauth]").open = true;
+            el.querySelector("#ae-browserClient").focus();
+            return say("", "info", slot);
+          }
+          const setup = action === "oauth_setup";
+          const clientId = el.querySelector("#ae-browserClient").value.trim();
+          const secret = el.querySelector("#ae-browserSecret");
+          if (setup && (!clientId || !secret.value.trim())) {
+            return say(UI.translate("Enter the client ID and secret from your OAuth app."), "error", slot);
+          }
           const attempt = pendingLogin = {};
           const device = el.querySelector("#agent-device");
-          el.querySelectorAll('[data-op="login"]').forEach(node => node.disabled = true);
+          const controls = el.querySelectorAll(".assistant-account button, [data-keep=browser-oauth] button, [data-keep=custom-oauth] button, [data-op=use_editor_proxy]");
+          controls.forEach(node => node.disabled = true);
+          let popup;
           try {
-            say(UI.translate("Connecting to GitHub. The first sign-in may need to download Copilot."), "busy", slot);
-            const ticket = await call(custom ? {action, client_id: client} : {action});
+            if (browser) {
+              popup = window.open("about:blank", "_blank");
+              if (popup) popup.opener = null;
+              if (setup) {
+                const saving = call({action:"oauth_setup", client_id:clientId, secret:secret.value.trim()});
+                secret.value = "";
+                await saving;
+                state.prefs.github_client_id = clientId;
+                el.querySelector("[data-keep=browser-oauth]").open = false;
+              }
+            }
+            say(UI.translate(browser ? "Opening GitHub…" : "Connecting to GitHub. The first sign-in may need to download Copilot."), "busy", slot);
+            const ticket = await call(browser ? {action:"login", method:"browser"} : custom ? {action, client_id:client}
+              : state.prefs.github_client_id ? {action, method:"device"} : {action});
             if (!device.isConnected || pendingLogin !== attempt) return;
-            device.innerHTML = `<div class="assistant-device"><span>${t("Open GitHub and enter this code:")}</span><code class="mono" data-no-i18n>${esc(ticket.code)}</code>
-              <a class="btn small primary" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">${t("Open GitHub")}</a>
-              ${btn("cancel_login", "Cancel")}</div>`;
+            if (browser) {
+              if (!ticket.url?.startsWith("https://github.com/login/oauth/authorize?")) throw Error("Authorization failed. Sign in again.");
+              if (popup && !popup.closed) popup.location.replace(ticket.url);
+              device.innerHTML = `<div class="assistant-row"><a class="btn small primary" href="${esc(ticket.url)}" target="_blank" rel="noopener noreferrer">${t("Open GitHub")}</a>${btn("cancel_login", "Cancel")}</div>`;
+            } else {
+              device.innerHTML = `<div class="assistant-device"><span>${t("Open GitHub and enter this code:")}</span><code class="mono" data-no-i18n>${esc(ticket.code)}</code>
+                <a class="btn small primary" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">${t("Open GitHub")}</a>
+                ${btn("cancel_login", "Cancel")}</div>`;
+            }
             device.scrollIntoView({block: "nearest"});
             say(UI.translate("Waiting for you to finish signing in on GitHub…"), "busy", slot);
             let wait = ticket.interval;
@@ -435,14 +521,15 @@ window.cccRuntime = (() => {
             window.cccMeter?.refreshCopilot();
             await draw();
           } finally {
+            if (popup && !popup.closed) popup.close();
             if (pendingLogin === attempt) {
               pendingLogin = null;
               device.replaceChildren();
-              el.querySelectorAll('[data-op="login"]').forEach(node => node.disabled = false);
+              controls.forEach(node => node.disabled = false);
             }
           }
         }
-        if (action === "login" || id === "github-account") {
+        if (["login", "browser_login", "oauth_setup"].includes(action) || id === "github-account") {
           say(UI.translate("Loading Copilot models…"), "busy", "account");
           return chooseCopilot((await call({action: "models", id: "github-account"})).models);
         }

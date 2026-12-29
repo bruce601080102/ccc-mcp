@@ -113,3 +113,30 @@ def import_settings(store, text, settings="", network="", default_network=False)
         if isinstance(exc, BridgeError):
             raise
         raise BridgeError("Check the VS Code JSON and model fields") from None
+
+
+def editor_proxy():
+    """Only consider the operator's proxy. Workspace settings cannot redirect account traffic."""
+    from .agents.editor_sources import document
+    from .mcp_servers import _app_support
+    from .runtime_profiles import endpoint
+
+    config = document(_app_support("Code") / "User" / "settings.json")
+    if config.get("http.proxySupport", "override") != "override":
+        return {}
+    try:
+        proxy = address(config["http.proxy"])
+        endpoint(proxy, True)
+    except (BridgeError, KeyError, AttributeError):
+        return {}
+    bypass = config.get("http.noProxy", [])
+    if not isinstance(bypass, list) or not all(isinstance(item, str) for item in bypass):
+        return {}
+    return {"http.proxy": proxy, "http.noProxy": bypass, "http.proxySupport": "override"}
+
+
+def use_editor_proxy(profiles, expected):
+    config = editor_proxy()
+    if not config or expected != config["http.proxy"] or profiles.state()["prefs"].get("default_network"):
+        raise BridgeError("Network settings changed. Reopen settings and try again.")
+    return import_settings(profiles, "", json.dumps(config), default_network=True)

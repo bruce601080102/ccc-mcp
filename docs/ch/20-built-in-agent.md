@@ -34,9 +34,40 @@
 - **測試連線並列出模型**：連到服務，列出它提供的模型名稱，再開啟模型表單讓你從中挑選。
 - **測試工具呼叫**：確認模型能使用工具，修改檔案需要這個能力。
 
+### 沿用 VS Code 的 Copilot
+
+如果公司網路已能在 VS Code 使用 Copilot，可以直接沿用該視窗的帳號與連線。這條路不需要註冊 GitHub OAuth App，也不需要裝置碼。
+
+1. 在同一台電腦用同一個作業系統帳號開啟桌面版 VS Code 1.100 或更新版本。先在信任的視窗確認 Copilot Chat 能回覆。
+2. 在 MemoWagon 的 **設定 → 內建 AI 助手** 安裝引擎，展開 **選擇模型 → 沿用 VS Code 的 Copilot**，按 **下載 VS Code 擴充套件**。
+3. 在 VS Code 按 `Ctrl+Shift+P`（macOS 用 `Cmd+Shift+P`），選擇 **Extensions: Install from VSIX**，安裝下載的 `memowagon-copilot.vsix`。請遵守公司的擴充套件政策。
+4. 按 **在 VS Code 連線**，或在命令選擇區執行 `MemoWagon: Connect Copilot`，確認連線並授權。保持該視窗開啟。
+5. 回 MemoWagon 按 **選擇 VS Code 模型**，儲存後按 **測試對話** 與 **測試工具呼叫**。專案對話、單次任務和分階段任務都可以選這個內建助手模型。
+
+**額度**　在 VS Code 連線時，允許讀取 GitHub 個人資料並選擇 Copilot 使用的帳號。控制台下方會標示 **Copilot · VS Code**，展開可查看 GitHub 回報的剩餘比例、用量和重設時間。若同時用瀏覽器或裝置碼登入，兩個來源分列。查詢由擴充套件在 VS Code 內執行，不會把 GitHub 登入憑證交給 MemoWagon，也不會呼叫模型。額度資料最多快取一分鐘。此查詢沿用編輯器的內部額度介面，組織政策或介面異動可能使其無法回報。若拒絕額度授權，仍可使用已授權的模型。
+
+模型請求交由 [VS Code 語言模型 API](https://code.visualstudio.com/api/extension-guides/ai/language-model) 處理。可用模型與額度依該視窗的 Copilot 權限而定。安裝引擎和下載執行程式仍使用 MemoWagon 的網路設定，公司網路可另匯入 Proxy 或使用離線安裝。若使用 WSL 或 SSH，請在桌面端執行 MemoWagon。
+
+連線期間，擴充套件只監聽本機 `127.0.0.1`。暫時連線金鑰位於使用者家目錄的 `.memowagon-vscode/connection.json`，不含 GitHub 憑證。以相同帳號執行的本機程式也能使用這條連線。模型會收到提示、必要的程式碼和工具結果。點 VS Code 狀態列的 **MemoWagon** 或執行 `MemoWagon: Disconnect Copilot` 即可中斷。關閉視窗後要重新連線，已儲存的模型仍會保留。
+
 ### 使用 GitHub Copilot 的模型
 
-展開模型清單下方的 **GitHub 帳號**，按 **透過 GitHub 登入**，到 GitHub 輸入一次性代碼並確認授權。回來後選擇帳號可用的 GitHub Copilot 模型，不需要另填網址或金鑰。如果公司規定使用自己的 OAuth 應用程式，再展開進階設定，填入支援裝置授權的用戶端 ID。
+展開模型清單下方的 **GitHub 帳號**，按 **用瀏覽器登入 GitHub**。第一次使用需要設定自己的 OAuth 應用程式。想直接用 Copilot 的裝置授權，可以按 **改用裝置碼**，無須註冊應用程式。
+
+#### 第一次設定瀏覽器登入
+
+1. 在執行 MemoWagon 的電腦上開啟 [GitHub 的 OAuth App 註冊頁](https://github.com/settings/applications/new)。公司帳號請先確認允許的應用程式與授權方式。
+2. **Application name** 可填 `MemoWagon Desktop`，**Homepage URL** 填 `https://github.com/bruce601080102/MemoWagon`。**Authorization callback URL** 填 `http://127.0.0.1/github/callback`，不要加結尾斜線。保留精確比對。只有要用自己的應用程式取得裝置碼時，才需要勾選 **Enable Device Flow**。
+3. 按 **Register application**，複製 **Client ID**，再按 **Generate a new client secret**。將這兩個值填入本機控制台的 **設定這台電腦的 GitHub OAuth 應用程式**，按 **儲存並登入**。Client Secret 和登入權杖保存在作業系統憑證庫，請勿貼到聊天、共用設定或專案檔。
+4. 在同一台電腦的瀏覽器確認帳號並授權。若分頁未自動開啟，按 **開啟 GitHub**。授權完成後，回到控制台選擇帳號可用的 Copilot 模型。重新登入只需按瀏覽器登入按鈕。登出會保留應用程式設定，可另按 **移除這台電腦的應用程式設定** 清除。要撤銷遠端授權請到 [GitHub 帳號設定](https://github.com/settings/applications)。
+
+每次登入使用 PKCE 與隨機 state，只在本機 `127.0.0.1` 監聽臨時連接埠，等候上限 10 分鐘。[GitHub 允許本機回傳時指定臨時連接埠](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#loopback-urls)。瀏覽器登入只要求 `read:user`。組織的應用程式政策和 Copilot 訂閱仍會影響模型能否使用。
+
+#### 透過公司代理伺服器登入
+
+未指定預設網路時，若偵測到 VS Code 使用者設定中的代理，確認顯示的位址後按 **設為預設網路**。Windows 讀取 `%APPDATA%\Code\User\settings.json`，只套用使用者層級的代理和略過清單。既有預設網路會優先保留。若要更新，請使用下方的匯入功能，再勾選套用至 GitHub 登入。
+
+用 `http.proxySupport` 設為 `override` 的 `http.proxy` 處理授權碼交換及 GitHub API 請求，`http.noProxy` 中的主機直連。瀏覽器分頁使用瀏覽器本身的代理政策。請讓本機回傳位址直連。若瀏覽器被公司阻擋，請向管理員確認登入、授權及應用程式政策。匯入會忽略 `http.proxyStrictSSL: false`。若公司代理需要自訂 CA，請在 **進階 · 網路** 設定信任的 CA 憑證。
 
 ### 沿用 VS Code 的設定
 

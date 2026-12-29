@@ -16,7 +16,7 @@ from ...infra.config import PROJECT_RECORDS
 from ...infra.errors import AgentCancelled, AgentTimeout, BridgeError
 from ...infra.net import certificate_env
 from ...infra.security import redact, safe_path
-from .. import copilot_bundle
+from .. import copilot_bundle, vscode_copilot
 from ..runtime_profiles import SDK, Profiles, check_host, child_env, sdk_version
 from .base import REPORT_MODELS, BaseAgentAdapter, parse_report
 
@@ -235,10 +235,22 @@ class CopilotRuntime:
             emit(kind, self.clean(text))
 
         self.emit = publish
-        if self.profiles.home.is_relative_to(self.root):
+        connection_dir = Path.home() / ".memowagon-vscode"
+        if (self.profiles.home.is_relative_to(self.root) or self.root.is_relative_to(connection_dir)
+                or connection_dir.is_relative_to(self.root)):
             raise BridgeError("The workspace must not contain the credential store")
         try:
             async with asyncio.timeout(min(timeout, self.model.timeout) if timeout is not None else self.model.timeout):
+                if self.model.provider == "vscode":
+                    url, secret, models = await vscode_copilot.connect()
+                    selected = next((m for m in models if m["id"] == self.model.model), None)
+                    if not selected:
+                        raise BridgeError(vscode_copilot.UNAVAILABLE)
+                    self.sensitive.add(secret)
+                    # Leave the saved model and hook trust signature independent of the session port.
+                    endpoint = self.model.model_copy(update={"provider": "compatible", "url": url,
+                                                            "auth": "api_key", "max_input": selected["max_input"]})
+                    self.editor_provider = provider_config(endpoint, secret)
                 with tempfile.TemporaryDirectory(prefix="ccc-agent-") as folder:
                     client = await asyncio.to_thread(self.client, self.root, folder)
                     try:
@@ -359,7 +371,8 @@ class CopilotRuntime:
                 pass
             return {"permissionDecision": "deny"}
 
-        provider = provider_config(self.model, self.secret)
+        provider = (self.editor_provider if self.model.provider == "vscode"
+                    else provider_config(self.model, self.secret))
         if self.headers:
             provider["headers"] = self.headers
         if self.effort and self.effort not in self.model.efforts:
@@ -410,7 +423,10 @@ class CopilotRuntime:
                     self.emit("output", content[:2000])
             elif kind == "session.error":
                 reason = str(getattr(data, "message", "")).lower()
-                if any(code in reason for code in ("401", "403", "unauthorized", "authentication")):
+                if self.model.provider == "vscode" and any(code in reason for code in (
+                        "401", "403", "econnrefused", "connection refused", "socket hang up")):
+                    errors.append(vscode_copilot.DISCONNECTED)
+                elif any(code in reason for code in ("401", "403", "unauthorized", "authentication")):
                     errors.append("Authentication failed. Sign in or replace the model key.")
                 elif "429" in reason or "quota" in reason:
                     errors.append("Quota reached. Check your plan before retrying.")

@@ -6,6 +6,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 
+from . import vscode_copilot
 from .agents.copilot import CopilotRuntime
 from .runtime_profiles import Profiles
 
@@ -63,6 +64,10 @@ class CopilotPlan:
             return prefs["account"], prefs.get("account_auth"), prefs.get("default_network"), prefs.get("runtime")
 
     async def refresh(self):
+        direct, editor = await asyncio.gather(self._direct(), vscode_copilot.quota())
+        return {**direct, "editor": editor} if editor else direct
+
+    async def _direct(self):
         async with self.lock:
             try:
                 owner = await asyncio.to_thread(self._account)

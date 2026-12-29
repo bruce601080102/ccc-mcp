@@ -6,7 +6,7 @@
 
 New chats start in Project chat. While one chat edits files, use **Ask only** in another. Select **Pause goal** in Chat to interrupt an active goal and resume it later. For a feature, give a single task to separate development, review and testing roles. For a whole project, Goal proposes a plan, works through the stages you approve and verifies the result end to end.
 
-**New in [1.0.2](https://github.com/bruce601080102/MemoWagon/blob/main/docs/releases/1.0.2.md)** · Start a fresh chat and say “continue” to pick up unfinished work. If several tasks fit, choose one. When you paste a long error log, MemoWagon uses filenames and stack traces to find relevant project decisions.
+**New in [1.1.0](https://github.com/bruce601080102/MemoWagon/blob/main/docs/releases/1.1.0.md)** · Already using Copilot in VS Code? [Connect that window](https://github.com/bruce601080102/MemoWagon/blob/main/docs/en/20-built-in-agent.md#use-copilot-through-vs-code) to use its models in project chats, single tasks and staged goals. The console shows the quota GitHub reports. Browser sign-in and device codes are also available.
 
 You can also use a [local model in Ollama or LM Studio](https://github.com/bruce601080102/MemoWagon/blob/main/docs/en/1-install-and-sign-in.md) through Codex. The built-in MCP server lets other compatible clients query the same project.
 
