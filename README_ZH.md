@@ -1,36 +1,52 @@
-![MemoWagon 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
+<h1 align="center"><img src="src/ccc_mcp/vscode/icon.png" width="38" height="38" align="absmiddle" alt=""> MemoWagon<a name="換-ai不用從頭講"></a></h1>
 
-<h1 align="center">換 AI，不用從頭講</h1>
+<p align="center">
+  <img src="docs/assets/readme/badges.svg" width="316" alt="Python 3.11+ · MCP stdio / HTTP · MIT">
+</p>
 
-<p align="center">MemoWagon 是本機的 AI 開發工作台。<br>換聊天室、換模型，都能找回專案決定。<br>單次任務讓多個角色分工開發、審查與測試。<br><strong>Goal</strong> 先擬計畫，再分階段實作、整體驗收。</p>
+<h3 align="center">換 AI 接手，不必重講需求。</h3>
 
-<p align="center"><strong>少用 37.8% Token · 少等 11.7%</strong><br><a href="#開發實測">專案對話 vs. 原生 Claude Code</a><br>同一套計費功能，兩邊都通過 34 項檢查。</p>
+<p align="center">Claude Code 與 Codex 的本機工作台。<br>
+新對話自動找回專案決定與原文出處。<br>
+<strong>單次任務</strong>分派開發、審查與測試角色。<br>
+<strong>Goal</strong> 先規劃，分階段實作，整體驗收。</p>
 
-<p align="center"><a href="#快速開始">安裝</a> · <a href="#跨聊天室實測">跨 AI 實測</a> · <a href="#web-控制台">三種模式</a> · <a href="docs/ch/README.md">手冊</a> · <a href="README.md">English</a></p>
+<p align="center"><strong>少用 37.8% Token · 少等 11.7%</strong><br>
+<sub><a href="#計費函式的-token-與耗時">計費實測</a> · 專案對話與原生 Claude Code 皆 34/34</sub></p>
 
-**如果 Claude 改了出貨日，Codex 會知道嗎？**
+<p align="center"><a href="README.md">English</a> · <strong>繁體中文</strong> · <a href="README_CN.md">简体中文</a> · <a href="#快速開始">安裝 ↓</a></p>
 
-在同一個專案開三次新對話，試試這三句。
+<p align="center">
+  <a href="docs/assets/readme/handoff-zh.gif">
+    <picture>
+      <source media="(max-width: 640px)" srcset="docs/assets/readme/handoff-zh-mobile.gif">
+      <img src="docs/assets/readme/handoff-zh.gif" width="800" alt="三次新對話。Codex 記下手續費 17 元與退款下限 0 元，Claude Code 把手續費改為 23 元，最後 Codex 列出兩筆來源，寫出 47 與 0 的驗收案例。">
+    </picture>
+  </a>
+  <br>
+  <sub>同一個專案，三次新對話。繁中實錄，已剪去等待時間。<a href="docs/assets/readme/handoff-zh.png">靜態圖</a></sub>
+</p>
 
-> **Codex**　每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。<br>
-> **Claude**　改成週六也出貨，週日照常休息。<br>
-> **Codex**　週六寄 46 件，至少要幾箱？
-
-**週六能寄，至少 4 箱。** 每箱實裝 15 件，前三箱裝完還剩 1 件。回答上方會列出這次用到的專案紀錄。
+**只改了手續費，退款下限沒變。** 70 元的票退 47 元，19 元的票退 0 元。最後一個對話只給票價，沒重貼規則。
 
 ## 快速開始
 
-準備好 [Python 3.11 以上](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads/)，在虛擬環境執行兩行指令。
+Python 3.11+ 和 Git 準備好後，在虛擬環境中執行這兩行。
 
 ```bash
 pip install -U memowagon
 memowagon ui
 ```
 
-打開終端機顯示的網址，在「設定」登入 [Codex 或 Claude Code](docs/ch/1-install-and-sign-in.md)。加入信任的專案資料夾，選「對話」就能開始。只有一個 AI 也能試上面的例子。
+1. 開啟終端機顯示的本機網址，到「設定 → 本機 AI 工具」安裝並登入 [Claude Code 或 Codex](docs/ch/1-install-and-sign-in.md)。要切換工具就登入兩個，只有一個也能分三次對話試。
+2. 到「專案」建立 `ticket-demo`，使用信任的新空資料夾，保留允許編輯的勾選，再開啟「對話」。如果選的是「加入現有資料夾」，請先到專案頁按「啟用寫入」。
+
+**資料會去哪裡？** MemoWagon 把專案紀錄存在本機。使用雲端模型時，服務商會收到工作所需的內容，並計入你的帳號用量。本機工具執行指令時可能存取專案以外的檔案。[權限與資料](docs/ch/7-reliability-and-security.md)
 
 <details>
-<summary>安裝步驟（macOS、Linux、Windows）</summary>
+<summary>各平台安裝與更新方式</summary>
+
+準備好 [Python 3.11 以上](https://www.python.org/downloads/) 和 [Git](https://git-scm.com/downloads/)，在虛擬環境執行兩行指令。
 
 **macOS / Linux**
 
@@ -51,22 +67,60 @@ py -3 -m venv "$HOME\memowagon-env"
 
 之後在 macOS 或 Linux 先執行上面的 `source` 再執行 `memowagon ui`，Windows 只要最後一行。
 
-</details>
-
-<details>
-<summary>怎麼更新 MemoWagon？AI 能存取哪些檔案？</summary>
-
 在原本的虛擬環境執行 `pip install -U memowagon`，再重新啟動控制台。MemoWagon 會沿用原有的專案資料和紀錄。
 
-只替信任的資料夾啟用寫入。本機 AI 工具可以執行指令，權限可能涵蓋專案以外的檔案。模型服務會收到處理工作所需的內容，用量依你的帳號計算。[權限與資料](docs/ch/7-reliability-and-security.md)
+</details>
+
+## 自己開三個對話試一次
+
+留在同一個專案，用「專案對話」模式。每一句都先按「新對話」，再到「模型設定」選工具。
+
+**1 · Codex**
+
+> 記住退票規則：每張票扣 17 元手續費，退款最低 0 元。先不要改檔案。
+
+**2 · Claude Code**
+
+> 退票手續費改成每張 23 元，其他規則照舊。不要改檔案。
+
+**3 · Codex**
+
+> 依照專案最新退票規則，為票價 70 和 19 各寫一個 Python assert。函式叫 refund(price)。只回傳兩行，不改檔案。
+
+這是實錄中 Codex 寫出的兩行驗收案例，沒有執行。
+
+```python
+assert refund(70) == 47
+assert refund(19) == 0
+```
+
+**算出 53 元或負 4 元？** 前者要查是不是還在扣 17 元，後者要查有沒有漏掉退款下限。回答上方的「已帶入相關專案紀錄」會列出傳給模型的編號。從側欄開啟舊對話，核對網址末端的編號，就能回看當時的原文。
+
+<details>
+<summary>查看兩段對話原文與錄製條件</summary>
+
+- [CHAT-fd5a09989159 · Codex 記下手續費與下限](docs/assets/readme/handoff-zh-source-1.png)
+- [CHAT-fb22db85457c · Claude Code 只更新手續費](docs/assets/readme/handoff-zh-source-2.png)
+
+錄製時用空資料夾，沒有舊對話或專案規則檔，沿用[專案記憶預設設定](docs/ch/18-chat.md)。依序使用 Codex GPT-6.1 Terra → Claude Code Haiku 5.5 → Codex GPT-6.1 Terra，思考等級皆為 low。編號能核對 MemoWagon 帶入了哪些紀錄，無法判斷模型如何採用每一筆，也未排除其他記憶來源。
+
+手機版在同一個示範專案重開這三次對話，補錄操作畫面。模型回答沿用原始紀錄。
 
 </details>
 
-**1.1.0 新功能**　[沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，在 MemoWagon 選模型、查看剩餘額度。模型請求由 VS Code 送出。[看更新說明](docs/releases/1.1.0.md)
+## 怎麼接進原本的工作流程？
+
+**可以繼續用終端機或 App。** 示範用的是 MemoWagon「專案對話」，送出訊息時會自動查找相關紀錄。在終端機用 [Claude Code](https://code.claude.com/docs/en/mcp) 或使用 [Codex App](https://developers.openai.com/codex/mcp/) 時，可以[連接 MemoWagon 本機 MCP 伺服器](docs/ch/mcp-clients.md)，指定同一個已登記的專案，無須一直開著控制台。
+
+本機 MCP 也提供寫入工具，請只連接信任的用戶端。在剛才的專案試試這句。
+
+> 請用 MemoWagon 的 `get_context`，project_id 填 `ticket-demo`，query 填 `退票規則`。列出原始規則、後來的變更和各自的來源編號。
+
+也能用 `get_work_overview` 查進度。外部工具要實際呼叫 MCP 才能取得紀錄。MemoWagon 可以查回自己保存的專案歷史，不會自動匯入其他 App 的私人對話。固定規範可以繼續寫在 `AGENTS.md`，想知道哪次討論改了規則，再回查對話。
 
 ## 跨聊天室實測
 
-**同一個專案，三個全新聊天室，切換兩次 AI。** 出貨和月報共 9 項檢查，包含兩次規則更正。六種做法裡，只有 MemoWagon 在兩個方向都答對 **9/9**。
+另一次測試用出貨和月報核對 9 個細節。每個情境都在同一專案開三個新對話，明確要求記住規則，兩個情境合計更正兩次，切回原工具就立刻提問。**每個方向各跑一次。**
 
 | 執行方式 | 換回 Codex | 換回 Claude |
 | --- | ---: | ---: |
@@ -77,14 +131,14 @@ py -3 -m venv "$HOME\memowagon-env"
 | Paperclip | 0/9 | 7/9 |
 | OpenHands | 0/9 | 6/9 |
 
-每個方向各跑一次。表中測試有明確要求記住規則。開頭的口語例子是簡寫，另有[同一 AI 穿插閒聊的測試紀錄](benchmarks/long-context/diagnostic-rooms.csv)。
+這次兩個方向都找回 9 項細節。另有[同一個 AI 穿插閒聊與岔題的測試紀錄](benchmarks/long-context/diagnostic-rooms.csv)。
 
-<p align="center"><a href="docs/assets/readme/memowagon-memory.zip?raw=true"><img src="docs/assets/readme/memory-report-zh.svg" alt="下載跨聊天室實測報告 · 20 組比較，120 個聊天室 · ZIP" width="348"></a></p>
+Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶。0/9 代表九項都回答「未知」。Paperclip 使用本機設定，未接外部記憶服務。
 
 <details>
-<summary>查看測試條件與逐筆回答</summary>
+<summary>20 組排名、測法與逐筆回答</summary>
 
-Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即提問。0/9 代表九項都回答「未知」。Paperclip 使用本機設定，未接外部記憶服務。
+<p align="center"><a href="docs/assets/readme/memowagon-memory.zip?raw=true"><img src="docs/assets/readme/memory-report-zh.svg" alt="下載跨聊天室實測報告 · 20 組比較，120 個聊天室 · ZIP" width="348"></a></p>
 
 下載後解壓縮，打開 `report.html` 即可離線比較。原始數據也收在同一份 ZIP。
 
@@ -95,7 +149,29 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 
 </details>
 
+## 計費函式的 Token 與耗時
+
+用 Claude Haiku 5.5 寫同一個 Python 計費函式，輸入分成 6 筆和 706 筆，各跑預設與指定 `ponytail` Skill。兩邊都通過 **34 項獨立驗算**。
+
+| 四種條件合計 | Token | 秒數 |
+| --- | ---: | ---: |
+| 原生 Claude Code CLI | 363,061 | 61.83 |
+| MemoWagon 專案對話<br>（兩趟平均） | 225,654 | 54.59 |
+
+專案對話平均**少用 37.8% Token、少等 11.7%**。8 次配對都更省，6 次更快。另兩次都是長版、未指定 Skill，分別**慢 2.02 秒與 1.45 秒**。
+
+原生每種條件各跑一次，沿用較早的平行批次。專案對話循序跑兩趟，都與這批資料比。工具往返與重試都計入，快取輸入只算一次。約 94% 的 Token 差額來自快取讀取，帳單差額要看定價。這裡比較整套執行方式，無法單獨算出記憶功能的影響。
+
+<details>
+<summary>查看逐次用量與回覆</summary>
+
+[完整開發實測](#開發實測) · [三種模式](#web-控制台) · [逐次用量](benchmarks/long-context/chat-efficiency/runs.csv) · [逐則回覆](benchmarks/long-context/chat-efficiency/replies.csv)
+
+</details>
+
 ## Web 控制台
+
+![MemoWagon 月夜列車。攝影師對準列車，乘客提著行李等車。](docs/assets/readme/express.png)
 
 **今天要改一個數字，還是把整套訂票流程做完？** 在同一個專案裡，工作範圍決定要用哪種模式。
 
@@ -117,20 +193,24 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 </a>
 
 <details>
-<summary>試試看，換聊天室後算退票金額</summary>
+<summary>再試一題 · 週六出貨</summary>
 
-**自己試一次。** 在同一個專案選「專案對話」，每一行都按「新對話」再送出。只有一個工具也能試。若兩家都已登入，第二次換另一個工具，第三次換回來。
+**如果 Claude 改了出貨日，Codex 會知道嗎？**
 
-1. 「退票手續費是 17 元。票價不夠扣就退 0 元。先記住，不要改檔案。」
-2. 「退票手續費改成 23 元，其他退票規則照舊。不要改檔案。」
-3. 「依照最新退票規則，70 元和 19 元的車票各能退多少？請列出計算。」
+在同一個專案開三次新對話，試試這三句。
 
-預期是 **47 元、0 元**。看看回答上方帶入了哪些專案紀錄，再核對它有沒有沿用舊的 17 元。
+> **Codex**　每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。<br>
+> **Claude**　改成週六也出貨，週日照常休息。<br>
+> **Codex**　週六寄 46 件，至少要幾箱？
+
+**預期結果**　週六能寄，至少 4 箱。每箱實裝 15 件，前三箱裝完還剩 1 件。
 
 </details>
 
 <details>
 <summary>沿用 VS Code、Copilot、Skill 和地端模型</summary>
+
+**1.1.0 新功能**　[沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，在 MemoWagon 選模型、查看剩餘額度。模型請求由 VS Code 送出。[看更新說明](docs/releases/1.1.0.md)
 
 **已經在用 VS Code 或 Copilot？** [沿用現有的 Hook、MCP、技能和專案指示](docs/ch/20-built-in-agent.md#沿用-vs-code-和-copilot-設定)，三種工作模式都能用。
 
@@ -211,9 +291,14 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 
 同一個計費功能，12 種做法都通過 **34 項獨立驗算**。我們把一個 AI 直接做和多角色交接分開看。
 
+Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail Skill，表中加總四種條件。
+
 ### 單人開發
 
-專案對話比原生 Claude Code 少用 **37.8% Token**，少等 **11.7%**。逐次比，8 次都更省，6 次更快。
+下表按總 Token 排名。專案對話取兩趟平均，其餘沿用前一批同題紀錄。[逐題查看用量、耗時與退步項目](benchmarks/long-context/chat-efficiency/README.md)。
+
+<details>
+<summary>查看六組單人開發排名</summary>
 
 | # | 執行方式 | Token ↓ | 秒 ↓ |
 | ---: | --- | ---: | ---: |
@@ -224,9 +309,16 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 | 5 | OpenHands | 464,650 | 76.11 |
 | 6 | Vibe Kanban | 622,310 | 78.71 |
 
+</details>
+
 ### 角色交接
 
 單次任務比交接組最快的競品 Paperclip 少用 **33.1% Token**，少等 **5.1%**。與四家競品逐題比，16 次都更省，13 次省到 30%，12 次更快。
+
+單次任務有 4 次比較慢，其中 3 次輸給 Paperclip，1 次輸給 Vibe Kanban。Goal 在這題只跑一個階段，含規劃的總時間最長。
+
+<details>
+<summary>查看六組角色交接排名</summary>
 
 | # | 執行方式 | Token ↓ | 秒 ↓ |
 | ---: | --- | ---: | ---: |
@@ -237,9 +329,7 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶，換聊天室後立即�
 | 5 | Vibe Kanban | 1,205,275 | 233.55 |
 | 6 | Orca | 1,633,806 | 285.25 |
 
-Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail Skill，表中加總四種條件。
-
-<p align="center"><a href="docs/assets/readme/memowagon-code.zip?raw=true"><img src="docs/assets/readme/code-report-zh.svg" alt="下載開發排名與程式 · 24 組比較，56 份程式 · ZIP" width="348"></a></p>
+</details>
 
 <details>
 <summary>交接次數、Skill 讀取紀錄和各組用量</summary>
@@ -311,10 +401,17 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 | 5 | Vibe Kanban | 2 次 | 讀檔 | 610,724 | 129.81 |
 | 6 | Orca | 2 次 | 讀檔 | 748,175 | 144.94 |
 
+</details>
+
+<details>
+<summary>下載完整實驗，核對每次交接</summary>
+
+<p align="center"><a href="docs/assets/readme/memowagon-code.zip?raw=true"><img src="docs/assets/readme/code-report-zh.svg" alt="下載開發排名與程式 · 24 組比較，56 份程式 · ZIP" width="348"></a></p>
+
 - [角色交接紀錄](benchmarks/long-context/matrix24/links.csv)
 - [各角色的 Skill 紀錄](benchmarks/long-context/matrix24/steps.csv)
 - [新版專案對話用量與 Skill 紀錄](benchmarks/long-context/chat-efficiency/runs.csv)
-- [逐題排名與計時方式](benchmarks/long-context/chat-efficiency/README.md)
+- [各競品逐題交接比較](benchmarks/long-context/matrix24/pairs.csv)
 
 </details>
 
@@ -328,6 +425,9 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 
 #### 單人開發，預設
 
+<details>
+<summary>專案對話通過 199/200 · 展開全部六組</summary>
+
 | 執行方式 | 通過 ↑ | Token ↓<br>秒數 ↓ |
 | --- | ---: | ---: |
 | Orca | ⑥ 197 | **① 19,443,744**<br>③ 2,167.30 |
@@ -337,7 +437,12 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 | Codex CLI | **① 200** | ⑤ 25,318,710<br>⑤ 2,567.39 |
 | OpenHands | **① 200** | ⑥ 26,203,542<br>**① 1,896.29** |
 
+</details>
+
 #### 單人開發，指定 Skill（ponytail）
+
+<details>
+<summary>專案對話通過 198/200 · 展開全部六組</summary>
 
 | 執行方式 | 通過 ↑ | Token ↓<br>秒數 ↓ |
 | --- | ---: | ---: |
@@ -347,6 +452,8 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 | OpenHands | **① 200** | ④ 123,800,844<br>**① 2,693.26** |
 | Orca | ⑤ 198 | ⑤ 129,345,871<br>④ 3,405.80 |
 | Codex CLI | **① 200** | ⑥ 164,644,574<br>⑤ 3,603.29 |
+
+</details>
 
 <details>
 <summary>分開看工作、格式、交接輪數與 Skill</summary>
@@ -387,7 +494,7 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 </details>
 
 <details>
-<summary>查看 200 輪原題、完整數據與歷次測試</summary>
+<summary>原題、失分原因與歷次紀錄</summary>
 
 - [怎麼測與失分原因](benchmarks/long-context/dev200-terra.md)
 - [十二組排名](benchmarks/long-context/dev200-terra-ranking.csv)
@@ -405,12 +512,15 @@ Claude Haiku 5.5，6 筆和 706 筆兩種輸入，各跑預設和指定 ponytail
 <details>
 <summary>使用手冊與專案資源</summary>
 
-- [使用手冊](docs/ch/README.md)
 - [其他 MCP 客戶端](docs/ch/mcp-clients.md)
 - [CLI](docs/ch/8-cli-reference.md)
 - [程式題實測](benchmarks/swebench-verified/README.md)
-- [更新紀錄](CHANGELOG.md)
-- [MIT 授權](LICENSE)
 - [專案對話與記憶](docs/ch/18-chat.md)
 
 </details>
+
+換工具後，有哪條決定你還得重講？歡迎到 [Issues](https://github.com/bruce601080102/MemoWagon/issues) 留下去除敏感資訊的重現步驟。
+
+## 技術社群
+
+- [LINUX DO](https://linux.do/)

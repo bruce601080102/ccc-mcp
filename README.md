@@ -1,36 +1,52 @@
-![MemoWagon. A photographer frames the night train as a passenger waits on the platform.](docs/assets/readme/express.png)
+<h1 align="center"><img src="src/ccc_mcp/vscode/icon.png" width="38" height="38" align="absmiddle" alt=""> MemoWagon<a name="switch-ai-tools-keep-your-progress"></a></h1>
 
-<h1 align="center">Switch AI tools. Keep your progress.</h1>
+<p align="center">
+  <img src="docs/assets/readme/badges.svg" width="316" alt="Python 3.11+ · MCP stdio / HTTP · MIT">
+</p>
 
-<p align="center">MemoWagon keeps project history on your machine.<br>Pick up decisions in a new chat with another AI.<br>Split coding, review and testing across roles, or let <strong>Goal</strong> plan stages and verify the whole project.</p>
+<h3 align="center">Switch coding agents without repeating yourself.</h3>
 
-<p align="center"><strong>37.8% fewer tokens · 11.7% less time</strong><br><a href="#development-benchmarks">Project chat vs. native Claude Code</a><br>Both passed all 34 checks on the billing task.</p>
+<p align="center">A local workspace for Claude Code and Codex.<br>
+New chats retrieve project decisions and show their sources.<br>
+<strong>Single task</strong> assigns roles for coding, review and testing.<br>
+<strong>Goal</strong> plans, builds in stages and tests end to end.</p>
 
-<p align="center"><a href="#quick-start">Install</a> · <a href="#cross-chat-memory">Memory</a> · <a href="#web-console">Modes</a> · <a href="docs/en/README.md">Docs</a> · <a href="README_ZH.md">繁體中文</a></p>
+<p align="center"><strong>37.8% fewer tokens · 11.7% less time</strong><br>
+<sub><a href="#tokens-and-time-for-one-billing-function">Billing task</a> · Project chat and Claude Code CLI both passed 34/34</sub></p>
 
-**If Claude changes the shipping schedule, will Codex know?**
+<p align="center"><strong>English</strong> · <a href="README_ZH.md">繁體中文</a> · <a href="README_CN.md">简体中文</a> · <a href="#quick-start">Install ↓</a></p>
 
-Try these three messages in three fresh chats in the same project.
+<p align="center">
+  <a href="docs/assets/readme/handoff-en.gif">
+    <picture>
+      <source media="(max-width: 640px)" srcset="docs/assets/readme/handoff-en-mobile.gif">
+      <img src="docs/assets/readme/handoff-en.gif" width="800" alt="Three new chats. Codex sets a fee of 17 and a minimum of 0. Claude Code changes the fee to 23. Codex sees both source IDs and writes assertions for 47 and 0.">
+    </picture>
+  </a>
+  <br>
+  <sub>Three new chats in one project. Waits trimmed. · <a href="docs/assets/readme/handoff-en.png">Still</a></sub>
+</p>
 
-> **Codex**　Each box holds 17 items. Leave two spaces free. No weekend shipping.<br>
-> **Claude**　We now ship on Saturdays. Sundays are still off.<br>
-> **Codex**　Can we ship 46 items on Saturday? How many boxes?
-
-**Yes, four boxes.** Three boxes hold 45 items after the allowance. The last item needs its own box. The references above the reply show which project records were used.
+**Only the fee changed.** A ticket priced at 70 now gets 47 back. A ticket priced at 19 still gets 0. Codex needed both the update and the original minimum.
 
 ## Quick start
 
-With [Python 3.11+](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads/), run these two commands in a virtual environment.
+Install Python 3.11+ and Git, then run these commands in a virtual environment.
 
 ```bash
 pip install -U memowagon
 memowagon ui
 ```
 
-Open the URL printed in your terminal. Sign in to [Codex or Claude Code](docs/en/1-install-and-sign-in.md) under **Settings**, add a trusted project folder and open **Chat**. You can try the example with just one AI tool.
+1. Open the local URL printed in your terminal. In **Settings → Local CLI**, install and sign in to [Claude Code or Codex](docs/en/1-install-and-sign-in.md). Connect both to switch tools, or try three chats with just one.
+2. In **Projects**, create a project called `ticket-demo` in a new, empty folder you trust. Leave file editing enabled and open **Chat**. If you added an existing folder, select **Enable write** on the project page first.
+
+**Where does the data go?** MemoWagon stores project history locally. Cloud providers receive the context needed for the task and count usage against your account. Local tools can run commands outside the project folder. [Permissions and data](docs/en/7-reliability-and-security.md)
 
 <details>
-<summary>Setup for macOS, Linux, and Windows</summary>
+<summary>Installation by platform and updates</summary>
+
+With [Python 3.11+](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads/), run these two commands in a virtual environment.
 
 **macOS / Linux**
 
@@ -51,22 +67,60 @@ py -3 -m venv "$HOME\memowagon-env"
 
 Next time on macOS or Linux, run the `source` line and then `memowagon ui`. On Windows, run just the last line.
 
-</details>
-
-<details>
-<summary>Update MemoWagon and set project permissions</summary>
-
 Run `pip install -U memowagon` in the same virtual environment and restart the console. MemoWagon opens your existing projects and history.
 
-Only enable writing for projects you trust. Local AI tools can run commands with access beyond the project folder. Model providers receive the content required for the task and apply your account's usage rates. [Permissions and data](docs/en/7-reliability-and-security.md)
+</details>
+
+## Try it in three chats
+
+Stay in **Project chat** in the same project. For each message, click **New chat**, then choose the tool in **Model settings**.
+
+**1 · Codex**
+
+> Remember the refund policy. Deduct a fee of 17 per ticket. Refunds cannot go below zero. Don't edit any files.
+
+**2 · Claude Code**
+
+> Change the refund fee to 23 per ticket. Keep the other rules. Don't edit any files.
+
+**3 · Codex**
+
+> Using the project's current refund policy, write two Python assertions for tickets priced at 70 and 19. Use refund(price). Return only the two lines. Don't edit any files.
+
+Codex wrote these assertions in the recording. It didn't run them.
+
+```python
+assert refund(70) == 47
+assert refund(19) == 0
+```
+
+**Got 53 or −4?** A refund of 53 uses the old fee. A refund of −4 misses the minimum. Above the reply, **Related project records provided** lists the IDs sent to the model. Open the earlier chats from the sidebar and compare the ID at the end of each URL with that list.
+
+<details>
+<summary>Open both source conversations and check the recording setup</summary>
+
+- [CHAT-8626b35c503c · Codex set the fee and minimum](docs/assets/readme/handoff-source-1.png)
+- [CHAT-2f7b6e3f6e08 · Claude Code updated only the fee](docs/assets/readme/handoff-source-2.png)
+
+We started with an empty folder, no project rules or prior chats, and the default [project memory settings](docs/en/18-chat.md). Codex GPT-6.1 Terra → Claude Code Haiku 5.5 → Codex GPT-6.1 Terra, all on low effort. The IDs show what MemoWagon supplied. They can't establish how the model used each record or exclude other memory sources.
+
+The button close-ups and narrow-screen views were recorded separately in the same project. The answers are from the original three chats.
 
 </details>
 
-**New in 1.1.0**　[Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code). Pick a model in MemoWagon and check your remaining quota while VS Code handles the connection. [Release notes](docs/releases/1.1.0.md)
+## How it fits into your workflow
+
+**Keep your terminal or app.** The demo uses MemoWagon’s **Project chat**, which looks up relevant records when you send a message. For [Claude Code in the terminal](https://code.claude.com/docs/en/mcp) or the [Codex app](https://developers.openai.com/codex/mcp/), [connect MemoWagon as a local MCP server](docs/en/mcp-clients.md) and use the same registered project. The console can stay closed.
+
+Local MCP also exposes write tools. Connect only trusted clients. Try this lookup using the wording from your project.
+
+> Use MemoWagon’s `get_context` with project_id `ticket-demo` and query `refund policy`. Show the original rule, the change and their source IDs.
+
+MCP also exposes `get_work_overview` for progress. The client has to call the tools. MemoWagon can retrieve its own project history, but it doesn’t import private chats from other apps. Keep standing instructions in `AGENTS.md`. Use the conversation history to check when a rule changed.
 
 ## Cross-chat memory
 
-**One project, three fresh chats, two switches.** We checked nine details across shipping and monthly reports, including two corrections. Only MemoWagon recovered all nine in both directions.
+In a separate test, we checked nine details about shipping and monthly reports. Each scenario used three fresh chats in one project. We explicitly asked the AI to remember the rules, corrected two rules across the scenarios and asked immediately after switching back. **One run in each direction.**
 
 | Setup | Back to Codex | Back to Claude |
 | --- | ---: | ---: |
@@ -77,14 +131,14 @@ Only enable writing for projects you trust. Local AI tools can run commands with
 | Paperclip | 0/9 | 7/9 |
 | OpenHands | 0/9 | 6/9 |
 
-Each direction ran once with explicit requests to remember the rules. The opening example is abbreviated. A [separate single-model test](benchmarks/long-context/diagnostic-rooms.csv) used casual conversation and topic changes.
+MemoWagon recovered all nine details both ways in this test. A [single-model test](benchmarks/long-context/diagnostic-rooms.csv) also included small talk and topic changes.
 
-<p align="center"><a href="docs/assets/readme/memowagon-memory.zip?raw=true"><img src="docs/assets/readme/memory-report-en.svg" alt="Download chat report · 20 setups, 120 chats · ZIP · 中文" width="348"></a></p>
+Both Codex Terra and Claude Haiku 5.5 had built-in memory enabled. A score of 0/9 means nine “unknown” answers. Paperclip ran locally without an external memory service.
 
 <details>
-<summary>Test conditions and chat transcripts</summary>
+<summary>Compare all 20 setups, settings and transcripts</summary>
 
-Both Codex Terra and Claude Haiku 5.5 had built-in memory enabled. We asked immediately after switching. A score of 0/9 means nine “unknown” answers. Paperclip ran locally without an external memory service.
+<p align="center"><a href="docs/assets/readme/memowagon-memory.zip?raw=true"><img src="docs/assets/readme/memory-report-en.svg" alt="Download chat report · 20 setups, 120 chats · ZIP · 中文" width="348"></a></p>
 
 Unzip the download and open `report.html` to compare replies offline. The ZIP also includes the CSV files.
 
@@ -95,7 +149,29 @@ Unzip the download and open `report.html` to compare replies offline. The ZIP al
 
 </details>
 
+## Tokens and time for one billing function
+
+We gave Claude Haiku 5.5 the same Python billing task with 6 or 706 records, each with and without a requested `ponytail` Skill. Both setups passed all **34 independent checks**.
+
+| Four conditions combined | Tokens | Elapsed |
+| --- | ---: | ---: |
+| Claude Code CLI | 363,061 | 61.83 s |
+| MemoWagon Project chat (mean of two passes) | 225,654 | 54.59 s |
+
+Project chat averaged **37.8% fewer tokens** and **11.7% less time**. It used fewer tokens in 8 of 8 pairs and finished faster in 6. On the long input without a requested Skill, it took **2.02 s and 1.45 s longer**.
+
+The CLI ran once per condition in an earlier parallel batch. We compared both sequential passes against that baseline. Counts include tool calls and retries, with cached input counted once. Cache reads explain about 94% of the token gap. Billing depends on pricing. The comparison covers the whole workflow, so it can't isolate the effect of memory.
+
+<details>
+<summary>Check each run and its token counts</summary>
+
+[Full benchmarks](#development-benchmarks) · [Three work modes](#web-console) · [Runs](benchmarks/long-context/chat-efficiency/runs.csv) · [Per-reply usage](benchmarks/long-context/chat-efficiency/replies.csv)
+
+</details>
+
 ## Web console
+
+![MemoWagon. A photographer frames the night train as a passenger waits on the platform.](docs/assets/readme/express.png)
 
 **Changing one price or building the whole booking flow?** Choose a mode based on how much work you want to hand over.
 
@@ -117,20 +193,24 @@ Select **Choose automatically** to get a local mode suggestion without a model c
 </a>
 
 <details>
-<summary>Try it with a refund rule across three chats</summary>
+<summary>Another example · Saturday shipping</summary>
 
-**Try a handoff.** Choose Project chat. Click **New chat** in the same project for each line. One tool is enough. If you have both, switch tools for the second message and switch back for the third.
+**If Claude changes the shipping schedule, will Codex know?**
 
-1. “Deduct $17 per refund. Never refund less than zero. Remember this without editing files.”
-2. “Change the refund fee to $23. Keep the other refund rules. Don’t edit files.”
-3. “Under our latest refund rules, how much do we refund on a $70 ticket and a $19 ticket? Show the math.”
+Try these three messages in three fresh chats in the same project.
 
-Expect **$47 and $0**. Check the project records above the reply to see which fee the AI used.
+> **Codex**　Each box holds 17 items. Leave two spaces free. No weekend shipping.<br>
+> **Claude**　We now ship on Saturdays. Sundays are still off.<br>
+> **Codex**　Can we ship 46 items on Saturday? How many boxes?
+
+**Expected result** · Yes, four boxes. Three boxes hold 45 items after the allowance. The last item needs its own box.
 
 </details>
 
 <details>
 <summary>Bring your VS Code and Copilot settings, Skills and local models</summary>
+
+**New in 1.1.0**　[Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code). Pick a model in MemoWagon and check your remaining quota while VS Code handles the connection. [Release notes](docs/releases/1.1.0.md)
 
 **Already using VS Code or Copilot?** [Reuse your hooks, MCP servers, skills and project instructions](docs/en/20-built-in-agent.md#reuse-vs-code-and-copilot-settings) in all three modes.
 
@@ -211,9 +291,14 @@ Try the [darkroom games](docs/assets/field-test/darkroom.zip) or compare [two fi
 
 All 12 workflows passed **34 independent checks** on the same billing feature. We ranked solo and team runs separately.
 
+Claude Haiku 5.5 processed 6 and 706 entries with default settings and with the ponytail Skill. Tables total all four conditions.
+
 ### Solo development
 
-Project chat used **37.8% fewer tokens** and took **11.7% less time** than Claude Code directly. It used fewer tokens in all eight comparisons and finished faster in six.
+Ranked by total tokens. Project chat is the mean of two passes. The other rows use the earlier batch. [Compare individual runs and regressions](benchmarks/long-context/chat-efficiency/README.md).
+
+<details>
+<summary>Compare six solo workflows</summary>
 
 | # | Workflow | Tokens ↓ | Sec ↓ |
 | ---: | --- | ---: | ---: |
@@ -224,9 +309,16 @@ Project chat used **37.8% fewer tokens** and took **11.7% less time** than Claud
 | 5 | OpenHands | 464,650 | 76.11 |
 | 6 | Vibe Kanban | 622,310 | 78.71 |
 
+</details>
+
 ### Role handoffs
 
 Single task used **33.1% fewer tokens** and took **5.1% less time** than Paperclip, the fastest handoff competitor. Across all four competitors, single task used fewer tokens in all 16 comparisons, saved at least 30% in 13 and finished faster in 12.
+
+Four runs were slower, three against Paperclip and one against Vibe Kanban. Goal used a single stage including planning and took the longest overall.
+
+<details>
+<summary>Compare six handoff workflows</summary>
 
 | # | Workflow | Tokens ↓ | Sec ↓ |
 | ---: | --- | ---: | ---: |
@@ -237,9 +329,7 @@ Single task used **33.1% fewer tokens** and took **5.1% less time** than Papercl
 | 5 | Vibe Kanban | 1,205,275 | 233.55 |
 | 6 | Orca | 1,633,806 | 285.25 |
 
-Claude Haiku 5.5 processed 6 and 706 entries with default settings and with the ponytail Skill. Tables total all four conditions.
-
-<p align="center"><a href="docs/assets/readme/memowagon-code.zip?raw=true"><img src="docs/assets/readme/code-report-en.svg" alt="Get rankings and code · 24 setups, 56 files · ZIP · 中文" width="348"></a></p>
+</details>
 
 <details>
 <summary>Handoff counts, Skill evidence and token breakdowns</summary>
@@ -311,6 +401,13 @@ Each row sums the short and long inputs. Full text means the role received the i
 | 5 | Vibe Kanban | 2 | File read | 610,724 | 129.81 |
 | 6 | Orca | 2 | File read | 748,175 | 144.94 |
 
+</details>
+
+<details>
+<summary>Download the comparison and inspect handoffs by role</summary>
+
+<p align="center"><a href="docs/assets/readme/memowagon-code.zip?raw=true"><img src="docs/assets/readme/code-report-en.svg" alt="Get rankings and code · 24 setups, 56 files · ZIP · 中文" width="348"></a></p>
+
 - [Handoff records](benchmarks/long-context/matrix24/links.csv)
 - [Skill evidence by role](benchmarks/long-context/matrix24/steps.csv)
 - [Updated project chat runs](benchmarks/long-context/chat-efficiency/runs.csv)
@@ -328,6 +425,9 @@ Every passing answer in these runs also met the format requirement, so one colum
 
 #### Solo, default
 
+<details>
+<summary>Project chat passed 199/200 · Compare all six runs</summary>
+
 | Runner | Pass ↑ | Tokens ↓<br>Seconds ↓ |
 | --- | ---: | ---: |
 | Orca | ⑥ 197 | **① 19,443,744**<br>③ 2,167.30 |
@@ -337,7 +437,12 @@ Every passing answer in these runs also met the format requirement, so one colum
 | Codex CLI | **① 200** | ⑤ 25,318,710<br>⑤ 2,567.39 |
 | OpenHands | **① 200** | ⑥ 26,203,542<br>**① 1,896.29** |
 
+</details>
+
 #### Solo, requested Skill (ponytail)
+
+<details>
+<summary>Project chat passed 198/200 · Compare all six runs</summary>
 
 | Runner | Pass ↑ | Tokens ↓<br>Seconds ↓ |
 | --- | ---: | ---: |
@@ -347,6 +452,8 @@ Every passing answer in these runs also met the format requirement, so one colum
 | OpenHands | **① 200** | ④ 123,800,844<br>**① 2,693.26** |
 | Orca | ⑤ 198 | ⑤ 129,345,871<br>④ 3,405.80 |
 | Codex CLI | **① 200** | ⑥ 164,644,574<br>⑤ 3,603.29 |
+
+</details>
 
 <details>
 <summary>Separate rankings for work and format, with handoff counts and Skill settings</summary>
@@ -387,7 +494,7 @@ Each table covers solo development with one run per setup. [Partial handoff runs
 </details>
 
 <details>
-<summary>Prompts, raw data and earlier runs</summary>
+<summary>Original prompts, missed turns and earlier runs</summary>
 
 - [Method and missed turns](benchmarks/long-context/dev200-terra.md)
 - [All 12 results](benchmarks/long-context/dev200-terra-ranking.csv)
@@ -405,12 +512,15 @@ Each table covers solo development with one run per setup. [Partial handoff runs
 <details>
 <summary>Documentation and project resources</summary>
 
-- [Docs](docs/en/README.md)
 - [Other MCP clients](docs/en/mcp-clients.md)
 - [CLI](docs/en/8-cli-reference.md)
 - [Code benchmarks](benchmarks/swebench-verified/README.md)
-- [Changelog](CHANGELOG.md)
-- [MIT license](LICENSE)
 - [Project chat and memory](docs/en/18-chat.md)
 
 </details>
+
+Which decision did you have to repeat? [Share a minimal example](https://github.com/bruce601080102/MemoWagon/issues) with private details removed.
+
+## Community
+
+- [LINUX DO](https://linux.do/) — Developer community

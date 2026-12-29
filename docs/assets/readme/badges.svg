@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="316" height="24" viewBox="0 0 316 24" role="img" aria-label="Python 3.11+ · MCP stdio and HTTP · MIT">
+  <title>Python 3.11+ · MCP stdio and HTTP · MIT</title>
+  <g fill="#163c40">
+    <rect width="110" height="24" rx="5"/>
+    <rect x="117" width="131" height="24" rx="5"/>
+    <rect x="255" width="61" height="24" rx="5"/>
+  </g>
+  <g fill="none" stroke="#91ddca" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="m9 8 4 4-4 4m7 0h5"/>
+    <path d="M130 12h6m-3-3v6"/><circle cx="133" cy="12" r="7"/>
+    <path d="m264 8 6-2 6 2v4q0 4-6 7-6-3-6-7z" stroke="#ffce7a"/>
+    <path d="m267 12 2 2 4-4" stroke="#ffce7a"/>
+  </g>
+  <g font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#f1fff6">
+    <text x="28" y="16.5">Python 3.11+</text>
+    <text x="146" y="16.5">MCP</text>
+    <text x="177" y="16.5" fill="#abe7d8" font-size="11">stdio / HTTP</text>
+    <text x="282" y="16.5">MIT</text>
+  </g>
+</svg>
