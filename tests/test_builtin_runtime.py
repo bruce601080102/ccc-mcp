@@ -139,6 +139,67 @@ def test_github_and_byok_credentials_are_not_shared(tmp_path, monkeypatch):
     assert provider_config(store.resolve(cloud)[0], "account-token") is None
 
 
+@pytest.mark.parametrize(("provider", "calls", "metrics", "expected"), [
+    ("github", [125000000, 3000000000], None, {"nano_aiu": 3125000000, "partial": False}),
+    ("github", [0], None, {"nano_aiu": 0, "partial": False}),
+    ("github", [5, None], ("complete", 15), {"nano_aiu": 15, "partial": False}),
+    ("github", [5, None], None, {"nano_aiu": 5, "partial": True}),
+    ("github", [], ("partial", 40), {"nano_aiu": 40, "partial": True}),
+    ("github", [None], ("unavailable", 0), {}),
+    ("github", [None], None, {}),
+    ("vscode", [None], None, {}),
+    ("vscode", [], None, {}),
+    ("compatible", [None], None, None),
+])
+def test_project_chat_uses_reported_copilot_credits(tmp_path, monkeypatch, provider, calls, metrics, expected):
+    import sys
+    from types import SimpleNamespace as NS
+
+    from ccc_mcp.adapters.agents import builtin_runtime
+
+    monkeypatch.setitem(sys.modules, "copilot", NS(define_tool=None))
+    monkeypatch.setattr(Profiles, "secret", lambda *_: "fake-account")
+    profile = model() if provider == "compatible" else model(
+        provider=provider, auth="github" if provider == "github" else "none", url="")
+    runtime = builtin_runtime(tmp_path, Profiles(tmp_path).save("model", "", profile))
+    runtime.root = tmp_path
+    runtime.editor_provider = {}
+    emitted, queries = [], []
+    runtime.emit = lambda kind, text: emitted.append((kind, text))
+
+    class Client:
+        async def create_session(self, **options):
+            self.rpc = NS(usage=self)
+            return self
+
+        def on(self, receive):
+            self.receive = receive
+            return lambda: None
+
+        async def get_metrics(self, *, timeout):
+            queries.append(timeout)
+            if not metrics:
+                raise TimeoutError
+            return NS(ai_credits_status=NS(value=metrics[0]), total_nano_aiu=metrics[1])
+
+        async def send(self, prompt):
+            for amount in calls:
+                self.receive(NS(type="assistant.usage", data=NS(
+                    input_tokens=0 if provider == "vscode" else 70, output_tokens=0, cost=3,
+                    copilot_usage=NS(total_nano_aiu=amount) if amount is not None else None)))
+            self.receive(NS(type="assistant.message", data=NS(content="done")))
+            self.receive(NS(type="session.idle", data=None))
+
+    assert asyncio.run(runtime._turn(Client(), str(tmp_path), "hello", lambda: False)) == "done"
+    assert queries == ([1] if provider == "github" and (not calls or None in calls) else [])
+    usage = [json.loads(text) for kind, text in emitted if kind == "usage"]
+    if expected is None:
+        assert usage == [{"turn": {"input": 70, "output": 0}}]
+    else:
+        assert [kind for kind, _ in emitted] == ["text", "usage"]
+        assert usage == [{"copilot": {"provider": provider, **expected}}]
+
+
 def test_cancelled_session_aborts_and_never_falls_back(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace

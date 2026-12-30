@@ -1,6 +1,7 @@
 """The SDK owns the agent loop. No SDK imports during normal ccc-mcp startup."""
 import asyncio
 import json
+import math
 import os
 import platform
 import subprocess
@@ -122,8 +123,35 @@ def sdk_client(profiles, prefs, connection, root, folder, *, account=False, toke
                          **({"github_token": token} if token else {}))
 
 
+def _credit_amount(data):
+    """Keep the SDK's nano-AIU precision. A premium request multiplier is not a credit count."""
+    status = getattr(data, "ai_credits_status", None)
+    status = getattr(status, "value", status)
+    value = getattr(getattr(data, "copilot_usage", data), "total_nano_aiu", None)
+    if (status in (None, "complete", "partial") and type(value) in (int, float)
+            and math.isfinite(value) and value >= 0):
+        return value, status == "partial"
+    return None, False
+
+
+async def _reply_credits(session, calls):
+    # One SDK session per project chat reply, possibly several calls around tools.
+    amounts = [amount for amount, _ in calls if amount is not None]
+    partial = len(amounts) != len(calls) or any(flag for _, flag in calls)
+    if not amounts or partial:
+        try:
+            # Older runtimes may omit either the events or the metrics RPC.
+            metrics = await session.rpc.usage.get_metrics(timeout=1)
+            total, incomplete = _credit_amount(metrics)
+            if total is not None and (total > 0 or getattr(metrics, "ai_credits_status", None)):
+                return {"nano_aiu": total, "partial": incomplete}
+        except Exception:
+            pass  # Missing billing data must never invalidate a successful reply.
+    return {"nano_aiu": sum(amounts), "partial": partial} if amounts else {}
+
+
 class CopilotRuntime:
-    def __init__(self, home, key, readonly=False, servers=None, probe=False):
+    def __init__(self, home, key, readonly=False, servers=None, probe=False, *, project_chat=False):
         self.profiles = Profiles(home)
         self.model, self.network, self.env, self.secret, self.prefs = self.profiles.resolve(key)
         self.hook_scope = None
@@ -143,6 +171,7 @@ class CopilotRuntime:
         self.file_hooks = {}
         self.instruction_rules = []
         self.probe = probe
+        self.project_chat = project_chat
         self.called = False
         self.streamed = False
 
@@ -393,6 +422,8 @@ class CopilotRuntime:
             hooks={"on_pre_tool_use": before}, **options)
         done = asyncio.Event()
         messages, errors = [], []
+        credits = self.project_chat and self.model.provider in ("github", "vscode")
+        calls = []
         pending = ""
 
         def receive(event):
@@ -415,6 +446,9 @@ class CopilotRuntime:
                 if getattr(self, "on_message", None):
                     self.on_message(data.content)
             elif kind == "assistant.usage":
+                if credits:
+                    calls.append(_credit_amount(data))
+                    return
                 usage = {k: v for k, field in (("input", "input_tokens"), ("output", "output_tokens"),
                                                 ("cached", "cache_read_tokens"))
                          if isinstance((v := getattr(data, field, None)), int)}
@@ -461,6 +495,10 @@ class CopilotRuntime:
                 self.emit("text", pending)
             if any(secret in messages[-1] for secret in self.sensitive):
                 raise BridgeError("Credential detected in model response")
+            if credits:
+                # The VS Code bridge streams text and tools without per-call billing.
+                summary = await _reply_credits(session, calls) if self.model.provider == "github" else {}
+                self.emit("usage", json.dumps({"copilot": {"provider": self.model.provider, **summary}}))
             return messages[-1]
         finally:
             unsubscribe()

@@ -3888,6 +3888,37 @@ def test_the_chat_page_shows_what_is_left_and_what_a_reply_used(env, tmp_path, m
         page.close()
 
 
+def test_chat_credit_precision_and_missing_usage_survive_model_switch(env):
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    chat = bg.create_chat("demo", "codex")["id"]
+    # A transcript can contain replies from multiple providers and older SDKs.
+    reports = [
+        {"copilot": {"provider": "github", "nano_aiu": 1250000000}},
+        {"copilot": {"provider": "github", "nano_aiu": 0}},
+        {"copilot": {"provider": "github", "nano_aiu": 1, "partial": True}},
+        {"copilot": {"provider": "github"}},
+        {"copilot": {"provider": "vscode"}},
+        {"turn": {"input": 0, "cached": 0, "output": 0}},
+        {"turn": {"input": 1200, "cached": 0, "output": 43}},
+    ]
+    with bg.store.transaction() as conn:
+        for index, report in enumerate(reports):
+            bg._chat_event(conn, "demo", chat, f"turn-{index}", "usage", json.dumps(report))
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        selector = "document.querySelectorAll('.chat-item.is-usage')"
+        page.wait_for(f"{selector}.length === {len(reports)}")
+        lines = page.eval(f"return Array.from({selector}, item => item.textContent);")
+        assert "1.25 AI 點數" in lines[0] and "0 AI 點數" in lines[1]
+        assert "部分" in lines[2] and "0.000000001" in lines[2]
+        assert "GitHub Copilot" in lines[3] and "VS Code" in lines[4]
+        assert all("0" not in line for line in lines[3:6])
+        assert "1.2k" in lines[6] and "43" in lines[6]
+    finally:
+        page.close()
+
+
 def test_the_goal_page_shows_what_is_left_and_what_the_goal_used(env, tmp_path, monkeypatch):
     bg = env["bg"]
     project = "demo"

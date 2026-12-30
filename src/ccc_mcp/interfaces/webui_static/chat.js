@@ -558,9 +558,21 @@ window.cccChat = function (ctx) {
       let used;
       try { used = JSON.parse(raw); } catch (_) { return ""; }
       const parts = [];
-      if (used.turn) parts.push(fill("This reply: {input} read ({cached} from cache), {output} written", {
+      if (used?.copilot) {
+        const { nano_aiu, partial, provider } = used.copilot;
+        if (Number.isFinite(nano_aiu) && nano_aiu >= 0) {
+          const n = (nano_aiu / 1e9).toLocaleString("en-US", {maximumFractionDigits: 9});
+          parts.push(fill(partial ? "Partial usage: {n} AI credits reported" : "This reply: {n} AI credits", {n}));
+        } else {
+          parts.push(UI.translate(provider === "vscode" ? "VS Code did not report AI credits for this reply."
+            : "GitHub Copilot did not report AI credits for this reply."));
+        }
+      } else if (used?.turn && !used.tool && !used.turn.input && !used.turn.output && !used.turn.cached) {
+        // Older SDK replies stored placeholder zero counts without a provider.
+        parts.push(UI.translate("No usage reported for this reply."));
+      } else if (used?.turn) parts.push(fill("This reply: {input} read ({cached} from cache), {output} written", {
         input: short(used.turn.input), cached: short(used.turn.cached), output: short(used.turn.output) }));
-      if (used.context?.window) parts.push(fill("Conversation space: {left} left of {window} ({percent}% used)", {
+      if (used?.context?.window) parts.push(fill("Conversation space: {left} left of {window} ({percent}% used)", {
         left: short(Math.max(0, used.context.window - used.context.used)), window: short(used.context.window),
         percent: share(used.context.used, used.context.window) }));
       return parts.length ? `<small class="muted" data-no-i18n>${esc(parts.join(" · "))}</small>` : "";

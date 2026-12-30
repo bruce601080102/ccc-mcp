@@ -26,7 +26,7 @@ class AgentRuntime(Protocol):
 def builtin_runtime(home, model, *, servers=None) -> AgentRuntime:
     from .copilot import CopilotRuntime
 
-    return CopilotRuntime(home, model, servers=servers)
+    return CopilotRuntime(home, model, servers=servers, project_chat=True)
 
 
 def create_adapter(provider, home):
