@@ -322,3 +322,14 @@ def test_claude_refresh_preserves_a_recent_measurement_until_reset_or_recovery(m
     percent = 30
     plan.refresh()
     assert plan.merge(None)["windows"][0]["used_percent"] == 30
+
+
+def test_codex_call_trace_excludes_prior_quota_replays(codex):
+    records = [count(START + offset, total, 10, 2000, 10)
+               for offset, total in [(-4, 2000), (1, 2000), (2, 4000), (3, 4000), (4, 6000)]]
+    for entry in records:
+        entry["payload"]["info"]["last_token_usage"]["cached_input_tokens"] = 1300
+    codex("thread-sample", *records)
+    trace = usage.CodexUsage().trace
+    assert usage.codex_turn("thread-sample", START, trace) == usage.codex_turn("thread-sample", START)
+    assert [row["pct"] for row in trace.report()["calls"]] == [65, 65]

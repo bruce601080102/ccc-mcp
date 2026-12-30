@@ -1,6 +1,9 @@
 """Extract search clues from diagnostic output without rewriting the user's message."""
 import re
 
+from ..infra.security import credential_findings
+from .effective_rules import fact_prefix
+
 _FAILURE = re.compile(
     r"\b(?:error|exception|fatal|panic|critical|failed|failure|traceback|caused by|[\w.]{1,100}(?:Error|Exception))\b"
     r"|錯誤|例外|異常|失敗", re.I)
@@ -52,6 +55,11 @@ def history_lines(prompt):
     """Apply the same exclusions when indexing and reading a historical paste."""
     pasted = diagnostic_query(prompt) != prompt
     for line in reversed(prompt.splitlines()):
+        if not pasted and len(line) <= 512:
+            prefix = fact_prefix(line)
+            if prefix != line and credential_findings(line):
+                continue
+            line = prefix
         if not line.strip() or line.strip().endswith(("?", "？")):
             continue
         if pasted and (_FRAME.match(line) or _RECORD.match(line) or re.search(r"[?？]", line)):

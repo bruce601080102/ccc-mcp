@@ -6493,3 +6493,28 @@ def test_chat_lists_all_editor_models_and_remembers_effort(env, tmp_path, monkey
     finally:
         page.eval("localStorage.removeItem('ccc_chat_model_v1:demo')")
         page.close()
+
+
+def test_chat_cache_read_breakdown_opens_with_metered_calls(env):
+    from ccc_mcp.adapters.usage import ClaudeUsage
+
+    bg = env["bg"]
+    bg.authorize_project_web("demo", "demo")
+    chat = bg.create_chat("demo", "claude")["id"]
+    meter = ClaudeUsage()
+    for index, read in enumerate((9100, 8900, 1200, 8300)):
+        meter.feed({"type": "assistant", "message": {"id": str(index), "usage": {
+            "input_tokens": 10000 - read, "cache_read_input_tokens": read}}})
+    meter.feed({"type": "result", "usage": {"input_tokens": 12500, "cache_read_input_tokens": 27500, "output_tokens": 500}})
+    bg._record_chat_usage(bg._chat("demo", chat), "turn-1", meter, 0, .1)
+    page = open_page(env, f"#/p/demo/chat/{chat}")
+    try:
+        page.wait_for("document.querySelector('.is-usage .cache-trace summary')")
+        lines = page.eval("""const block=document.querySelector('.is-usage .cache-trace');
+            block.querySelector('summary').click();
+            return block.open && [...block.querySelectorAll('li')].map(li=>li.innerText);""")
+        assert len(lines) == 4 and "91%" in lines[0]
+        assert "下降" in lines[2] and "12%" in lines[2] and "89%" in lines[2]
+        assert "回穩" in lines[3] and "83%" in lines[3]
+    finally:
+        page.close()

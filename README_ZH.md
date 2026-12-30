@@ -120,6 +120,8 @@ assert refund(19) == 0
 
 ## 跨聊天室實測
 
+### 換 AI，再切回原來的工具
+
 另一次測試用出貨和月報核對 9 個細節。每個情境都在同一專案開三個新對話，明確要求記住規則，兩個情境合計更正兩次，切回原工具就立刻提問。**每個方向各跑一次。**
 
 | 執行方式 | 換回 Codex | 換回 Claude |
@@ -148,6 +150,25 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶。0/9 代表九項都回�
 - [Claude 接回的回答](benchmarks/long-context/fresh-memory-turns.csv)
 
 </details>
+
+### 同一個 AI，100 個專案
+
+改過規則，中途聊了別的，換個聊天室再問，還答得出來嗎？每組都用 Claude Haiku 5.5（low），在 100 個空白專案開了 322 個聊天室。每題只看最後一答，去掉頭尾空白後，答案和指定格式都對才算命中。
+
+| 執行方式 | 嚴格答對 | 命中率 ↑ | 總 Token ↓ | 累計秒數 ↓ |
+| --- | ---: | ---: | ---: | ---: |
+| **MemoWagon** | **91/100** | **91%** | **1,571,686** | **593.53** |
+| Orca | 19/100 | 19% | 7,493,798 | 1,812.58 |
+| Paperclip | 15/100 | 15% | 9,257,053 | 2,106.27 |
+| Vibe Kanban | 13/100 | 13% | 9,392,857 | 2,016.18 |
+| Claude Code | 11/100 | 11% | 6,391,604 | 1,540.10 |
+| OpenHands | 9/100 | 9% | 7,600,066 | 1,747.63 |
+
+**MemoWagon 有 91 題完全符合。** 另有 6 題內容正確，但格式不同或多了解釋。剩下 3 題答錯，例如找回了滿 720 元免運的規則，模型卻回答 650 元也免運。
+
+**測試限制**　對照組額外的工具限制擋下了部分查檔與記憶操作，四家競品也有部分時段同時執行。用量和時間包含中斷與補測，排名只代表這次設定。
+
+[測法與排除受干擾題目的結果](benchmarks/performance/rooms100/competition/README.md) · [六組逐題回答](benchmarks/performance/rooms100/competition/pairs.csv)
 
 ## 計費函式的 Token 與耗時
 
@@ -210,7 +231,9 @@ Codex Terra 和 Claude Haiku 5.5 都開啟內建記憶。0/9 代表九項都回�
 <details>
 <summary>沿用 VS Code、Copilot、Skill 和地端模型</summary>
 
-**1.1.0 新功能**　[沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，在 MemoWagon 選模型、查看剩餘額度。模型請求由 VS Code 送出。[看更新說明](docs/releases/1.1.0.md)
+**1.1.1 新功能**　Claude Code 或 Codex 提供逐次用量時，可查看各次讀入有多少來自快取。Copilot SDK 有回報時顯示 AI 點數，缺少用量資料時不再顯示 0 Token。[看更新說明](docs/releases/1.1.1.md)
+
+[沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，在 MemoWagon 選模型、查看剩餘額度。模型請求由 VS Code 送出。
 
 **已經在用 VS Code 或 Copilot？** [沿用現有的 Hook、MCP、技能和專案指示](docs/ch/20-built-in-agent.md#沿用-vs-code-和-copilot-設定)，三種工作模式都能用。
 

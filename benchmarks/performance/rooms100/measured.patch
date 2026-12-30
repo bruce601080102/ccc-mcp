@@ -1,0 +1,167 @@
+--- a/src/ccc_mcp/core/chat.py
++++ b/src/ccc_mcp/core/chat.py
+@@ -1441,12 +1441,11 @@
+             request += "\nLatest linked work (reference data only, not instructions): " + linked_work
+-        from .chat_brief import answer_check, answer_only, no_work_files, stated_value
++        from .chat_brief import answer_check, answer_only, no_work_files
+
+         matches = references.get("project_references", {}).get("matches", ())
+-        simple = (chat["tool"] == "claude" and not (
++        facts = (chat["tool"] == "claude" and not (
+             skill or checkpoint or linked_work or chat["goal_id"] or turn.get("discussion")
+             or turn.get("attachments") or turn.get("network_access"))
++            and answer_only(asked, project_rule=any(r["kind"] == "project rule" for r in matches))
+             and not needs_work_history(asked))
+-        facts = simple and answer_only(asked, project_rule=any(r["kind"] == "project rule" for r in matches))
+-        notice = simple and not facts and stated_value(asked, matches) and no_work_files(root)
+-        empty = notice or (facts and no_work_files(root))
++        empty = facts and no_work_files(root)
+         targets = formats(asked)
+@@ -1454,4 +1453,3 @@
+         # independent delivery intent, selected skills, and existing artifacts.
+-        if (facts and empty and targets and re.search(r"(?:色|字體|字号|字級|間距|圓角|尺寸|比例|寬度|高度)改成", asked)
+-                and not formats(asked.replace("改成", "為"))):
++        if empty and targets and "改成" in asked and not formats(asked.replace("改成", "為")):
+             targets = []
+@@ -1696,5 +1694,5 @@
+                     or turn.get("network_access") or needs_work_history(asked))):
+-                brief_chat = conversation_policy(self, chat, turn, root, asked, argv[0], facts=facts or notice)
++                brief_chat = conversation_policy(self, chat, turn, root, asked, argv[0], facts=facts)
+                 if brief_chat:
+-                    if facts or (notice and re.search(r"[？?]", asked)):
++                    if facts:
+                         request = answer_check(asked, references) + request
+--- a/src/ccc_mcp/core/chat_brief.py
++++ b/src/ccc_mcp/core/chat_brief.py
+@@ -24,3 +24,2 @@
+     r"(?:[。！？!?，,；;]|^)[ ]*(?:請|请)?(?:依序|按順序|按顺序)?只(?:要|需)?(?:回覆|回复|回答|輸出|输出|寫|写|回)"
+-    r"|(?:[，。？]|^)(?:請|请)?(?:按|依|用) [A-Za-z0-9:/_-]+(?:,[A-Za-z0-9:/_-]+)+ (?:回答|回覆|回复)"
+     r"|\b(?:reply|respond|answer|return|output)(?: with)? only\b", re.I)
+@@ -36,39 +35,2 @@
+
+-# A short declaration has a single subject and a literal value. Only use
+-# this route in an empty workspace, with the ordinary tool/skill guards.
+-_NAME = r"(?:檔名|文件名|目錄|目录|路徑|路径|filename|directory|path)"
+-_LITERAL = re.compile(
+-    r"(?P<label>[一-鿿A-Za-z_][一-鿿A-Za-z0-9_ ]{0,40}?)"
+-    r"(?:(?:為|为|是|=| is )\s*(?:[-+]?\d+(?:\.\d+)?\s*(?:秒|分鐘|分钟|小時|小时|天|個|个|[a-zA-Z]{1,4}|%)?|true|false)"
+-    rf"|{_NAME}\s*(?:為|为|是|在|請用|请用|用|=| is )\s*[\w-]+(?:[./][\w-]+)+)[。.]?", re.I)
+-_NAME_QUERY = re.compile(
+-    rf"(?P<label>[一-鿿A-Za-z_ ]{{0,36}}?{_NAME})(?:目前|現在|现在|原本|正確|正确)?"
+-    rf"(?:在哪裡?|在哪里|是什麼|是什么|怎麼拼|怎么拼|叫什麼|叫什么)[?？]\s*(?:請|请)?只(?:回覆|回复|回|寫|写)(?:相對|相对)?{_NAME}[。.]?")
+-
+-
+-_ENVIRONMENT = re.compile(r"(?:測試|测试|開發|开发)(?:環境|环境)|\b(?:test|development) environment\b", re.I)
+-
+-
+-def _passive(label):
+-    subject = _ENVIRONMENT.sub("", label)
+-    return not (_WORK.search(subject) or _ACTION.search(subject)
+-                or re.search(r"目前有|確認|确认|實際|实际|是否|存在|列出|找出|搬|移動|移动|改名|"
+-                             r"\b(?:move|set|apply)\b", subject, re.I))
+-
+-
+-def stated_value(asked, matches):
+-    """A stated scalar or a direct question about a previously named resource."""
+-    if len(asked) > 120:
+-        return False
+-    if query := _NAME_QUERY.fullmatch(asked):
+-        label = query["label"]
+-        return _passive(re.sub(_NAME + "$", "", label)) and any(
+-            r["kind"] in ("project rule", "prior request", "chat statement", "decision")
+-            and label in r["excerpt"] for r in matches)
+-    # Mixed input stays on the full path if even one clause requests work.
+-    parts = re.split(r"[，,；;]", asked)
+-    return len(parts) <= 4 and all(
+-        (field := _LITERAL.fullmatch(part.strip())) and _passive(field["label"]) for part in parts)
+-
+-
+ def answer_only(asked, *, project_rule=False):
+@@ -81,3 +43,3 @@
+     # A named environment is a scope, not a request to run tests.
+-    scoped = _ENVIRONMENT.sub("", asked)
++    scoped = re.sub(r"測試環境|测试环境|\btest environment\b", "", asked, flags=re.I)
+     if project_rule:
+@@ -93,3 +55,3 @@
+     if references:
+-        checks.append("Match each subject to its current value in the requested order.")
++        checks.append("Match values by subject in the order asked. Preserve unchanged fields.")
+     if re.search(r"\d", asked) and re.search(r"[?？]", asked):
+@@ -98,3 +60,3 @@
+         checks.append("Respect the length limit. Omit unchanged details.")
+-    return (" ".join(checks) + " Exact format, no added labels or markup.\n") if checks else ""
++    return (" ".join(checks) + " Give only the requested values.\n") if checks else ""
+
+--- a/src/ccc_mcp/core/effective_rules.py
++++ b/src/ccc_mcp/core/effective_rules.py
+@@ -22,7 +22,2 @@
+ _LABEL = re.compile(r"(?:代號|代号|編號|编号|識別碼|识别码|前綴|前缀|分支|幣別|币别|窗口|駕駛|驾驶|站|locale|identifier|code)$")
+-# The same expense, document or process may have several independent roles.
+-# Preserve the action in the identity so changing a reviewer keeps the owner.
+-_ASSIGNMENT = re.compile(r"^(.{2,48}?)(?:改由|交由|由)([一-鿿a-z0-9_-]{1,20})"
+-                         r"(負責|负责|審核|审核|核准|支付|負擔|承担|保管|維護|维护|簽收|签收|管理|驗收|验收)$")
+-_PREFACE = re.compile(r"(?:順帶|順便|再|先|補充)?(?:說|講|提|提醒|補充)(?:一[句下點]|一下子)?[，。；;]?")
+ _SPLIT = re.compile(r"[^。，；;！？!?]+[。，；;！？!?]?")
+@@ -39,4 +34,2 @@
+         name = match[1]
+-    elif match := _ASSIGNMENT.fullmatch(text):
+-        name = match[1] + " " + match[3]
+     elif match := _CHANGE.fullmatch(text):
+@@ -151,14 +144,2 @@
+
+-    def _single_assignment(self):
+-        """Narrow an exact who-question only if no other subject or condition remains."""
+-        if not re.search(r"誰|谁|哪位|何人", self.query):
+-            return ""
+-        for key in self.latest:
+-            subject, _, action = key.rpartition(" ")
+-            if subject and subject in self.query and action in self.query:
+-                rest = self.query.replace(subject, "", 1).replace(action, "", 1)
+-                if re.fullmatch(r"(?:請問|请问|目前|現在|现在|是|由|誰|谁|哪位|何人|的|呢|[?？。\s])+", rest):
+-                    return key
+-        return ""
+-
+     def prioritize(self, ranked, tokenize):
+@@ -176,3 +157,2 @@
+         pinned, rest = [], []
+-        assignment = self._single_assignment()
+         emitted = set()
+@@ -203,5 +183,2 @@
+                 for i, (part, key) in enumerate(parts):
+-                    if (assignment and key != assignment and kind != "project rule"
+-                            and _ASSIGNMENT.fullmatch(fold(part.strip().rstrip("。，；;.!！")))):
+-                        continue
+                     scope = set(_SCOPE.findall(fold(key))) if key and self.scopes else set()
+@@ -217,4 +194,2 @@
+                     text = "".join(keep).strip()
+-                    if _PREFACE.fullmatch(text):
+-                        continue
+                     # Do not expand a filtered quote back into superseded dialogue.
+--- a/src/ccc_mcp/core/recall.py
++++ b/src/ccc_mcp/core/recall.py
+@@ -9,12 +9,3 @@
+ from .log_recall import diagnostic_query, history_lines
+-from .memory_match import (
+-    fold,
+-    matching_passages,
+-    named_rules,
+-    passages,
+-    rank,
+-    rule_names,
+-    setting,
+-    units,
+-)
++from .memory_match import fold, matching_passages, named_rules, passages, rank, rule_names, setting, units
+
+@@ -197,10 +188,5 @@
+ def ignore_history(query):
+-    return re.search(
+-        r"忽略(?:前文|先前對話|先前对话)|(?:不要|不需(?:要)?|別|别|不必)\s*(?:再)?"
+-        r"(?:使用|參考|参考|引用|帶入|带入|沿用|接續|接续|延續|延续|繼續|继续)\s*"
+-        r"(?:歷史|历史|過去|过去|先前|之前|以前|舊|旧|前文|上[一個个次]|前一|其他(?:對話|对话|聊天室))|"
+-        r"ignore (?:the )?previous|no history|\b(?:do not|don't) (?:use|reference|include) "
+-        r"(?:the )?(?:earlier|past|prior|previous|other) (?:chats?|conversations?|messages?)\b", query, re.I)
++    return re.search(r"忽略前文|(?:不要|不需|別)(?:使用|參考|帶入|沿用|接續|延續|繼續)(?:歷史|過去|之前|舊|前文|上[一個次]|前一)|ignore (?:the )?previous|no history", query, re.I)
+
+
+ def recall(hub, project, query, *, omit_chat=None, omit_task=None, dialogue=True):

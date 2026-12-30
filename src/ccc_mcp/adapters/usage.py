@@ -14,6 +14,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .cache_usage import CallTrace
+
 _THREAD = re.compile(r"[A-Za-z0-9-]{1,80}")
 _TAIL = 256 * 1024          # enough to hold the last token record of a long session
 _RECENT_FILES = 5
@@ -67,7 +69,7 @@ def _codex_windows(limits, at):
     return {"captured_at": at, "plan": str(limits.get("plan_type") or ""), "windows": windows} if windows else None
 
 
-def codex_turn(thread_id, since):
+def codex_turn(thread_id, since, trace=None):
     """What the turn that began at `since` used in this Codex session, or None when it cannot be told."""
     if not thread_id or not _THREAD.fullmatch(str(thread_id)):
         return None
@@ -83,6 +85,21 @@ def codex_turn(thread_id, since):
         return None
     earlier = [record for record in records if record[0] < since - 2]
     before = (earlier[-1][1].get("total_token_usage") or {}) if earlier else {}
+    if trace is not None:
+        previous = None
+        for timestamp, info, _ in records:
+            # Rollouts can repeat the previous turn's last snapshot with a newer quota.
+            totals = info.get("total_token_usage")
+            if not isinstance(totals, dict):
+                continue
+            key = (totals.get("input_tokens"), totals.get("output_tokens"))
+            if not all(type(v) is int and v >= 0 for v in key):
+                continue
+            if timestamp >= since and key != previous:
+                usage = info.get("last_token_usage")
+                usage = usage if isinstance(usage, dict) else {}
+                trace.add(key, usage.get("input_tokens"), usage.get("cached_input_tokens"))
+            previous = key
     at, info, _ = during[-1]
     total, last = info.get("total_token_usage") or {}, info.get("last_token_usage") or {}
 
@@ -221,6 +238,7 @@ class ClaudeUsage:
     """Collects, line by line, what one Claude Code turn says about tokens and its limit."""
 
     def __init__(self):
+        self.trace = CallTrace()
         self.last_call = None
         self.performance = {}
         self.compacted = False
@@ -236,8 +254,19 @@ class ClaudeUsage:
             return
         if kind == "system" and data.get("subtype") == "compact_boundary":
             self.compacted = True
+            self.trace.boundary()
         if kind == "assistant" and isinstance((data.get("message") or {}).get("usage"), dict):
-            self.last_call = data["message"]["usage"]
+            message = data["message"]
+            self.last_call = message["usage"]
+            key = message.get("id")
+            if not isinstance(key, str) or not key:
+                key = object()
+            model = message.get("model")
+            tokens = self.last_call
+            fresh, written = tokens.get("input_tokens"), tokens.get("cache_creation_input_tokens", 0)
+            read = tokens.get("cache_read_input_tokens")
+            total = fresh + written + read if all(type(v) is int and v >= 0 for v in (fresh, written, read)) else None
+            self.trace.add(key, total, read, model if isinstance(model, str) else None)
         elif kind == "result":
             # Native elapsed time includes tool work. API duration can overlap across requests.
             self.performance = {key: data[key] for key in ("duration_ms", "duration_api_ms", "num_turns")
@@ -292,6 +321,7 @@ class CodexUsage:
 
     def __init__(self):
         self.turn = None
+        self.trace = CallTrace()
 
     def feed(self, line):
         try:

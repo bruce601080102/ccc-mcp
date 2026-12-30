@@ -1,0 +1,11 @@
+setup,id,room,turn,model,seconds,input,cached,output,tokens,reason
+native,31,1,1,claude-haiku-5-5,55.894,37367,32884,897,38264,Stopped out-of-project search before completion. Counted the interrupted CLI usage and duration.
+vk,5,all,all,claude-haiku-5-5,12.3361,65214,58978,1602,66816,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,9,all,all,claude-haiku-5-5,11.4025,36788,30774,1632,38420,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,10,all,all,claude-haiku-5-5,9.6324,46046,39905,1364,47410,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,16,all,all,claude-haiku-5-5,9.3149,56088,50242,1052,57140,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,17,all,all,claude-haiku-5-5,13.9296,56001,49441,1953,57954,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,18,all,all,claude-haiku-5-5,12.5915,56769,50025,1921,58690,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,19,all,all,claude-haiku-5-5,19.9555,97167,89344,2991,100158,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,23,all,all,claude-haiku-5-5,16.3969,74307,66632,2180,76487,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.
+vk,29,all,all,claude-haiku-5-5,19.993,94392,85993,2859,97251,Invalid attempt: worktree memory blocked by runner. Replaced the entire affected case.

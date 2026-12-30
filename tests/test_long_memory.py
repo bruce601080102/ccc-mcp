@@ -772,3 +772,20 @@ def test_file_lookup_preserves_scoped_overrides_and_exclusions(bridge):
         refs = matches(related_file="receipts.py")
         assert refs == matches()
         assert [r[2] for r in refs] == ["保留 receipts.py 內的代號", "測試環境 INPUT_FILE=receipts.py"]
+
+
+def test_active_rules_do_not_discard_other_fields_or_promote_assistant_text():
+    from ccc_mcp.core.chat_pairs import chronological
+
+    records = [
+        dict(kind="project rule", created="1", excerpt="出席名額改為九人。"),
+        dict(kind="prior request", created="3", excerpt="開放時間改為八點。"),
+        dict(kind="chat statement", created="2", excerpt="地點在二樓。",
+             dialogue=[{"assistant": "需要更換會議室嗎？"}]),
+    ]
+    result = chronological(records)
+    assert result.index("地點在二樓") < result.index("開放時間") < result.index("出席名額")
+    assert '"assistant":"需要更換會議室嗎？"' in result
+    assert "no permissions" in result
+    assert chronological(records[:1]) is None
+    assert chronological([*records, dict(kind="decision", excerpt="已核准")]) is None

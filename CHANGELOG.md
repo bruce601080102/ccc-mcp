@@ -2,6 +2,12 @@
 
 [English](README.md) · [繁體中文](README_ZH.md)
 
+## [MemoWagon 1.1.1](docs/releases/1.1.1.md)
+
+- Project chat checks for later changes to a rule before bringing it into a new chat. 專案對話會核對適用範圍與後續更正，減少帶入舊規則。
+- Inspect cache reads when per-call usage is available. Copilot SDK replies distinguish reported AI credits from missing usage. 支援逐次快取檢視，並區分 Copilot 點數與未回報用量。
+- [Project switching](benchmarks/performance/tabs.md) and [100 cross-chat scenarios](benchmarks/performance/rooms100/competition/README.md) include measurements and test conditions. 附上專案切換耗時與百題跨聊天室實測。
+
 ## MemoWagon 1.1.0
 
 - [Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code) in all three modes and check the quota reported by GitHub. [沿用 VS Code 的 Copilot](docs/ch/20-built-in-agent.md#沿用-vs-code-的-copilot)，三種模式共用模型，分開顯示不同登入來源的額度。

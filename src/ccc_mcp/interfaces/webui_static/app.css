@@ -1501,6 +1501,10 @@ a.work-step:hover .work-step-title { color: var(--accent); text-decoration: unde
 .chat-item.is-error p { margin: 0; color: var(--negative); }
 .chat-item.is-working { color: var(--muted); }
 .chat-item.is-usage { margin-top: -4px; }
+.cache-trace { font-size: var(--fs-small); color: var(--muted); }
+.cache-trace > summary { width: fit-content; cursor: pointer; padding: 4px 0; }
+.cache-trace > summary:hover { color: var(--accent); }
+.cache-trace ol { margin: 0 0 6px; padding-inline-start: 2.4em; font-variant-numeric: tabular-nums; }
 .chat-quota { margin: 6px 0 10px; }
 .chat-quota ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: var(--fs-small); }
 .chat-quota li { display: flex; align-items: center; gap: 8px; }

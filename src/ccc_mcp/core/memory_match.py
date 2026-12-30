@@ -120,12 +120,12 @@ def matching_passages(records, terms, request=""):
     for kind, source, raw, stamp in records:
         text = fold(raw)
         if any(term in text for term in anchors) or (
-                measures and kind in ("chat statement", "prior request") and measures & units(text)):
+                measures and kind in ("chat statement", "prior request", "project rule") and measures & units(text)):
             for part in passages(raw):
                 yield kind, source, part, stamp
 
 
-def rank(request, terms, candidates, tokenize):
+def rank(request, terms, candidates, tokenize, *, subject_terms=None):
     """Candidates are (kind, source, excerpt, timestamp). No model or persistent index."""
     query = fold(request[:2048])
     ids = {s.rstrip(".") for s in _IDENTIFIER.findall(query)}
@@ -153,7 +153,18 @@ def rank(request, terms, candidates, tokenize):
             shared.update("@" + unit for unit in measures & units(text))
             if shared:
                 conversational.append((shared, tokens - _WEAK, stamp, kind, source, snippet))
+        if kind == "project rule" and not ids:
+            hits.update("@" + unit for unit in measures & units(text)
+                        if re.search(r"(?:幾|几|多少)" + unit, query))
         strong = len(hits) >= 2 or any(len(t) >= 4 or (len(terms) == 1 and not t.isascii()) for t in hits)
+        # A partial subject and a shared unit are independent anchors. Restrict
+        # this weaker path to a named fact, never just the number in a question.
+        if (not strong and subject_terms and measures and hits - _WEAK
+                and kind in ("chat statement", "project rule") and measures & units(text)
+                and _short_followup(query, hits)):
+            strong = bool((hits - _WEAK) & subject_terms(snippet, tokenize))
+        if kind == "project rule" and any(h.startswith("@") for h in hits):
+            strong = True
         allow_near = kind not in ("chat statement", "chat choice") or _short_followup(query, hits)
         if not strong and not (hits and allow_near and _near(query, text, hits)):
             hits = {a for a in spellings if a not in keys and any(
@@ -175,6 +186,10 @@ def rank(request, terms, candidates, tokenize):
         known = {r[-1] for r in pool}
         for hits, words, stamp, kind, source, snippet in conversational:
             if snippet in known:
+                continue
+            if (subject_terms and all(x.startswith("@") for x in hits)
+                    and not _short_followup(query, hits) and subject_terms(snippet, tokenize)):
+                # The price unit alone cannot link a different named service.
                 continue
             linked = any(topics[t] - hits for t in words - terms)
             # A short follow-up may repeat only one distinctive term.

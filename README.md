@@ -120,6 +120,8 @@ MCP also exposes `get_work_overview` for progress. The client has to call the to
 
 ## Cross-chat memory
 
+### Switching between Claude Code and Codex
+
 In a separate test, we checked nine details about shipping and monthly reports. Each scenario used three fresh chats in one project. We explicitly asked the AI to remember the rules, corrected two rules across the scenarios and asked immediately after switching back. **One run in each direction.**
 
 | Setup | Back to Codex | Back to Claude |
@@ -148,6 +150,25 @@ Unzip the download and open `report.html` to compare replies offline. The ZIP al
 - [Replies after returning to Claude](benchmarks/long-context/fresh-memory-turns.csv)
 
 </details>
+
+### One model, 100 fresh projects
+
+What happens when you change a rule, talk about something else, then ask about it in a new chat? Each setup used Claude Haiku 5.5 on low effort across 322 chats. Only the last reply in each project counted. An exact match required the right answer in the requested format, ignoring surrounding whitespace.
+
+| Setup | Exact matches | Hit rate ↑ | Tokens ↓ | Seconds ↓ |
+| --- | ---: | ---: | ---: | ---: |
+| **MemoWagon** | **91/100** | **91%** | **1,571,686** | **593.53** |
+| Orca | 19/100 | 19% | 7,493,798 | 1,812.58 |
+| Paperclip | 15/100 | 15% | 9,257,053 | 2,106.27 |
+| Vibe Kanban | 13/100 | 13% | 9,392,857 | 2,016.18 |
+| Claude Code | 11/100 | 11% | 6,391,604 | 1,540.10 |
+| OpenHands | 9/100 | 9% | 7,600,066 | 1,747.63 |
+
+**91 of 100 replies matched exactly.** Six more gave the right answer with different formatting or extra text. Three got the substance wrong. For example, MemoWagon retrieved the 720 free-shipping threshold, but the model said a 650 order qualified.
+
+**Test limits.** The comparison runners had additional tool restrictions that blocked some file and memory operations. Four runs overlapped in part. Times include retries and interruptions. These figures describe this setup only.
+
+[Method and exclusions](benchmarks/performance/rooms100/competition/README.md) · [All 100 replies per setup](benchmarks/performance/rooms100/competition/pairs.csv)
 
 ## Tokens and time for one billing function
 
@@ -210,7 +231,9 @@ Try these three messages in three fresh chats in the same project.
 <details>
 <summary>Bring your VS Code and Copilot settings, Skills and local models</summary>
 
-**New in 1.1.0**　[Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code). Pick a model in MemoWagon and check your remaining quota while VS Code handles the connection. [Release notes](docs/releases/1.1.0.md)
+**New in 1.1.1**　Check how much input came from cache when Claude Code or Codex reports per-call usage. Copilot SDK replies show AI credits when reported. Missing usage no longer appears as zero tokens. [Release notes](docs/releases/1.1.1.md)
+
+[Use Copilot through VS Code](docs/en/20-built-in-agent.md#use-copilot-through-vs-code). Pick a model in MemoWagon and check your remaining quota while VS Code handles the connection.
 
 **Already using VS Code or Copilot?** [Reuse your hooks, MCP servers, skills and project instructions](docs/en/20-built-in-agent.md#reuse-vs-code-and-copilot-settings) in all three modes.
 

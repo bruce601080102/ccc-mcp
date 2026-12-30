@@ -19,6 +19,97 @@ _WORK = re.compile(
     r"review|verify|git|deploy|update|check|delete|command|tool|search|continue|resume|security|"
     r"edit|install|design|website|document|skill|api|mcp|cli|task|goal)(?![a-z])|[/\\`{}<>@]|\w\.\w|\n", re.I)
 
+# A short output contract alone says nothing about the work required to obtain it.
+_ANSWER = re.compile(
+    r"(?:[。！？!?，,；;]|^)[ ]*(?:請|请)?(?:依序|按順序|按顺序)?只(?:要|需)?(?:回覆|回复|回答|輸出|输出|寫|写|回)"
+    r"|(?:[，。？]|^)(?:請|请)?(?:按|依|用) [A-Za-z0-9:/_-]+(?:,[A-Za-z0-9:/_-]+)+ (?:回答|回覆|回复)"
+    r"|\b(?:reply|respond|answer|return|output)(?: with)? only\b", re.I)
+_ACTION = re.compile(
+    r"完成|做完|寫入|寫進|儲存|保存|檢查|检查|驗證|验证|跑|送出|發送|上傳|下載|同步到|查找|查一下|"
+    r"幫我|帮我|幫忙|(?:^|[，。 ])(?:把|將|将|請|请)(?!只)|檔|档|代码|文件|项目设置|"
+    r"执行|删除|设计|修复|实现|查询|测试(?!环境)|"
+    r"設計|調整|更新|做成|做一|繪|畫|绘|产出|產出|生成|重做|呈現|顯示|匯出|导出|重繪|改版|改寫|上網|狀態|磁碟|本機|路徑|"
+    r"\b(?:after|once|save|send|fetch|find|look up|read|list|count|publish|local|disk|status|process|commit|push|change|modify|render|generate)\b",
+    re.I)
+_FACT = re.compile(r"[?？]|(?:改成|改為|改为|設為|设为|為|为|是|每[一-鿿][^。]{0,12}\d)\s*[^，。；!?？]+[，。；]|\bis now\b", re.I)
+
+
+# A short declaration has a single subject and a literal value. Only use
+# this route in an empty workspace, with the ordinary tool/skill guards.
+_NAME = r"(?:檔名|文件名|目錄|目录|路徑|路径|filename|directory|path)"
+_LITERAL = re.compile(
+    r"(?P<label>[一-鿿A-Za-z_][一-鿿A-Za-z0-9_ ]{0,40}?)"
+    r"(?:(?:為|为|是|=| is )\s*(?:[-+]?\d+(?:\.\d+)?\s*(?:秒|分鐘|分钟|小時|小时|天|個|个|[a-zA-Z]{1,4}|%)?|true|false)"
+    rf"|{_NAME}\s*(?:為|为|是|在|請用|请用|用|=| is )\s*[\w-]+(?:[./][\w-]+)+)[。.]?", re.I)
+_NAME_QUERY = re.compile(
+    rf"(?P<label>[一-鿿A-Za-z_ ]{{0,36}}?{_NAME})(?:目前|現在|现在|原本|正確|正确)?"
+    rf"(?:在哪裡?|在哪里|是什麼|是什么|怎麼拼|怎么拼|叫什麼|叫什么)[?？]\s*(?:請|请)?只(?:回覆|回复|回|寫|写)(?:相對|相对)?{_NAME}[。.]?")
+
+
+_ENVIRONMENT = re.compile(r"(?:測試|测试|開發|开发)(?:環境|环境)|\b(?:test|development) environment\b", re.I)
+
+
+def _passive(label):
+    subject = _ENVIRONMENT.sub("", label)
+    return not (_WORK.search(subject) or _ACTION.search(subject)
+                or re.search(r"目前有|確認|确认|實際|实际|是否|存在|列出|找出|搬|移動|移动|改名|"
+                             r"\b(?:move|set|apply)\b", subject, re.I))
+
+
+def stated_value(asked, matches):
+    """A stated scalar or a direct question about a previously named resource."""
+    if len(asked) > 120:
+        return False
+    if query := _NAME_QUERY.fullmatch(asked):
+        label = query["label"]
+        return _passive(re.sub(_NAME + "$", "", label)) and any(
+            r["kind"] in ("project rule", "prior request", "chat statement", "decision")
+            and label in r["excerpt"] for r in matches)
+    # Mixed input stays on the full path if even one clause requests work.
+    parts = re.split(r"[，,；;]", asked)
+    return len(parts) <= 4 and all(
+        (field := _LITERAL.fullmatch(part.strip())) and _passive(field["label"]) for part in parts)
+
+
+def answer_only(asked, *, project_rule=False):
+    """Recognize a bounded question or stated value, never an action with a terse status."""
+    if len(asked) > 240 or not (reply := _ANSWER.search(asked)):
+        return False
+    prefix = asked[:reply.start() + 1]
+    if not _FACT.search(prefix) or _ACTION.search(asked):
+        return False
+    # A named environment is a scope, not a request to run tests.
+    scoped = _ENVIRONMENT.sub("", asked)
+    if project_rule:
+        scoped = re.sub(r"(?:專案|项目)(?:現行|现行|目前|最新)?(?:規則|规则)|\bproject rules?\b", "", scoped, flags=re.I)
+    return not _WORK.search(scoped)
+
+
+def answer_check(asked, references):
+    """Keep the user's original format request last. Do not rewrite a reply or ask twice."""
+    checks = []
+    if not re.search(r"[?？]", asked):
+        checks.append("Report the stated values. No artifact was requested.")
+    if references:
+        checks.append("Match each subject to its current value in the requested order.")
+    if re.search(r"\d", asked) and re.search(r"[?？]", asked):
+        checks.append("Verify arithmetic silently.")
+    if re.search(r"字以?[內内]|不超過|不超过|\b(?:characters?|words?)\b", asked, re.I):
+        checks.append("Respect the length limit. Omit unchanged details.")
+    return (" ".join(checks) + " Exact format, no added labels or markup.\n") if checks else ""
+
+
+def no_work_files(root):
+    """Never suppress file tools when there may be an artifact to inspect or edit."""
+    from ..infra.config import PROJECT_RECORDS
+
+    try:
+        with os.scandir(root) as files:
+            return all(item.name in PROJECT_RECORDS for item in files)
+    except OSError:
+        return False
+
+
 _POLICY = (
     "You are Claude in MemoWagon project chat. Give a direct, concise reply in the user's language. "
     "Respect exact formats. Answer simple questions in one short sentence when possible. "
@@ -34,10 +125,10 @@ _POLICY = (
 )
 
 
-def conversation_policy(hub, chat, turn, root, asked, executable):
+def conversation_policy(hub, chat, turn, root, asked, executable, *, facts=False):
     from .chat_stream import supported_options
 
-    if (not getattr(hub, "chat_stream", None) or not asked or len(asked) > 240 or _WORK.search(asked)
+    if (not getattr(hub, "chat_stream", None) or not asked or len(asked) > 240 or (not facts and _WORK.search(asked))
             or re.search(r"^(好|確認|可以|ok|yes|proceed|go ahead)[啊的吧。.!！ ]*$", asked, re.I)):
         return None
     project, room = chat["project_id"], chat["id"]

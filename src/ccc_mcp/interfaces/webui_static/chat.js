@@ -553,6 +553,23 @@ window.cccChat = function (ctx) {
     const { short, fill, quotaHtml: limitsHtml } = window.cccUsage(esc, UI);
     const share = (used, window) => Math.min(100, Math.round((used / window) * 100));
 
+    function cacheHtml(trace) {
+      if (!Array.isArray(trace?.calls) || !trace.calls.length) return "";
+      const rows = trace.calls;
+      const drop = rows.some(r => r?.event === "drop"), recovered = rows.some(r => r?.event === "recovery");
+      const summary = [fill("Cache reads by call ({n})", {n: rows.length})];
+      if (drop) summary.push(UI.translate("Drop"));
+      if (recovered) summary.push(UI.translate("Recovery"));
+      const list = rows.map(row => {
+        if (!row) return `<li>${T("No cache data")}</li>`;
+        const label = row.event === "drop" ? T("Drop") : row.event === "recovery" ? T("Recovery") : "";
+        const detail = label ? ` · ${label} (${esc(fill("baseline {n}%", {n:row.baseline}))})` : "";
+        return `<li><strong>${esc(row.pct)}%</strong> · ${esc(fill("{read} of {input} input tokens", row))}${detail}</li>`;
+      }).join("");
+      return `<details class="cache-trace" data-no-i18n><summary>${esc(summary.join(" · "))}</summary>
+        <ol start="${(Number(trace.skipped) || 0) + 1}">${list}</ol></details>`;
+    }
+
     // What one reply used, as a quiet line under it.
     function usageHtml(raw) {
       let used;
@@ -575,7 +592,8 @@ window.cccChat = function (ctx) {
       if (used?.context?.window) parts.push(fill("Conversation space: {left} left of {window} ({percent}% used)", {
         left: short(Math.max(0, used.context.window - used.context.used)), window: short(used.context.window),
         percent: share(used.context.used, used.context.window) }));
-      return parts.length ? `<small class="muted" data-no-i18n>${esc(parts.join(" · "))}</small>` : "";
+      const line = parts.length ? `<small class="muted" data-no-i18n>${esc(parts.join(" · "))}</small>` : "";
+      return line + cacheHtml(used?.cache_trace);
     }
 
     let saving = false;

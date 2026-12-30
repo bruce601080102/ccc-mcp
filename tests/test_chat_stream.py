@@ -483,3 +483,104 @@ def test_new_room_can_use_a_blank_worker_without_sharing_a_session(bridge, tmp_p
     finally:
         pool.close()
     assert processes[1].wait(timeout=12) == 0
+
+
+def test_short_values_do_not_override_real_work():
+    from ccc_mcp.core.chat_brief import answer_only
+
+    assert answer_only("測試環境的通知間隔是幾秒？只回數字。")
+    assert answer_only("What is the deposit? Reply only with the amount.")
+    assert answer_only("预约上限改为五位。只回答人数。")
+    assert not answer_only("專案規則裡的上限是多少？只回數字。")
+    assert answer_only("專案規則裡的上限是多少？只回數字。", project_rule=True)
+    for text in (
+        "請把看板改成深色。只回覆顏色。",
+        "報名上限改成五人。幫我改檔，完成後只回覆結果。",
+        "做一張橫幅，背景改成灰色。只回覆色碼。",
+        "執行測試環境的驗證。只回數字。",
+        "查一下有幾人？只寫數字。",
+        "執行腳本會出錯嗎？只回是或否。",
+        "How many tests pass? Run the suite and reply only with the number.",
+        "Change the site theme. Return only the name.",
+        "請開啟工具。只回覆成功。",
+        "請實作之前討論的需求，現在好嗎？只回一個字。",
+    ):
+        assert not answer_only(text), text
+
+
+def test_value_declarations_and_requests_for_verification_have_different_intent():
+    from ccc_mcp.core.chat_brief import answer_only, stated_value
+
+    refs = [{"kind": "chat statement", "excerpt": "備份路徑在 archives/monthly。"}]
+    assert stated_value("備份路徑在 archives/monthly。", [])
+    assert stated_value("備份路徑是什麼？只回路徑。", refs)
+    assert not stated_value("備份路徑是什麼？只回路徑。", [])
+    assert not stated_value("帳單路徑是什麼？只回路徑。", refs)
+    assert stated_value("测试环境 最大连接数为 52 个。", [])
+    assert stated_value("test environment LIMIT=318", [])
+    assert stated_value("測試環境容量為 3 GB，備援環境容量為 6 GB。", [])
+    assert not stated_value("測試環境容量為 3 GB，請查看備援環境容量。", [])
+    assert answer_only("起訖日期是幾號？按 MM-DD,MM-DD 回答。")
+    for prompt in (
+        "請建立備份路徑 archives/monthly。",
+        "備份路徑移到 archives/weekly。",
+        "備份路徑實際在哪？只回路徑。",
+        "幫我檢查備份路徑是什麼？只回路徑。",
+        "查一下備份路徑是什麼？只回路徑。",
+        "測試環境執行次數為 2。",
+        "verify that current LIMIT=318",
+        "set LIMIT=318",
+        "run tests, reply only with the number",
+    ):
+        assert not stated_value(prompt, refs), prompt
+        assert not answer_only(prompt), prompt
+
+
+def test_bounded_answers_resume_native_work_and_keep_existing_artifacts(tmp_path, monkeypatch):
+    from ccc_mcp.core import chat_stream
+    from ccc_mcp.service import CCCMCP
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    hub = CCCMCP(tmp_path / "home")
+    hub.register_project(root, "demo")
+    hub.authorize_project_web("demo", "demo")
+    monkeypatch.setattr(hub, "_tool_installed", lambda tool: True)
+    monkeypatch.setattr(chat_stream, "options", lambda exe: b"--input-format --system-prompt-snapshot")
+    monkeypatch.setattr("ccc_mcp.adapters.agents.base.native_executable", lambda _: sys.executable)
+    stream = hub.chat_stream = ClaudeStream()
+    seen = []
+    submit = stream.submit
+
+    def record(command, *args, **kwargs):
+        seen.append(command)
+        return submit([sys.executable, "-u", "-c", CLI, *command[1:]], *args, **kwargs)
+
+    monkeypatch.setattr(stream, "submit", record)
+
+    def ask(key, text):
+        turn = hub.send_chat_message("demo", key, text, spawn=False)["turns"][-1]["id"]
+        hub.run_chat_turn(turn)
+        result = hub.get_chat("demo", key)["turns"][-1]
+        assert result["status"] == "DONE", result
+        command = seen[-1]
+        return command[command.index("--tools") + 1]
+
+    try:
+        key = hub.create_chat("demo", "claude")["id"]
+        assert ask(key, "門票上限是六張。只回數字。") == ""
+        first = stream.process
+        assert ask(key, "兩人最多能買幾張？只回數字。") == ""
+        assert first is stream.process
+        assert "Edit" in ask(key, "實作購票上限，新增檔案並執行測試。")
+        assert "--resume" in seen[-1] and "--system-prompt" not in seen[-1]
+        assert first is not stream.process
+        notice = hub.create_chat("demo", "claude")["id"]
+        assert ask(notice, "測試環境的保留期為 14 天。") == ""
+        assert "Read" in ask(notice, "幫我查設定檔的保留期，確認是否套用。")
+        (root / "rates.txt").write_text("limit=6", encoding="utf-8")
+        other = hub.create_chat("demo", "claude")["id"]
+        assert "Read" in ask(other, "門票上限是多少？只回數字。")
+        assert "Read" in ask(other, "測試環境的保留期為 14 天。")
+    finally:
+        stream.close()

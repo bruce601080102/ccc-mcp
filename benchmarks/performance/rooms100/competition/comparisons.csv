@@ -1,0 +1,6 @@
+against,both_exact,only_memo,only_other,neither,other_only_ids,fewer_tokens,faster,efficient_and_correct,efficient_both_correct,saved_pct,time_reduction_pct
+Claude Code,10,81,1,8,97,100,98,89,10,75.41,61.46
+OpenHands,7,84,2,7,89|97,100,99,90,7,79.32,66.04
+Orca,17,74,2,7,29|89,100,99,90,17,79.03,67.25
+Paperclip,14,77,1,8,89,100,99,90,14,83.02,71.82
+Vibe Kanban,12,79,1,8,89,100,98,89,12,83.27,70.56

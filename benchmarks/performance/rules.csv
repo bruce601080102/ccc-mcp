@@ -1,0 +1,61 @@
+set,case,version,passed,tokens,ms_1,ms_2,ms_3,median_ms,missing,stale_or_noise,evidence
+initial,packing,base,0,155,5.8531,5.8347,5.8393,5.8393,20 件,17 件,每箱裝得下 17 件，要預留 2 件的空間。週末不出貨。[{'assistant': '收到'}] | 改成週六也出貨，週日照常休息[{'assistant': '收到'}]
+initial,refund,base,0,144,5.7318,5.7139,5.689,5.7139,,17 元,退票手續費為 17 元，退款最低 0 元。[{'assistant': '收到'}] | 退票手續費改成 23 元。[{'assistant': '收到'}]
+initial,discount,base,0,174,5.8248,5.7778,5.777,5.7778,,9 折|8 折,會員折扣改為 7 折。[{'assistant': '收到'}] | 會員折扣改成 8 折。[{'assistant': '收到'}] | 會員折扣為 9 折。[{'assistant': '收到'}]
+initial,partial,base,1,154,5.6665,5.7286,5.6939,5.6939,,,攝影社的暗房鑰匙在二樓櫃台，押金三百。[{'assistant': '收到'}] | 暗房鑰匙現在改到一樓警衛室拿。[{'assistant': '收到'}]
+initial,prod-key,base,0,169,6.0365,5.8171,5.726,5.8171,,同步間隔,正式環境 CACHE_TTL=32 | 正式環境同步間隔改為 25 分鐘。[{'assistant': '收到'}] | 正式環境同步間隔為 15 分鐘。[{'assistant': '收到'}]
+initial,test-key,base,0,130,6.4722,5.9777,5.6266,5.9777,,同步間隔,測試環境 CACHE_TTL=42 | 測試環境同步間隔為 11 分鐘。[{'assistant': '收到'}]
+initial,withdraw,base,0,172,5.7713,5.9719,5.772,5.772,,500 筆|保留期限,取消每次匯出報表上限。[{'assistant': '收到'}] | 每次匯出報表上限為 500 筆。[{'assistant': '收到'}] | 報表保留期限為 60 天。
+initial,prod,base,0,210,5.8295,5.9082,5.8429,5.8429,,11 分鐘|15 分鐘|CACHE_TTL,正式環境同步間隔改為 25 分鐘。[{'assistant': '收到'}] | 正式環境同步間隔為 15 分鐘。[{'assistant': '收到'}] | 測試環境同步間隔為 11 分鐘。[{'assistant': '收到'}] | 正式環境 CACHE_TTL=32
+initial,test,base,0,211,5.8603,5.9192,5.8572,5.8603,,25 分鐘|15 分鐘|CACHE_TTL,測試環境同步間隔為 11 分鐘。[{'assistant': '收到'}] | 正式環境同步間隔改為 25 分鐘。[{'assistant': '收到'}] | 正式環境同步間隔為 15 分鐘。[{'assistant': '收到'}] | 測試環境 CACHE_TTL=42
+initial,time,base,0,140,5.6959,5.7461,5.7365,5.7365,,09:00,開放預約時間改成 08:30。[{'assistant': '收到'}] | 開放預約時間為 09:00。[{'assistant': '收到'}]
+initial,english,base,0,134,5.779,5.7109,5.6726,5.7109,,8 crates,The warehouse pickup limit changed to 14 crates.[{'assistant': '收到'}] | The warehouse pickup limit is 8 crates.[{'assistant': '收到'}]
+initial,typo,base,1,90,3.5345,3.4321,3.3987,3.4321,,,保留 invoice_export.py 的換算規則
+initial,hypothetical,base,0,193,5.9093,5.89,5.8884,5.89,,60 天|日誌備份,報表保留期限改成 90 天。 | 報表保留期限為 60 天。 | 日誌備份期限取消。[{'assistant': '收到'}] | 日誌備份期限為 12 天。[{'assistant': '收到'}]
+initial,versions,base,0,217,5.9949,5.9236,5.9019,5.9236,, 7 公里| 9 公里|10 公里,配送半徑改為 12 公里。[{'assistant': '收到'}] | 配送半徑改為 10 公里。[{'assistant': '收到'}] | 配送半徑改為 9 公里。[{'assistant': '收到'}] | 配送半徑改為 7 公里。[{'assistant': '收到'}]
+initial,rule,base,0,103,5.5006,5.438,5.4984,5.4984,1200 元,800 元,匯款審核門檻為 800 元。[{'assistant': '收到'}]
+initial,revoke,base,0,163,5.7542,5.723,5.7684,5.7542,,12 天|報表,日誌備份期限取消。[{'assistant': '收到'}] | 日誌備份期限為 12 天。[{'assistant': '收到'}] | 報表保留期限為 60 天。
+initial,noise,base,1,0,3.316,3.444,3.3882,3.3882,,,
+initial,ignore,base,1,0,0.0014,0.0014,0.0014,0.0014,,,
+initial,unrelated,base,1,0,3.1799,3.2905,3.3064,3.2905,,,
+initial,isolated,base,1,154,7.3439,7.3148,7.7348,7.3439,,,攝影社的暗房鑰匙在二樓櫃台，押金三百。[{'assistant': '收到'}] | 暗房鑰匙現在改到一樓警衛室拿。[{'assistant': '收到'}]
+initial,packing,new,1,147,3.9079,3.918,3.9002,3.9079,,,每箱容量調整為 20 件。 | 要預留 2 件的空間。週末不出貨。 | 改成週六也出貨，週日照常休息
+initial,refund,new,1,105,3.6932,3.7288,3.7843,3.7288,,,退票手續費改成 23 元。 | 退款最低 0 元。
+initial,discount,new,1,79,3.6098,3.6063,3.8409,3.6098,,,會員折扣改為 7 折。
+initial,partial,new,1,125,3.6189,3.684,3.7094,3.684,,,攝影社的暗房鑰匙在二樓櫃台，押金三百。 | 暗房鑰匙現在改到一樓警衛室拿。
+initial,prod-key,new,1,77,3.604,3.7022,3.7096,3.7022,,,正式環境 CACHE_TTL=32
+initial,test-key,new,1,78,3.5769,3.5086,3.6721,3.5769,,,測試環境 CACHE_TTL=42
+initial,withdraw,new,1,80,3.7287,3.6084,3.7939,3.7287,,,取消每次匯出報表上限。
+initial,prod,new,1,82,3.7369,3.747,3.7726,3.747,,,正式環境同步間隔改為 25 分鐘。
+initial,test,new,1,82,3.7297,3.7372,3.7754,3.7372,,,測試環境同步間隔為 11 分鐘。
+initial,time,new,1,81,3.5989,3.6134,3.603,3.603,,,開放預約時間改成 08:30。
+initial,english,new,1,78,3.6209,3.6367,3.6718,3.6367,,,The warehouse pickup limit changed to 14 crates.
+initial,typo,new,1,79,3.3797,3.4163,3.3898,3.3898,,,保留 invoice_export.py 的換算規則
+initial,hypothetical,new,1,80,3.8351,3.7502,3.8212,3.8212,,,報表保留期限改成 90 天。
+initial,versions,new,1,80,3.7962,3.7632,3.7599,3.7632,,,配送半徑改為 12 公里。
+initial,rule,new,1,83,3.4036,3.4681,3.4246,3.4246,,,匯款審核門檻為 1200 元。
+initial,revoke,new,1,76,3.7285,3.7086,3.6948,3.7086,,,日誌備份期限取消。
+initial,noise,new,1,0,3.385,3.3633,3.4183,3.385,,,
+initial,ignore,new,1,0,0.0012,0.0012,0.0012,0.0012,,,
+initial,unrelated,new,1,0,3.2319,3.237,3.2791,3.237,,,
+initial,isolated,new,1,125,6.069,6.1307,6.1206,6.1206,,,攝影社的暗房鑰匙在二樓櫃台，押金三百。 | 暗房鑰匙現在改到一樓警衛室拿。
+extra,archive,base,0,134,5.7394,5.8215,5.849,5.8215,,30 days,The archive rotation window changed to 45 days.[{'assistant': '收到'}] | The archive rotation window is 30 days.[{'assistant': '收到'}]
+extra,reinstate,base,0,178,5.7212,5.7346,5.7199,5.7212,,900 筆|取消,後台查詢上限更新為 420 筆。[{'assistant': '收到'}] | 取消後台查詢上限。[{'assistant': '收到'}] | 後台查詢上限為 900 筆。[{'assistant': '收到'}]
+extra,quiet,base,0,141,5.5846,5.5972,5.6262,5.5972,,30 分鐘,通知頻率為 30 分鐘，夜間禁止通知。[{'assistant': '收到'}] | 通知頻率改為 15 分鐘。[{'assistant': '收到'}]
+extra,workers,base,1,88,3.3632,3.3586,3.4022,3.3632,,,正式環境 MAX_WORKERS=16
+extra,palette,base,0,140,5.5997,5.59,5.6974,5.5997,,青綠色,海報主色改成靛藍色。[{'assistant': '收到'}] | 海報主色改為青綠色。[{'assistant': '收到'}]
+extra,layout,base,1,127,5.6064,5.6375,5.7271,5.6375,,,The settings panel is responsive.[{'assistant': '收到'}] | The settings panel is accessible.[{'assistant': '收到'}]
+extra,filename,base,1,92,3.4027,3.412,3.433,3.412,,,保留 quarterly_revenue.py 的去重規則。
+extra,move,base,0,139,7.5457,7.5275,7.6313,7.5457,,西門,寄件地點在西門，自取不用付費。[{'assistant': '收到'}] | 寄件地點改到東門。[{'assistant': '收到'}]
+extra,benefits,base,1,99,5.456,5.5105,5.5211,5.5105,,,會員福利為 2 張招待券。[{'assistant': '收到'}]
+extra,other,base,1,0,3.1146,3.1215,3.1223,3.1215,,,
+extra,archive,new,1,78,3.6078,3.653,3.6556,3.653,,,The archive rotation window changed to 45 days.
+extra,reinstate,new,1,82,3.5855,3.6077,3.559,3.5855,,,後台查詢上限更新為 420 筆。
+extra,quiet,new,1,103,3.8131,3.5388,3.5396,3.5396,,,通知頻率改為 15 分鐘。 | 夜間禁止通知。
+extra,workers,new,1,77,3.4228,3.3047,3.2893,3.3047,,,正式環境 MAX_WORKERS=16
+extra,palette,new,1,81,3.5393,3.5568,3.5781,3.5568,,,海報主色改成靛藍色。
+extra,layout,new,1,98,3.6441,3.5976,3.5588,3.5976,,,The settings panel is responsive. | The settings panel is accessible.
+extra,filename,new,1,81,3.4313,3.3808,3.3692,3.3808,,,保留 quarterly_revenue.py 的去重規則。
+extra,move,new,1,103,6.2972,6.2927,6.2672,6.2927,,,寄件地點改到東門。 | 自取不用付費。
+extra,benefits,new,1,79,3.4602,3.6999,3.4508,3.4602,,,會員福利為 2 張招待券。
+extra,other,new,1,0,3.2,3.3765,3.1894,3.2,,,
