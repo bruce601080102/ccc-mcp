@@ -51,7 +51,11 @@ def _leave_nothing_running(request):
     yield
     if "env" not in request.fixturenames:
         return
-    bg = request.getfixturevalue("env")["bg"]
+    shared = request.getfixturevalue("env")
+    # The console outlives each test's PATH. A standby worker started here
+    # cannot see the next test's CLI, even if it has never handled a message.
+    shared["app"].state.bridge.chat_workers.close()
+    bg = shared["bg"]
     for row in bg.store.all("SELECT id,project_id FROM goal_runs WHERE status IN "
                             "('RUNNING','WAITING_USER','PAUSED','VERIFYING')"):
         try:
